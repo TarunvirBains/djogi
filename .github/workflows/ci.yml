@@ -498,6 +498,19 @@ jobs:
         # and round-trip behavior stay covered in CI.
         run: cargo test -p djogi --features hmac-codec --test presentation_codec
 
+      - name: Field codec AES feature gate
+        # The AES-256-GCM at-rest codec, its unit tests, and the live
+        # `field_codec_aes_roundtrip` target only compile with `aes-codec`,
+        # which the default-feature workspace sweep never enables (the target
+        # declares `required-features = ["aes-codec"]`). Pool startup validates
+        # the codec key ring before any test body runs, so the step supplies a
+        # fixed test-only ring entry; it is not a production secret.
+        env:
+          DJOGI_FIELD_CODEC_KEY_0: "0000000000000000000000000000000000000000000000000000000000000001"
+        run: |
+          cargo test -p djogi --features aes-codec --lib field_codec
+          cargo test -p djogi --features aes-codec --test field_codec_aes_roundtrip
+
   adopter-cli-tests-1:
     name: Adopter CLI Tests (Part 1)
     runs-on: ubuntu-latest
