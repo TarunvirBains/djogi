@@ -1965,7 +1965,9 @@ where
 
     acc.push_sql(" FROM ");
     acc.push_sql(T::table_name());
-    acc.push_sql(" AS t");
+    // Group keys and aggregate columns here are bare. Keep the original
+    // relation name visible for qualified OuterRefs in the source filters.
+    // Spatial sources above own their separate join aliases.
 
     // WHERE from the upstream queryset (filters set before .group_by)
     push_where(&mut acc, &gaq.qs)?;
@@ -4338,7 +4340,7 @@ mod tests {
             "unit-key grouping sets must not emit a leading SELECT comma: {sql}"
         );
         assert!(
-            sql.starts_with("SELECT (SUM(amount))::BIGINT AS __djogi_agg_0 FROM fakes AS t"),
+            sql.starts_with("SELECT (SUM(amount))::BIGINT AS __djogi_agg_0 FROM fakes GROUP BY"),
             "unit-key grouping sets must start with the aggregate projection, got: {sql}"
         );
         assert!(
