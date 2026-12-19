@@ -211,7 +211,7 @@ async fn run_reset(
     }
     drop(preflight_pool);
 
-    let audit_pool = resolve_audit_pool_best_effort(config).await;
+    let audit_pool = resolve_audit_pool_best_effort(config, "db reset").await;
     let req = ResetRequest {
         workspace_root: workspace,
         database_url: &config.database.url,
@@ -272,18 +272,22 @@ async fn run_reset(
 ///   disclosing the connection string. A syntactically valid but unreachable
 ///   audit DB may not fail until the runner's first audit insert; that
 ///   later path follows the runner's existing best-effort tracing warning.
-async fn resolve_audit_pool_best_effort(config: &DjogiConfig) -> Option<deadpool_postgres::Pool> {
+pub(crate) async fn resolve_audit_pool_best_effort(
+    config: &DjogiConfig,
+    operation: &str,
+) -> Option<deadpool_postgres::Pool> {
     let url = match djogi::migrate::resolve_audit_url(config) {
         Ok(u) => u,
         Err(e) => {
             eprintln!(
-                "djogi db reset: warning — audit-pool URL resolution failed; \
+                "djogi {operation}: warning — audit-pool URL resolution failed; \
                  proceeding without djogi_ddl_audit rows: {e}"
             );
             tracing::warn!(
-                target: "djogi::cli::db::reset",
+                target: "djogi::cli::db::audit",
+                operation,
                 error = %e,
-                "audit-pool URL resolution failed; db reset will proceed without writing \
+                "audit-pool URL resolution failed; proceeding without writing \
                  djogi_ddl_audit rows"
             );
             return None;
@@ -293,13 +297,14 @@ async fn resolve_audit_pool_best_effort(config: &DjogiConfig) -> Option<deadpool
         Ok(pool) => Some(pool),
         Err(e) => {
             eprintln!(
-                "djogi db reset: warning — audit-pool construction failed; \
+                "djogi {operation}: warning — audit-pool construction failed; \
                  proceeding without djogi_ddl_audit rows: {e}"
             );
             tracing::warn!(
-                target: "djogi::cli::db::reset",
+                target: "djogi::cli::db::audit",
+                operation,
                 error = %e,
-                "audit-pool construction failed; db reset will proceed without writing \
+                "audit-pool construction failed; proceeding without writing \
                  djogi_ddl_audit rows"
             );
             None

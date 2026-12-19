@@ -398,10 +398,7 @@ pub enum AttuneError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttuneRefusal {
     /// `Squash` mode was invoked but `DATABASE_URL` does not resolve
-    /// to localhost. Surfaces the connection string verbatim so the
-    /// operator can correct it (no secrets — DATABASE_URL is itself a
-    /// secret-bearing string but the byte already reached this layer
-    /// from the operator's environment).
+    /// to localhost. The connection string is redacted.
     SquashNotLocalhost { database_url: String },
     /// `Squash` mode was invoked but `Djogi.toml::profile` is
     /// `"production"`.
@@ -539,11 +536,10 @@ impl std::fmt::Display for AttuneError {
 impl std::fmt::Display for AttuneRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AttuneRefusal::SquashNotLocalhost { database_url } => write!(
+            AttuneRefusal::SquashNotLocalhost { .. } => write!(
                 f,
                 "attune --squash refuses to run when DATABASE_URL is not localhost \
-                 (got `{database_url}`); squash is a destructive history rewrite and \
-                 must not be invoked against shared / production databases"
+                 because it rewrites migration history"
             ),
             AttuneRefusal::SquashNotDevProfile { profile } => write!(
                 f,
@@ -726,18 +722,14 @@ fn push_record_skipped(
 
 // ── Public entry point ────────────────────────────────────────────────────
 
-/// Run `attune` against the workspace.
-/// **Witness-typed lock.** The `_guard: &WorkspaceGuard` parameter is
-/// the same witness pattern as [`super::runner::apply_plan`]. The
-/// caller proves it acquired the workspace lock before invoking
-/// attune; the runner trusts the witness without re-acquiring.
-/// **No SQL execution.** Attune never runs user DDL. `Record` mode
-/// inserts ledger rows; `Squash` mode rewrites files + the ledger.
-/// `DiffOnly` mode is read-only.
-pub async fn attune(
-    ctx: &mut DjogiContext,
-    req: AttuneRequest<'_>,
-) -> Result<AttuneReport, AttuneError> {
+/// Check squash permissions before the CLI opens a database connection.
+/// The library repeats the same check at the point of use.
+pub fn check_attune_environment(
+    mode: &AttuneMode,
+    database_url: &str,
+    profile: &str,
+    dev_mode: bool,
+) -> Result<(), AttuneError> {
     // Squash mode runs all its gates BEFORE any I/O so a refusal
     // produces zero side effects. Per `docs/spec/configuration.md`
     // §14 the gate is the conjunction of FOUR conditions, all enforced
@@ -752,18 +744,18 @@ pub async fn attune(
     // The order is gate-1 → gate-4 deliberately: failing the cheapest
     // checks first means an operator typo on URL or profile surfaces
     // before the more nuanced env-var probe.
-    if let AttuneMode::Squash { .. } = &req.mode {
-        if !super::policy::is_localhost_connection(req.database_url) {
+    if let AttuneMode::Squash { .. } = mode {
+        if !super::policy::is_localhost_connection(database_url) {
             return Err(AttuneError::Refused(AttuneRefusal::SquashNotLocalhost {
-                database_url: req.database_url.to_string(),
+                database_url: "<redacted>".into(),
             }));
         }
-        if req.profile == "production" {
+        if profile == "production" {
             return Err(AttuneError::Refused(AttuneRefusal::SquashNotDevProfile {
-                profile: req.profile.to_string(),
+                profile: profile.to_string(),
             }));
         }
-        if !req.dev_mode {
+        if !dev_mode {
             return Err(AttuneError::Refused(AttuneRefusal::SquashDevModeOff));
         }
         if let Some(env_value) = djogi_env_is_production() {
@@ -772,6 +764,23 @@ pub async fn attune(
             }));
         }
     }
+
+    Ok(())
+}
+
+/// Run `attune` against the workspace.
+/// **Witness-typed lock.** The `_guard: &WorkspaceGuard` parameter is
+/// the same witness pattern as [`super::runner::apply_plan`]. The
+/// caller proves it acquired the workspace lock before invoking
+/// attune; the runner trusts the witness without re-acquiring.
+/// **No SQL execution.** Attune never runs user DDL. `Record` mode
+/// inserts ledger rows; `Squash` mode rewrites files + the ledger.
+/// `DiffOnly` mode is read-only.
+pub async fn attune(
+    ctx: &mut DjogiContext,
+    req: AttuneRequest<'_>,
+) -> Result<AttuneReport, AttuneError> {
+    check_attune_environment(&req.mode, req.database_url, req.profile, req.dev_mode)?;
 
     let workspace_root = common::canonicalize_base(req.workspace_root)
         .map_err(|source| AttuneError::FilesystemScanFailed { source })?;
@@ -2241,12 +2250,32 @@ mod tests {
     }
 
     #[test]
+    fn squash_refusal_redacts_both_display_and_debug() {
+        let mode = super::AttuneMode::Squash {
+            from: "initial".into(),
+            publish: false,
+            app: None,
+        };
+        let refusal = super::check_attune_environment(
+            &mode,
+            "postgres://example.invalid/main?application_name=private_value",
+            "development",
+            true,
+        )
+        .expect_err("non-local squash refused");
+        for message in [refusal.to_string(), format!("{refusal:?}")] {
+            assert!(!message.contains("private_value"));
+            assert!(!message.contains("postgres://"));
+        }
+    }
+
+    #[test]
     fn refusal_displays_actionable_message() {
         let r = AttuneRefusal::SquashNotLocalhost {
             database_url: "postgres://prod.example.com/main".to_string(),
         };
         let s = format!("{r}");
-        assert!(s.contains("postgres://prod.example.com/main"));
+        assert!(!s.contains("postgres://"));
         assert!(s.contains("not localhost"));
 
         let r2 = AttuneRefusal::SquashNotDevProfile {

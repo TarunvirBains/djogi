@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Test, seed and maintenance database routing now validates the destination
   before connecting. Non-routing options are preserved and database command
-  diagnostics omit connection strings.
+  diagnostics omit connection strings. Use one PostgreSQL host for
+  derived connections. Set `CRUD_LOG_URL` explicitly if the application
+  uses a multi-host URL and requires an audit database.
 
 - Migration verification now recognizes PostGIS type modifier spacing and matching single-column UNIQUE constraints. Independent indexes and spatial type changes still report drift.
 

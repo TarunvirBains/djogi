@@ -574,6 +574,10 @@ pub fn phase_zero_sql_for_testing(
 pub async fn connect_test_db_as_non_superuser(
     cleanup: &TestDbCleanup,
 ) -> Result<DjogiContext, DjogiError> {
+    // Derive both URLs before changing any roles or grants.
+    let test_admin_url = replace_db_in_url(&cleanup.admin_url, &cleanup.db_name)?;
+    let non_super_url = build_non_superuser_url(&cleanup.admin_url, &cleanup.db_name)?;
+
     // ── Step 1 — open the admin connection for cluster-level role work ─────
     let (admin_client, admin_conn) = tokio_postgres::connect(&cleanup.admin_url, NoTls)
         .await
@@ -634,7 +638,6 @@ pub async fn connect_test_db_as_non_superuser(
     drop(admin_client);
 
     // ── Step 3 — connect to the per-test DB and grant access ────────────────
-    let test_admin_url = replace_db_in_url(&cleanup.admin_url, &cleanup.db_name)?;
     let (test_admin_client, test_admin_conn) = tokio_postgres::connect(&test_admin_url, NoTls)
         .await
         .map_err(|e| {
@@ -663,7 +666,6 @@ pub async fn connect_test_db_as_non_superuser(
     drop(test_admin_client);
 
     // ── Step 4 — open a non-superuser pool against the per-test database ────
-    let non_super_url = build_non_superuser_url(&cleanup.admin_url, &cleanup.db_name)?;
     let pool = DjogiPool::connect(&non_super_url).await?;
     Ok(DjogiContext::from_pool(pool))
 }
@@ -847,6 +849,11 @@ fn sql_string_literal(value: &str) -> String {
 /// Returns [`DjogiError::Db`] when the admin connection itself fails or
 /// the `pg_database` query fails.
 pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>, DjogiError> {
+    if !crate::migrate::reset::has_unambiguous_route(admin_url) {
+        return Err(DjogiError::Db(DbError::other(
+            "test database maintenance requires a single database endpoint",
+        )));
+    }
     let (client, conn) = tokio_postgres::connect(admin_url, NoTls)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("admin connect failed: {e}"))))?;
@@ -912,6 +919,11 @@ pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>
 /// Added but untested at unit level — a future integration-test pass should
 /// cover it.
 pub async fn cleanup_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>, DjogiError> {
+    if !crate::migrate::reset::has_unambiguous_route(admin_url) {
+        return Err(DjogiError::Db(DbError::other(
+            "test database maintenance requires a single database endpoint",
+        )));
+    }
     let (client, conn) = tokio_postgres::connect(admin_url, NoTls)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("admin connect failed: {e}"))))?;
@@ -1609,6 +1621,31 @@ mod tests {
             assert!(replace_db_in_url(&url, "djogi_test_one").is_err());
             assert!(build_non_superuser_url(&url, "djogi_test_one").is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn maintenance_rejects_ambiguous_routes_before_connecting() {
+        use super::{
+            TestDbCleanup, cleanup_orphaned_test_databases, connect_test_db_as_non_superuser,
+            list_orphaned_test_databases,
+        };
+        let url = "postgres://one.invalid,two.invalid/main";
+        for result in [
+            list_orphaned_test_databases(url).await,
+            cleanup_orphaned_test_databases(url).await,
+        ] {
+            let err = result.expect_err("refuse multiple endpoints");
+            assert!(err.to_string().contains("single database endpoint"));
+        }
+        let cleanup = TestDbCleanup {
+            admin_url: "postgres://localhost:1/main?user=unused".into(),
+            db_name: "djogi_test_fixture".into(),
+        };
+        let err = connect_test_db_as_non_superuser(&cleanup)
+            .await
+            .err()
+            .expect("identity override");
+        assert!(err.to_string().contains("would override"));
     }
 
     #[test]

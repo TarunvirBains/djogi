@@ -289,7 +289,12 @@ pub fn resolve_audit_url(config: &DjogiConfig) -> Result<String, AuditUrlError> 
         .ok_or_else(|| AuditUrlError::Unresolvable {
             application_url: "<redacted>".into(),
         })?;
-    if derived == config.database.url {
+    if config
+        .database
+        .url
+        .parse::<tokio_postgres::Config>()
+        .is_ok_and(|parsed| parsed.get_dbname() == Some(AUDIT_DB_DERIVED_NAME))
+    {
         return Err(AuditUrlError::SelfAudit {
             application_url: "<redacted>".into(),
         });
@@ -606,6 +611,11 @@ mod tests {
         // that silently would auto-audit the app DB into itself; the resolver
         // MUST refuse on the derive path.
         clear_audit_url_env_vars();
+        let encoded = stub_config_with_url("postgres://localhost/%63rud_log?sslmode=disable");
+        assert!(matches!(
+            resolve_audit_url(&encoded),
+            Err(AuditUrlError::SelfAudit { .. })
+        ));
         let cfg = stub_config_with_url("postgres://localhost/crud_log");
         match resolve_audit_url(&cfg) {
             Err(AuditUrlError::SelfAudit { application_url }) => {
