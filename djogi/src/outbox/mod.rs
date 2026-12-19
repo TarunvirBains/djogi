@@ -63,6 +63,18 @@
 //! [`FieldDescriptor::outbox_exclude`] flag is set. The exclusion is
 //! key-based (not index-based) so that even if serde's field order
 //! drifts, the filter stays correct.
+//!
+//! Encrypted-at-rest fields (`#[field(protected(codec = "..."))]`) are
+//! always stripped as well, with no opt-in: the primary table stores
+//! their ciphertext, and an outbox copy of the decoded value would put the
+//! secret back at rest in plaintext and hand it to every downstream
+//! publisher. Because stripping is keyed by column name, a model with
+//! encrypted fields must serialize every field under its column name;
+//! when it does not (a serde `rename` / `rename_all`, a `flatten`, or a
+//! hand-written `Serialize` that emits other keys), the emitter cannot
+//! prove the encrypted value is absent and refuses to write the outbox
+//! row — the surrounding CRUD call fails with [`DjogiError::Validation`]
+//! and its transaction rolls back.
 //! # DDL side-channel (handoff — deferred)
 //! The eventual plan is for the macro to write a DDL stub to
 //! `target/djogi_outbox/{table}_outbox.sql` at build time so the Phase
@@ -99,7 +111,7 @@ pub use worker::OutboxRow;
 
 use crate::DjogiError;
 use crate::context::DjogiContext;
-use crate::descriptor::ModelDescriptor;
+use crate::descriptor::{FieldDescriptor, ModelDescriptor};
 use crate::model::Model;
 use postgres_types::ToSql;
 use serde::Serialize;
@@ -154,18 +166,26 @@ impl OutboxAction {
 /// invoked for non-events models.
 /// # Error flow
 /// - `serde_json::to_value` failure → `DjogiError::Serde`.
+/// - Payload of a model with encrypted-at-rest fields that does not
+///   serialize as an object keyed by column names →
+///   `DjogiError::Validation` (see *Payload shape*).
 /// - Database execute failure → `DjogiError::Pg`.
-///   Both are propagated verbatim so the calling CRUD method's `?`
+///   All are propagated verbatim so the calling CRUD method's `?`
 ///   rolls the transaction back on any failure.
 /// # Payload shape
 /// `serde_json::to_value(row)` produces a `Value::Object` keyed by
 /// the struct's field names (serde's default `rename_all`). The
 /// filter walks `T::descriptor().fields` and removes any key whose
-/// `outbox_exclude` flag is set, so the emitted JSONB carries only
-/// the columns the model author deemed safe to share. Non-object
-/// outputs (e.g. a user who derived `Serialize` for a tuple struct)
-/// pass through unfiltered — `outbox_exclude` keys off column names,
-/// which only exist on record-shaped payloads.
+/// `outbox_exclude` flag is set, plus every encrypted-at-rest field,
+/// so the emitted JSONB carries only the columns the model author
+/// deemed safe to share and never the plaintext of an encrypted
+/// column. Non-object outputs (e.g. a user who derived `Serialize`
+/// for a tuple struct) pass through unfiltered for models without
+/// encrypted fields — `outbox_exclude` keys off column names, which
+/// only exist on record-shaped payloads. For a model with encrypted
+/// fields, a non-object payload or any key that does not name one of
+/// the model's columns is refused, because the omission of the
+/// encrypted value can no longer be verified.
 pub async fn emit_event<T: Model + Serialize>(
     ctx: &mut DjogiContext,
     row: &T,
@@ -317,25 +337,64 @@ fn insert_sql(outbox_table: &str) -> String {
     format!("INSERT INTO {outbox_table} (row_id, action, payload) VALUES ($1, $2, $3)")
 }
 
-/// Serialize `row` into a JSON object, then strip any keys the
-/// descriptor marks `outbox_exclude`.
+/// Serialize `row` into a JSON object, then strip every key the outbox
+/// must not carry: fields the descriptor marks `outbox_exclude` and every
+/// encrypted-at-rest field.
 /// Separated from `emit_event` so the filter semantics are unit-
 /// testable without a database. Accepts `&ModelDescriptor` rather
 /// than re-fetching via `T::descriptor()` so the test callers can
 /// pass a minimal fixture descriptor.
+/// # Errors
+/// - `DjogiError::Serde` when `row` fails to serialize.
+/// - `DjogiError::Validation` when the descriptor has an encrypted-at-rest
+///   field and the payload is not an object, or still holds a key that
+///   names none of the model's columns after stripping — the encrypted
+///   value could be hiding under a renamed or flattened key, so the row is
+///   refused rather than risk writing its plaintext.
 fn build_payload<T: Serialize>(
     row: &T,
     descriptor: &ModelDescriptor,
 ) -> Result<serde_json::Value, DjogiError> {
     let mut value = serde_json::to_value(row)?;
-    if let serde_json::Value::Object(ref mut map) = value {
-        for field in descriptor.fields {
-            if field.outbox_exclude {
-                map.remove(field.name);
+    let has_encrypted = descriptor.fields.iter().any(is_encrypted_at_rest);
+    match &mut value {
+        serde_json::Value::Object(map) => {
+            for field in descriptor.fields {
+                if field.outbox_exclude || is_encrypted_at_rest(field) {
+                    map.remove(field.name);
+                }
+            }
+            if has_encrypted
+                && let Some(key) = map
+                    .keys()
+                    .find(|key| !descriptor.fields.iter().any(|f| f.name == key.as_str()))
+            {
+                return Err(DjogiError::Validation(format!(
+                    "outbox payload for model `{}` has key `{key}`, which names none of its \
+                     columns; a model with encrypted-at-rest fields must serialize every \
+                     field under its column name (no serde `rename` / `rename_all` / \
+                     `flatten`) so the outbox can prove the encrypted values are omitted",
+                    descriptor.type_name,
+                )));
             }
         }
+        _ if has_encrypted => {
+            return Err(DjogiError::Validation(format!(
+                "outbox payload for model `{}` did not serialize as a JSON object; a model \
+                 with encrypted-at-rest fields must serialize as an object keyed by column \
+                 name so the outbox can prove the encrypted values are omitted",
+                descriptor.type_name,
+            )));
+        }
+        _ => {}
     }
     Ok(value)
+}
+
+/// `true` when the field stores codec output (ciphertext) rather than its
+/// in-memory value — i.e. it declares `#[field(protected(codec = "..."))]`.
+fn is_encrypted_at_rest(field: &FieldDescriptor) -> bool {
+    field.protected.is_some_and(|p| p.codec.is_some())
 }
 
 #[cfg(test)]
@@ -430,6 +489,139 @@ mod tests {
         let obj = payload.as_object().expect("payload must be an object");
         assert!(obj.contains_key("keep"));
         assert!(obj.contains_key("secret"));
+    }
+
+    /// Protected-field metadata for an `aes256_gcm_v1`-encrypted column.
+    const ENCRYPTED: crate::descriptor::ProtectedFieldMetadata =
+        crate::descriptor::ProtectedFieldMetadata {
+            sensitivity: crate::descriptor::Sensitivity::Secret,
+            rationale: "encrypted at rest",
+            redaction: crate::descriptor::RedactionPolicy::None,
+            codec: Some("aes256_gcm_v1"),
+            retention: crate::descriptor::RetentionLabel::Standard,
+        };
+
+    /// `TestRow`'s columns with `secret` encrypted at rest (and NOT marked
+    /// `outbox_exclude`, so stripping comes from the encryption alone).
+    fn descriptor_with_encrypted_secret() -> ModelDescriptor {
+        static FIELDS: &[FieldDescriptor] = &[
+            FieldDescriptor {
+                ..field_descriptor("keep", FieldSqlType::Text, false)
+            },
+            FieldDescriptor {
+                protected: Some(ENCRYPTED),
+                ..field_descriptor("secret", FieldSqlType::Bytea, false)
+            },
+        ];
+        ModelDescriptor {
+            has_outbox: true,
+            ..model_descriptor("TestRow", "test_rows", PkType::HeerId, FIELDS)
+        }
+    }
+
+    #[test]
+    fn build_payload_always_strips_encrypted_fields() {
+        let row = TestRow {
+            keep: "public",
+            secret: "plaintext-that-must-not-leak",
+        };
+        let payload = build_payload(&row, &descriptor_with_encrypted_secret()).unwrap();
+
+        let obj = payload.as_object().expect("payload must be an object");
+        assert_eq!(obj["keep"], serde_json::Value::String("public".into()));
+        assert!(
+            !obj.contains_key("secret"),
+            "encrypted field must be stripped without outbox = \"ignore\": {obj:?}"
+        );
+        assert!(
+            !payload.to_string().contains("plaintext-that-must-not-leak"),
+            "no plaintext anywhere in the payload: {payload}"
+        );
+    }
+
+    #[test]
+    fn build_payload_refuses_renamed_keys_when_model_has_encrypted_fields() {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RenamedRow {
+            keep: &'static str,
+            secret: &'static str,
+        }
+        // `rename_all` leaves single-word keys alone, so rename one field
+        // explicitly to model the "encrypted value under a foreign key" shape.
+        #[derive(Serialize)]
+        struct AliasedRow {
+            keep: &'static str,
+            #[serde(rename = "secretValue")]
+            secret: &'static str,
+        }
+
+        let descriptor = descriptor_with_encrypted_secret();
+        // Unchanged keys still pass: `rename_all = "camelCase"` is a no-op on
+        // single-word field names.
+        build_payload(
+            &RenamedRow {
+                keep: "k",
+                secret: "s",
+            },
+            &descriptor,
+        )
+        .expect("keys that still name columns are accepted");
+
+        let err = build_payload(
+            &AliasedRow {
+                keep: "k",
+                secret: "plaintext-that-must-not-leak",
+            },
+            &descriptor,
+        )
+        .expect_err("a key naming no column must be refused");
+        let DjogiError::Validation(msg) = &err else {
+            panic!("expected DjogiError::Validation, got {err:?}");
+        };
+        assert!(msg.contains("`TestRow`"), "{msg}");
+        assert!(msg.contains("`secretValue`"), "{msg}");
+        assert!(
+            !msg.contains("plaintext-that-must-not-leak"),
+            "the error must not echo the value: {msg}"
+        );
+    }
+
+    #[test]
+    fn build_payload_refuses_non_object_payload_when_model_has_encrypted_fields() {
+        #[derive(Serialize)]
+        struct TupleRow(&'static str, &'static str);
+
+        let err = build_payload(&TupleRow("k", "s"), &descriptor_with_encrypted_secret())
+            .expect_err("a non-object payload cannot be proven free of plaintext");
+        assert!(matches!(err, DjogiError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn build_payload_keeps_permissive_shape_without_encrypted_fields() {
+        // Models without encrypted fields keep the historical behaviour:
+        // renamed keys and non-object payloads pass through unfiltered.
+        #[derive(Serialize)]
+        struct AliasedRow {
+            #[serde(rename = "keepValue")]
+            keep: &'static str,
+            secret: &'static str,
+        }
+        #[derive(Serialize)]
+        struct TupleRow(&'static str, &'static str);
+
+        let descriptor = minimal_descriptor_with_exclusions(&[]);
+        let payload = build_payload(
+            &AliasedRow {
+                keep: "k",
+                secret: "s",
+            },
+            &descriptor,
+        )
+        .unwrap();
+        assert!(payload.as_object().unwrap().contains_key("keepValue"));
+        let tuple = build_payload(&TupleRow("k", "s"), &descriptor).unwrap();
+        assert!(tuple.is_array());
     }
 
     #[test]

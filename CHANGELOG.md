@@ -214,6 +214,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Migration verification now recognizes PostGIS type modifier spacing and matching single-column UNIQUE constraints. Independent indexes and spatial type changes still report drift.
 
+- Transactional outbox payloads no longer copy encrypted-at-rest fields.
+  The payload of an `#[model(events)]` model was the serialized decoded
+  row, so every `save`, `delete`, `*_returning`, and bulk write of a model
+  with a `#[field(protected(codec = "..."))]` field wrote that field's
+  plaintext into `<table>_outbox` even though the primary table stored
+  ciphertext. Encrypted columns are now always stripped from the payload,
+  with no `outbox = "ignore"` annotation needed. Because stripping is keyed
+  by column name, a model with encrypted fields whose `Serialize` output
+  carries keys that name none of its columns (serde `rename` /
+  `rename_all` / `flatten`, or a hand-written impl) — or that is not a JSON
+  object — now has its outbox write refused with `DjogiError::Validation`
+  instead of risking a plaintext copy (#514).
+
 - fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
   transparent `Tracked<_>` wrappers (alongside the existing `Option<_>`

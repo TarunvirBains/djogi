@@ -122,3 +122,24 @@ The payload is the row serialized to JSON minus any
 derived on the model. The outbox emitter tolerates non-object serde
 shapes (tuple structs, enums) and leaves them unfiltered — only
 `serde_json::Value::Object` payloads have the exclude filter applied.
+
+### Encrypted-at-rest fields are never published
+
+Fields that use an at-rest codec
+(`#[field(protected(codec = "aes256_gcm_v1"))]`, see
+[Encrypted at Rest](./encrypted-at-rest.md)) are always omitted from the
+payload — on `create`, `save`, `delete`, the bulk methods, and the
+`*_returning` variants — without an `outbox = "ignore"` annotation. The
+primary table stores those values as ciphertext; copying the decrypted
+value into the outbox would put the secret back at rest in plaintext and
+hand it to every downstream publisher. Consumers that need the value read
+the row through the typed API.
+
+The omission is keyed by column name, so a model with encrypted fields
+must serialize every field under its column name. If its `Serialize`
+output carries a key that names none of the model's columns — a serde
+`rename` / `rename_all`, a `flatten`, or a hand-written impl that emits
+other keys — or is not a JSON object, the emitter cannot prove the
+encrypted value is absent and refuses the outbox write with
+`DjogiError::Validation`. The refusal surfaces from the CRUD call itself;
+inside `atomic()` the primary write rolls back with it.
