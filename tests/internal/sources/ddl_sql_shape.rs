@@ -110,6 +110,7 @@ fn col(name: &str, sql_type: &str) -> ColumnSchema {
     ColumnSchema {
         check: None,
         codec: None,
+        codec_identity: None,
         comment: None,
         default_sql: None,
         foreign_key: None,

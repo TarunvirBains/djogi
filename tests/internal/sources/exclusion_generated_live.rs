@@ -71,6 +71,7 @@ fn id_column() -> ColumnSchema {
     ColumnSchema {
         check: None,
         codec: None,
+        codec_identity: None,
         comment: None,
         default_sql: Some("generate_id()".to_string()),
         foreign_key: None,

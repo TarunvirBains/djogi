@@ -488,6 +488,7 @@ mod tests {
             ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: Some("heerid_next_desc()".to_string()),
                 foreign_key: None,
@@ -511,6 +512,7 @@ mod tests {
             ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: None,
                 foreign_key: Some(ForeignKeySchema {
@@ -609,6 +611,7 @@ mod tests {
             ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: Some("heerid_next()".to_string()),
                 foreign_key: None,
@@ -632,6 +635,7 @@ mod tests {
             ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: None,
                 foreign_key: None,

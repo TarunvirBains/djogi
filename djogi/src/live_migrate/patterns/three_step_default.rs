@@ -204,6 +204,7 @@ mod tests {
         ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: default_sql.map(str::to_string),
             foreign_key: None,

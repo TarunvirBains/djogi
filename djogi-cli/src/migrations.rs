@@ -6912,6 +6912,7 @@ mod tests {
         djogi::migrate::ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -7258,6 +7259,7 @@ mod tests {
                 columns: vec![ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: Some("heerid_next_desc()".to_string()),
                     foreign_key: None,

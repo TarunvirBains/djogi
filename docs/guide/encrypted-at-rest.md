@@ -256,6 +256,27 @@ key, write back) during a maintenance window, or stage the change with a paralle
 encrypted column. **Online codec rotation (an automatic in-place re-encode
 backfill) is not yet implemented (issue #371).**
 
+### Renaming a model or an encrypted column
+
+Stored values are authenticated under the owning model's Rust type name and
+the column name, and the migration snapshot records that pair for every
+encrypted column. `djogi migrations compose` therefore refuses — before
+writing any migration — to:
+
+- rename an encrypted column (`#[field(renamed_from = "...")]`), or
+- rename the struct that owns a table with encrypted columns (the table name
+  is not part of the identity, so `#[model(renamed_from = "...")]` on its own
+  is allowed).
+
+Either change leaves every existing value undecryptable unless each one is
+decrypted under the old identity and re-encrypted under the new one, which
+needs a hand-written migration run during a maintenance window.
+
+A snapshot written by an earlier release has no recorded identities; the
+first migration composed with this release records them. Compose and apply a
+migration before renaming a model with encrypted columns, so the snapshot
+holds the identity the rename would change.
+
 ## Ciphertext layout
 
 Each stored value is:

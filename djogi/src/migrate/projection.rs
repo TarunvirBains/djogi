@@ -977,6 +977,7 @@ fn project_fts_column(fts: &FtsDescriptor) -> ColumnSchema {
     ColumnSchema {
         check: None,
         codec: None,
+        codec_identity: None,
         // Djogi#217) — FTS tsvector columns are
         // framework-synthesised; no adopter `#[field(comment)]` flows.
         comment: None,
@@ -1131,6 +1132,7 @@ fn outbox_column(name: &str, sql_type: &str, default_sql: Option<&str>) -> Colum
     ColumnSchema {
         check: None,
         codec: None,
+        codec_identity: None,
         // Djogi#217) — framework-synthesised
         // outbox columns carry no adopter `#[field(comment)]`; the
         // attribute applies to user-declared fields only.
@@ -2126,6 +2128,16 @@ fn project_column(
             .as_ref()
             .and_then(|p| p.codec)
             .map(|s| s.to_string()),
+        // The identity the codec authenticates this column's ciphertext
+        // under. Only non-proxy models are projected, so `parent` is the
+        // table's storage owner — the same owner every proxy over the table
+        // encodes with.
+        codec_identity: f.protected.as_ref().and_then(|p| p.codec).map(|_| {
+            crate::migrate::schema::CodecIdentitySchema {
+                owner: parent.type_name.to_string(),
+                column: f.name.to_string(),
+            }
+        }),
         // Djogi#217) — copy adopter
         // `#[field(comment = "…")]` from descriptor verbatim. The
         // composer owns single-quote escaping at SQL-emission time.

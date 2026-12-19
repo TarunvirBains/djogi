@@ -399,6 +399,16 @@ async fn aes_codec_field_projects_to_bytea_column(_ctx: djogi::DjogiContext) {
             Some("aes256_gcm_v1"),
             "encrypted field `{col_name}` must record its codec id in the snapshot",
         );
+        // The snapshot also records the identity the ciphertext is
+        // authenticated under, so a model or column rename that would
+        // change it is refused by the differ. The proxies over this table
+        // are not projected; the parent is the storage owner.
+        let identity = col
+            .codec_identity
+            .as_ref()
+            .expect("an encrypted column records its storage identity");
+        assert_eq!(identity.owner, "SecretBox");
+        assert_eq!(identity.column, col_name);
     }
 }
 

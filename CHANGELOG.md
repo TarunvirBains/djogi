@@ -277,6 +277,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   models. Proxy parents, chains, tables, and at-rest columns are validated at
   the same points (#514).
 
+- Migration snapshots now record each encrypted column's storage identity
+  (`ColumnSchema::codec_identity`: owning model and column), and the differ
+  refuses — as an unsupported change, before any migration is written — to
+  rename an encrypted column or to change the identity of one, which is what
+  renaming the owning struct does even when no SQL changes. Either would leave
+  every stored value undecryptable. A table rename alone is still allowed.
+  Live-migration classification sees the same refusal (`OfflineOnly`).
+  Snapshots written by earlier releases record the identity at the next
+  compose; the field is omitted from plaintext columns, so their serialized
+  form is unchanged (#514).
+
 - Test support: `djogi::testing::stored_ciphertext_for_test` reads the stored
   bytes of an encrypted column without decoding them, so tests can
   authenticate ciphertext under the expected identity without declaring a

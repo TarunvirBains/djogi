@@ -623,6 +623,7 @@ mod tests {
         ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -656,6 +657,7 @@ mod tests {
         ColumnSchema {
             check: Some("djogi.__djogi_numeric_array_is_rust_decimal_v1(\"amounts\")".to_string()),
             codec: None,
+            codec_identity: None,
             ..col(name, "NUMERIC[]", true)
         }
     }
@@ -664,6 +666,7 @@ mod tests {
         ColumnSchema {
             check: Some(format!("djogi.__djogi_date_array_is_finite_v1(\"{name}\")")),
             codec: None,
+            codec_identity: None,
             ..col(name, "DATE[]", true)
         }
     }
@@ -672,6 +675,7 @@ mod tests {
         ColumnSchema {
             check: Some(format!("djogi.__djogi_tstz_array_is_finite_v1(\"{name}\")")),
             codec: None,
+            codec_identity: None,
             ..col(name, "TIMESTAMPTZ[]", true)
         }
     }
@@ -1509,6 +1513,7 @@ mod tests {
         ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: Some(ForeignKeySchema {

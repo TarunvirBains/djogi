@@ -56,9 +56,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::projection::BucketKey;
 use super::schema::{
-    AppliedSchema, ColumnSchema, EnumSchema, ExclusionConstraintSchema, ForeignKeySchema,
-    GeneratedColumnSchema, IndexKindSchema, IndexNullsOrderSchema, IndexOrderSchema, IndexSchema,
-    IndexTargetSchema, PkKindSchema, TableSchema,
+    AppliedSchema, CodecIdentitySchema, ColumnSchema, EnumSchema, ExclusionConstraintSchema,
+    ForeignKeySchema, GeneratedColumnSchema, IndexKindSchema, IndexNullsOrderSchema,
+    IndexOrderSchema, IndexSchema, IndexTargetSchema, PkKindSchema, TableSchema,
 };
 
 /// Typed delta between two [`AppliedSchema`] values, scoped to a
@@ -2174,6 +2174,15 @@ fn diff_columns_in_table<'a>(
     for (from, to) in &column_rename_targets {
         let bc = before_cols[from];
         let ac = after_cols[to];
+        // An encrypted column's ciphertext is authenticated under its column
+        // name; renaming the column would leave every stored value
+        // undecryptable, so the rename has no generated migration.
+        if bc.codec.is_some() || ac.codec.is_some() {
+            ops.push(SchemaOperation::Unsupported {
+                reason: encrypted_column_rename_reason(&after.table, from, to),
+            });
+            continue;
+        }
         ops.push(SchemaOperation::RenameColumn {
             table: after.table.clone(),
             from: (*from).to_string(),
@@ -2199,6 +2208,35 @@ fn diff_columns_in_table<'a>(
     column_rename_targets
 }
 
+/// Reason recorded when a column rename involves an encrypted column.
+fn encrypted_column_rename_reason(table: &str, from: &str, to: &str) -> String {
+    format!(
+        "table `{table}`: renaming encrypted column `{from}` to `{to}` is not supported. \
+         Its stored values are authenticated under the column name, so the renamed column \
+         could not decrypt them. Keep the column name, or hand-write a migration that \
+         decrypts every value under the old identity and re-encrypts it under the new one."
+    )
+}
+
+/// Reason recorded when an encrypted column's storage identity changes
+/// without a rename (the owning model's Rust type name changed).
+fn encrypted_identity_change_reason(
+    table: &str,
+    column: &str,
+    before: &CodecIdentitySchema,
+    after: &CodecIdentitySchema,
+) -> String {
+    format!(
+        "table `{table}`: encrypted column `{column}` would change storage identity from \
+         (`{}`, `{}`) to (`{}`, `{}`). Stored values are authenticated under the owning \
+         model's Rust type name and the column name, so renaming the model (or moving the \
+         column to another model) would leave them undecryptable. Keep the model's type \
+         name, or hand-write a migration that decrypts every value under the old identity \
+         and re-encrypts it under the new one.",
+        before.owner, before.column, after.owner, after.column
+    )
+}
+
 fn emit_alter_column(
     parent: &TableSchema,
     before: &ColumnSchema,
@@ -2206,6 +2244,20 @@ fn emit_alter_column(
     ops: &mut Vec<SchemaOperation>,
 ) {
     let table = parent.table.clone();
+    // A changed identity for a column encrypted on both sides cannot be
+    // migrated by any generated SQL: it would need every value decrypted
+    // under the old identity and re-encrypted under the new one. A missing
+    // `before` identity (a snapshot written before identities were
+    // recorded) is not a change — the projection's identity is recorded the
+    // next time the snapshot is written.
+    if let (Some(from), Some(to)) = (&before.codec_identity, &after.codec_identity)
+        && from != to
+    {
+        ops.push(SchemaOperation::Unsupported {
+            reason: encrypted_identity_change_reason(&table, &after.name, from, to),
+        });
+        return;
+    }
     {
         let mut push = |change: ColumnChange| {
             ops.push(SchemaOperation::AlterColumn {
@@ -3646,6 +3698,7 @@ mod tests {
         let id_col = ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: Some("heerid_next()".to_string()),
             foreign_key: None,
@@ -3669,6 +3722,7 @@ mod tests {
         let amount_col = ColumnSchema {
             check: check.map(|s| s.to_string()),
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -3997,6 +4051,7 @@ mod tests {
             let id_col = ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: None,
                 foreign_key: None,
@@ -4339,6 +4394,7 @@ mod tests {
                 columns: vec![ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: None,
@@ -4609,6 +4665,7 @@ mod tests {
         columns.push(ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -4633,6 +4690,7 @@ mod tests {
             columns.push(ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: None,
                 foreign_key: Some(ForeignKeySchema {
@@ -4716,6 +4774,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: None,
@@ -4739,6 +4798,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: None,
@@ -4787,6 +4847,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: Some("heerid_next()".to_string()),
                     foreign_key: None,
@@ -4810,6 +4871,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: Some(ForeignKeySchema {
@@ -4839,6 +4901,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: Some(ForeignKeySchema {
@@ -5230,6 +5293,7 @@ mod tests {
         let id_col = ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: Some("heerid_next()".to_string()),
             foreign_key: None,
@@ -5253,6 +5317,7 @@ mod tests {
         let token_col = ColumnSchema {
             check: None,
             codec: codec.map(|s| s.to_string()),
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -5338,6 +5403,166 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, ColumnChange::ChangeType { .. })),
             "no ChangeType op for an unchanged sql_type; got: {changes:?}"
+        );
+    }
+
+    /// `build_codec_table` with the `token` column's recorded identity and,
+    /// optionally, a different column name / rename hint / table name.
+    fn with_identity(
+        mut schema: crate::migrate::schema::AppliedSchema,
+        identity: Option<(&str, &str)>,
+    ) -> crate::migrate::schema::AppliedSchema {
+        let table = schema.models.get_mut("vault").expect("vault table");
+        let token = table
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "token")
+            .expect("token column");
+        token.codec_identity =
+            identity.map(
+                |(owner, column)| crate::migrate::schema::CodecIdentitySchema {
+                    owner: owner.to_string(),
+                    column: column.to_string(),
+                },
+            );
+        schema
+    }
+
+    fn unsupported_reason(delta: &SchemaDelta) -> Option<&str> {
+        match &delta.classification {
+            Classification::Unsupported { reason } => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn renaming_the_owning_model_of_an_encrypted_column_is_unsupported() {
+        // Same table, same column, same codec: only the owning model's type
+        // name changed. Without the recorded identity this diff was empty and
+        // every stored value would have become undecryptable.
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Vault", "token")),
+        );
+        let delta = diff_schemas(&before, &after, empty_global());
+        let reason = unsupported_reason(&delta).expect("identity change is unsupported");
+        assert!(reason.contains("encrypted column `token`"), "{reason}");
+        assert!(
+            reason.contains("(`Secret`, `token`) to (`Vault`, `token`)"),
+            "{reason}"
+        );
+        assert!(
+            delta
+                .operations
+                .iter()
+                .all(|op| matches!(op, SchemaOperation::Unsupported { .. })),
+            "no SQL-bearing op accompanies the refusal: {:?}",
+            delta.operations
+        );
+
+        // The same refusal reaches the live classifier, which maps an
+        // unsupported op to OfflineOnly.
+        let deltas = diff_bucket_maps(
+            &BTreeMap::from([(empty_global(), before.clone())]),
+            &BTreeMap::from([(empty_global(), after.clone())]),
+        )
+        .expect("differ");
+        assert!(unsupported_reason(&deltas[0]).is_some());
+    }
+
+    #[test]
+    fn identity_change_with_a_codec_change_is_still_unsupported() {
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v2")),
+            Some(("Vault", "token")),
+        );
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert!(unsupported_reason(&delta).is_some(), "{delta:?}");
+    }
+
+    #[test]
+    fn renaming_an_encrypted_column_is_unsupported() {
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let mut after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "secret_token")),
+        );
+        let token = after
+            .models
+            .get_mut("vault")
+            .unwrap()
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "token")
+            .unwrap();
+        token.name = "secret_token".to_string();
+        token.renamed_from = Some("token".to_string());
+        let delta = diff_schemas(&before, &after, empty_global());
+        let reason = unsupported_reason(&delta).expect("encrypted rename is unsupported");
+        assert!(
+            reason.contains("renaming encrypted column `token` to `secret_token`"),
+            "{reason}"
+        );
+        assert!(
+            !delta
+                .operations
+                .iter()
+                .any(|op| matches!(op, SchemaOperation::RenameColumn { .. })),
+            "no rename is emitted: {:?}",
+            delta.operations
+        );
+    }
+
+    #[test]
+    fn a_snapshot_without_a_recorded_identity_is_not_a_transition() {
+        // A snapshot written before identities were recorded: the projection
+        // now carries one, nothing else differs, and no migration results.
+        let before = build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert!(delta.operations.is_empty(), "{:?}", delta.operations);
+        assert!(matches!(delta.classification, Classification::NoOp));
+    }
+
+    #[test]
+    fn renaming_the_table_keeps_the_encrypted_identity() {
+        // The identity names the owning model, not the table, so a table
+        // rename leaves stored values decryptable.
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let mut after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let mut table = after.models.remove("vault").unwrap();
+        table.table = "vault_rows".to_string();
+        table.renamed_from = Some("vault".to_string());
+        after.models.insert("vault_rows".to_string(), table);
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert!(unsupported_reason(&delta).is_none(), "{delta:?}");
+        assert!(
+            delta.operations.iter().any(|op| matches!(
+                op,
+                SchemaOperation::RenameTable { from, to } if from == "vault" && to == "vault_rows"
+            )),
+            "{:?}",
+            delta.operations
         );
     }
 
