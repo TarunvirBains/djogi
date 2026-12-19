@@ -270,9 +270,26 @@ async fn seed_runner_refuses_remote_url_without_override(mut ctx: djogi::DjogiCo
     .expect_err("must refuse");
     match err {
         SeedError::LocalhostGate { database_url } => {
-            assert_eq!(database_url, "postgres://prod.example.com:5432/main");
+            assert_eq!(database_url, "<redacted>");
         }
         other => panic!("expected LocalhostGate, got {other:?}"),
+    }
+
+    // Opting in to a remote server must still select exactly one server.
+    let ambiguous = run_seeds(
+        &mut ctx,
+        &work,
+        &database,
+        "postgres://one.invalid,two.invalid/main",
+        true,
+    )
+    .await
+    .expect_err("reject ambiguous seed target");
+    match ambiguous {
+        SeedError::MalformedApplicationUrl { application_url } => {
+            assert_eq!(application_url, "<redacted>");
+        }
+        other => panic!("expected ambiguous route refusal, got {other:?}"),
     }
 
     // With the override flag set, the gate steps aside — the runner
