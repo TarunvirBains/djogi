@@ -2222,7 +2222,7 @@ fn check_constraint_name(table: &str, column: &str) -> String {
 /// Constraint name for a column-level UNIQUE constraint, e.g.
 /// `users_email_key`. Matches the descriptor's `index_name` "key"
 /// suffix so the standard naming layer stays consistent.
-fn unique_constraint_name(table: &str, column: &str) -> String {
+pub(super) fn unique_constraint_name(table: &str, column: &str) -> String {
     truncate_constraint(format!("{table}_{column}_key"))
 }
 
