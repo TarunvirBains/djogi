@@ -419,7 +419,7 @@ This preserves the original version-to-schema-operation binding without requirin
 ## `djogi db reset`
 
 ```
-djogi db reset --yes [--single-node-dev] [--allow-checksum-drift-reset] [--maintenance-database <name>]
+djogi db reset --yes --single-node-dev [--allow-checksum-drift-reset] [--maintenance-database <name>]
 ```
 
 Drops, recreates, and replays every committed migration against the application database. **Requires explicit `--single-node-dev`** — selected-node reset (`--node-id` or `HEER_NODE_ID`) refuses before destructive operations because drop/create removes the old `heer_nodes` registration.
@@ -436,7 +436,11 @@ Only the application database is touched. Logging databases (`crud_log`, `event_
 
 URL paths are percent-decoded and validated against the strict Postgres-identifier grammar before splicing into DDL — defence-in-depth against URL-injection.
 
-Before `DROP DATABASE`, reset compares the live ledger's recorded migration checksums against the current committed migration files. Edited up-side `.sdjql`, edited down-side `.down.sdjql` (when the ledger carries a down checksum), missing historical files, or historical baseline rows whose checksums cannot be compared to file bytes all refuse with exit code `2` before any destructive step. `--allow-checksum-drift-reset` is the explicit operator override for that refusal path.
+Before `DROP DATABASE`, reset validates the committed plans and SQL files against the live ledger. It matches each operation to its rollback fragment and checks both in execution order. The reviewed SQL can list a child table before its parent. The plan preserves the dependency order and transaction boundaries chosen by compose. Reset holds the verified plans in memory through replay.
+
+A changed checksum, new executable rollback where the ledger records none, missing historical file or incomparable baseline refuses with exit code `2`. The explicit `--allow-checksum-drift-reset` override applies only to the ledger comparison. An empty target, incomplete history, invalid bootstrap, inconsistent manifest or ambiguous replay still stops reset.
+
+Reset preserves historical apply order. New files follow in version order. For a new release spanning several apps, apply the pending plans first so the ledger records the cross-app order. Version 1 replay manifests omit those dependencies. If the planner rewrote the operation set, as with some cyclic foreign keys and primary-key flips, reset refuses when it cannot reconcile each executable operation with the committed SQL.
 
 Exit codes: `0` success, `1` runtime error, `2` gate refusal.
 

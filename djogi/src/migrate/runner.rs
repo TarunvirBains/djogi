@@ -4078,7 +4078,9 @@ fn segment_kind_name(kind: SegmentKind) -> &'static str {
     }
 }
 
-fn preflight_segment_sql_execution_compatibility(plan: &MigrationPlan) -> Result<(), RunnerError> {
+pub(super) fn preflight_segment_sql_execution_compatibility(
+    plan: &MigrationPlan,
+) -> Result<(), RunnerError> {
     for (segment_index, segment) in plan.segments.iter().enumerate() {
         if segment.kind == SegmentKind::MetadataOnly {
             continue;

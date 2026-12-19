@@ -15,13 +15,16 @@ pub(crate) const COMMITTED_REPLAY_PLAN_FORMAT_VERSION: &str = "1";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplayPlanLoadStatus {
     Missing,
-    Loaded(MigrationPlan),
+    Loaded {
+        plan: MigrationPlan,
+        checksum_up: String,
+        checksum_down: Option<String>,
+    },
     Invalid(ReplayPlanInvalidReason),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplayPlanInvalidReason {
-    ChecksumMismatch,
     Io(String),
     Parse(String),
     FormatVersion { found: String },
@@ -106,12 +109,12 @@ pub(crate) fn serialize_committed_replay_plan(
     Ok(bytes)
 }
 
-pub(crate) fn load_committed_replay_plan(
+/// Decode a manifest. The caller must reconcile both claimed checksums and
+/// the decoded operations with independently loaded migration artifacts.
+pub(crate) fn read_committed_replay_plan(
     workspace_root: &Path,
     bucket: &BucketKey,
     version: &str,
-    checksum_up: &str,
-    checksum_down: Option<&str>,
 ) -> ReplayPlanLoadStatus {
     let workspace_root = match common::canonicalize_base(workspace_root) {
         Ok(p) => p,
@@ -155,10 +158,6 @@ pub(crate) fn load_committed_replay_plan(
             found: stored.format_version,
         });
     }
-    if stored.checksum_up != checksum_up || stored.checksum_down.as_deref() != checksum_down {
-        return ReplayPlanLoadStatus::Invalid(ReplayPlanInvalidReason::ChecksumMismatch);
-    }
-
     let plan = MigrationPlan {
         bucket: bucket.clone(),
         classification: stored.classification.into(),
@@ -180,7 +179,19 @@ pub(crate) fn load_committed_replay_plan(
             })
             .collect(),
     };
-    ReplayPlanLoadStatus::Loaded(plan)
+    ReplayPlanLoadStatus::Loaded {
+        plan,
+        checksum_up: stored.checksum_up,
+        checksum_down: stored.checksum_down,
+    }
+}
+
+/// A rollback placeholder has no SQL after any line comment. Respect
+/// PostgreSQL line endings without normalizing the bytes used by the ledger.
+pub(super) fn is_comment_only_sql(sql: &str) -> bool {
+    sql.split(['\r', '\n'])
+        .map(str::trim_start)
+        .all(|line| line.is_empty() || line.starts_with("--"))
 }
 
 /// Return the first non-transactional statement shape found in a SQL stream.
