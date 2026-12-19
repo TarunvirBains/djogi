@@ -282,7 +282,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses — as an unsupported change, before any migration is written — to
   rename an encrypted column or to change the identity of one, which is what
   renaming the owning struct does even when no SQL changes. Either would leave
-  every stored value undecryptable. A table rename alone is still allowed.
+  every stored value undecryptable — including for a model moved between
+  apps in the same change. A table rename alone is still allowed.
   Live-migration classification sees the same refusal (`OfflineOnly`).
   Snapshots written by earlier releases record the identity at the next
   compose; the field is omitted from plaintext columns, so their serialized

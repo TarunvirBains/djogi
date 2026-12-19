@@ -1478,6 +1478,35 @@ pub fn diff_bucket_maps(
                         from_app: src_bucket.app.clone(),
                         to_app: dest_bucket.app.clone(),
                     });
+                // A moved table is not diffed column by column, so check
+                // its encrypted columns' identities here: moving the model
+                // between apps keeps them, but a rename made in the same
+                // change would not.
+                if let (Some(from), Some(to)) = (
+                    before.get(src_bucket).and_then(|s| s.models.get(model)),
+                    after.get(dest_bucket).and_then(|s| s.models.get(model)),
+                ) {
+                    for after_col in &to.columns {
+                        let before_identity = from
+                            .columns
+                            .iter()
+                            .find(|c| c.name == after_col.name)
+                            .and_then(|c| c.codec_identity.as_ref());
+                        if let (Some(b), Some(a)) =
+                            (before_identity, after_col.codec_identity.as_ref())
+                            && b != a
+                        {
+                            delta.operations.push(SchemaOperation::Unsupported {
+                                reason: encrypted_identity_change_reason(
+                                    model,
+                                    &after_col.name,
+                                    b,
+                                    a,
+                                ),
+                            });
+                        }
+                    }
+                }
             }
         }
 
@@ -5472,6 +5501,53 @@ mod tests {
         )
         .expect("differ");
         assert!(unsupported_reason(&deltas[0]).is_some());
+    }
+
+    #[test]
+    fn moving_a_model_between_apps_checks_encrypted_identities() {
+        let billing = BucketKey {
+            database: "main".to_string(),
+            app: "billing".to_string(),
+        };
+        let payments = BucketKey {
+            database: "main".to_string(),
+            app: "payments".to_string(),
+        };
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let moved = |owner: &str| {
+            let mut schema = with_identity(
+                build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+                Some((owner, "token")),
+            );
+            schema.models.get_mut("vault").unwrap().moved_from_app = Some("billing".to_string());
+            schema
+        };
+        let before_map = BTreeMap::from([(billing.clone(), before)]);
+
+        // Same owner: a plain move.
+        let deltas = diff_bucket_maps(
+            &before_map,
+            &BTreeMap::from([(payments.clone(), moved("Secret"))]),
+        )
+        .expect("differ");
+        let dest = deltas.iter().find(|d| d.bucket == payments).unwrap();
+        assert!(unsupported_reason(dest).is_none(), "{dest:?}");
+
+        // Renamed owner in the same change: refused.
+        let deltas = diff_bucket_maps(
+            &before_map,
+            &BTreeMap::from([(payments.clone(), moved("Vault"))]),
+        )
+        .expect("differ");
+        let dest = deltas.iter().find(|d| d.bucket == payments).unwrap();
+        let reason = unsupported_reason(dest).expect("identity change on a moved model");
+        assert!(
+            reason.contains("(`Secret`, `token`) to (`Vault`, `token`)"),
+            "{reason}"
+        );
     }
 
     #[test]
