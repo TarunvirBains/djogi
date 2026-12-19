@@ -345,7 +345,7 @@ pub async fn run_daemon(ctx: &mut DjogiContext, config: DaemonConfig) -> Result<
 ///    default rather than silently flipping the gate.
 /// 3. Application URL is not localhost AND `--allow-non-localhost`
 ///    was not passed.
-fn enforce_environment_gates(config: &DaemonConfig) -> Result<(), DaemonError> {
+pub fn enforce_environment_gates(config: &DaemonConfig) -> Result<(), DaemonError> {
     if production_env_set() {
         return Err(DaemonError::Production);
     }

@@ -1886,6 +1886,11 @@ fn is_valid_pg_identifier(name: &str) -> bool {
 /// Decode option names just as the driver does. Preserve other options
 /// byte-for-byte when deriving a URL.
 pub(crate) fn has_unambiguous_route(url: &str) -> bool {
+    // Single-host validation also applies when the operator explicitly
+    // allows a remote database. All derived URLs must use the same server.
+    if super::policy::single_endpoint(url).is_none() {
+        return false;
+    }
     // The PostgreSQL driver looks for the first unescaped @ across the
     // full URL. Do not allow a path or option to be parsed as credentials.
     if let Some(body) = url
@@ -2392,8 +2397,23 @@ mod tests {
             "postgres://localhost/name@other",
             "postgres://one@two@localhost/main",
             "postgres://localhost/main#fragment",
+            "postgres://localhost:5432,other.invalid:5432/main",
+            "postgres://[::1],localhost/main",
+            "postgres://one.invalid,two.invalid/main",
+            "postgres://one.invalid/main?hostaddr=127.0.0.1",
         ] {
             assert!(replace_db_in_url(url, "test").is_none());
+        }
+        for authority in [
+            "example.invalid:5432",
+            "user%40example:p%40ss@[::1]:5544",
+            "",
+        ] {
+            let url = format!("postgres://{authority}/main?sslmode=disable");
+            assert_eq!(
+                replace_db_in_url(&url, "test"),
+                Some(format!("postgres://{authority}/test?sslmode=disable"))
+            );
         }
         let url = "postgres://localhost/main?application_name=a%20b&sslmode=disable";
         assert_eq!(

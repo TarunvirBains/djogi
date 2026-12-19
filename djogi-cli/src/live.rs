@@ -1161,6 +1161,8 @@ async fn daemon_cmd(
         profile: config.profile.clone(),
         workspace_root: workspace.to_path_buf(),
     };
+    djogi::live_migrate::daemon::enforce_environment_gates(&cfg)
+        .map_err(|err| LiveCmdError::ArgRefused(err.to_string()))?;
     let mut ctx = connect(&config.database.url).await?;
     match run_daemon(&mut ctx, cfg).await {
         Ok(()) => Ok(0),

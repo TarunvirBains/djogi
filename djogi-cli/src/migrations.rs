@@ -1234,11 +1234,8 @@ async fn run_apply(
         }
     };
 
-    // 7. Build audit pool (optional — silently skipped if unavailable).
-    let audit_pool = match djogi::migrate::resolve_audit_url(&config) {
-        Ok(url) => djogi::migrate::build_audit_pool(&url).await.ok(),
-        Err(_) => None,
-    };
+    // 7. Resolve the optional audit pool. Surface any loss of auditing.
+    let audit_pool = crate::db::resolve_audit_pool_best_effort(&config, "migrations").await;
 
     // 8. Apply each pending migration through the context for its
     // bucket database. The pending discovery sweep already deduped and
@@ -2168,6 +2165,16 @@ async fn run_attune(
         }
     };
 
+    if let Err(e) = djogi::migrate::attune::check_attune_environment(
+        &mode,
+        &config.database.url,
+        &config.profile,
+        config.database.dev_mode,
+    ) {
+        eprintln!("djogi migrations attune: {e}");
+        return attune_error_exit_code(&e);
+    }
+
     let mut ctx = match connect_and_check(&config.database.url).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
@@ -3087,10 +3094,7 @@ async fn run_rollback(
 
     print_rollback_data_loss_warning();
 
-    let audit_pool = match djogi::migrate::resolve_audit_url(&config) {
-        Ok(url) => djogi::migrate::build_audit_pool(&url).await.ok(),
-        Err(_) => None,
-    };
+    let audit_pool = crate::db::resolve_audit_pool_best_effort(&config, "migrations").await;
     let mut rolled_back_count = 0usize;
     let mut loop_failure: Option<djogi::migrate::RollbackError> = None;
     let lossy_reason = reason.map(str::to_string);
@@ -4357,10 +4361,7 @@ async fn run_baseline(
             pk_flip_join_table_option: config.migrate.pk_flip_join_table_option,
         },
         out_of_order_policy: djogi::migrate::OutOfOrderPolicy::default_for_config(&config),
-        audit_pool: match djogi::migrate::resolve_audit_url(&config) {
-            Ok(url) => djogi::migrate::build_audit_pool(&url).await.ok(),
-            Err(_) => None,
-        },
+        audit_pool: crate::db::resolve_audit_pool_best_effort(&config, "migrations").await,
         runner_identity,
         drift_baseline: DriftBaseline::Disabled,
     };
