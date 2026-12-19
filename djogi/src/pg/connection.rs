@@ -30,7 +30,7 @@
 //! but not `Sync`. `PgConnection` inherits these bounds — the same contract
 //! as other async Postgres wrappers that encapsulate a network connection.
 
-use crate::{DbError, DjogiError};
+use crate::DjogiError;
 use deadpool_postgres::Object;
 use postgres_types::ToSql;
 use tokio_postgres::{Row, Statement};
@@ -100,11 +100,13 @@ impl PgConnection {
     /// checks the connection-local `StatementCache` before issuing a prepare
     /// round-trip. The cache entry lives for the lifetime of the underlying
     /// connection, surviving across pool checkouts of the same `ClientWrapper`.
+    /// PostgreSQL can reject the statement before execution. Preserve the
+    /// same SQLSTATE and retry classification as the execution path.
     pub async fn prepare_cached(&mut self, sql: &str) -> Result<Statement, DjogiError> {
         self.obj_mut()
             .prepare_cached(sql)
             .await
-            .map_err(|e| DjogiError::Db(DbError::other(e.to_string())))
+            .map_err(pg_err_to_djogi)
     }
 
     /// Execute `sql` as a `SIMPLE QUERY` (no bind parameters). Used for

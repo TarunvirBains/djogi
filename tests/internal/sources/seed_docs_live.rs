@@ -1033,3 +1033,24 @@ async fn verify_excludes_only_the_framework_seed_ledger(mut ctx: djogi::DjogiCon
         "{report:?}"
     );
 }
+
+/// A read-only probe before bootstrap must distinguish a missing ledger
+/// from a permission or connectivity failure without parsing an error string.
+#[djogi::djogi_test]
+async fn missing_seed_ledger_preserves_prepare_sqlstate(mut ctx: djogi::DjogiContext) {
+    let result = djogi::migrate::fetch_recorded_seed_checksum(&mut ctx, "first").await;
+    assert!(
+        matches!(&result, Err(SeedError::LedgerWrite { source: djogi::DjogiError::Db(error) })
+            if error.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE)),
+        "expected a typed undefined-table error, got {result:?}"
+    );
+    djogi::migrate::bootstrap_seed_ledger(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        djogi::migrate::fetch_recorded_seed_checksum(&mut ctx, "first")
+            .await
+            .unwrap(),
+        None
+    );
+}
