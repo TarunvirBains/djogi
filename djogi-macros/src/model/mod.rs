@@ -43,6 +43,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
+    // Kept so later validation passes can place diagnostics on a specific
+    // `#[model(...)]` key; `ModelAttrs` does not retain per-key spans.
+    let model_attr_tokens = attr.clone();
     let model_attrs = ModelAttrs::parse(attr)?;
 
     // Parse the struct (all user attributes remain intact).
@@ -162,7 +165,12 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     validate_through_model_shape(&struct_item, &model_attrs)?;
     validate_version_fields(&struct_item, &field_attrs)?;
-    protected::validate_encrypted_field_roles(&struct_item, &field_attrs, &model_attrs)?;
+    protected::validate_encrypted_field_roles(
+        &struct_item,
+        &field_attrs,
+        &model_attrs,
+        &model_attr_tokens,
+    )?;
 
     // #231 — cross-attribute validation for `#[derived(...)]`.
     // Runs once the column set is in scope (after the computed-strip

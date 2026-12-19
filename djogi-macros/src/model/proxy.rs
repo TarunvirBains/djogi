@@ -472,6 +472,52 @@ pub fn lower_default_filter_to_sql(closure: &ExprClosure) -> syn::Result<String>
     lower_pred_expr(&closure.body, &f_binding)
 }
 
+/// Columns a `default_filter` closure compares against a literal value
+/// (`eq` / `neq` / `gt` / `gte` / `lt` / `lte` / `between`), each paired with
+/// the predicate call so diagnostics can point at it.
+/// Null tests (`is_null` / `is_not_null`) are excluded: they only inspect
+/// NULL-ness, which every column preserves — including an encrypted one,
+/// whose `None` is stored as SQL `NULL`.
+/// Shapes outside the `default_filter` grammar are skipped rather than
+/// reported: [`lower_default_filter_to_sql`] owns grammar diagnostics.
+pub fn default_filter_value_comparisons(
+    closure: &ExprClosure,
+) -> Vec<(String, syn::ExprMethodCall)> {
+    let mut out = Vec::new();
+    if let Some(syn::Pat::Ident(binding)) = closure.inputs.first() {
+        collect_value_comparisons(&closure.body, &binding.ident, &mut out);
+    }
+    out
+}
+
+fn collect_value_comparisons(
+    expr: &Expr,
+    f_binding: &syn::Ident,
+    out: &mut Vec<(String, syn::ExprMethodCall)>,
+) {
+    match expr {
+        Expr::Paren(p) => collect_value_comparisons(&p.expr, f_binding, out),
+        Expr::MethodCall(mc) => {
+            let method = mc.method.to_string();
+            match method.as_str() {
+                "and_with" | "or_with" => {
+                    collect_value_comparisons(&mc.receiver, f_binding, out);
+                    if let Some(rhs) = mc.args.first() {
+                        collect_value_comparisons(rhs, f_binding, out);
+                    }
+                }
+                "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "between" => {
+                    if let Ok(column) = lower_field_accessor(&mc.receiver, f_binding) {
+                        out.push((column, mc.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Lower a single predicate expression — recurses through `and_with` /
 /// `or_with` combinators and bottoms out at field-accessor predicates.
 fn lower_pred_expr(expr: &Expr, f_binding: &syn::Ident) -> syn::Result<String> {

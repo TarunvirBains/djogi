@@ -1,0 +1,7 @@
+error: field `token` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be compared in `default_filter`: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. The comparison would run against ciphertext and never match; `is_null` / `is_not_null` remain available.
+  --> $DIR/encrypted_field_default_filter.rs:20:26
+   |
+20 |     default_filter = |f| f.token.eq("x")
+   |                          ^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error

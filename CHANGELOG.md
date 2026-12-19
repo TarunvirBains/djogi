@@ -239,6 +239,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (compile error) and as a `bulk_upsert` / `bulk_upsert_insecurely` conflict
   column (`DjogiError::Validation`) (#514).
 
+- `#[model]` now rejects, at compile time, every role that needs Postgres to
+  compare, order, search, constrain, or compute the stored value of a
+  `#[field(protected(codec = "..."))]` field, because that value is freshly
+  randomized ciphertext. These combinations previously compiled and silently
+  malfunctioned — for example a `unique` constraint that never rejected a
+  duplicate, a `tenant_key` row-level security policy that matched no row, or
+  a `domain` / `max_length` that was silently dropped. Rejected: the field
+  attributes `unique`, `index`, `check`, `domain`, `max_length`, `default`,
+  `generated`, `version`, and `sequence_within`; relation (`ForeignKey` /
+  `OneToOneField`) fields; and the model attributes `tenant_key`,
+  `watermark_field`, `fts` sources, `indexes(...)` key and `include` columns,
+  `exclusion(...)` elements, and proxy `default_order` keys and
+  `default_filter` value comparisons (`is_null` / `is_not_null` stay
+  allowed). Each error points at the offending attribute and explains why
+  (#514).
+
 - fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
   transparent `Tracked<_>` wrappers (alongside the existing `Option<_>`

@@ -97,22 +97,36 @@ the read path supplies, so a value written by any of them decrypts on read.
 ### Roles an encrypted column cannot play
 
 Each encryption draws a fresh nonce, so two writes of the same plaintext never
-store equal bytes, and Postgres cannot match an encrypted column against a newly
-written value. Djogi rejects the roles that depend on such a match:
+store equal bytes, and Postgres only ever sees ciphertext. Anything that needs
+the database to compare, order, search, constrain, or compute the stored value
+cannot work on an encrypted column, so Djogi rejects it at compile time with an
+error on the offending attribute:
 
-- `#[model(idempotency_key = "...")]` naming an encrypted field is a compile
-  error. `create_or_find` matches the key through `ON CONFLICT` and an equality
-  lookup, which would never fire, so every call would insert a new row.
-- An encrypted column in the `conflict_cols` of `bulk_upsert` /
-  `bulk_upsert_insecurely` returns `DjogiError::Validation` before the upsert
-  statement runs.
-- Transactional outbox payloads never include encrypted fields; see the
-  [outbox guide](./outbox.md#encrypted-at-rest-fields-are-never-published).
+- **Field attributes:** `unique`, `index` (any method), `check`, `domain`,
+  `max_length`, `default`, `generated`, `version`, and `sequence_within`.
+  `domain` and `max_length` would otherwise be silently ignored, because the
+  codec fixes the column type to `BYTEA`; `default` and `generated` values
+  would be written by Postgres without the codec.
+- **Relation fields:** a `ForeignKey<T>` / `OneToOneField<T>` cannot be
+  encrypted — the foreign-key constraint and every join compare the stored key.
+- **Model attributes naming the field:** `idempotency_key` (`create_or_find`'s
+  `ON CONFLICT` and key lookup would never match, so every call would insert a
+  new row), `tenant_key` (the row-level security policy would match no row),
+  `watermark_field`, an `fts(source = ...)` column, a key or `include` column of
+  `indexes(...)`, an `exclusion(...)` element, a proxy `default_order` key, and
+  a value comparison in a proxy `default_filter`. `is_null` / `is_not_null`
+  stay allowed in `default_filter`: a `None` value is stored as SQL `NULL`.
 
-For the same reason, a `#[field(unique)]` index on an encrypted column constrains
-ciphertext rather than plaintext and never rejects a duplicate value, and
-queryset filters cannot compare an encrypted column with a plaintext value (see
-[Non-goals](#non-goals)).
+At runtime, an encrypted column in the `conflict_cols` of `bulk_upsert` /
+`bulk_upsert_insecurely` returns `DjogiError::Validation` before the upsert
+statement runs, and transactional outbox payloads never include encrypted
+fields; see the
+[outbox guide](./outbox.md#encrypted-at-rest-fields-are-never-published).
+
+Raw SQL fragments are not parsed: keep encrypted columns out of index
+expressions and predicates, exclusion element expressions, and `#[computed]` /
+`#[derived]` SQL. Queryset filters cannot compare an encrypted column with a
+plaintext value either (see [Non-goals](#non-goals)).
 
 ## Key management
 

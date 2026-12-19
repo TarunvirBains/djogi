@@ -1,0 +1,7 @@
+error: field `revision` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be the `version` counter: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. Optimistic locking increments and compares the stored value in SQL.
+ --> $DIR/encrypted_field_version.rs:9:13
+  |
+9 |     #[field(version, protected(
+  |             ^^^^^^^
+
+error: aborting due to 1 previous error
