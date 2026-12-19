@@ -3238,6 +3238,23 @@ impl FieldAttrs {
 
         Ok(attrs)
     }
+
+    /// Effective cardinality shown in the generated schema description.
+    pub(super) fn is_unique(&self) -> bool {
+        self.unique
+            || detect_relation(&self.ty).is_some_and(|r| matches!(r.kind, RelationKind::OneToOne))
+    }
+
+    /// Only add an implicit constraint when the model does not already
+    /// enforce one-to-one ownership. Preserve explicit field declarations.
+    pub(super) fn inline_unique(&self, model: &ModelAttrs, column: &str) -> bool {
+        self.unique
+            || (self.is_unique()
+                && !model
+                    .indexes
+                    .iter()
+                    .any(|index| index.covers_unique_column(column)))
+    }
 }
 
 /// Parse an index method string to validate it against known `IndexType` methods.

@@ -64,6 +64,28 @@ pub struct ModelIndexDecl {
     pub head_span: Span,
 }
 
+impl ModelIndexDecl {
+    /// An unconditional single-column key with ordinary equality already
+    /// enforces the one-to-one invariant. Included columns are payload.
+    pub(super) fn covers_unique_column(&self, name: &str) -> bool {
+        if !self.is_unique || self.body.predicate.is_some() || self.body.opclass.is_some() {
+            return false;
+        }
+        let IndexDeclTarget::Fields(fields) = &self.body.target else {
+            return false;
+        };
+        match fields.as_slice() {
+            [
+                FieldColSpec::Simple(col)
+                | FieldColSpec::Record {
+                    col, opclass: None, ..
+                },
+            ] => col == name,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct IndexDeclBody {
     pub target: IndexDeclTarget,
@@ -541,9 +563,8 @@ pub struct LoweringCtx<'a> {
     /// used to validate that every column reference in
     /// `fields` / `include` refers to a real field.
     pub declared_columns: &'a [String],
-    /// Names generated implicitly by other parts of the macro (today,
-    /// the spatial `<table>_<col>_gix` indexes). Rejecting
-    /// user-supplied names that collide prevents silent override.
+    /// Implicit column-unique constraints and spatial GiST indexes.
+    /// Both explicit and derived names share their namespace.
     pub reserved_generated_names: &'a [String],
 }
 
@@ -683,6 +704,27 @@ pub fn emit_index_spec_tokens(
         .name
         .clone()
         .unwrap_or_else(|| generate_index_name(decl, ctx));
+
+    // Underscore-joined composite names can collide with a single
+    // column, even when the declaration has no name override.
+    if ctx.reserved_generated_names.contains(&generated_name) {
+        let span = decl.head_span;
+        if let Some(explicit) = &body.name {
+            return Err(syn::Error::new(
+                span,
+                format!(
+                    "`name = \"{explicit}\"` collides with a macro-generated index name — \
+                     pick a different explicit name or remove the override."
+                ),
+            ));
+        }
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "derived index name `{generated_name}` collides with a macro-generated index name — specify a distinct explicit name."
+            ),
+        ));
+    }
 
     // Predicate / include / nulls_not_distinct / concurrently → tokens.
     let predicate_tokens = match &body.predicate {
@@ -900,18 +942,8 @@ fn validate_decl(decl: &ModelIndexDecl, ctx: &LoweringCtx<'_>) -> syn::Result<()
         }
     }
 
-    // Name-override collision check.
     if let Some(explicit) = &body.name {
         validate_index_name_shape(explicit, span)?;
-        if ctx.reserved_generated_names.iter().any(|n| n == explicit) {
-            return Err(syn::Error::new(
-                span,
-                format!(
-                    "`name = \"{explicit}\"` collides with a macro-generated index name — \
-                     pick a different explicit name or remove the override."
-                ),
-            ));
-        }
     }
 
     Ok(())
@@ -995,7 +1027,14 @@ fn generate_index_name(decl: &ModelIndexDecl, ctx: &LoweringCtx<'_>) -> String {
         }
         IndexDeclTarget::Expr(_) => "expr".to_string(),
     };
-    let full = format!("{table}_{body_text}_{stem}");
+    truncate_name(format!("{table}_{body_text}_{stem}"))
+}
+
+pub(super) fn unique_column_name(table: &str, column: &str) -> String {
+    truncate_name(format!("{table}_{column}_key"))
+}
+
+fn truncate_name(full: String) -> String {
     if full.len() <= 63 {
         return full;
     }
@@ -1024,6 +1063,51 @@ mod tests {
             panic!("expected meta list");
         };
         parse_indexes_meta_list(&ml)
+    }
+
+    #[test]
+    fn only_complete_one_column_keys_cover_a_one_to_one_relation() {
+        let indexes = parse_indexes_from_attr(quote! {
+            unique(fields = [owner]),
+            unique(fields = [owner], name = "only_owner"),
+            unique(fields = [(col = owner, order = desc, nulls = last)], include = [email]),
+            unique(fields = [owner], concurrently = true, nulls_not_distinct = true),
+            index(fields = [owner]),
+            unique(fields = [owner, email]),
+            unique(fields = [owner], where = "active"),
+            unique(expr = "lower(owner)"),
+            unique(fields = [email], include = [owner]),
+            unique(fields = [(col = owner, opclass = "custom_ops")]),
+            unique(fields = [owner], opclass = "custom_ops")
+        })
+        .unwrap();
+        for (i, decl) in indexes.iter().enumerate() {
+            assert_eq!(decl.covers_unique_column("owner"), i < 4, "{decl:?}");
+        }
+    }
+
+    #[test]
+    fn reserved_column_constraint_checks_the_final_resolved_name() {
+        let indexes = parse_indexes_from_attr(quote! {
+            unique(fields = [tenant, owner_id]),
+            unique(fields = [tenant_owner_id]),
+            unique(fields = [tenant, owner_id], name = "profiles_tenant_owner_id_key"),
+            unique(fields = [tenant, owner_id], name = "profiles_custom")
+        })
+        .unwrap();
+        let ctx = LoweringCtx {
+            table_name: "profiles",
+            declared_columns: &["tenant".into(), "owner_id".into(), "tenant_owner_id".into()],
+            reserved_generated_names: &[unique_column_name("profiles", "tenant_owner_id")],
+        };
+        for decl in &indexes[..3] {
+            let err = emit_index_spec_tokens(decl, &ctx).unwrap_err();
+            assert!(err.to_string().contains("profiles_tenant_owner_id_key"));
+        }
+        assert_eq!(
+            emit_index_spec_tokens(&indexes[3], &ctx).unwrap().0,
+            "profiles_custom"
+        );
     }
 
     #[test]
