@@ -125,3 +125,69 @@ async fn grouped_membership_preserves_qualified_outer_id(mut ctx: DjogiContext) 
         .expect("grouped correlated NOT EXISTS");
     assert_eq!(absent, vec![(draft.name, 1), (silent.name, 1)]);
 }
+
+#[model(table = "vsq_corr_contributors", no_default)]
+#[derive(Debug, Clone)]
+pub struct Contributor {
+    pub author_id: ForeignKey<Author>,
+}
+
+// Both scopes contain author_id. A bare inner reference would compare
+// the post to itself and return both contributors.
+#[djogi::djogi_test(sync_models = [Author, Post, Contributor])]
+async fn correlate_outer_relation_to_inner_scalar_key(mut ctx: DjogiContext) {
+    let published = Author::create(&mut ctx, mk_author("published"))
+        .await
+        .unwrap();
+    let silent = Author::create(&mut ctx, mk_author("silent")).await.unwrap();
+    for author in [published.id, silent.id] {
+        Contributor::create(
+            &mut ctx,
+            Contributor {
+                id: <HeerIdRecencyBiased as PrimaryKey>::sentinel(),
+                created_at: time::OffsetDateTime::UNIX_EPOCH,
+                updated_at: time::OffsetDateTime::UNIX_EPOCH,
+                author_id: ForeignKey::new(author),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    Post::create(&mut ctx, mk_post(published.id, true))
+        .await
+        .unwrap();
+    let selected = Contributor::objects()
+        .filter_expr(|_| {
+            Exists::new(Post::objects().filter_expr(|p| {
+                p.author_id()
+                    .as_expr()
+                    .eq(ContributorOuterRef::author_id().as_qualified_pk_expr())
+            }))
+            .as_expr()
+        })
+        .group_by(|c| c.author_id())
+        .annotate(|c| c.id().count())
+        .fetch_all(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].0.key(), published.id);
+    let silent_only = Contributor::objects()
+        .filter(|_| {
+            Exists::new(
+                Author::objects()
+                    .filter(|a| a.name().eq("silent".to_owned()))
+                    .filter_expr(|a| {
+                        a.id()
+                            .as_expr()
+                            .eq(ContributorOuterRef::author_id().as_qualified_pk_expr())
+                    }),
+            )
+            .as_expr()
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(silent_only.len(), 1);
+    assert_eq!(silent_only[0].author_id.key(), silent.id);
+}

@@ -311,6 +311,20 @@ impl<M: Model, V> std::fmt::Debug for OuterRef<M, V> {
     }
 }
 
+impl<M: Model, T: Model> OuterRef<M, crate::relation::ForeignKey<T>> {
+    /// Reference this outer foreign key as the target's primary key.
+    ///
+    /// This is the outer counterpart of
+    /// [`FieldRef::as_pk_expr`](crate::query::field::FieldRef::as_pk_expr).
+    /// The stored value already has type `T::Pk`. Only the expression type
+    /// changes, with the same table qualification and scope restrictions
+    /// as [`Self::as_qualified_expr`].
+    #[must_use = "expressions are lazy — dropping one silently omits the predicate"]
+    pub fn as_qualified_pk_expr(self) -> Expr<T::Pk> {
+        Expr::from_node(self.as_qualified_expr().node)
+    }
+}
+
 impl<M: Model, V> OuterRef<M, V> {
     /// Crate-private constructor. The macro-emitted
     /// `{Model}OuterRef::column()` accessors route through
