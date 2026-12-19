@@ -121,6 +121,15 @@ the rejection path either:
   `Option<Condition>` constructed via the typed `Condition::and()` /
   `Condition::or()` builders).
 
+### Column references must be declared
+
+`default_filter` and `default_order` are lowered to SQL when the proxy
+expands — the closure is never compiled — so every column they name is
+checked against the proxy's own fields (plus `id`, `created_at`, and
+`updated_at`). A column the proxy does not declare, or a spelling that differs
+from the declaration only by case, is a compile error on the reference. A raw
+identifier field such as `r#type` is referenced as `f.r#type` / `(r#type, Asc)`.
+
 ## What `default_order` accepts
 
 A non-empty list of `(field_ident, Asc|Desc)` tuples. The list parses as a

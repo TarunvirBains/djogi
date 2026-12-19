@@ -89,6 +89,10 @@ impl ModelIndexDecl {
 #[derive(Debug, Clone)]
 pub struct IndexDeclBody {
     pub target: IndexDeclTarget,
+    /// Source span of each `fields = [..]` entry, aligned with the
+    /// [`IndexDeclTarget::Fields`] list (empty for an `expr` target), so a
+    /// diagnostic about one key column points at that column.
+    pub field_spans: Vec<Span>,
     pub using: Option<String>,
     pub opclass: Option<String>,
     pub include: Vec<String>,
@@ -209,6 +213,7 @@ fn parse_index_body(list: &MetaList) -> syn::Result<IndexDeclBody> {
         Punctuated::<IndexBodyEntry, Token![,]>::parse_terminated.parse2(list.tokens.clone())?;
 
     let mut fields: Option<Vec<FieldColSpec>> = None;
+    let mut field_spans: Vec<Span> = Vec::new();
     let mut expr: Option<String> = None;
     let mut using: Option<String> = None;
     let mut opclass: Option<String> = None;
@@ -229,6 +234,9 @@ fn parse_index_body(list: &MetaList) -> syn::Result<IndexDeclBody> {
                     return Err(syn::Error::new_spanned(key, "duplicate `fields = [..]`"));
                 }
                 fields = Some(parse_fields_array(value)?);
+                if let Expr::Array(arr) = value {
+                    field_spans = arr.elems.iter().map(|elem| elem.span()).collect();
+                }
             }
             "expr" => {
                 if expr.is_some() {
@@ -335,6 +343,7 @@ fn parse_index_body(list: &MetaList) -> syn::Result<IndexDeclBody> {
 
     Ok(IndexDeclBody {
         target,
+        field_spans,
         using,
         opclass,
         include,
@@ -1285,6 +1294,7 @@ mod tests {
                 is_unique,
                 body: IndexDeclBody {
                     target,
+                    field_spans: Vec::new(),
                     using: None,
                     opclass: None,
                     include,

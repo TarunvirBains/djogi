@@ -133,16 +133,26 @@ error on the offending attribute:
   `max_length`, `default`, `generated`, `version`, and `sequence_within`.
   `domain` and `max_length` would otherwise be silently ignored, because the
   codec fixes the column type to `BYTEA`; `default` and `generated` values
-  would be written by Postgres without the codec.
+  would be written by Postgres without the codec. The one accepted default is
+  `default = "NULL"` on a nullable field — SQL `NULL` is how the codec stores
+  `None`.
 - **Relation fields:** a `ForeignKey<T>` / `OneToOneField<T>` cannot be
   encrypted — the foreign-key constraint and every join compare the stored key.
-- **Model attributes naming the field:** `idempotency_key` (`create_or_find`'s
-  `ON CONFLICT` and key lookup would never match, so every call would insert a
-  new row), `tenant_key` (the row-level security policy would match no row),
-  `watermark_field`, an `fts(source = ...)` column, a key or `include` column of
-  `indexes(...)`, an `exclusion(...)` element, a proxy `default_order` key, and
-  a value comparison in a proxy `default_filter`. `is_null` / `is_not_null`
-  stay allowed in `default_filter`: a `None` value is stored as SQL `NULL`.
+- **Other attributes naming the field:** another field's `sequence_within`
+  parent, `idempotency_key` (`create_or_find`'s `ON CONFLICT` and key lookup
+  would never match, so every call would insert a new row), `tenant_key` (the
+  row-level security policy would match no row), `watermark_field`, an
+  `fts(source = ...)` column, a key column of `indexes(...)`, an
+  `exclusion(...)` element whose operand is the column, a proxy
+  `default_order` key, and a value comparison in a proxy `default_filter`.
+  `is_null` / `is_not_null` stay allowed in `default_filter`: a `None` value
+  is stored as SQL `NULL`. A covering `include` column of an index is also
+  allowed: it is stored in the index but never compared.
+
+Names resolve the way Postgres resolves the SQL they are emitted into: an
+unquoted reference matches case-insensitively (`TOKEN` names the column
+`token`), and a double-quoted exclusion operand (`"token"`) matches its exact
+spelling.
 
 At runtime, an encrypted column in the `conflict_cols` of `bulk_upsert` /
 `bulk_upsert_insecurely` returns `DjogiError::Validation` before the upsert
@@ -150,10 +160,13 @@ statement runs, and transactional outbox payloads never include encrypted
 fields; see the
 [outbox guide](./outbox.md#encrypted-at-rest-fields-are-never-published).
 
-Raw SQL fragments are not parsed: keep encrypted columns out of index
-expressions and predicates, exclusion element expressions, and `#[computed]` /
-`#[derived]` SQL. Queryset filters cannot compare an encrypted column with a
-plaintext value either (see [Non-goals](#non-goals)).
+Raw SQL fragments are outside these checks: index expressions and `where`
+predicates, exclusion operands that are expressions rather than a single
+column, exclusion `where` clauses, and `#[computed]` / `#[derived]` SQL are not
+parsed, so the compile-time checks prove nothing about them. Keeping encrypted
+columns out of them is the author's responsibility, as with any raw SQL.
+Queryset filters cannot compare an encrypted column with a plaintext value
+either (see [Non-goals](#non-goals)).
 
 ## Key management
 

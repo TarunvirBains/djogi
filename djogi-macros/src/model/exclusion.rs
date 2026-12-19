@@ -80,6 +80,9 @@ pub struct ExclusionDecl {
 pub struct ExclusionElementDecl {
     pub expr: String,
     pub with_operator: String,
+    /// Span of the element's string literal, so a diagnostic about this
+    /// element points at it rather than at the `exclusion(` head.
+    pub span: Span,
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +336,7 @@ fn decompose_element(raw: &str, span: Span) -> syn::Result<ExclusionElementDecl>
             Ok(ExclusionElementDecl {
                 expr: expr.to_string(),
                 with_operator: op.to_string(),
+                span,
             })
         }
         _ => Err(syn::Error::new(

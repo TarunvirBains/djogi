@@ -166,12 +166,16 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     validate_through_model_shape(&struct_item, &model_attrs)?;
     validate_version_fields(&struct_item, &field_attrs)?;
+    proxy::validate_default_references(&struct_item, &model_attrs)?;
+    // Encrypted-role checks run before the general sequence-parent check so
+    // an encrypted parent reports why it cannot scope a sequence.
     protected::validate_encrypted_field_roles(
         &struct_item,
         &field_attrs,
         &model_attrs,
         &model_attr_tokens,
     )?;
+    validate_sequence_parents(&struct_item, &field_attrs)?;
 
     // #231 — cross-attribute validation for `#[derived(...)]`.
     // Runs once the column set is in scope (after the computed-strip
@@ -630,6 +634,70 @@ fn emit_rationale_advisories(
     }
 
     ts
+}
+
+/// Validate the parent each `#[field(sequence_within = "parent")]` names.
+///
+/// The generated `create` reads the parent's key through
+/// `value.<parent>.key()` to scope the sequence counter, so the parent must
+/// be another user field of this model, spelled exactly as declared, whose
+/// type is a non-nullable `ForeignKey<T>`. Checking here reports a bad
+/// declaration at its `sequence_within` value instead of as an unrelated
+/// type error in generated code or invalid SQL.
+///
+/// `struct_item` must still hold only the user-declared fields, aligned
+/// with `field_attrs`.
+fn validate_sequence_parents(
+    struct_item: &ItemStruct,
+    field_attrs: &[attrs::FieldAttrs],
+) -> syn::Result<()> {
+    let fields: Vec<&syn::Field> = struct_item.fields.iter().collect();
+    let mut errors: Option<syn::Error> = None;
+    for (field, fa) in fields.iter().zip(field_attrs) {
+        let Some(parent) = fa.sequence_within.as_deref() else {
+            continue;
+        };
+        let parent_field = fields.iter().find(|f| {
+            f.ident
+                .as_ref()
+                .is_some_and(|i| crate::syn_util::column_name_from_ident(i) == parent)
+        });
+        let problem = match parent_field {
+            None => Some(format!(
+                "`sequence_within = \"{parent}\"` does not name a field of this model; \
+                 name the `ForeignKey<T>` field whose value scopes the sequence"
+            )),
+            Some(p) if std::ptr::eq(*p, *field) => Some(format!(
+                "`sequence_within = \"{parent}\"` names the sequence field itself; name the \
+                 `ForeignKey<T>` field whose value scopes the sequence"
+            )),
+            Some(p) => match attrs::detect_relation(&p.ty) {
+                Some(attrs::RelationInfo {
+                    kind: attrs::RelationKind::ForeignKey,
+                    nullable: false,
+                    ..
+                }) => None,
+                _ => Some(format!(
+                    "`sequence_within = \"{parent}\"` must name a non-nullable `ForeignKey<T>` \
+                     field; the sequence is scoped by that field's key"
+                )),
+            },
+        };
+        if let Some(message) = problem {
+            let error = match protected::field_attr_key(field, "sequence_within") {
+                Some(meta) => syn::Error::new_spanned(meta, message),
+                None => syn::Error::new_spanned(field, message),
+            };
+            match &mut errors {
+                Some(all) => all.combine(error),
+                None => errors = Some(error),
+            }
+        }
+    }
+    match errors {
+        Some(errors) => Err(errors),
+        None => Ok(()),
+    }
 }
 
 /// Validate `#[field(version)]` annotations across all user fields.
