@@ -345,26 +345,18 @@ jobs:
           key: ${{ runner.os }}-cargo-target-lihaaf-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-target-lihaaf-
 
-      # Install lihaaf, the sole compile-fixture CI gate for djogi (both
-      # macro fixtures in djogi-macros and the raw-SQL bypass fixtures in
-      # djogi). Pinned to the same version used to bless the committed
-      # `.stderr` snapshots under `djogi-macros/tests/compile_fail/` and
-      # `djogi/tests/compile_fail/`. Bump this pin when upgrading lihaaf
-      # and re-blessing snapshots locally.
-      #
-      # `--locked` ensures the install uses the exact dependency versions
-      # in lihaaf's published Cargo.lock rather than resolving fresh; this
-      # makes the install deterministic across CI runs.
+      # Use the Cargo layout fix from lihaaf#100 for flat release directories.
+      # Keep the fixture snapshots and both suites unchanged.
       - name: Cache lihaaf binary
         id: cache-lihaaf
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: ~/.cargo/bin/lihaaf
-          key: ${{ runner.os }}-lihaaf-0.2.0
+          path: ~/.cargo/bin/cargo-lihaaf
+          key: ${{ runner.os }}-lihaaf-b860c28ddbf016d1efbb4d7566434500b3355f1b
 
       - name: Install lihaaf (compile-fixture CI gate)
         if: steps.cache-lihaaf.outputs.cache-hit != 'true'
-        run: cargo install lihaaf --version 0.2.0 --locked
+        run: cargo install --git https://github.com/TarunvirBains/lihaaf.git --rev b860c28ddbf016d1efbb4d7566434500b3355f1b --locked lihaaf
 
       # Macro-fixture gate — currently 323 proc-macro fixtures using
       # lihaaf's build-once-dylib + per-fixture-rustc model:
