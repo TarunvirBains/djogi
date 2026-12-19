@@ -706,9 +706,7 @@ async fn ledger_table_exists(ctx: &mut DjogiContext) -> Result<bool, VerifyRunEr
 /// [`AppliedSchema`]. The projection captures tables, columns,
 /// primary keys, indexes, and foreign keys — see the module docs for
 /// the scope rationale.
-/// **Excludes the migration ledger table itself.** The
-/// `djogi_schema_migrations` table is bookkeeping, not user schema
-/// surfacing it as drift would noise up every verify run.
+/// Framework ledgers contain operational state outside the application schema.
 async fn project_live_schema(
     ctx: &mut DjogiContext,
     projection: IndexProjection,
@@ -733,23 +731,18 @@ async fn project_live_schema(
     })
 }
 
-/// Read every user table in the `public` schema along with its
-/// columns. Excludes framework-internal bookkeeping tables:
-/// - `djogi_schema_migrations` — the ledger.
-/// - HeeRanjID artifact tables — see [`HEERANJID_ARTIFACT_TABLES`].
-///   Adopter-owned tables that legitimately start with `heer_` are
-///   preserved.
+/// Keep table and index projection in sync. Only exact names are reserved.
+/// Adopter tables may also begin with `djogi_` or `heer_`.
+fn is_framework_table(name: &str) -> bool {
+    matches!(name, "djogi_schema_migrations" | "djogi_seed_runs")
+        || is_heeranjid_artifact_table(name)
+}
+
+/// Read application tables in the `public` schema and their columns.
 async fn read_tables(
     ctx: &mut DjogiContext,
     foreign_keys: &[LiveForeignKey],
 ) -> Result<Vec<TableSchema>, VerifyRunError> {
-    // Step 1 — table names. Postgres 18 only; we rely on
-    // `pg_class.relkind = 'r'` for ordinary tables and filter out
-    // the ledger here. HeeRanjID artifact tables are filtered in
-    // Rust against the [`HEERANJID_ARTIFACT_TABLES`] allowlist after
-    // the query — the previous LIKE 'heer\\_%' silently
-    // dropped adopter-owned tables that legitimately start with
-    // `heer_`.
     let table_rows = ctx
         .query_all(
             "SELECT c.relname::text \
@@ -757,7 +750,6 @@ async fn read_tables(
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE c.relkind = 'r' \
                AND n.nspname = 'public' \
-               AND c.relname <> 'djogi_schema_migrations' \
              ORDER BY c.relname",
             &[],
         )
@@ -783,7 +775,7 @@ async fn read_tables(
                     query_label: "tables.relname",
                     source: DjogiError::from(e),
                 })?;
-        if is_heeranjid_artifact_table(&table_name) {
+        if is_framework_table(&table_name) {
             continue;
         }
         let mut columns = columns_by_table.remove(&table_name).unwrap_or_default();
@@ -1024,7 +1016,7 @@ enum IndexProjection {
 /// - PK indexes (the column list lives on the table's
 ///   [`super::schema::PrimaryKeySchema`]).
 /// - HeeRanjID artifact tables — see [`HEERANJID_ARTIFACT_TABLES`].
-/// - The ledger table.
+/// - The migration and seed ledgers.
 ///   `INCLUDE(...)` columns and partial-predicate `WHERE` clauses are
 ///   deliberately NOT projected here — they are kept at advisory `Info`
 ///   level for now (D693).
@@ -1056,7 +1048,6 @@ async fn read_indexes(
              JOIN pg_am am ON am.oid = i.relam \
              WHERE n.nspname = 'public' \
                AND ix.indisprimary = false \
-               AND t.relname <> 'djogi_schema_migrations' \
              ORDER BY i.relname",
             &[],
         )
@@ -1084,7 +1075,7 @@ async fn read_indexes(
                 query_label: "indexes.table",
                 source: DjogiError::from(e),
             })?;
-        if is_heeranjid_artifact_table(&table) {
+        if is_framework_table(&table) {
             continue;
         }
         let is_unique: bool = row

@@ -992,3 +992,44 @@ async fn run_seeds_pool_backed_context_pins_session(mut ctx: djogi::DjogiContext
         lock_bucket.database, lock_bucket.app,
     );
 }
+
+/// Framework ledgers and their indexes are outside the application snapshot.
+/// A similarly named table and its index must still surface as real drift.
+#[djogi::djogi_test]
+async fn verify_excludes_only_the_framework_seed_ledger(mut ctx: djogi::DjogiContext) {
+    use djogi::migrate::{AppliedSchema, bootstrap_ledger, bootstrap_seed_ledger, verify};
+
+    bootstrap_ledger(&mut ctx).await.expect("migration ledger");
+    bootstrap_seed_ledger(&mut ctx).await.expect("seed ledger");
+    ctx.raw_ddl("CREATE TABLE djogi_seed_runs_archive (seed_name TEXT NOT NULL UNIQUE)")
+        .await
+        .expect("create adopter table");
+    let empty = AppliedSchema {
+        djogi_version: String::new(),
+        enums: Default::default(),
+        format_version: djogi::migrate::SNAPSHOT_FORMAT_VERSION.to_owned(),
+        generated_at: String::new(),
+        indexes: Vec::new(),
+        models: Default::default(),
+        registered_apps: Vec::new(),
+    };
+    let report = verify(&mut ctx, &empty)
+        .await
+        .expect("verify seeded database");
+    let drift = |code: &str, object: &str| {
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == code && d.location.as_deref() == Some(object))
+    };
+    assert!(drift("D602", "djogi_seed_runs_archive"), "{report:?}");
+    assert!(
+        drift("D611", "index:djogi_seed_runs_archive_seed_name_key"),
+        "{report:?}"
+    );
+    assert!(!drift("D602", "djogi_seed_runs"), "{report:?}");
+    assert!(
+        !drift("D611", "index:djogi_seed_runs_seed_name_key"),
+        "{report:?}"
+    );
+}
