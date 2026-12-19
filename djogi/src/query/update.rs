@@ -61,7 +61,7 @@ use crate::model::Model;
 use crate::pg::accumulator::as_params;
 use crate::pg::decode::{FromJoinedPgRow, FromPgRow, decode_at};
 use crate::query::condition::FilterValue;
-use crate::query::field::{FieldRef, IntoFilterValue};
+use crate::query::field::{DjogiField, FieldRef, IntoFilterValue, IntoSqlField};
 use crate::query::queryset::QuerySet;
 use crate::query::returning::ReturningPair;
 use crate::query::sql::{
@@ -177,6 +177,29 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, Option<V>> {
             self.column(),
             value.map_or(FilterValue::Null, IntoFilterValue::into_filter_value),
         )
+    }
+}
+
+impl<M: Model, V: IntoFilterValue> DjogiField<M, Option<V>> {
+    /// Assign or clear a nullable field inside [`crate::query::QuerySet::update`].
+    /// See [`FieldRef::set_optional`] for binding behavior.
+    ///
+    /// ```compile_fail
+    /// use djogi::{model::Model, query::DjogiField};
+    /// fn required<M: Model>(field: DjogiField<M, String>) {
+    ///     field.set_optional(None);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use djogi::{model::Model, query::DjogiField};
+    /// fn wrong_value<M: Model>(field: DjogiField<M, Option<i32>>) {
+    ///     field.set_optional(Some("not an integer"));
+    /// }
+    /// ```
+    #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
+    pub fn set_optional(self, value: Option<V>) -> crate::query::update::UpdateAssignment {
+        self.into_sql_field().set_optional(value)
     }
 }
 
