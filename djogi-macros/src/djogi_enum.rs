@@ -298,7 +298,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 out: &mut ::djogi::__private::bytes::BytesMut,
             ) -> ::std::result::Result<
                 ::djogi::__private::postgres_types::IsNull,
-                ::std::boxed::Box<dyn ::std::error::Error + Sync + Send>,
+                ::std::boxed::Box<dyn ::std::error::Error + ::core::marker::Sync + ::core::marker::Send>,
             > {
                 let wire_str: &str = match self {
                     #(#to_sql_wire_lets)*
@@ -324,7 +324,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 raw: &'_sql [u8],
             ) -> ::std::result::Result<
                 Self,
-                ::std::boxed::Box<dyn ::std::error::Error + Sync + Send>,
+                ::std::boxed::Box<dyn ::std::error::Error + ::core::marker::Sync + ::core::marker::Send>,
             > {
                 // Decode wire bytes as a Postgres text string (borrowing from raw).
                 let s = <&str as ::djogi::__private::postgres_types::FromSql>::from_sql(ty, raw)?;

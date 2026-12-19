@@ -546,7 +546,7 @@ pub fn expand(
         | PkStrategy::RanjIdDesc
         | PkStrategy::Serial
         | PkStrategy::Custom(_) => {
-            quote! { &id as &(dyn ::djogi::__private::postgres_types::ToSql + Sync) }
+            quote! { &id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync) }
         }
         PkStrategy::None => unreachable!("handled by early return"),
     };
@@ -562,7 +562,7 @@ pub fn expand(
         | PkStrategy::RanjIdDesc
         | PkStrategy::Serial
         | PkStrategy::Custom(_) => {
-            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + Sync) }
+            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync) }
         }
         PkStrategy::None => unreachable!("handled by early return"),
     };
@@ -579,7 +579,7 @@ pub fn expand(
         | PkStrategy::RanjIdDesc
         | PkStrategy::Serial
         | PkStrategy::Custom(_) => {
-            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + Sync) }
+            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync) }
         }
         PkStrategy::None => unreachable!("handled by early return"),
     };
@@ -934,7 +934,7 @@ pub fn expand(
     let get_body = quote! {
         async move {
             #auto_set_tenant
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #id_param_for_get,
             ];
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
@@ -1027,7 +1027,7 @@ pub fn expand(
                 // or Transaction variants without reaching into the
                 // crate-private ContextInner.
                 let __seq_parent_id: i64 = value.#parent_col_ident.key().as_i64();
-                let __seq_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] =
+                let __seq_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] =
                     &[&__seq_parent_id];
                 let __seq_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
                     ctx, #upsert_sql, __seq_params,
@@ -1159,7 +1159,7 @@ pub fn expand(
             // Must be declared before the slice literal so the borrows live
             // long enough.
             #(#create_param_pre_decls)*
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #(#create_param_entries,)*
             ];
             let __raw_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
@@ -1299,8 +1299,8 @@ pub fn expand(
                 __acc.push_bind(__ver_val);
                 __acc.push_sql(::std::concat!(" RETURNING ", #column_list));
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 // Use query_opt: a zero-row UPDATE is not a driver error — Postgres
                 // returns no rows silently when the WHERE predicate matches nothing.
                 // We map None → LockConflict so the caller can branch on it.
@@ -1419,8 +1419,8 @@ pub fn expand(
                 __acc.push_bind(__id_val);
                 __acc.push_sql(::std::concat!(" RETURNING ", #column_list));
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 let __raw_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
                     ctx, &__sql, &__params,
                 )
@@ -1554,7 +1554,7 @@ pub fn expand(
             // circuits via `?` — no DELETE, no outbox row, surrounding
             // atomic() rolls back through standard error propagation.
             #before_delete_call
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #owned_pk_param,
             ];
             // D3 step 2 — DELETE.
@@ -1768,8 +1768,8 @@ pub fn expand(
             __acc.push_bind(__id_val);
             __acc.push_sql(#update_returning_suffix);
             let (__sql, __binds) = __acc.into_parts();
-            let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+            let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
                 ctx, &__sql, &__params,
             )
@@ -1844,8 +1844,8 @@ pub fn expand(
                 __acc.push_bind(__ver_val);
                 __acc.push_sql(#update_returning_suffix);
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
                     ctx, &__sql, &__params,
                 )
@@ -1917,7 +1917,7 @@ pub fn expand(
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
             #before_drp_call
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #owned_pk_param,
             ];
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
@@ -1965,7 +1965,7 @@ pub fn expand(
     let refresh_body = quote! {
         async move {
             #auto_set_tenant
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #refresh_id_param,
             ];
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
@@ -2038,7 +2038,7 @@ pub fn expand(
                     let __id_i64: i64 = id.as_i64();
                     // Widened-type temporaries (empty for direct-mapped types).
                     #(#create_param_pre_decls)*
-                    let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+                    let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                         &__id_i64,
                         #(#create_param_entries,)*
                     ];
@@ -2408,8 +2408,8 @@ pub fn expand(
                 }
                 __acc.push_sql(#bulk_returning_suffix);
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
                     ctx, &__sql, &__params,
                 )
@@ -2506,8 +2506,8 @@ pub fn expand(
                 }
                 __acc.push_sql(#bulk_returning_suffix);
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
                     ctx, &__sql, &__params,
                 )
@@ -2619,8 +2619,8 @@ pub fn expand(
                 __acc.push_sql(")");
                 __acc.push_sql(#do_update_set_clause);
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
                     ctx, &__sql, &__params,
                 )
@@ -2766,7 +2766,7 @@ pub fn expand(
                     // Must be declared before the slice literal so the borrows
                     // live long enough.
                     #(#cof_insert_pre_decls)*
-                    let __insert_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+                    let __insert_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                         #(#cof_insert_entries,)*
                     ];
                     let __maybe_inserted = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
@@ -2788,7 +2788,7 @@ pub fn expand(
                             // temporary for the key field (empty for
                             // direct-mapped key types).
                             #cof_key_pre_decl
-                            let __select_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+                            let __select_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                                 #cof_key_entry,
                             ];
                             let __raw = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
@@ -2992,8 +2992,8 @@ pub fn expand(
                         }
                         __acc.push_sql(#insecure_bulk_returning_suffix);
                         let (__sql, __binds) = __acc.into_parts();
-                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                         let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
                             ctx, &__sql, &__params,
                         )
@@ -3146,8 +3146,8 @@ pub fn expand(
                         __acc.push_sql(")");
                         __acc.push_sql(#insecure_do_update);
                         let (__sql, __binds) = __acc.into_parts();
-                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                         let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
                             ctx, &__sql, &__params,
                         )

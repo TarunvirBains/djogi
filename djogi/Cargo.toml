@@ -239,7 +239,7 @@ fixture_dirs = ["tests/compile_fail_spatial"]
 [[package.metadata.lihaaf.suite]]
 name = "aes"
 features = ["testing", "aes-codec"]
-fixture_dirs = ["tests/compile_fail_aes"]
+fixture_dirs = ["tests/compile_fail_aes", "tests/compile_pass_aes"]
 
 [[bin]]
 name = "djogi-outbox-relay"
