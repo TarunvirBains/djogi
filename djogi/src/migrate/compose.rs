@@ -2323,7 +2323,9 @@ fn remap_snapshots_for_renames(
 
 fn compute_checksums(lowered: &[OperationSql]) -> (String, Option<String>) {
     let up = compute_checksum(lowered.iter().map(|o| o.up.as_str()));
-    let any_real_down = lowered.iter().any(|o| !o.down.starts_with("--"));
+    let any_real_down = lowered
+        .iter()
+        .any(|o| !super::replay_plan::is_comment_only_sql(&o.down));
     let down = if any_real_down {
         Some(compute_checksum(lowered.iter().map(|o| o.down.as_str())))
     } else {
@@ -3094,6 +3096,19 @@ mod tests {
     }
 
     #[test]
+    fn a_down_comment_does_not_hide_a_later_executable_line() {
+        let mut op = numeric_array_helper_operation();
+        assert!(compute_checksums(std::slice::from_ref(&op)).1.is_none());
+        for separator in ["\n", "\r", "\r\n"] {
+            op.down = format!("-- restore table{separator}DROP TABLE widgets;");
+            assert_eq!(
+                compute_checksums(std::slice::from_ref(&op)).1,
+                Some(compute_checksum([&op.down]))
+            );
+        }
+    }
+
+    #[test]
     fn compose_pending_checksum_matches_runner_plan_checksum_for_mixed_helper_delta() {
         // Regression guard: when a delta requires all three array helpers
         // (numeric, date, tstz), the checksum stored in the pending JSON by
@@ -3350,14 +3365,14 @@ mod tests {
         let pending_bytes =
             crate::migrate::read_workspace_file(&work, &cb.pending_json_path).unwrap();
         let pending: PendingPlan = serde_json::from_slice(&pending_bytes).expect("parse");
-        match replay_plan::load_committed_replay_plan(
-            &work,
-            &cb.bucket,
-            &cb.version,
-            &pending.checksum_up,
-            pending.checksum_down.as_deref(),
-        ) {
-            ReplayPlanLoadStatus::Loaded(plan) => {
+        match replay_plan::read_committed_replay_plan(&work, &cb.bucket, &cb.version) {
+            ReplayPlanLoadStatus::Loaded {
+                plan,
+                checksum_up,
+                checksum_down,
+            } => {
+                assert_eq!(checksum_up, pending.checksum_up);
+                assert_eq!(checksum_down, pending.checksum_down);
                 assert_eq!(plan.classification, Classification::Additive);
                 assert_eq!(plan.segments.len(), 1);
                 assert_eq!(plan.segments[0].kind, SegmentKind::Transactional);
