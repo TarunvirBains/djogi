@@ -29,6 +29,19 @@ see [the relations roadmap](../roadmap/relations.md).
 Every relation type has a matching entry in `ModelDescriptor::relations` so
 admin/shell/migration tooling can enumerate them without parsing the struct.
 
+### Upgrading an existing one-to-one relation
+
+Check older schema snapshots for a one-to-one column with `unique: false`.
+Composing the updated model adds a unique constraint. Before applying it,
+group the non-null foreign keys by owner and check for counts above one.
+Resolve conflicts using your application's ownership rules. A constraint
+violation leaves the conflicting rows in place. Avoid editing an applied
+migration or assuming that the newest row should win.
+
+Use `Option<OneToOneField<T>>` when a relation may be absent. PostgreSQL
+permits multiple nulls and only one occurrence of each non-null key. Use
+`ForeignKey<T>` for a relation that allows multiple rows per owner.
+
 ---
 
 ## Foreign Keys

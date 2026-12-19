@@ -904,3 +904,158 @@ async fn fetch_all_joined_tx_backed_reads_uncommitted_writes(mut ctx: djogi::Djo
     .await
     .expect("transaction-backed joined fetch must succeed");
 }
+
+#[model(table = "owner_profiles", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct OwnerProfile {
+    #[field(index = "hash")]
+    pub owner_id: OneToOneField<Owner>,
+    pub alternate_id: Option<OneToOneField<Owner>>,
+    #[field(unique)]
+    pub preferred_fuel_id: Option<OneToOneField<FuelType>>,
+}
+
+fn owner_profile(owner: &Owner, alternate: Option<&Owner>) -> OwnerProfile {
+    OwnerProfile {
+        id: <::djogi::types::HeerId as ::djogi::PrimaryKey>::sentinel(),
+        created_at: ::djogi::types::DateTime::UNIX_EPOCH,
+        updated_at: ::djogi::types::DateTime::UNIX_EPOCH,
+        owner_id: OneToOneField::new(owner.id),
+        alternate_id: alternate.map(|owner| OneToOneField::new(owner.id)),
+        preferred_fuel_id: None,
+    }
+}
+
+#[test]
+fn one_to_one_columns_are_unique_on_fresh_and_upgraded_schemas() {
+    use djogi::migrate::{diff_bucket_maps, plan_delta, project_from_inventory};
+    assert!(OWNER_PROFILE_SCHEMA.contains("owner_id (HASH)"));
+    assert!(OWNER_PROFILE_SCHEMA.contains("owner_id (UNIQUE)"));
+    for name in ["owner_id", "alternate_id", "preferred_fuel_id"] {
+        assert!(
+            OWNER_PROFILE_SCHEMA
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{name}:"))
+                    && line.contains("UNIQUE")),
+            "generated schema must describe {name} as unique"
+        );
+        assert!(
+            OwnerProfile::descriptor()
+                .fields
+                .iter()
+                .any(|field| field.name == name && field.unique),
+            "missing uniqueness for {name}"
+        );
+    }
+    assert!(
+        Vehicle::descriptor()
+            .fields
+            .iter()
+            .any(|field| field.name == "owner_id" && !field.unique)
+    );
+    let schema = project_from_inventory().expect("project relation models");
+    let mut legacy = schema.clone();
+    let table = legacy
+        .values_mut()
+        .find_map(|s| s.models.get_mut("owner_profiles"))
+        .expect("owner profiles schema");
+    for field in &mut table.columns {
+        if matches!(field.name.as_str(), "owner_id" | "alternate_id") {
+            assert!(field.unique);
+            field.unique = false;
+        }
+    }
+    let deltas = diff_bucket_maps(&legacy, &schema).expect("diff legacy snapshot");
+    let ops = deltas
+        .iter()
+        .flat_map(|delta| plan_delta(delta).unwrap().segments)
+        .flat_map(|segment| segment.statements)
+        .collect::<Vec<_>>();
+    assert_eq!(ops.len(), 2, "leave explicit uniqueness unchanged");
+    for name in ["owner_id", "alternate_id"] {
+        assert!(ops.iter().any(
+            |operation| operation.up.contains(&format!("UNIQUE (\"{name}\")"))
+                && operation.down.contains("DROP CONSTRAINT")
+        ));
+    }
+}
+
+#[djogi::djogi_test(sync_models = [Owner, FuelType, OwnerProfile, Vehicle])]
+async fn one_to_one_rejects_duplicate_keys_and_permits_multiple_absent_relations(
+    mut ctx: djogi::DjogiContext,
+) {
+    let a = seed_owner(&mut ctx, "A").await;
+    let b = seed_owner(&mut ctx, "B").await;
+    let c = seed_owner(&mut ctx, "C").await;
+    let d = seed_owner(&mut ctx, "D").await;
+    for owner in [&a, &b] {
+        OwnerProfile::create(&mut ctx, owner_profile(owner, None))
+            .await
+            .unwrap();
+        Vehicle::create(&mut ctx, vehicle_for_insert(&owner.name, &a, None))
+            .await
+            .unwrap();
+    }
+    OwnerProfile::create(&mut ctx, owner_profile(&c, Some(&a)))
+        .await
+        .unwrap();
+    for row in [owner_profile(&a, None), owner_profile(&d, Some(&a))] {
+        let error = OwnerProfile::create(&mut ctx, row)
+            .await
+            .expect_err("duplicate relation");
+        assert!(
+            matches!(&error, DjogiError::Db(e) if e.code().is_some_and(|c| c.code() == "23505")),
+            "{error}"
+        );
+    }
+    assert_eq!(OwnerProfile::objects().count(&mut ctx).await.unwrap(), 3);
+    assert_eq!(Vehicle::objects().count(&mut ctx).await.unwrap(), 2);
+}
+
+#[model(
+    table = "explicit_profiles", pk = HeerId, no_default,
+    indexes(
+        unique(fields = [owner_id]),
+        unique(fields = [alternate_id], name = "explicit_profiles_alternate_id_key"),
+        unique(fields = [other_id], name = "external_profile_key")
+    )
+)]
+#[derive(Debug, Clone)]
+pub struct ExplicitProfile {
+    pub owner_id: OneToOneField<Owner>,
+    pub alternate_id: Option<OneToOneField<Owner>>,
+    pub other_id: Option<OneToOneField<Owner>>,
+}
+
+#[djogi::djogi_test(sync_models = [Owner, ExplicitProfile])]
+async fn one_to_one_preserves_full_model_constraints(mut ctx: djogi::DjogiContext) {
+    let owner = seed_owner(&mut ctx, "unique owner").await;
+    for name in ["owner_id", "alternate_id", "other_id"] {
+        assert!(
+            ExplicitProfile::descriptor()
+                .fields
+                .iter()
+                .any(|f| f.name == name && !f.unique),
+            "an existing model constraint covers {name} without duplicate inline DDL"
+        );
+        assert!(
+            EXPLICIT_PROFILE_SCHEMA
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{name}:"))
+                    && line.contains("UNIQUE"))
+        );
+    }
+    let create = || ExplicitProfile {
+        id: <::djogi::types::HeerId as ::djogi::PrimaryKey>::sentinel(),
+        created_at: ::djogi::types::DateTime::UNIX_EPOCH,
+        updated_at: ::djogi::types::DateTime::UNIX_EPOCH,
+        owner_id: OneToOneField::new(owner.id),
+        alternate_id: None,
+        other_id: None,
+    };
+    ExplicitProfile::create(&mut ctx, create()).await.unwrap();
+    let error = ExplicitProfile::create(&mut ctx, create())
+        .await
+        .expect_err("duplicate relation");
+    assert!(matches!(&error, DjogiError::Db(e) if e.code().is_some_and(|c| c.code()=="23505")));
+}
