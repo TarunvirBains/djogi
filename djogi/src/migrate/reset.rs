@@ -2771,7 +2771,7 @@ mod tests {
             safe_write_workspace_file(&work, &path, &changed);
             assert!(
                 prepare_replay(&work, "main", &[], false).is_err(),
-                "must refuse inconsistent {path:?} before destructive reset"
+                "must refuse inconsistent migration files before destructive reset"
             );
             safe_write_workspace_file(&work, &path, original);
         }
