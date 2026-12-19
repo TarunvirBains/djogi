@@ -4191,10 +4191,7 @@ fn skip_sql_leading_ws_and_comments(bytes: &[u8], idx: &mut usize) {
             *idx += 1;
         }
         if *idx + 1 < bytes.len() && bytes[*idx] == b'-' && bytes[*idx + 1] == b'-' {
-            *idx += 2;
-            while *idx < bytes.len() && bytes[*idx] != b'\n' {
-                *idx += 1;
-            }
+            *idx = super::replay_plan::skip_line_comment(bytes, *idx + 2);
             continue;
         }
         if *idx + 1 < bytes.len() && bytes[*idx] == b'/' && bytes[*idx + 1] == b'*' {

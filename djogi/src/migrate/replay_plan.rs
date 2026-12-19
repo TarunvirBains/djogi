@@ -342,8 +342,8 @@ fn skip_leading_ws_and_comments(bytes: &[u8], idx: &mut usize) {
     }
 }
 
-fn skip_line_comment(bytes: &[u8], mut idx: usize) -> usize {
-    while idx < bytes.len() && bytes[idx] != b'\n' {
+pub(super) fn skip_line_comment(bytes: &[u8], mut idx: usize) -> usize {
+    while idx < bytes.len() && !matches!(bytes[idx], b'\n' | b'\r') {
         idx += 1;
     }
     idx

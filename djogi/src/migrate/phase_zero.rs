@@ -476,7 +476,7 @@ fn tokenize_phase_zero_sql(sql: &str) -> Vec<PhaseZeroSqlToken> {
     while idx < bytes.len() {
         match bytes[idx] {
             b'-' if bytes.get(idx + 1) == Some(&b'-') => {
-                idx = skip_line_comment(bytes, idx + 2);
+                idx = super::replay_plan::skip_line_comment(bytes, idx + 2);
             }
             b'/' if bytes.get(idx + 1) == Some(&b'*') => {
                 idx = skip_block_comment(bytes, idx + 2);
@@ -537,13 +537,6 @@ fn tokenize_phase_zero_sql(sql: &str) -> Vec<PhaseZeroSqlToken> {
     }
 
     tokens
-}
-
-fn skip_line_comment(bytes: &[u8], mut idx: usize) -> usize {
-    while idx < bytes.len() && bytes[idx] != b'\n' {
-        idx += 1;
-    }
-    idx
 }
 
 fn skip_block_comment(bytes: &[u8], mut idx: usize) -> usize {

@@ -172,6 +172,18 @@ pub(super) fn resolve_replay(
             }],
         })
     };
+    for (text, side) in [
+        (&sql.up_sql, ResetSqlSide::Up),
+        (&sql.down_sql, ResetSqlSide::Down),
+    ] {
+        if text.starts_with("-- Djogi composed migration")
+            && canonical_composed_labeled_fragments(text, side).is_none()
+        {
+            return Err(refuse(format!(
+                "{version} has malformed composed SQL framing"
+            )));
+        }
+    }
     let (plan, checksum_up, checksum_down) =
         match read_committed_replay_plan(workspace, bucket, version) {
             ReplayPlanLoadStatus::Loaded {
