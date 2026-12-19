@@ -83,6 +83,37 @@ assert_eq!(loaded.api_token, "tok_live_abc123");
 A `None` value on a nullable encrypted field stores SQL `NULL` (encryption is
 skipped) and decodes back to `None`.
 
+### Every write path encrypts
+
+The codec runs wherever Djogi binds the field's value: `Model::create`,
+`create_with_id`, `create_or_find`, `save` (and `update_returning_pair`),
+`bulk_create`, `bulk_upsert`, and their `_insecurely` variants. The queryset
+helpers `get_or_create` and `update_or_create` write through `create` / `save`
+and inherit it. Every write path binds the same `(model, column)` AAD pair that
+the read path supplies, so a value written by any of them decrypts on read.
+`Tracked<String>` and `Option<Tracked<String>>` fields encrypt the same way, and
+`save` re-encrypts a dirty field under a fresh nonce.
+
+### Roles an encrypted column cannot play
+
+Each encryption draws a fresh nonce, so two writes of the same plaintext never
+store equal bytes, and Postgres cannot match an encrypted column against a newly
+written value. Djogi rejects the roles that depend on such a match:
+
+- `#[model(idempotency_key = "...")]` naming an encrypted field is a compile
+  error. `create_or_find` matches the key through `ON CONFLICT` and an equality
+  lookup, which would never fire, so every call would insert a new row.
+- An encrypted column in the `conflict_cols` of `bulk_upsert` /
+  `bulk_upsert_insecurely` returns `DjogiError::Validation` before the upsert
+  statement runs.
+- Transactional outbox payloads never include encrypted fields; see the
+  [outbox guide](./outbox.md#encrypted-at-rest-fields-are-never-published).
+
+For the same reason, a `#[field(unique)]` index on an encrypted column constrains
+ciphertext rather than plaintext and never rejects a duplicate value, and
+queryset filters cannot compare an encrypted column with a plaintext value (see
+[Non-goals](#non-goals)).
+
 ## Key management
 
 ### Environment variables (the key ring)
@@ -136,6 +167,11 @@ After a successful startup the validated ring is cached for the process lifetime
 and is immutable — later changes to the environment variables are ignored. This
 is deliberate: it closes a side channel (a caller cannot tell "key absent" from
 "decryption failed" at query time) and avoids races during a rolling deploy.
+
+The same validation applies to test pools. A test binary that links a model
+using the codec needs `DJOGI_FIELD_CODEC_KEY_0` in its environment before it
+starts: the `#[djogi::djogi_test]` harness builds its pool before the test body
+runs, so a test cannot install the key itself.
 
 ## Key rotation
 

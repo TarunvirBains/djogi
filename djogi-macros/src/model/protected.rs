@@ -866,6 +866,63 @@ pub fn validate(spec: &ProtectedSpec, field: &syn::Field) -> syn::Result<()> {
     Ok(())
 }
 
+/// Reject model-level roles that need Postgres to compare stored values of
+/// an encrypted-at-rest field for equality.
+///
+/// Every shipped at-rest codec (`aes256_gcm_v1`) draws a fresh random nonce
+/// per encryption, so two encryptions of the same plaintext never produce
+/// equal ciphertext. A column whose behavior depends on the database matching
+/// a stored value against a newly written one therefore cannot be encrypted.
+///
+/// Checked roles:
+///
+/// - `#[model(idempotency_key = "col")]` — `create_or_find` relies on
+///   `INSERT ... ON CONFLICT (col)` firing for a repeated key, then re-selects
+///   the existing row with `col = $1`. Over ciphertext neither ever matches,
+///   so every call would insert a fresh row and the idempotency guarantee
+///   would silently vanish.
+///
+/// `struct_item` must still hold only the user-declared fields (call before
+/// framework-field injection) so it aligns positionally with `field_attrs`.
+///
+/// # Errors
+///
+/// Returns a span-precise `syn::Error` at the field's `codec = "..."` literal
+/// when the field named by `idempotency_key` declares an at-rest codec.
+pub fn validate_encrypted_field_roles(
+    struct_item: &syn::ItemStruct,
+    field_attrs: &[super::attrs::FieldAttrs],
+    model_attrs: &super::attrs::ModelAttrs,
+) -> syn::Result<()> {
+    let Some(key) = model_attrs.idempotency_key.as_deref() else {
+        return Ok(());
+    };
+    for (field, fa) in struct_item.fields.iter().zip(field_attrs) {
+        let Some(ident) = field.ident.as_ref() else {
+            continue;
+        };
+        let Some(protected) = fa.protected.as_ref() else {
+            continue;
+        };
+        if protected.codec.is_none() || crate::syn_util::column_name_from_ident(ident) != key {
+            continue;
+        }
+        let span = protected.codec_span.unwrap_or_else(|| ident.span());
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "field `{key}` is this model's `idempotency_key` and cannot be encrypted \
+                 at rest: `create_or_find` matches the key through `ON CONFLICT ({key})` \
+                 and an equality lookup, but an encrypted column stores freshly \
+                 randomized ciphertext on every write, so a repeated key would never \
+                 match and every call would insert a new row. Keep the idempotency key \
+                 in plaintext or choose a different key column.",
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// `true` when `ty` is one of the HeerId-compatible PK / FK ident
 /// shapes the framework recognises.
 /// Recognises the bare ident, every `djogi::*` / `djogi::types::*`
@@ -932,6 +989,57 @@ mod tests {
             syn::Fields::Named(named) => named.named.into_iter().next().expect("one field"),
             _ => panic!("expected named field"),
         }
+    }
+
+    #[test]
+    fn encrypted_idempotency_key_is_rejected() {
+        let out = crate::model::expand(
+            quote! { table = "idem_secret", idempotency_key = "request_key" },
+            quote! {
+                pub struct IdemSecret {
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted key",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub request_key: String,
+                }
+            },
+        )
+        .to_string();
+        assert!(
+            out.contains("compile_error"),
+            "expected a compile error: {out}"
+        );
+        assert!(
+            out.contains(
+                "field `request_key` is this model's `idempotency_key` and cannot be encrypted"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn plaintext_idempotency_key_beside_encrypted_fields_is_accepted() {
+        let out = crate::model::expand(
+            quote! { table = "idem_plain", idempotency_key = "request_key" },
+            quote! {
+                pub struct IdemPlain {
+                    pub request_key: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted payload",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub secret: String,
+                }
+            },
+        )
+        .to_string();
+        assert!(
+            !out.contains("compile_error"),
+            "unexpected compile error: {out}"
+        );
     }
 
     #[test]

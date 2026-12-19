@@ -85,7 +85,8 @@ use syn::ItemStruct;
 use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
 use super::portable_field_emit::{PortableFieldEmitInfo, PortableFieldKind};
 use super::sql_bind::{
-    bind_kind, create_param_tokens, is_nullable, is_tracked_inner, push_bind_tokens,
+    FieldCodecBinding, bind_kind, create_param_tokens, is_nullable, is_tracked_inner,
+    push_bind_tokens,
 };
 
 fn old_new_returning_alias(prefix: &str, idx: usize, col: &str) -> String {
@@ -414,25 +415,37 @@ pub fn expand(
             "INSERT INTO {table} ({insert_col_list}) VALUES ({insert_placeholder_list}) RETURNING {column_list}"
         )
     };
+    // Per-user-field at-rest codec bindings, aligned with `user_fields`.
+    // Every write path below (create, create_with_id, create_or_find, save,
+    // bulk create / upsert) reads its codec from this one vector, so a field
+    // declared `#[field(protected(codec = "..."))]` is encoded on every path
+    // that binds its value.
+    let user_field_codecs: Vec<Option<FieldCodecBinding>> = user_fields
+        .iter()
+        .zip(field_attrs.iter())
+        .map(|(f, fa)| FieldCodecBinding::for_field(fa, name, f))
+        .collect();
+
     // Create params: one &(dyn ToSql + Sync) per user field, in order.
     // Used to build the __params vec in the create body.
-    // For widened types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal),
-    // `create_param_tokens` returns a pre-declaration (`let __bind_N: WideType
-    // = widen(value.field)`) and a slice entry (`&__bind_N as …`). The
-    // declarations must appear before the slice literal so the borrows are
-    // valid. For direct types, the pre-declaration is empty and the entry is
-    // `&value.field as …`.
+    // For widened types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal)
+    // and for codec-encoded fields, `create_param_tokens` returns a
+    // pre-declaration (`let __bind_N = widen_or_encode(value.field)`) and a
+    // slice entry (`&__bind_N as …`). The declarations must appear before the
+    // slice literal so the borrows are valid. For direct types, the
+    // pre-declaration is empty and the entry is `&value.field as …`.
     let (create_param_pre_decls, create_param_entries): (Vec<TokenStream>, Vec<TokenStream>) =
         user_fields
             .iter()
             .zip(user_field_types.iter())
+            .zip(user_field_codecs.iter())
             .enumerate()
-            .map(|(slot, (f, ty))| {
+            .map(|(slot, ((f, ty), codec))| {
                 let kind = bind_kind(ty);
                 let nullable = is_nullable(ty);
                 let tracked = is_tracked_inner(ty);
                 let val_expr = quote! { value.#f };
-                create_param_tokens(&kind, nullable, tracked, val_expr, slot)
+                create_param_tokens(&kind, nullable, tracked, val_expr, slot, codec.as_ref())
             })
             .unzip();
 
@@ -497,7 +510,8 @@ pub fn expand(
         .iter()
         .zip(user_field_types.iter())
         .zip(field_attrs.iter())
-        .filter_map(|((f, ty), fa)| {
+        .zip(user_field_codecs.iter())
+        .filter_map(|(((f, ty), fa), codec)| {
             // Version field has its own SET emission: `col = col + 1`.
             // Exclude it from the dirty-aware user-field loop.
             if fa.version {
@@ -507,11 +521,7 @@ pub fn expand(
             let col_eq = format!("{col_str} = ");
             let kind = bind_kind(ty);
             let nullable = is_nullable(ty);
-            let codec = fa
-                .protected
-                .as_ref()
-                .and_then(|p| p.codec.clone())
-                .map(|codec_id| (codec_id, name.to_string(), col_str.clone()));
+            let codec = codec.as_ref();
             if is_tracked(ty) {
                 // Tracked<T>: emit only when dirty.
                 // `(*self.<f>).clone()` gives the inner `T` via Deref.
@@ -2186,6 +2196,38 @@ pub fn expand(
     };
     let bulk_valid_columns_lit = bulk_valid_columns.iter().map(|s| quote! { #s });
 
+    // Encrypted-at-rest columns cannot be `ON CONFLICT` targets: every write
+    // stores freshly randomized ciphertext, so two rows carrying the same
+    // plaintext never compare equal and the conflict clause can never fire —
+    // an upsert keyed on one would silently degrade to a plain insert. The
+    // runtime check rejects such a key with a typed validation error instead.
+    // Models without encrypted fields emit nothing here.
+    let encrypted_column_names: Vec<String> = user_field_codecs
+        .iter()
+        .filter_map(|codec| codec.as_ref().map(|c| c.field.clone()))
+        .collect();
+    let reject_encrypted_conflict_cols = if encrypted_column_names.is_empty() {
+        TokenStream::new()
+    } else {
+        let encrypted_lit = encrypted_column_names.iter().map(|s| quote! { #s });
+        quote! {
+            const __ENCRYPTED_COLS: &[&str] = &[ #(#encrypted_lit),* ];
+            for col in conflict_cols {
+                if __ENCRYPTED_COLS.contains(col) {
+                    return ::std::result::Result::Err(::djogi::DjogiError::Validation(
+                        ::std::format!(
+                            "conflict column '{}' of table {} is encrypted at rest and \
+                             cannot be an ON CONFLICT target: each write stores freshly \
+                             randomized ciphertext, so equal plaintexts never conflict",
+                            col,
+                            #table,
+                        )
+                    ));
+                }
+            }
+        }
+    };
+
     // Per-row bind tokens for bulk_create / bulk_upsert's VALUES tail.
     // Uses SqlAccumulator::push_bind for each field — emits a positional
     // `$n` placeholder and stores the bind value by move (fields come from
@@ -2205,20 +2247,15 @@ pub fn expand(
         let field_bind_stmts: Vec<TokenStream> = user_fields
             .iter()
             .zip(user_field_types.iter())
-            .zip(field_attrs.iter())
+            .zip(user_field_codecs.iter())
             .enumerate()
-            .map(|(i, ((f, ty), fa))| {
+            .map(|(i, ((f, ty), codec))| {
                 let kind = bind_kind(ty);
                 let nullable = is_nullable(ty);
                 let tracked = is_tracked_inner(ty);
                 let field_expr = quote! { row.#f };
-                let col_str = crate::syn_util::column_name_from_ident(f);
-                let codec = fa
-                    .protected
-                    .as_ref()
-                    .and_then(|p| p.codec.clone())
-                    .map(|codec_id| (codec_id, name.to_string(), col_str));
-                let push_stmt = push_bind_tokens(&kind, nullable, tracked, field_expr, codec);
+                let push_stmt =
+                    push_bind_tokens(&kind, nullable, tracked, field_expr, codec.as_ref());
                 if i == 0 {
                     quote! {
                         __acc.push_sql("(");
@@ -2373,19 +2410,14 @@ pub fn expand(
         let user_field_bind_stmts: Vec<TokenStream> = user_fields
             .iter()
             .zip(user_field_types.iter())
-            .zip(field_attrs.iter())
-            .map(|((f, ty), fa)| {
+            .zip(user_field_codecs.iter())
+            .map(|((f, ty), codec)| {
                 let kind = bind_kind(ty);
                 let nullable = is_nullable(ty);
                 let tracked = is_tracked_inner(ty);
                 let field_expr = quote! { row.#f };
-                let col_str = crate::syn_util::column_name_from_ident(f);
-                let codec = fa
-                    .protected
-                    .as_ref()
-                    .and_then(|p| p.codec.clone())
-                    .map(|codec_id| (codec_id, name.to_string(), col_str));
-                let push_stmt = push_bind_tokens(&kind, nullable, tracked, field_expr, codec);
+                let push_stmt =
+                    push_bind_tokens(&kind, nullable, tracked, field_expr, codec.as_ref());
                 quote! {
                     __acc.push_sql(", ");
                     #push_stmt;
@@ -2664,6 +2696,7 @@ pub fn expand(
                         ));
                     }
                 }
+                #reject_encrypted_conflict_cols
 
                 let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
                 {
@@ -2760,13 +2793,13 @@ pub fn expand(
             // ── Bind shims for the INSERT params ────────────────────────────
             // Route every user field through `create_param_tokens` so widened
             // types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal) get
-            // the correct SQL wire type. Previously the insert params were
-            // built as a direct `&[&(dyn ToSql + Sync)]` slice, bypassing the
-            // shims that `create` / `create_with_id` / bulk paths use — this
-            // caused silent type-mismatch failures for models with narrow or
-            // unsigned integer fields (djogi#.
+            // the correct SQL wire type and encrypted-at-rest fields bind
+            // their codec-encoded value — the same shims `create` /
+            // `create_with_id` use. Binding the raw field values directly
+            // sends the wrong wire type for narrow or unsigned integer fields
+            // and the plaintext for encrypted fields.
             // Mirrors the pattern in the `create_body` section above: each
-            // widened field gets a named `let __bind_N: WideType = …` pre-
+            // widened or encoded field gets a named `let __bind_N = …` pre-
             // declaration, and the slice entry references that binding. Direct
             // types emit an empty pre-declaration and bind the field value
             // inline.
@@ -2774,13 +2807,21 @@ pub fn expand(
                 user_fields
                     .iter()
                     .zip(user_field_types.iter())
+                    .zip(user_field_codecs.iter())
                     .enumerate()
-                    .map(|(slot, (f, ty))| {
+                    .map(|(slot, ((f, ty), codec))| {
                         let kind = bind_kind(ty);
                         let nullable = is_nullable(ty);
                         let tracked = is_tracked_inner(ty);
                         let val_expr = quote! { row.#f };
-                        create_param_tokens(&kind, nullable, tracked, val_expr, slot)
+                        create_param_tokens(
+                            &kind,
+                            nullable,
+                            tracked,
+                            val_expr,
+                            slot,
+                            codec.as_ref(),
+                        )
                     })
                     .unzip();
 
@@ -2790,6 +2831,11 @@ pub fn expand(
             // direct `&row.#key_ident as &(dyn ToSql + Sync)` would fail or
             // send the wrong wire type. Look up the key field's type in the
             // user-field list and apply `create_param_tokens` on slot 0.
+            // No codec: an encrypted-at-rest field cannot be the idempotency
+            // key (rejected at expansion by
+            // `protected::validate_encrypted_field_roles` — randomized
+            // ciphertext never matches the `ON CONFLICT` target or this
+            // equality lookup), so the key always binds its plain value.
             let (cof_key_pre_decl, cof_key_entry) =
                 if let Some(idx) = user_fields.iter().position(|f| f == &key_ident) {
                     let key_ty = &user_field_types[idx];
@@ -2799,6 +2845,7 @@ pub fn expand(
                         is_tracked_inner(key_ty),
                         quote! { row.#key_ident },
                         0,
+                        None,
                     )
                 } else {
                     // Key field not found — this is unreachable when the macro
@@ -3143,20 +3190,14 @@ pub fn expand(
                 let uf_bind_stmts: Vec<TokenStream> = user_fields
                     .iter()
                     .zip(user_field_types.iter())
-                    .zip(field_attrs.iter())
-                    .map(|((f, ty), fa)| {
+                    .zip(user_field_codecs.iter())
+                    .map(|((f, ty), codec)| {
                         let kind = bind_kind(ty);
                         let nullable = is_nullable(ty);
                         let tracked = is_tracked_inner(ty);
                         let field_expr = quote! { row.#f };
-                        let col_str = crate::syn_util::column_name_from_ident(f);
-                        let codec = fa
-                            .protected
-                            .as_ref()
-                            .and_then(|p| p.codec.clone())
-                            .map(|codec_id| (codec_id, name.to_string(), col_str));
                         let push_stmt =
-                            push_bind_tokens(&kind, nullable, tracked, field_expr, codec);
+                            push_bind_tokens(&kind, nullable, tracked, field_expr, codec.as_ref());
                         quote! {
                             __acc.push_sql(", ");
                             #push_stmt;
@@ -3218,6 +3259,7 @@ pub fn expand(
                                 ));
                             }
                         }
+                        #reject_encrypted_conflict_cols
                         let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_upsert_prefix);
                         {
                             let mut __first = true;
@@ -4513,6 +4555,173 @@ fn option_arms(
 #[cfg(test)]
 mod tests {
     use super::{build_old_new_returning_suffix, old_new_returning_alias};
+    use proc_macro2::TokenStream;
+    use quote::{ToTokens, quote};
+
+    /// Expand `#[model(#attr)] #item` through the full model pipeline and
+    /// parse the output back into items.
+    fn expand_model(attr: TokenStream, item: TokenStream) -> syn::File {
+        let expanded = crate::model::expand(attr, item);
+        syn::parse2(expanded).expect("model expansion parses as Rust items")
+    }
+
+    /// Whitespace-free text of a method body, located by method name across
+    /// every `impl` block of the expansion.
+    fn method_body(file: &syn::File, name: &str) -> String {
+        let block = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item_impl) => Some(item_impl),
+                _ => None,
+            })
+            .flat_map(|item_impl| item_impl.items.iter())
+            .find_map(|impl_item| match impl_item {
+                syn::ImplItem::Fn(f) if f.sig.ident == name => Some(&f.block),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expansion must define method `{name}`"));
+        block
+            .to_token_stream()
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    fn encode_call(field: &str) -> String {
+        format!(
+            "<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::encode(\"SecretBox\",\"{field}\","
+        )
+    }
+
+    fn encrypted_model() -> syn::File {
+        expand_model(
+            quote! { table = "secret_box_emit", pk = HeerId, idempotency_key = "request_key" },
+            quote! {
+                #[derive(Debug, Clone)]
+                pub struct SecretBox {
+                    pub request_key: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted token",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted recovery value",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub recovery: Option<String>,
+                }
+            },
+        )
+    }
+
+    #[test]
+    fn create_paths_encode_every_encrypted_field() {
+        let file = encrypted_model();
+        // `create` binds `value.<field>`; `create_with_id` reuses the same
+        // param tokens; `create_or_find` binds `row.<field>`.
+        for (method, receiver) in [
+            ("create", "value"),
+            ("create_with_id", "value"),
+            ("create_or_find", "row"),
+        ] {
+            let body = method_body(&file, method);
+            assert!(
+                body.contains(&format!("{}&{receiver}.token", encode_call("token"))),
+                "`{method}` must encode `token`: {body}"
+            );
+            assert!(
+                body.contains(&format!(
+                    "::std::option::Option::as_ref(&{receiver}.recovery)"
+                )),
+                "`{method}` must encode `recovery` through Option::as_ref: {body}"
+            );
+            assert!(
+                body.contains(&format!("{}__v", encode_call("recovery"))),
+                "`{method}` must encode `recovery`: {body}"
+            );
+            assert_eq!(
+                body.matches("::djogi::DjogiError::field_codec_encode(")
+                    .count(),
+                2,
+                "`{method}` must map encode errors for both encrypted fields: {body}"
+            );
+            for field in ["token", "recovery"] {
+                assert!(
+                    !body.contains(&format!(
+                        "&{receiver}.{field}as&(dyn::djogi::__private::postgres_types::ToSql+Sync)"
+                    )),
+                    "`{method}` must never bind the plaintext of `{field}`: {body}"
+                );
+            }
+            // The plaintext idempotency key still binds directly.
+            assert!(
+                body.contains(&format!(
+                    "&{receiver}.request_keyas&(dyn::djogi::__private::postgres_types::ToSql+Sync)"
+                )),
+                "`{method}` binds the plain column directly: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn accumulator_write_paths_encode_every_encrypted_field() {
+        let file = encrypted_model();
+        for method in ["bulk_create", "bulk_upsert"] {
+            let body = method_body(&file, method);
+            assert!(
+                body.contains(&format!("{}&row.token", encode_call("token"))),
+                "`{method}` must encode `token`: {body}"
+            );
+            assert!(
+                body.contains(&format!("{}__v", encode_call("recovery"))),
+                "`{method}` must encode `recovery`: {body}"
+            );
+        }
+        let save = method_body(&file, "save");
+        assert!(save.contains(&encode_call("token")), "{save}");
+        assert!(save.contains(&encode_call("recovery")), "{save}");
+    }
+
+    #[test]
+    fn bulk_upsert_rejects_encrypted_conflict_columns() {
+        let file = encrypted_model();
+        let body = method_body(&file, "bulk_upsert");
+        assert!(
+            body.contains("const__ENCRYPTED_COLS:&[&str]=&[\"token\",\"recovery\"];"),
+            "{body}"
+        );
+        assert!(body.contains("isencryptedatrestand"), "{body}");
+    }
+
+    #[test]
+    fn models_without_encrypted_fields_emit_no_codec_code() {
+        let file = expand_model(
+            quote! { table = "plain_box_emit", pk = HeerId },
+            quote! {
+                #[derive(Debug, Clone)]
+                pub struct PlainBox {
+                    pub title: String,
+                    pub note: Option<String>,
+                }
+            },
+        );
+        for method in [
+            "create",
+            "create_with_id",
+            "save",
+            "bulk_create",
+            "bulk_upsert",
+        ] {
+            let body = method_body(&file, method);
+            assert!(!body.contains("FieldCodec"), "`{method}`: {body}");
+            assert!(!body.contains("__ENCRYPTED_COLS"), "`{method}`: {body}");
+        }
+    }
 
     #[test]
     fn old_new_returning_alias_matches_runtime_prefix_contract() {

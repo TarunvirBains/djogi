@@ -162,6 +162,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     validate_through_model_shape(&struct_item, &model_attrs)?;
     validate_version_fields(&struct_item, &field_attrs)?;
+    protected::validate_encrypted_field_roles(&struct_item, &field_attrs, &model_attrs)?;
 
     // #231 — cross-attribute validation for `#[derived(...)]`.
     // Runs once the column set is in scope (after the computed-strip

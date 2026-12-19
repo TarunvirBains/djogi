@@ -31,7 +31,9 @@ use quote::quote;
 use syn::ItemStruct;
 
 use super::attrs::{FieldAttrs, ModelAttrs};
-use super::sql_bind::{bind_kind, decode_joined_field_tokens, is_nullable, is_tracked_inner};
+use super::sql_bind::{
+    FieldCodecBinding, bind_kind, decode_joined_field_tokens, is_nullable, is_tracked_inner,
+};
 
 /// Generate the `FromJoinedPgRow` impl for `struct_item`.
 /// `model_attrs` provides pk strategy info for framework field count.
@@ -49,7 +51,7 @@ pub fn expand(
     // Some/None for users). `field_attrs` is user-only but `struct_item.fields`
     // includes framework fields at the front, so we can't zip them directly.
     let n_framework = model_attrs.framework_field_count();
-    let codec_vec: Vec<Option<(String, String, String)>> = struct_item
+    let codec_vec: Vec<Option<FieldCodecBinding>> = struct_item
         .fields
         .iter()
         .enumerate()
@@ -58,13 +60,10 @@ pub fn expand(
                 None // Framework fields have no codec.
             } else {
                 let fa_idx = idx - n_framework;
+                let ident = field.ident.as_ref().expect("only named structs supported");
                 field_attrs
                     .get(fa_idx)
-                    .and_then(|fa| fa.protected.as_ref().and_then(|p| p.codec.clone()))
-                    .map(|codec_id| {
-                        let col_name = crate::syn_util::column_name_from_field(field);
-                        (codec_id, name.to_string(), col_name)
-                    })
+                    .and_then(|fa| FieldCodecBinding::for_field(fa, name, ident))
             }
         })
         .collect();
@@ -87,7 +86,6 @@ pub fn expand(
             let kind = bind_kind(&f.ty);
             let nullable = is_nullable(&f.ty);
             let tracked = is_tracked_inner(&f.ty);
-            let codec = codec_vec[idx].clone();
             let col_name_expr = quote! {
                 &::djogi::__private::pg::joined_alias_for_prefix(
                     prefix,
@@ -95,8 +93,13 @@ pub fn expand(
                     #col_name,
                 ) as &str
             };
-            let decode_expr =
-                decode_joined_field_tokens(&kind, nullable, tracked, col_name_expr, codec);
+            let decode_expr = decode_joined_field_tokens(
+                &kind,
+                nullable,
+                tracked,
+                col_name_expr,
+                codec_vec[idx].as_ref(),
+            );
             quote! {
                 #fname: #decode_expr
             }

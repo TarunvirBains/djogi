@@ -42,7 +42,9 @@ use quote::quote;
 use syn::ItemStruct;
 
 use super::attrs::{FieldAttrs, ModelAttrs};
-use super::sql_bind::{bind_kind, decode_field_tokens, is_nullable, is_tracked_inner};
+use super::sql_bind::{
+    FieldCodecBinding, bind_kind, decode_field_tokens, is_nullable, is_tracked_inner,
+};
 
 /// Emit `impl FromPgRow for <Struct>` — the canonical row-decode
 /// contract used by every CRUD terminal and QuerySet terminal.
@@ -83,7 +85,7 @@ pub fn expand(
     // Some/None for users). `field_attrs` is user-only but `struct_item.fields`
     // includes framework fields at the front, so we can't zip them directly.
     let n_framework = model_attrs.framework_field_count();
-    let codec_vec: Vec<Option<(String, String, String)>> = struct_item
+    let codec_vec: Vec<Option<FieldCodecBinding>> = struct_item
         .fields
         .iter()
         .enumerate()
@@ -92,13 +94,10 @@ pub fn expand(
                 None // Framework fields have no codec.
             } else {
                 let fa_idx = idx - n_framework;
+                let ident = field.ident.as_ref().expect("only named structs supported");
                 field_attrs
                     .get(fa_idx)
-                    .and_then(|fa| fa.protected.as_ref().and_then(|p| p.codec.clone()))
-                    .map(|codec_id| {
-                        let col_name = crate::syn_util::column_name_from_field(field);
-                        (codec_id, name.to_string(), col_name)
-                    })
+                    .and_then(|fa| FieldCodecBinding::for_field(fa, name, ident))
             }
         })
         .collect();
@@ -113,8 +112,8 @@ pub fn expand(
             let kind = bind_kind(&field.ty);
             let nullable = is_nullable(&field.ty);
             let tracked = is_tracked_inner(&field.ty);
-            let codec = codec_vec[i].clone();
-            let decode_expr = decode_field_tokens(&kind, nullable, tracked, i, col_name, codec);
+            let decode_expr =
+                decode_field_tokens(&kind, nullable, tracked, i, col_name, codec_vec[i].as_ref());
             quote! {
                 #fname: #decode_expr
             }

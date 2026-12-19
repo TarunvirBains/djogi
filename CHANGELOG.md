@@ -227,6 +227,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   object — now has its outbox write refused with `DjogiError::Validation`
   instead of risking a plaintext copy (#514).
 
+- `Model::create`, `create_with_id`, and `create_or_find` now encrypt
+  `#[field(protected(codec = "..."))]` fields. They bound the plaintext, so
+  inserting a model with an encrypted field failed with
+  `WrongType { postgres: Bytea, rust: String }` — and `get_or_create`,
+  `update_or_create`, and `create_insecurely` inherited the failure — while
+  `save` and the bulk methods already encrypted. Every write and read path now
+  resolves the codec and its `(model, column)` authenticated-data pair through
+  one shared binding. Encrypted columns are also rejected where randomized
+  ciphertext can never match: as a `#[model(idempotency_key = "...")]`
+  (compile error) and as a `bulk_upsert` / `bulk_upsert_insecurely` conflict
+  column (`DjogiError::Validation`) (#514).
+
 - fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
   transparent `Tracked<_>` wrappers (alongside the existing `Option<_>`
