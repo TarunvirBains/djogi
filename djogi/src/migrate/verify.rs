@@ -702,6 +702,34 @@ async fn ledger_table_exists(ctx: &mut DjogiContext) -> Result<bool, VerifyRunEr
 
 // ── Live-DB projection (read-only) ────────────────────────────────────────
 
+/// Phase zero may install PostGIS in public. An identically named application
+/// table must remain visible, so check whole-table extension membership.
+async fn postgis_owns_reference_table(ctx: &mut DjogiContext) -> Result<bool, VerifyRunError> {
+    let row = ctx
+        .query_one(
+            "SELECT EXISTS ( \
+                SELECT 1 FROM pg_catalog.pg_depend d \
+                JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid \
+                WHERE d.classid = 'pg_catalog.pg_class'::regclass \
+                  AND d.objid = 'public.spatial_ref_sys'::regclass \
+                  AND d.objsubid = 0 \
+                  AND d.refclassid = 'pg_catalog.pg_extension'::regclass \
+                  AND d.deptype = 'e' AND e.extname = 'postgis' \
+            )",
+            &[],
+        )
+        .await
+        .map_err(|source| VerifyRunError::CatalogQueryFailed {
+            query_label: "postgis_reference_owner",
+            source,
+        })?;
+    row.try_get(0)
+        .map_err(|source| VerifyRunError::CatalogQueryFailed {
+            query_label: "postgis_reference_owner.bool",
+            source: DjogiError::from(source),
+        })
+}
+
 /// Read enough of the live catalog to compare against an
 /// [`AppliedSchema`]. The projection captures tables, columns,
 /// primary keys, indexes, and foreign keys — see the module docs for
@@ -718,7 +746,11 @@ async fn project_live_schema(
         models.insert(t.table.clone(), t);
     }
 
-    let indexes = read_indexes(ctx, projection).await?;
+    let mut indexes = read_indexes(ctx, projection).await?;
+    if models.contains_key("spatial_ref_sys") && postgis_owns_reference_table(ctx).await? {
+        models.remove("spatial_ref_sys");
+        indexes.retain(|index| index.table != "spatial_ref_sys");
+    }
 
     Ok(AppliedSchema {
         djogi_version: String::new(),

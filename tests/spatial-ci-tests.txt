@@ -7,6 +7,7 @@ spatial_polish
 sync_models_live
 sync_models_catalog_live
 indexes_live
+repair_verify_live
 pair_area_overlap_ratio_live
 pair_only_annotation_rejection
 set_op_sql_shape
