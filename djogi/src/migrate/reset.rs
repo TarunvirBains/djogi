@@ -1151,8 +1151,12 @@ fn canonical_composed_labeled_fragments(
         return None;
     }
 
-    let (_, mut body) =
+    let (header, mut body) =
         sql.split_once("-- DO NOT EDIT — regenerate via `djogi migrations compose`.\n\n")?;
+
+    if !header.ends_with('\n') || !is_comment_only_sql(header) {
+        return None;
+    }
 
     let mut fragments = Vec::new();
     for helper in [
@@ -1198,6 +1202,9 @@ fn parse_composed_operation_fragments(
     loop {
         let after_dashes = rest.strip_prefix("-- ")?;
         let (label, after_label) = after_dashes.split_once('\n')?;
+        if label.is_empty() || label.contains('\r') {
+            return None;
+        }
         let (fragment, next) = match after_label.find("\n\n-- ") {
             Some(next_label) => (
                 &after_label[..next_label],
@@ -1208,7 +1215,12 @@ fn parse_composed_operation_fragments(
         // Only the first line can be a compose-generated loss marker.
         // Preserve the rest byte for byte, including embedded line endings.
         let sql = if side == ResetSqlSide::Down && fragment.starts_with("-- LOSSY:") {
-            fragment.split_once('\n')?.1.to_string()
+            let split = fragment.find(['\r', '\n'])?;
+            let line_end = &fragment[split..];
+            line_end
+                .strip_prefix("\r\n")
+                .unwrap_or(&line_end[1..])
+                .to_owned()
         } else {
             fragment.to_string()
         };
@@ -2554,6 +2566,7 @@ mod tests {
         safe_create_workspace_dir(&work, &dir);
         for sql in [
             "BEGIN;",
+            "-- guard\rBEGIN;",
             "START TRANSACTION;",
             "COMMIT;",
             "ROLLBACK;",
@@ -2594,6 +2607,28 @@ mod tests {
             assert!(prepare_replay(&work, "main", &[], false).is_err());
         }
         safe_remove_workspace(&work);
+    }
+
+    #[test]
+    fn comment_boundaries_cannot_swallow_executable_sql() {
+        let up = composed_up_sql("test", "SELECT 1;");
+        for invalid in [
+            up.replace("-- Version:", "-- note\rSELECT 2;\n-- Version:"),
+            up.replace("-- DO NOT EDIT", "-- text -- DO NOT EDIT"),
+            up.replace("-- AddTable widgets", "-- AddTable widgets\rSELECT 2;"),
+        ] {
+            assert!(canonical_composed_labeled_fragments(&invalid, ResetSqlSide::Up).is_none());
+        }
+        for separator in ["\n", "\r", "\r\n"] {
+            let sql = format!("-- NOTE{separator}CREATE INDEX CONCURRENTLY a ON b(c);");
+            assert!(find_non_transactional_statement_shape(&sql).is_some());
+            let body = format!("-- LOSSY: irreversible{separator}DROP TABLE widgets;\n-- end");
+            let down = composed_down_sql("test", &body);
+            assert_eq!(
+                compute_committed_down_sql_checksum(&down),
+                Some(compute_checksum(["DROP TABLE widgets;\n-- end"]))
+            );
+        }
     }
 
     #[test]
