@@ -115,9 +115,7 @@ pub enum SeedError {
     },
     /// `db seed` was invoked against a non-localhost database without
     /// the `--allow-non-localhost` opt-in. The gate is lighter than
-    /// `db reset`'s (no production-profile check); this variant
-    /// preserves the connection string verbatim for the operator
-    /// message.
+    /// `db reset`'s (no production-profile check). The connection string is redacted.
     LocalhostGate { database_url: String },
     /// The operator-supplied application URL has no path component
     /// the CLI can splice `--database <name>` into. The splice is
@@ -187,16 +185,16 @@ impl std::fmt::Display for SeedError {
                  hashes to `{on_disk_checksum}`; either revert the edit or \
                  delete the matching `djogi_seed_runs` row before re-running",
             ),
-            SeedError::LocalhostGate { database_url } => write!(
+            SeedError::LocalhostGate { .. } => write!(
                 f,
                 "djogi db seed refuses to run when DATABASE_URL is not \
-                 localhost (got `{database_url}`); pass `--allow-non-localhost` \
+                 localhost; pass `--allow-non-localhost` \
                  to override (typical use: a CI integration suite seeding a \
                  remote test database)",
             ),
-            SeedError::MalformedApplicationUrl { application_url } => write!(
+            SeedError::MalformedApplicationUrl { .. } => write!(
                 f,
-                "djogi db seed: application URL `{application_url}` has no \
+                "djogi db seed: application URL has no unambiguous \
                  database-name component the runner can splice `--database \
                  <name>` into; the URL must be of the form \
                  `postgres://<authority>/<database>` so per-database routing \
@@ -657,32 +655,28 @@ pub async fn run_seeds(
     database_url: &str,
     allow_non_localhost: bool,
 ) -> Result<SeedReport, SeedError> {
+    if !super::reset::has_unambiguous_route(database_url) {
+        return Err(SeedError::MalformedApplicationUrl {
+            application_url: "<redacted>".into(),
+        });
+    }
+    if !allow_non_localhost && !super::policy::is_localhost_connection(database_url) {
+        return Err(SeedError::LocalhostGate {
+            database_url: "<redacted>".into(),
+        });
+    }
     let mut pinned = ctx
         .pin_for_migration()
         .await
         .map_err(|e| SeedError::PinnedSessionCheckoutFailed { source: e })?;
-    run_seeds_pinned(
-        &mut pinned,
-        workspace_root,
-        database,
-        database_url,
-        allow_non_localhost,
-    )
-    .await
+    run_seeds_pinned(&mut pinned, workspace_root, database).await
 }
 
 async fn run_seeds_pinned(
     ctx: &mut PinnedCtx<'_>,
     workspace_root: &Path,
     database: &str,
-    database_url: &str,
-    allow_non_localhost: bool,
 ) -> Result<SeedReport, SeedError> {
-    if !allow_non_localhost && !super::policy::is_localhost_connection(database_url) {
-        return Err(SeedError::LocalhostGate {
-            database_url: database_url.to_string(),
-        });
-    }
     bootstrap(ctx)
         .await
         .map_err(|e| SeedError::LedgerWrite { source: e })?;
@@ -972,12 +966,16 @@ mod tests {
     }
 
     #[test]
-    fn localhost_gate_message_names_url() {
+    fn routing_errors_omit_connection_details() {
         let e = SeedError::LocalhostGate {
             database_url: "postgres://prod.example.com/main".to_string(),
         };
         let msg = e.to_string();
-        assert!(msg.contains("postgres://prod.example.com/main"));
+        assert!(!msg.contains("prod.example.com"));
+        let malformed = SeedError::MalformedApplicationUrl {
+            application_url: "postgres://example.invalid".into(),
+        };
+        assert!(!malformed.to_string().contains("example.invalid"));
         assert!(msg.contains("--allow-non-localhost"));
     }
 

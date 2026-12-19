@@ -166,6 +166,19 @@ const LOCALHOST_ALLOWLIST: &[&str] = &["", "127.0.0.1", "::1", "localhost"];
 ///   accidentally rewrite history that other developers also pull
 ///   from.
 pub fn is_localhost_connection(conn: &str) -> bool {
+    let conn = conn.trim();
+    if strip_scheme(conn).is_some() && !super::reset::has_unambiguous_route(conn) {
+        return false;
+    }
+    // A hostname in the allowlist must not hide an alternate endpoint
+    // from the driver's own parser. Preserve libpq's local socket default.
+    match conn.parse::<tokio_postgres::Config>() {
+        Ok(config) if config.get_hosts().len() > 1 || !config.get_hostaddrs().is_empty() => {
+            return false;
+        }
+        Err(_) if strip_scheme(conn).is_some() => return false,
+        _ => {}
+    }
     let host = extract_host(conn);
     if LOCALHOST_ALLOWLIST.binary_search(&host).is_ok() {
         return true;
@@ -679,6 +692,23 @@ mod tests {
     #[test]
     fn is_localhost_connection_url_ipv6() {
         assert!(is_localhost_connection("postgres://[::1]:5432/test"));
+    }
+
+    #[test]
+    fn local_gates_reject_ambiguous_endpoints() {
+        for url in [
+            "postgres://localhost:5432,example.invalid/main",
+            "postgres://localhost/main?host=example.invalid",
+            "postgres://localhost/main?%68ostaddr=127.0.0.1",
+            "postgres://localhost/main?application_name=a@b",
+            "host=example.invalid host=localhost dbname=main",
+            "host=localhost hostaddr=127.0.0.1 dbname=main",
+        ] {
+            assert!(!is_localhost_connection(url));
+        }
+        assert!(is_localhost_connection(
+            "postgres://localhost/main?application_name=a%40b"
+        ));
     }
 
     #[test]

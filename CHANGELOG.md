@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Test, seed and maintenance database routing now validates the destination
+  before connecting. Non-routing options are preserved and database command
+  diagnostics omit connection strings.
+
 - Migration verification now recognizes PostGIS type modifier spacing and matching single-column UNIQUE constraints. Independent indexes and spatial type changes still report drift.
 
 - fix(#468): the geography index classifiers in the `#[derive(Model)]` macro

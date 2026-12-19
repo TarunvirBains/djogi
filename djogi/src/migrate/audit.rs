@@ -202,9 +202,7 @@ pub enum AuditUrlError {
     /// `postgres://localhost`) AND neither env nor
     /// `[database].crud_log_url` supplied an override.
     Unresolvable {
-        /// The application URL the resolver tried (and failed) to
-        /// derive from. Echoed in the operator-facing message so a
-        /// typo in `Djogi.toml::database.url` is visible.
+        /// Redacted connection string retained for API compatibility.
         application_url: String,
     },
     /// The derived audit URL is byte-identical to the application URL
@@ -214,10 +212,7 @@ pub enum AuditUrlError {
     /// BEFORE any caller can
     /// connect to a self-targeting audit pool.
     SelfAudit {
-        /// The application URL whose path component already names the
-        /// audit DB. Surfaced verbatim so the operator can pick the
-        /// right remediation (rename the app DB OR set
-        /// `CRUD_LOG_URL` / `[database].crud_log_url` to a different value).
+        /// Redacted connection string retained for API compatibility.
         application_url: String,
     },
 }
@@ -225,15 +220,15 @@ pub enum AuditUrlError {
 impl std::fmt::Display for AuditUrlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuditUrlError::Unresolvable { application_url } => write!(
+            AuditUrlError::Unresolvable { .. } => write!(
                 f,
                 "cannot resolve audit DB URL: set {AUDIT_URL_ENV_VAR}, set \
                  [database].crud_log_url, or ensure \
-                 Djogi.toml::database.url has a path component to splice (got `{application_url}`)"
+                 Djogi.toml::database.url has a path component to splice"
             ),
-            AuditUrlError::SelfAudit { application_url } => write!(
+            AuditUrlError::SelfAudit { .. } => write!(
                 f,
-                "audit URL derivation produced the same URL as the app DB (`{application_url}`). \
+                "audit URL derivation produced the same URL as the app DB. \
                  The audit DB must be a separate database — set {AUDIT_URL_ENV_VAR} \
                  or [database].crud_log_url explicitly, or rename the app DB so its path does not end in \
                  `/{AUDIT_DB_DERIVED_NAME}`."
@@ -292,11 +287,11 @@ pub fn resolve_audit_url(config: &DjogiConfig) -> Result<String, AuditUrlError> 
     }
     let derived = super::derive_per_database_url(&config.database.url, AUDIT_DB_DERIVED_NAME)
         .ok_or_else(|| AuditUrlError::Unresolvable {
-            application_url: config.database.url.clone(),
+            application_url: "<redacted>".into(),
         })?;
     if derived == config.database.url {
         return Err(AuditUrlError::SelfAudit {
-            application_url: config.database.url.clone(),
+            application_url: "<redacted>".into(),
         });
     }
     Ok(derived)
@@ -614,7 +609,7 @@ mod tests {
         let cfg = stub_config_with_url("postgres://localhost/crud_log");
         match resolve_audit_url(&cfg) {
             Err(AuditUrlError::SelfAudit { application_url }) => {
-                assert_eq!(application_url, "postgres://localhost/crud_log");
+                assert_eq!(application_url, "<redacted>");
                 let display = format!(
                     "{}",
                     AuditUrlError::SelfAudit {
@@ -664,7 +659,7 @@ mod tests {
         let cfg = stub_config_with_url("postgres://localhost");
         match resolve_audit_url(&cfg) {
             Err(AuditUrlError::Unresolvable { application_url }) => {
-                assert_eq!(application_url, "postgres://localhost");
+                assert_eq!(application_url, "<redacted>");
                 let display = format!(
                     "{}",
                     AuditUrlError::Unresolvable {

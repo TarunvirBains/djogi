@@ -372,6 +372,15 @@ pub async fn setup_test_db_with_extensions(
         ))
     })?;
 
+    // Generate a unique database name: djogi_test_ + 32 hex chars (UUID v4,
+    // simple format, no hyphens). Always fits in 63 bytes.
+    let unique_suffix = Uuid::new_v4().simple().to_string();
+    let db_name = format!("djogi_test_{unique_suffix}");
+
+    // Validate the complete destination before connecting or allocating
+    // a database, so invalid configuration cannot leave an orphan.
+    let test_url = replace_db_in_url(&database_url, &db_name)?;
+
     // Connect to the admin database to issue CREATE DATABASE.
     let (admin_client, admin_conn) = tokio_postgres::connect(&database_url, NoTls)
         .await
@@ -384,11 +393,6 @@ pub async fn setup_test_db_with_extensions(
         }
     });
 
-    // Generate a unique database name: djogi_test_ + 32 hex chars (UUID v4,
-    // simple format, no hyphens). Always fits in 63 bytes.
-    let unique_suffix = Uuid::new_v4().simple().to_string();
-    let db_name = format!("djogi_test_{unique_suffix}");
-
     // CREATE DATABASE — double-quoted to handle any future non-alphanumeric
     // characters in the prefix (currently not possible, but defensive).
     let create_sql = format!("CREATE DATABASE {}", quoted(&db_name));
@@ -396,9 +400,6 @@ pub async fn setup_test_db_with_extensions(
         .batch_execute(&create_sql)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("CREATE DATABASE failed: {e}"))))?;
-
-    // Build the per-test database URL by replacing the database component.
-    let test_url = replace_db_in_url(&database_url, &db_name)?;
 
     // Drop the admin client — runs against the per-test DB,
     // not the admin DB.
@@ -732,6 +733,11 @@ fn build_non_superuser_url(admin_url: &str, db_name: &str) -> Result<String, Djo
     }
     let trailing = &body[path_end..]; // includes leading `?` when present.
     reject_identity_overriding_query_params(trailing)?;
+    if !crate::migrate::reset::has_unambiguous_route(admin_url) {
+        return Err(DjogiError::Db(DbError::other(
+            "DATABASE_URL query would override the test database endpoint",
+        )));
+    }
 
     Ok(format!(
         "{scheme}{role}:{password}@{host_and_port}/{db_name}{trailing}",
@@ -1042,7 +1048,7 @@ fn validate_extension_name(name: &str) -> Result<(), DjogiError> {
 fn replace_db_in_url(url: &str, new_db: &str) -> Result<String, DjogiError> {
     crate::migrate::reset::replace_db_in_url(url, new_db).ok_or_else(|| {
         DjogiError::Db(DbError::other(
-            "DATABASE_URL does not contain a database name component; \
+            "DATABASE_URL must name one database without routing options; \
              cannot derive the per-test database URL",
         ))
     })
@@ -1594,6 +1600,15 @@ mod tests {
         let url = "postgres://user:pass@localhost:5432/old_db";
         let result = replace_db_in_url(url, "new_db").unwrap();
         assert_eq!(result, "postgres://user:pass@localhost:5432/new_db");
+    }
+
+    #[test]
+    fn test_urls_share_destination_validation() {
+        for key in ["dbname", "%64bname", "host", "hostaddr", "port"] {
+            let url = format!("postgres://localhost/app?application_name=fixture&{key}=other");
+            assert!(replace_db_in_url(&url, "djogi_test_one").is_err());
+            assert!(build_non_superuser_url(&url, "djogi_test_one").is_err());
+        }
     }
 
     #[test]
