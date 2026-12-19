@@ -255,6 +255,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allowed). Each error points at the offending attribute and explains why
   (#514).
 
+- Fields declared with a Rust raw identifier (`r#type`, `r#ref`, …) now use
+  the unprefixed SQL column (`type`, `ref`) on every generated path. The
+  `INSERT` column lists of `create`, `create_with_id`, `create_or_find`,
+  `bulk_create`, and `bulk_upsert`, the `bulk_upsert` `EXCLUDED` update list
+  and conflict-column allow-list, proxy `default_order` keys, and the
+  `idempotency_key` / `sequence_within` lookups spelled the column with the
+  `r#` prefix, producing invalid SQL or failing to compile. Every column name,
+  bind, and decode is now derived from one validated storage record per field
+  (#518).
+
+- `Tracked<Option<T>>` fields whose value is a narrow integer (`i8`, `u8`,
+  `u16`, `u32`, `u64`) or an encrypted-at-rest `String` now compile and
+  round-trip. Their decoders rebuilt `Option<Tracked<T>>` and their bind paths
+  unwrapped the wrong layer. Each field's `Option` / `Tracked` order is
+  classified once — `T`, `Option<T>`, `Tracked<T>`, `Option<Tracked<T>>`, or
+  `Tracked<Option<T>>` — and every bind, decode, dirty check, and
+  `mark_clean` follows it. Any other nesting (`Option<Option<T>>`,
+  `Tracked<Tracked<T>>`, …) is now a compile error on the field's type.
+
 - fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
   transparent `Tracked<_>` wrappers (alongside the existing `Option<_>`

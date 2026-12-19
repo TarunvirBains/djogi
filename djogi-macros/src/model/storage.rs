@@ -1,0 +1,290 @@
+//! Canonical per-field storage records for `#[model]` expansion.
+//!
+//! # What
+//!
+//! [`StorageFields::build`] walks the post-injection struct exactly once and
+//! produces one [`StorageField`] per field — framework columns first, then
+//! user fields in declaration order, aligned one-to-one with the struct's
+//! field list. Each record carries:
+//!
+//! - the original Rust identifier (raw `r#` prefix kept, for member access);
+//! - the canonical SQL column name (raw prefix stripped);
+//! - the ordered [`WrapperShape`] and the logical value type beneath it;
+//! - the [`BindKind`] chosen for that value type;
+//! - an explicit [`StorageClass`] — a field is plain only because it was
+//!   classified plain, never because a lookup fell through.
+//!
+//! # Why one record
+//!
+//! The row decoders, the joined-row decoder, and every generated write path
+//! (create, create-with-id, create-or-find, save, bulk create / upsert) must
+//! agree on a field's SQL name, wrapper order, bind strategy and at-rest
+//! codec. Deriving those facts independently at each emitter let them drift:
+//! raw identifiers leaked into SQL column lists, and a positional metadata
+//! lookup that missed degraded an encrypted field into a plain one. Building
+//! the records once, with the alignment checked, makes every consumer read
+//! the same facts.
+
+use proc_macro2::TokenStream;
+use syn::ItemStruct;
+
+use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
+use super::sql_bind::{
+    BindKind, FieldCodecBinding, WrapperShape, create_param_tokens, decode_field_tokens,
+    decode_joined_field_tokens, push_bind_tokens,
+};
+
+/// How a field's value is held in its column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageClass {
+    /// The column stores the field's own value (widened for narrow integer
+    /// types).
+    Plain,
+    /// The column stores the at-rest encoding produced by the field's codec.
+    Encrypted(FieldCodecBinding),
+}
+
+/// The validated storage facts for one struct field.
+#[derive(Debug, Clone)]
+pub struct StorageField {
+    /// The Rust identifier as declared (keeps a raw `r#` prefix) — used for
+    /// member access in generated code.
+    pub ident: syn::Ident,
+    /// Canonical SQL column name — the identifier with any raw `r#` prefix
+    /// removed. Every generated SQL fragment names the column through this.
+    pub column: String,
+    /// Ordered `Option` / `Tracked` layering of [`Self::ty`].
+    pub shape: WrapperShape,
+    /// Bind strategy for the logical value type under the wrappers.
+    pub bind: BindKind,
+    /// Explicit plain / encrypted classification.
+    pub storage: StorageClass,
+}
+
+impl StorageField {
+    /// The at-rest codec binding, when the field is encrypted.
+    pub fn codec(&self) -> Option<&FieldCodecBinding> {
+        match &self.storage {
+            StorageClass::Plain => None,
+            StorageClass::Encrypted(binding) => Some(binding),
+        }
+    }
+
+    /// Emit a `__acc.push_bind(...)` statement binding the value held at
+    /// `place`. `owned` is `true` when `place` may be moved out of (a
+    /// by-value row in the bulk paths).
+    pub fn push_bind(&self, place: TokenStream, owned: bool) -> TokenStream {
+        push_bind_tokens(&self.bind, self.shape, place, owned, self.codec())
+    }
+
+    /// Emit the `(pre_decl, slice_entry)` pair binding the value held at
+    /// `place` into a create-path params slice at position `slot`.
+    pub fn slice_param(&self, place: TokenStream, slot: usize) -> (TokenStream, TokenStream) {
+        create_param_tokens(&self.bind, self.shape, place, slot, self.codec())
+    }
+
+    /// Emit the ordinal decode expression for this field at `col_idx`.
+    pub fn decode_ordinal(&self, col_idx: usize) -> TokenStream {
+        decode_field_tokens(&self.bind, self.shape, col_idx, &self.column, self.codec())
+    }
+
+    /// Emit the by-name decode expression for this field, reading the
+    /// column named by `col_name_expr`.
+    pub fn decode_joined(&self, col_name_expr: TokenStream) -> TokenStream {
+        decode_joined_field_tokens(&self.bind, self.shape, col_name_expr, self.codec())
+    }
+}
+
+/// Every field of one model, framework columns first.
+#[derive(Debug, Clone)]
+pub struct StorageFields {
+    fields: Vec<StorageField>,
+    framework_count: usize,
+}
+
+impl StorageFields {
+    /// Build the records for `struct_item`, which must already carry the
+    /// injected framework fields (`id` unless `pk = None`, `created_at`,
+    /// `updated_at`). `field_attrs` holds the user fields' parsed attributes
+    /// in declaration order.
+    ///
+    /// # Errors
+    ///
+    /// - A user field type outside the supported wrapper shapes (spanned on
+    ///   the type).
+    /// - An internal error when the struct's field list and `field_attrs` do
+    ///   not align one-to-one — every later emitter depends on that
+    ///   alignment, so a mismatch stops expansion instead of silently
+    ///   treating a field as plain.
+    pub fn build(
+        struct_item: &ItemStruct,
+        model_attrs: &ModelAttrs,
+        field_attrs: &[FieldAttrs],
+    ) -> syn::Result<Self> {
+        let framework_count = match model_attrs.pk {
+            PkStrategy::None => 2,
+            _ => 3,
+        };
+        let fields: Vec<&syn::Field> = struct_item.fields.iter().collect();
+        if fields.len() != framework_count + field_attrs.len() {
+            return Err(syn::Error::new_spanned(
+                &struct_item.ident,
+                "djogi internal error: the model's field list and its parsed field \
+                 attributes are misaligned; please report this",
+            ));
+        }
+        let mut out = Vec::with_capacity(fields.len());
+        let mut errors: Option<syn::Error> = None;
+        for (idx, field) in fields.into_iter().enumerate() {
+            let Some(ident) = field.ident.clone() else {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "djogi internal error: `#[model]` fields must be named",
+                ));
+            };
+            let column = crate::syn_util::column_name_from_ident(&ident);
+            if idx < framework_count {
+                out.push(StorageField {
+                    ident,
+                    column,
+                    shape: WrapperShape::Bare,
+                    bind: BindKind::Direct,
+                    storage: StorageClass::Plain,
+                });
+                continue;
+            }
+            let fa = &field_attrs[idx - framework_count];
+            if fa.ident.as_ref() != Some(&ident) {
+                return Err(syn::Error::new_spanned(
+                    &ident,
+                    "djogi internal error: a field's parsed attributes belong to a \
+                     different field; please report this",
+                ));
+            }
+            let (shape, value_ty) = match WrapperShape::classify(&field.ty) {
+                Ok(classified) => classified,
+                Err(err) => {
+                    match &mut errors {
+                        Some(all) => all.combine(err),
+                        None => errors = Some(err),
+                    }
+                    continue;
+                }
+            };
+            let storage = match FieldCodecBinding::for_field(fa, &struct_item.ident, &ident) {
+                Some(binding) => StorageClass::Encrypted(binding),
+                None => StorageClass::Plain,
+            };
+            out.push(StorageField {
+                ident,
+                column,
+                shape,
+                bind: BindKind::for_value(&value_ty),
+                storage,
+            });
+        }
+        if let Some(errors) = errors {
+            return Err(errors);
+        }
+        Ok(Self {
+            fields: out,
+            framework_count,
+        })
+    }
+
+    /// Every field, framework columns first, aligned with the struct.
+    pub fn all(&self) -> &[StorageField] {
+        &self.fields
+    }
+
+    /// The user-declared fields, aligned with the parsed field attributes.
+    pub fn user(&self) -> &[StorageField] {
+        &self.fields[self.framework_count..]
+    }
+
+    /// The user field whose canonical column name is exactly `column`.
+    pub fn user_column(&self, column: &str) -> Option<&StorageField> {
+        self.user().iter().find(|field| field.column == column)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::quote;
+
+    fn build(attr: TokenStream, item: TokenStream) -> syn::Result<StorageFields> {
+        let model_attrs = ModelAttrs::parse(attr).expect("model attrs parse");
+        let mut struct_item: ItemStruct = syn::parse2(item).expect("struct parses");
+        let field_attrs: Vec<FieldAttrs> = struct_item
+            .fields
+            .iter()
+            .map(FieldAttrs::parse)
+            .collect::<syn::Result<_>>()
+            .expect("field attrs parse");
+        crate::model::inject::expand(&mut struct_item, &model_attrs).expect("inject");
+        StorageFields::build(&struct_item, &model_attrs, &field_attrs)
+    }
+
+    #[test]
+    fn records_carry_canonical_columns_and_explicit_classification() {
+        let fields = build(
+            quote! { table = "records" },
+            quote! {
+                pub struct Records {
+                    pub r#type: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub r#ref: Tracked<Option<String>>,
+                    pub level: Option<Tracked<u8>>,
+                }
+            },
+        )
+        .expect("records build");
+
+        let columns: Vec<&str> = fields.all().iter().map(|f| f.column.as_str()).collect();
+        assert_eq!(
+            columns,
+            ["id", "created_at", "updated_at", "type", "ref", "level"]
+        );
+        let user = fields.user();
+        assert_eq!(user[0].ident.to_string(), "r#type");
+        assert_eq!(user[0].storage, StorageClass::Plain);
+        assert_eq!(user[1].shape, WrapperShape::TrackedNullable);
+        let codec = user[1].codec().expect("encrypted field");
+        assert_eq!(codec.field, "ref");
+        assert_eq!(user[2].shape, WrapperShape::NullableTracked);
+        assert_eq!(user[2].bind, BindKind::WidenToI16);
+        assert_eq!(
+            fields.user_column("ref").map(|f| f.ident.to_string()),
+            Some("r#ref".to_string())
+        );
+        assert!(fields.user_column("r#ref").is_none());
+        assert!(fields.user_column("created_at").is_none());
+    }
+
+    #[test]
+    fn unsupported_wrapper_nesting_is_reported_for_every_field() {
+        let err = build(
+            quote! { table = "nested" },
+            quote! {
+                pub struct Nested {
+                    pub a: Option<Option<String>>,
+                    pub b: Tracked<Tracked<u8>>,
+                }
+            },
+        )
+        .expect_err("nested wrappers are rejected");
+        let messages: Vec<String> = err.into_iter().map(|e| e.to_string()).collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.contains("unsupported `Option` / `Tracked` nesting")),
+            "{messages:?}"
+        );
+    }
+}

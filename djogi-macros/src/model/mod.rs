@@ -25,6 +25,7 @@ pub mod proxy;
 pub mod relations;
 pub mod schema_const;
 pub mod sql_bind;
+pub mod storage;
 pub mod stubs;
 pub mod visage_ctx;
 pub mod visage_fields;
@@ -326,6 +327,12 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // for user fields that collide with reserved framework names.
     let expanded = inject::expand(&mut struct_item, &model_attrs)?;
 
+    // 1a. Canonical per-field storage records — built once from the
+    // post-injection struct and shared by the row decoders and every
+    // generated write path, so SQL column names, wrapper order, bind
+    // strategy and at-rest codec cannot drift between emitters.
+    let storage_fields = storage::StorageFields::build(&struct_item, &model_attrs, &field_attrs)?;
+
     // 1b. Hooks opt-in — 3. Emits the `Sealed` + `HasHooks`
     // impl pair when `#[model(hooks)]` is set; otherwise returns an
     // empty `TokenStream` so opt-out models pay zero macro-output
@@ -364,14 +371,14 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         crate::compose::soft_deletable::expand(&struct_item.ident, &model_attrs);
 
     // 2. FromPgRow — positional ordinal decode against the canonical projection.
-    let from_row = from_row::expand(&struct_item, &model_attrs, &field_attrs);
+    let from_row = from_row::expand(&struct_item, &storage_fields);
 
     // 2b. FromJoinedPgRow — sibling decoder that accepts a `prefix` parameter,
     // used by `QuerySet::select_related` to decode both parent (empty
     // prefix) and child (`"rel_{source_column}."`) from a single joined
     // row. Emitted for every model so `.select_related(path)` never fails
     // at compile time for lack of a decoder.
-    let from_joined_row = from_joined_row::expand(&struct_item, &model_attrs, &field_attrs);
+    let from_joined_row = from_joined_row::expand(&struct_item, &storage_fields);
 
     // 2c. shared per-field metadata for portable SQL
     // emission. Built once here so both `crud.rs` (the
@@ -394,6 +401,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         &struct_item,
         &model_attrs,
         &field_attrs,
+        &storage_fields,
         &portable_field_info,
     );
 

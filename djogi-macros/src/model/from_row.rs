@@ -28,45 +28,30 @@
 //! `cargo test` (which runs in debug mode by default). Release builds
 //! drop the assert to keep decode a single `try_get(i)` with no
 //! per-row overhead.
-//! Column names come from field idents (snake_case Rust names match
-//! the SQL columns the migration emits). Raw-identifier fields
-//! (`r#type`) strip the `r#` prefix — matching the descriptor's
-//! convention.
+//! Column names come from the model's canonical storage records
+//! ([`super::storage`]): raw-identifier fields (`r#type`) map to the
+//! unprefixed column (`type`), matching the descriptor's convention.
 //! # Where
 //! Called from `mod.rs` after `inject::expand` has mutated the
-//! struct, so the iterator includes `id`, `created_at`, and
+//! struct, so the records include `id`, `created_at`, and
 //! `updated_at` automatically at the front.
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ItemStruct;
 
-use super::attrs::{FieldAttrs, ModelAttrs};
-use super::sql_bind::{
-    FieldCodecBinding, bind_kind, decode_field_tokens, is_nullable, is_tracked_inner,
-};
+use super::storage::StorageFields;
 
 /// Emit `impl FromPgRow for <Struct>` — the canonical row-decode
 /// contract used by every CRUD terminal and QuerySet terminal.
-/// `model_attrs` provides pk strategy info so we can determine how many
-/// framework fields precede user fields. `field_attrs` carries per-field
-/// metadata including codec information for protected fields with encryption.
-pub fn expand(
-    struct_item: &ItemStruct,
-    model_attrs: &ModelAttrs,
-    field_attrs: &[FieldAttrs],
-) -> TokenStream {
+/// `storage` holds one validated record per struct field (framework
+/// columns first), supplying each field's column name, wrapper shape,
+/// bind strategy and at-rest codec.
+pub fn expand(struct_item: &ItemStruct, storage: &StorageFields) -> TokenStream {
     let name = &struct_item.ident;
     let (impl_generics, ty_generics, where_clause) = struct_item.generics.split_for_impl();
 
-    // Column names — field ident -> SQL column (strip raw-identifier
-    // prefix `r#` so `r#type` serializes to `"type"`). Matches the
-    // convention `stubs.rs` / `descriptor.rs` already use.
-    let col_names: Vec<String> = struct_item
-        .fields
-        .iter()
-        .map(crate::syn_util::column_name_from_field)
-        .collect();
+    let col_names: Vec<&str> = storage.all().iter().map(|f| f.column.as_str()).collect();
 
     let n_cols = col_names.len();
     // COLUMN_LIST is the comma-joined form, baked at macro time. A
@@ -74,46 +59,18 @@ pub fn expand(
     // runtime.
     let column_list: String = col_names.join(", ");
 
-    // Per-column decode token: delegates to `decode_at` for direct types
-    // and to the appropriate `decode_narrowed` / `decode_u64_from_decimal`
-    // variant for widened types (i8/u8 → i16, u16 → i32, u32 → i64,
-    // u64 → Decimal). The `sql_bind` module determines the bind kind from
-    // the field's Rust type; the debug-build column-name guard runs on the
-    // wide read inside each helper.
-    //
-    // Build a codec vector aligned with ALL struct fields (None for framework,
-    // Some/None for users). `field_attrs` is user-only but `struct_item.fields`
-    // includes framework fields at the front, so we can't zip them directly.
-    let n_framework = model_attrs.framework_field_count();
-    let codec_vec: Vec<Option<FieldCodecBinding>> = struct_item
-        .fields
+    // Per-column decode: an encrypted field reads its stored bytes and
+    // decodes them through its codec; widened types (i8/u8 → i16,
+    // u16 → i32, u32 → i64, u64 → Decimal) read the wide wire type and
+    // narrow it; direct types decode into the declared type. Each decode
+    // rebuilds the field's exact `Option` / `Tracked` wrapper order.
+    let field_assignments: Vec<TokenStream> = storage
+        .all()
         .iter()
         .enumerate()
-        .map(|(idx, field)| {
-            if idx < n_framework {
-                None // Framework fields have no codec.
-            } else {
-                let fa_idx = idx - n_framework;
-                let ident = field.ident.as_ref().expect("only named structs supported");
-                field_attrs
-                    .get(fa_idx)
-                    .and_then(|fa| FieldCodecBinding::for_field(fa, name, ident))
-            }
-        })
-        .collect();
-
-    let field_assignments: Vec<TokenStream> = struct_item
-        .fields
-        .iter()
-        .zip(col_names.iter())
-        .enumerate()
-        .map(|(i, (field, col_name))| {
-            let fname = field.ident.as_ref().expect("only named structs supported");
-            let kind = bind_kind(&field.ty);
-            let nullable = is_nullable(&field.ty);
-            let tracked = is_tracked_inner(&field.ty);
-            let decode_expr =
-                decode_field_tokens(&kind, nullable, tracked, i, col_name, codec_vec[i].as_ref());
+        .map(|(i, field)| {
+            let fname = &field.ident;
+            let decode_expr = field.decode_ordinal(i);
             quote! {
                 #fname: #decode_expr
             }

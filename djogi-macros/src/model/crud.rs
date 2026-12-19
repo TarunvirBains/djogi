@@ -84,10 +84,8 @@ use syn::ItemStruct;
 
 use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
 use super::portable_field_emit::{PortableFieldEmitInfo, PortableFieldKind};
-use super::sql_bind::{
-    FieldCodecBinding, bind_kind, create_param_tokens, is_nullable, is_tracked_inner,
-    push_bind_tokens,
-};
+use super::sql_bind::WrapperShape;
+use super::storage::{StorageField, StorageFields};
 
 fn old_new_returning_alias(prefix: &str, idx: usize, col: &str) -> String {
     match prefix {
@@ -133,6 +131,11 @@ fn build_old_new_returning_suffix(all_cols: &[&str], include_new: bool) -> Strin
 /// Called from `mod.rs` after `inject::expand` has mutated `struct_item`, so
 /// the field list already includes `id`, `created_at`, and `updated_at` at the
 /// front.
+/// `storage` holds the model's canonical per-field storage records (see
+/// [`super::storage`]); every SQL column name, bind, and decode below is
+/// derived from them so no write path can disagree with the row decoders.
+/// `field_attrs` is aligned with `storage.user()` (the records' builder
+/// checks the alignment).
 /// `portable_field_info` is the shared per-field metadata vector built by
 /// [`super::portable_field_emit::build`] in `mod.rs`. It is threaded
 /// through here so the emitted `Model::__djogi_emit_field_predicate`
@@ -145,6 +148,7 @@ pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
     field_attrs: &[FieldAttrs],
+    storage: &StorageFields,
     portable_field_info: &[PortableFieldEmitInfo],
 ) -> TokenStream {
     // pk = None skips Model impl in Task 8 adds a composite-PK-
@@ -330,43 +334,15 @@ pub fn expand(
     // For HeerId/RanjId/Serial: id + created_at + updated_at = 3 to skip.
     // For None: created_at + updated_at = 2 to skip.
     // -------------------------------------------------------------------------
-    // pk != "none" always injects 3 framework fields (id, created_at, updated_at).
-    let n_framework = 3;
-    let user_fields: Vec<_> = struct_item
-        .fields
-        .iter()
-        .skip(n_framework)
-        .filter_map(|f| f.ident.as_ref())
-        .cloned()
-        .collect();
+    // pk != "none" always injects 3 framework fields (id, created_at,
+    // updated_at); `storage.user()` holds the user-declared fields that
+    // follow them, aligned with `field_attrs`.
+    let user_storage: &[StorageField] = storage.user();
+    // Rust identifiers of the user fields (raw `r#` prefix kept) — member
+    // access only, never SQL text.
+    let user_fields: Vec<syn::Ident> = user_storage.iter().map(|f| f.ident.clone()).collect();
 
-    // Collect user field types in parallel with user_fields so we can identify
-    // which fields are Tracked<T>. The i-th entry in user_field_types corresponds
-    // to the i-th entry in user_fields.
-    let user_field_types: Vec<_> = struct_item
-        .fields
-        .iter()
-        .skip(n_framework)
-        .map(|f| f.ty.clone())
-        .collect();
-
-    // Returns true when a `syn::Type` is `Tracked<…>` (or any fully-qualified
-    // spelling: `djogi::Tracked<…>`, `::djogi::Tracked<…>`,
-    // `djogi::prelude::Tracked<…>`). Detection is by last-segment ident only
-    // the same approach used for `ForeignKey` detection in `attrs.rs`.
-    // A user-defined type literally named `Tracked` would shadow this; that
-    // trade-off matches the existing ForeignKey convention and is acceptable.
-    let is_tracked = |ty: &syn::Type| -> bool {
-        let syn::Type::Path(syn::TypePath { path, .. }) = ty else {
-            return false;
-        };
-        path.segments
-            .last()
-            .map(|seg| seg.ident == "Tracked")
-            .unwrap_or(false)
-    };
-
-    let n_user = user_fields.len();
+    let n_user = user_storage.len();
 
     // -------------------------------------------------------------------------
     // Canonical column list — the comma-joined sequence of column names in
@@ -380,15 +356,12 @@ pub fn expand(
     // mis-decode against migrations that happen to list user columns
     // before framework columns (the `accounts` fixture is the
     // canonical example).
-    // Strips raw-identifier prefixes (`r#type` -> `type`) to match the
-    // convention already used in `stubs.rs` / `descriptor.rs` /
-    // `from_row.rs`.
+    // Column names are the storage records' canonical SQL names, so a
+    // raw-identifier field (`r#type`) is the column `type` everywhere —
+    // matching `stubs.rs` / `descriptor.rs` / `from_row.rs`.
     // -------------------------------------------------------------------------
     let framework_cols: [&str; 3] = ["id", "created_at", "updated_at"];
-    let user_col_names: Vec<String> = user_fields
-        .iter()
-        .map(crate::syn_util::column_name_from_ident)
-        .collect();
+    let user_col_names: Vec<String> = user_storage.iter().map(|f| f.column.clone()).collect();
     let column_list: String = framework_cols
         .iter()
         .map(|s| (*s).to_string())
@@ -404,48 +377,36 @@ pub fn expand(
     // `()` are invalid SQL and `INSERT ... () VALUES ()` is rejected by
     // Postgres. `DEFAULT VALUES` is standard SQL and Postgres-supported.
     // -------------------------------------------------------------------------
+    // The user-column list shared by every INSERT below (create,
+    // create_with_id, create_or_find, bulk create / upsert): canonical
+    // column names in declaration order.
+    let user_col_list: String = user_col_names.join(", ");
     let insert_sql = if n_user == 0 {
         format!("INSERT INTO {table} DEFAULT VALUES RETURNING {column_list}")
     } else {
-        let insert_columns: Vec<String> = user_fields.iter().map(|i| i.to_string()).collect();
-        let insert_col_list = insert_columns.join(", ");
         let insert_placeholders: Vec<String> = (1..=n_user).map(|i| format!("${i}")).collect();
         let insert_placeholder_list = insert_placeholders.join(", ");
         format!(
-            "INSERT INTO {table} ({insert_col_list}) VALUES ({insert_placeholder_list}) RETURNING {column_list}"
+            "INSERT INTO {table} ({user_col_list}) VALUES ({insert_placeholder_list}) RETURNING {column_list}"
         )
     };
-    // Per-user-field at-rest codec bindings, aligned with `user_fields`.
-    // Every write path below (create, create_with_id, create_or_find, save,
-    // bulk create / upsert) reads its codec from this one vector, so a field
-    // declared `#[field(protected(codec = "..."))]` is encoded on every path
-    // that binds its value.
-    let user_field_codecs: Vec<Option<FieldCodecBinding>> = user_fields
-        .iter()
-        .zip(field_attrs.iter())
-        .map(|(f, fa)| FieldCodecBinding::for_field(fa, name, f))
-        .collect();
 
     // Create params: one &(dyn ToSql + Sync) per user field, in order.
     // Used to build the __params vec in the create body.
-    // For widened types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal)
-    // and for codec-encoded fields, `create_param_tokens` returns a
-    // pre-declaration (`let __bind_N = widen_or_encode(value.field)`) and a
-    // slice entry (`&__bind_N as …`). The declarations must appear before the
-    // slice literal so the borrows are valid. For direct types, the
-    // pre-declaration is empty and the entry is `&value.field as …`.
+    // Widened types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal) and
+    // encrypted fields get a pre-declaration (`let __bind_N = widen_or_encode
+    // (value.field)`) and a slice entry (`&__bind_N as …`). The declarations
+    // must appear before the slice literal so the borrows are valid. For
+    // direct types, the pre-declaration is empty and the entry is
+    // `&value.field as …`. Every encrypted field is encoded here because the
+    // storage record carries its codec — there is no separate lookup to miss.
     let (create_param_pre_decls, create_param_entries): (Vec<TokenStream>, Vec<TokenStream>) =
-        user_fields
+        user_storage
             .iter()
-            .zip(user_field_types.iter())
-            .zip(user_field_codecs.iter())
             .enumerate()
-            .map(|(slot, ((f, ty), codec))| {
-                let kind = bind_kind(ty);
-                let nullable = is_nullable(ty);
-                let tracked = is_tracked_inner(ty);
-                let val_expr = quote! { value.#f };
-                create_param_tokens(&kind, nullable, tracked, val_expr, slot, codec.as_ref())
+            .map(|(slot, f)| {
+                let ident = &f.ident;
+                f.slice_param(quote! { value.#ident }, slot)
             })
             .unzip();
 
@@ -493,95 +454,50 @@ pub fn expand(
     // - Zero rows → `DjogiError::LockConflict`.
     // When absent (no version field): current behavior (no change).
     // -------------------------------------------------------------------------
-    let version_field_info: Option<(syn::Ident, String)> =
-        field_attrs.iter().enumerate().find_map(|(i, fa)| {
-            if fa.version {
-                let f = &user_fields[i];
-                let col_str = crate::syn_util::column_name_from_ident(f);
-                Some((f.clone(), col_str))
-            } else {
-                None
-            }
-        });
+    let version_field_info: Option<(syn::Ident, String)> = user_storage
+        .iter()
+        .zip(field_attrs.iter())
+        .find_map(|(f, fa)| fa.version.then(|| (f.ident.clone(), f.column.clone())));
 
     // Build per-field token fragments for the runtime accumulator loop.
     // Version field is excluded here — it gets its own special SET fragment.
-    let save_set_fragments: Vec<TokenStream> = user_fields
+    // The shape decides dirty gating:
+    // - `Tracked<T>` / `Tracked<Option<T>>`: the outer `Tracked` observes
+    //   every assignment (including `None` <-> `Some` for the nullable
+    //   form), so the column is written only when it is dirty.
+    // - `Option<Tracked<T>>`: written on every save. The inner `Tracked`
+    //   cannot see the `None` -> `Some(clean)` and `Some(_)` -> `None`
+    //   transitions, so gating on it would skip real changes. Prefer
+    //   `Tracked<Option<T>>` for full dirty tracking of an optional field.
+    // - Untracked fields: written on every save.
+    // `self.<field>` is only borrowed: the bind clones (direct), copies
+    // (widened) or encodes from a borrow (encrypted).
+    let save_set_fragments: Vec<TokenStream> = user_storage
         .iter()
-        .zip(user_field_types.iter())
         .zip(field_attrs.iter())
-        .zip(user_field_codecs.iter())
-        .filter_map(|(((f, ty), fa), codec)| {
+        .filter_map(|(f, fa)| {
             // Version field has its own SET emission: `col = col + 1`.
             // Exclude it from the dirty-aware user-field loop.
             if fa.version {
                 return None;
             }
-            let col_str = crate::syn_util::column_name_from_ident(f);
-            let col_eq = format!("{col_str} = ");
-            let kind = bind_kind(ty);
-            let nullable = is_nullable(ty);
-            let codec = codec.as_ref();
-            if is_tracked(ty) {
-                // Tracked<T>: emit only when dirty.
-                // `(*self.<f>).clone()` gives the inner `T` via Deref.
-                // Pass tracked=false because we've already extracted T;
-                // `push_bind_tokens` sees T, not Tracked<T>.
-                let inner_expr = quote! { (*self.#f).clone() };
-                let push_stmt = push_bind_tokens(&kind, nullable, false, inner_expr, codec);
-                Some(quote! {
-                    if self.#f.is_dirty() {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(#col_eq);
-                        #push_stmt;
+            let ident = &f.ident;
+            let col_eq = format!("{} = ", f.column);
+            let push_stmt = f.push_bind(quote! { self.#ident }, false);
+            let assignment = quote! {
+                if __first { __first = false; } else { __acc.push_sql(", "); }
+                __acc.push_sql(#col_eq);
+                #push_stmt;
+            };
+            Some(if f.shape.is_outer_tracked() {
+                quote! {
+                    if self.#ident.is_dirty() {
+                        #assignment
                     }
-                })
-            } else if is_tracked_inner(ty) {
-                // Option<Tracked<T>>: emitted unconditionally on every save.
-                // `is_tracked(ty)` is false (the outermost type is `Option`,
-                // not `Tracked`), but `is_tracked_inner(ty)` is true because
-                // the inner type after Option-stripping is `Tracked<T>`.
-                // **Why unconditional**: checking `is_dirty()` on the inner
-                // Tracked<T> misses two transitions that change the field value:
-                // 1. None → Some(clean_value) — inner is not dirty, but the
-                // column must change from NULL to the new value.
-                // 2. Some(_) → None — the Option evaluates to None
-                // so `as_ref().map(|t| t.is_dirty()).unwrap_or(false)`
-                // returns false, but the column must be NULLed.
-                // Emitting unconditionally is always correct at the cost of one
-                // extra bind slot when neither transition has occurred. For full
-                // dirty-tracking of optional fields, prefer `Tracked<Option<T>>`
-                // (Tracked is the outer wrapper; it detects any assignment to the
-                // field, including None ↔ Some transitions).
-                // Inner expr: `as_ref().map(|__t| (**__t).clone())` → `Option<T>`.
-                // Two dereferences in `(**__t).clone()`:
-                // - First `*`: `&Tracked<T>` → `Tracked<T>` (reference deref)
-                // - Second `*`: `Tracked<T>` → `T` (via `Tracked: Deref<Target=T>`)
-                // `push_bind_tokens` receives `Option<T>` (nullable=true,
-                // tracked=false), correctly applying widening (if any).
-                let inner_expr = quote! { self.#f.as_ref().map(|__t| (**__t).clone()) };
-                let push_stmt = push_bind_tokens(&kind, nullable, false, inner_expr, codec);
-                Some(quote! {
-                    {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(#col_eq);
-                        #push_stmt;
-                    }
-                })
+                }
             } else {
-                // Non-Tracked: unconditional — behavioral regression guard for
-                // models that do not opt into dirty tracking.
-                // `self.#f.clone()` may be T or Option<T>; tracked=false.
-                let field_expr = quote! { self.#f.clone() };
-                let push_stmt = push_bind_tokens(&kind, nullable, false, field_expr, codec);
-                Some(quote! {
-                    {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(#col_eq);
-                        #push_stmt;
-                    }
-                })
-            }
+                quote! { { #assignment } }
+            })
         })
         .collect();
 
@@ -589,26 +505,25 @@ pub fn expand(
     // and call mark_clean(). `Tracked::new(T)` already constructs with dirty=false
     // so this is defensive — but required by the Task 2 contract so that future
     // in-place rehydration changes cannot silently break the invariant.
-    // Two shapes:
-    // - `Tracked<T>`: `self.#f.mark_clean()`
-    // - `Option<Tracked<T>>`: `if let Some(ref mut __t) = self.#f { __t.mark_clean(); }`
-    let mark_clean_fragments: Vec<TokenStream> = user_fields
+    // Shapes:
+    // - `Tracked<T>` / `Tracked<Option<T>>`: `self.#f.mark_clean()`
+    // - `Option<Tracked<T>>`: mark the inner `Tracked` clean when `Some`.
+    let mark_clean_fragments: Vec<TokenStream> = user_storage
         .iter()
-        .zip(user_field_types.iter())
-        .filter_map(|(f, ty)| {
-            if is_tracked(ty) {
-                Some(quote! { self.#f.mark_clean(); })
-            } else if is_tracked_inner(ty) {
-                // Option<Tracked<T>>: mark clean if Some.
+        .filter_map(|f| {
+            let ident = &f.ident;
+            match f.shape {
+                WrapperShape::Tracked | WrapperShape::TrackedNullable => {
+                    Some(quote! { self.#ident.mark_clean(); })
+                }
                 // `ref mut __t` borrows the inner Tracked<T> in place;
                 // `mark_clean()` takes `&mut self`.
-                Some(quote! {
-                    if let ::std::option::Option::Some(ref mut __t) = self.#f {
+                WrapperShape::NullableTracked => Some(quote! {
+                    if let ::std::option::Option::Some(ref mut __t) = self.#ident {
                         __t.mark_clean();
                     }
-                })
-            } else {
-                None
+                }),
+                WrapperShape::Bare | WrapperShape::Nullable => None,
             }
         })
         .collect();
@@ -807,7 +722,9 @@ pub fn expand(
             .proxy_default_order
             .iter()
             .map(|(field_ident, dir)| {
-                let column_lit = field_ident.to_string();
+                // Canonical SQL column — a raw identifier (`r#type`) orders
+                // by the column `type`.
+                let column_lit = crate::syn_util::column_name_from_ident(field_ident);
                 let dir_tokens = match dir {
                     crate::model::proxy::OrderDir::Asc => {
                         quote! { ::djogi::query::Direction::Asc }
@@ -1086,7 +1003,16 @@ pub fn expand(
             )
         } else if let Some(&(seq_idx, parent_col)) = seq_within_fields.first() {
             let seq_field_ident = &user_fields[seq_idx];
-            let parent_col_ident = format_ident!("{}", parent_col);
+            // The parent is named by its SQL column; member access needs the
+            // field's Rust identifier, which keeps any raw `r#` prefix.
+            let Some(parent_field) = storage.user_column(parent_col) else {
+                let msg = format!(
+                    "`sequence_within = \"{parent_col}\"` does not name a field of this model"
+                );
+                return syn::Error::new_spanned(seq_field_ident, msg).to_compile_error();
+            };
+            let parent_col_ident = &parent_field.ident;
+            let parent_col = parent_field.column.as_str();
             let seq_table = format!("{table}_seq_{parent_col}");
             let upsert_sql = format!(
                 "INSERT INTO {seq_table} (parent_id, last_seq) VALUES ($1, 1) \
@@ -2083,13 +2009,11 @@ pub fn expand(
                 "INSERT INTO {table} (id) VALUES ($1) ON CONFLICT (id) DO NOTHING RETURNING {column_list}"
             )
         } else {
-            let cols: Vec<String> = user_fields.iter().map(|i| i.to_string()).collect();
-            let col_list = cols.join(", ");
             // id binds to $1; user fields shift by 1 → $2..$n_user+1
             let vals: Vec<String> = (2..=n_user + 1).map(|n| format!("${n}")).collect();
             let val_list = vals.join(", ");
             format!(
-                "INSERT INTO {table} (id, {col_list}) VALUES ($1, {val_list}) ON CONFLICT (id) DO NOTHING RETURNING {column_list}"
+                "INSERT INTO {table} (id, {user_col_list}) VALUES ($1, {val_list}) ON CONFLICT (id) DO NOTHING RETURNING {column_list}"
             )
         };
 
@@ -2155,15 +2079,7 @@ pub fn expand(
     // emit a compile-time `unimplemented!` body for those models
     // callers can still use `create()` row-by-row.
     // -------------------------------------------------------------------------
-    let bulk_insert_col_list = if n_user == 0 {
-        String::new()
-    } else {
-        user_fields
-            .iter()
-            .map(|f| f.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let bulk_insert_col_list = user_col_list.clone();
 
     // For `bulk_upsert`'s ON CONFLICT DO UPDATE SET — every user col
     // plus `updated_at = now()`. If the conflict key is itself a user
@@ -2172,9 +2088,9 @@ pub fn expand(
     let bulk_upsert_set_list = if n_user == 0 {
         "updated_at = now()".to_string()
     } else {
-        let mut parts: Vec<String> = user_fields
+        let mut parts: Vec<String> = user_col_names
             .iter()
-            .map(|f| format!("{f} = EXCLUDED.{f}"))
+            .map(|c| format!("{c} = EXCLUDED.{c}"))
             .collect();
         parts.push("updated_at = now()".to_string());
         parts.join(", ")
@@ -2191,7 +2107,7 @@ pub fn expand(
             "created_at".to_string(),
             "updated_at".to_string(),
         ];
-        v.extend(user_fields.iter().map(|f| f.to_string()));
+        v.extend(user_col_names.iter().cloned());
         v
     };
     let bulk_valid_columns_lit = bulk_valid_columns.iter().map(|s| quote! { #s });
@@ -2202,9 +2118,10 @@ pub fn expand(
     // an upsert keyed on one would silently degrade to a plain insert. The
     // runtime check rejects such a key with a typed validation error instead.
     // Models without encrypted fields emit nothing here.
-    let encrypted_column_names: Vec<String> = user_field_codecs
+    let encrypted_column_names: Vec<String> = user_storage
         .iter()
-        .filter_map(|codec| codec.as_ref().map(|c| c.field.clone()))
+        .filter(|f| f.codec().is_some())
+        .map(|f| f.column.clone())
         .collect();
     let reject_encrypted_conflict_cols = if encrypted_column_names.is_empty() {
         TokenStream::new()
@@ -2244,18 +2161,12 @@ pub fn expand(
     let per_row_binds: TokenStream = if n_user == 0 {
         quote! {}
     } else {
-        let field_bind_stmts: Vec<TokenStream> = user_fields
+        let field_bind_stmts: Vec<TokenStream> = user_storage
             .iter()
-            .zip(user_field_types.iter())
-            .zip(user_field_codecs.iter())
             .enumerate()
-            .map(|(i, ((f, ty), codec))| {
-                let kind = bind_kind(ty);
-                let nullable = is_nullable(ty);
-                let tracked = is_tracked_inner(ty);
-                let field_expr = quote! { row.#f };
-                let push_stmt =
-                    push_bind_tokens(&kind, nullable, tracked, field_expr, codec.as_ref());
+            .map(|(i, f)| {
+                let ident = &f.ident;
+                let push_stmt = f.push_bind(quote! { row.#ident }, true);
                 if i == 0 {
                     quote! {
                         __acc.push_sql("(");
@@ -2407,17 +2318,11 @@ pub fn expand(
         // Like `per_row_binds` but with the PK bound first (`id` column).
         // Uses `push_bind_tokens` for each user field so widened types get
         // the appropriate shim.
-        let user_field_bind_stmts: Vec<TokenStream> = user_fields
+        let user_field_bind_stmts: Vec<TokenStream> = user_storage
             .iter()
-            .zip(user_field_types.iter())
-            .zip(user_field_codecs.iter())
-            .map(|((f, ty), codec)| {
-                let kind = bind_kind(ty);
-                let nullable = is_nullable(ty);
-                let tracked = is_tracked_inner(ty);
-                let field_expr = quote! { row.#f };
-                let push_stmt =
-                    push_bind_tokens(&kind, nullable, tracked, field_expr, codec.as_ref());
+            .map(|f| {
+                let ident = &f.ident;
+                let push_stmt = f.push_bind(quote! { row.#ident }, true);
                 quote! {
                     __acc.push_sql(", ");
                     #push_stmt;
@@ -2759,19 +2664,27 @@ pub fn expand(
     let idempotency_methods_impl = match (&model_attrs.idempotency_key, n_user) {
         // Attribute set + at least one user column: real methods.
         (Some(key_str), n) if n > 0 => {
-            let key_ident = format_ident!("{}", key_str);
+            // The key names a column; member access needs the field's Rust
+            // identifier (raw `r#` prefix kept) and SQL needs its canonical
+            // column name.
+            let Some(key_field) = storage.user_column(key_str) else {
+                let msg = format!(
+                    "`idempotency_key = \"{key_str}\"` does not name a field of this model"
+                );
+                return syn::Error::new_spanned(name, msg).to_compile_error();
+            };
+            let key_ident = &key_field.ident;
+            let key_col = key_field.column.as_str();
             let insert_or_nothing_sql = {
-                let cols: Vec<String> = user_fields.iter().map(|i| i.to_string()).collect();
-                let col_list = cols.join(", ");
                 let placeholders: Vec<String> = (1..=n_user).map(|i| format!("${i}")).collect();
                 let ph_list = placeholders.join(", ");
                 format!(
-                    "INSERT INTO {table} ({col_list}) VALUES ({ph_list}) \
-                     ON CONFLICT ({key_str}) DO NOTHING RETURNING {column_list}"
+                    "INSERT INTO {table} ({user_col_list}) VALUES ({ph_list}) \
+                     ON CONFLICT ({key_col}) DO NOTHING RETURNING {column_list}"
                 )
             };
             let select_by_key_sql =
-                format!("SELECT {column_list} FROM {table} WHERE {key_str} = $1 LIMIT 1");
+                format!("SELECT {column_list} FROM {table} WHERE {key_col} = $1 LIMIT 1");
 
             // The `create_or_find` outbox emission policy — fire the
             // Create event only when the insert actually inserted a
@@ -2804,62 +2717,25 @@ pub fn expand(
             // types emit an empty pre-declaration and bind the field value
             // inline.
             let (cof_insert_pre_decls, cof_insert_entries): (Vec<TokenStream>, Vec<TokenStream>) =
-                user_fields
+                user_storage
                     .iter()
-                    .zip(user_field_types.iter())
-                    .zip(user_field_codecs.iter())
                     .enumerate()
-                    .map(|(slot, ((f, ty), codec))| {
-                        let kind = bind_kind(ty);
-                        let nullable = is_nullable(ty);
-                        let tracked = is_tracked_inner(ty);
-                        let val_expr = quote! { row.#f };
-                        create_param_tokens(
-                            &kind,
-                            nullable,
-                            tracked,
-                            val_expr,
-                            slot,
-                            codec.as_ref(),
-                        )
+                    .map(|(slot, f)| {
+                        let ident = &f.ident;
+                        f.slice_param(quote! { row.#ident }, slot)
                     })
                     .unzip();
 
             // ── Bind shim for the fallback SELECT key param ──────────────────
-            // The fallback SELECT after an ON CONFLICT hit binds the idempotency
-            // key value as `$1`. If the key field is a widened type, the old
-            // direct `&row.#key_ident as &(dyn ToSql + Sync)` would fail or
-            // send the wrong wire type. Look up the key field's type in the
-            // user-field list and apply `create_param_tokens` on slot 0.
-            // No codec: an encrypted-at-rest field cannot be the idempotency
-            // key (rejected at expansion by
-            // `protected::validate_encrypted_field_roles` — randomized
-            // ciphertext never matches the `ON CONFLICT` target or this
-            // equality lookup), so the key always binds its plain value.
+            // The fallback SELECT after an ON CONFLICT hit binds the
+            // idempotency key value as `$1`, through the key field's own
+            // storage record so a widened key type binds its wire type. An
+            // encrypted-at-rest field cannot be the idempotency key (rejected
+            // at expansion by `protected::validate_encrypted_field_roles` —
+            // randomized ciphertext never matches the `ON CONFLICT` target or
+            // this equality lookup), so the key always binds its plain value.
             let (cof_key_pre_decl, cof_key_entry) =
-                if let Some(idx) = user_fields.iter().position(|f| f == &key_ident) {
-                    let key_ty = &user_field_types[idx];
-                    create_param_tokens(
-                        &bind_kind(key_ty),
-                        is_nullable(key_ty),
-                        is_tracked_inner(key_ty),
-                        quote! { row.#key_ident },
-                        0,
-                        None,
-                    )
-                } else {
-                    // Key field not found — this is unreachable when the macro
-                    // attribute is validated correctly (the key must be an
-                    // existing field). Fallback to direct bind so downstream
-                    // compilation surfaces the name-resolution error naturally.
-                    (
-                        TokenStream::new(),
-                        quote! {
-                            &row.#key_ident
-                                as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)
-                        },
-                    )
-                };
+                key_field.slice_param(quote! { row.#key_ident }, 0);
 
             quote! {
                 /// Idempotent create — insert a row keyed off the
@@ -2939,7 +2815,7 @@ pub fn expand(
                     ctx: &mut ::djogi::context::DjogiContext,
                     rows: ::std::vec::Vec<Self>,
                 ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
-                    Self::bulk_upsert(ctx, rows, &[#key_str]).await
+                    Self::bulk_upsert(ctx, rows, &[#key_col]).await
                 }
             }
         }
@@ -3187,17 +3063,11 @@ pub fn expand(
                     PkStrategy::None => unreachable!("handled by early return"),
                     PkStrategy::Custom(_) => quote! { __acc.push_bind(row.id); },
                 };
-                let uf_bind_stmts: Vec<TokenStream> = user_fields
+                let uf_bind_stmts: Vec<TokenStream> = user_storage
                     .iter()
-                    .zip(user_field_types.iter())
-                    .zip(user_field_codecs.iter())
-                    .map(|((f, ty), codec)| {
-                        let kind = bind_kind(ty);
-                        let nullable = is_nullable(ty);
-                        let tracked = is_tracked_inner(ty);
-                        let field_expr = quote! { row.#f };
-                        let push_stmt =
-                            push_bind_tokens(&kind, nullable, tracked, field_expr, codec.as_ref());
+                    .map(|f| {
+                        let ident = &f.ident;
+                        let push_stmt = f.push_bind(quote! { row.#ident }, true);
                         quote! {
                             __acc.push_sql(", ");
                             #push_stmt;
@@ -4631,12 +4501,12 @@ mod tests {
         ] {
             let body = method_body(&file, method);
             assert!(
-                body.contains(&format!("{}&{receiver}.token", encode_call("token"))),
+                body.contains(&format!("{}(&{receiver}.token)", encode_call("token"))),
                 "`{method}` must encode `token`: {body}"
             );
             assert!(
                 body.contains(&format!(
-                    "::std::option::Option::as_ref(&{receiver}.recovery)"
+                    "::core::option::Option::as_ref(&{receiver}.recovery)"
                 )),
                 "`{method}` must encode `recovery` through Option::as_ref: {body}"
             );
@@ -4653,7 +4523,7 @@ mod tests {
             for field in ["token", "recovery"] {
                 assert!(
                     !body.contains(&format!(
-                        "&{receiver}.{field}as&(dyn::djogi::__private::postgres_types::ToSql+Sync)"
+                        "&{receiver}.{field}as&(dyn::djogi::__private::postgres_types::ToSql+::core::marker::Sync)"
                     )),
                     "`{method}` must never bind the plaintext of `{field}`: {body}"
                 );
@@ -4661,7 +4531,7 @@ mod tests {
             // The plaintext idempotency key still binds directly.
             assert!(
                 body.contains(&format!(
-                    "&{receiver}.request_keyas&(dyn::djogi::__private::postgres_types::ToSql+Sync)"
+                    "&{receiver}.request_keyas&(dyn::djogi::__private::postgres_types::ToSql+::core::marker::Sync)"
                 )),
                 "`{method}` binds the plain column directly: {body}"
             );
@@ -4674,7 +4544,7 @@ mod tests {
         for method in ["bulk_create", "bulk_upsert"] {
             let body = method_body(&file, method);
             assert!(
-                body.contains(&format!("{}&row.token", encode_call("token"))),
+                body.contains(&format!("{}(&row.token)", encode_call("token"))),
                 "`{method}` must encode `token`: {body}"
             );
             assert!(
@@ -4696,6 +4566,75 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("isencryptedatrestand"), "{body}");
+    }
+
+    /// Every string literal in `tokens`, in emission order.
+    fn string_literals(tokens: TokenStream, out: &mut Vec<String>) {
+        for tree in tokens {
+            match tree {
+                proc_macro2::TokenTree::Group(group) => string_literals(group.stream(), out),
+                proc_macro2::TokenTree::Literal(lit) => {
+                    if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&lit.to_string()) {
+                        out.push(s.value());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn raw_identifier_fields_never_reach_generated_sql() {
+        let expanded = crate::model::expand(
+            quote! { table = "raw_ident_emit", pk = HeerId, idempotency_key = "type" },
+            quote! {
+                #[derive(Debug, Clone)]
+                pub struct RawIdentEmit {
+                    #[field(unique)]
+                    pub r#type: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted raw-identifier field",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub r#ref: Option<String>,
+                    pub r#move: djogi::Tracked<u8>,
+                }
+            },
+        );
+        let rendered = expanded.to_string();
+        assert!(!rendered.contains("compile_error"), "{rendered}");
+        let mut literals = Vec::new();
+        string_literals(expanded, &mut literals);
+        let sql: Vec<&String> = literals
+            .iter()
+            .filter(|l| l.contains("INSERT INTO") || l.contains("UPDATE") || l.contains("SELECT"))
+            .collect();
+        assert!(!sql.is_empty(), "expansion must contain SQL literals");
+        for literal in &literals {
+            assert!(
+                !literal.contains("r#"),
+                "a generated string literal carries a raw-identifier prefix: {literal:?}"
+            );
+        }
+        assert!(
+            literals.iter().any(|l| l
+                == "INSERT INTO raw_ident_emit (type, ref, move) VALUES ($1, $2, $3) \
+                    RETURNING id, created_at, updated_at, type, ref, move"),
+            "{literals:#?}"
+        );
+        assert!(
+            literals
+                .iter()
+                .any(|l| l.contains("ON CONFLICT (type) DO NOTHING")),
+            "{literals:#?}"
+        );
+        assert!(
+            literals
+                .iter()
+                .any(|l| l.contains("type = EXCLUDED.type, ref = EXCLUDED.ref")),
+            "{literals:#?}"
+        );
     }
 
     #[test]

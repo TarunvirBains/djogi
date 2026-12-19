@@ -1331,3 +1331,17 @@ harness = true
 name = "verify_column_unique"
 path = "../tests/integration/verify_column_unique.rs"
 harness = true
+
+# Raw-identifier fields (`r#type`) name their SQL column without the `r#`
+# prefix on every generated read and write path (issue #518).
+[[test]]
+name = "raw_identifier_columns"
+path = "../tests/integration/raw_identifier_columns.rs"
+harness = true
+
+# Every supported `Option` / `Tracked` field shape binds, decodes and
+# dirty-tracks according to its declared wrapper order.
+[[test]]
+name = "field_wrapper_shapes"
+path = "../tests/integration/field_wrapper_shapes.rs"
+harness = true

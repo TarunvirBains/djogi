@@ -30,62 +30,30 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ItemStruct;
 
-use super::attrs::{FieldAttrs, ModelAttrs};
-use super::sql_bind::{
-    FieldCodecBinding, bind_kind, decode_joined_field_tokens, is_nullable, is_tracked_inner,
-};
+use super::storage::StorageFields;
 
 /// Generate the `FromJoinedPgRow` impl for `struct_item`.
-/// `model_attrs` provides pk strategy info for framework field count.
-/// `field_attrs` carries per-field metadata including codec information
-/// for protected fields with encryption.
-pub fn expand(
-    struct_item: &ItemStruct,
-    model_attrs: &ModelAttrs,
-    field_attrs: &[FieldAttrs],
-) -> TokenStream {
+/// `storage` holds one validated record per struct field (framework
+/// columns first), supplying each field's column name, wrapper shape,
+/// bind strategy and at-rest codec. The alias derived from `prefix` only
+/// locates a column; an encrypted field always decodes under its own
+/// codec binding.
+pub fn expand(struct_item: &ItemStruct, storage: &StorageFields) -> TokenStream {
     let name = &struct_item.ident;
     let (impl_generics, ty_generics, where_clause) = struct_item.generics.split_for_impl();
 
-    // Build a codec vector aligned with ALL struct fields (None for framework,
-    // Some/None for users). `field_attrs` is user-only but `struct_item.fields`
-    // includes framework fields at the front, so we can't zip them directly.
-    let n_framework = model_attrs.framework_field_count();
-    let codec_vec: Vec<Option<FieldCodecBinding>> = struct_item
-        .fields
+    // One prefix-aware decode per field. Direct types read the declared
+    // type by name; widened types (i8/u8/u16/u32/u64) read the wide wire
+    // type and narrow it; encrypted fields read their stored bytes by name
+    // and decode them through the codec. Each decode rebuilds the field's
+    // exact `Option` / `Tracked` wrapper order.
+    let field_assignments: Vec<TokenStream> = storage
+        .all()
         .iter()
         .enumerate()
         .map(|(idx, field)| {
-            if idx < n_framework {
-                None // Framework fields have no codec.
-            } else {
-                let fa_idx = idx - n_framework;
-                let ident = field.ident.as_ref().expect("only named structs supported");
-                field_attrs
-                    .get(fa_idx)
-                    .and_then(|fa| FieldCodecBinding::for_field(fa, name, ident))
-            }
-        })
-        .collect();
-
-    // One prefix-aware decode per field. For direct types, uses
-    // `row.try_get::<_, _>` (same as before). For widened types
-    // (i8/u8/u16/u32/u64), delegates to the appropriate
-    // `decode_narrowed_by_name` / `decode_u64_from_decimal_by_name` variant
-    // so the narrowing conversion is applied after the wide-type read.
-    // For protected fields, reads Vec<u8> by name and calls codec decode.
-    let field_assignments: Vec<TokenStream> = struct_item
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(idx, f)| {
-            let fname = f.ident.as_ref().expect("only named structs supported");
-            // Raw identifiers (`r#type`) must strip the `r#` prefix to match
-            // the SQL column name — same rule as `from_row::expand`.
-            let col_name = crate::syn_util::column_name_from_field(f);
-            let kind = bind_kind(&f.ty);
-            let nullable = is_nullable(&f.ty);
-            let tracked = is_tracked_inner(&f.ty);
+            let fname = &field.ident;
+            let col_name = field.column.as_str();
             let col_name_expr = quote! {
                 &::djogi::__private::pg::joined_alias_for_prefix(
                     prefix,
@@ -93,25 +61,19 @@ pub fn expand(
                     #col_name,
                 ) as &str
             };
-            let decode_expr = decode_joined_field_tokens(
-                &kind,
-                nullable,
-                tracked,
-                col_name_expr,
-                codec_vec[idx].as_ref(),
-            );
+            let decode_expr = field.decode_joined(col_name_expr);
             quote! {
                 #fname: #decode_expr
             }
         })
         .collect();
 
-    let debug_alias_guards: Vec<TokenStream> = struct_item
-        .fields
+    let debug_alias_guards: Vec<TokenStream> = storage
+        .all()
         .iter()
         .enumerate()
-        .map(|(idx, f)| {
-            let col_name = crate::syn_util::column_name_from_field(f);
+        .map(|(idx, field)| {
+            let col_name = field.column.as_str();
             quote! {
                 {
                     let __expected_alias = ::djogi::__private::pg::joined_alias_for_prefix(
