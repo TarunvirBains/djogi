@@ -1,0 +1,9 @@
+error[E0080]: evaluation panicked: proxy model `AccountView` declares column `nickname`, which its parent `Account` does not declare; a proxy can only map columns of the table it shares
+  --> $DIR/proxy_unknown_column.rs:16:9
+   |
+16 |     pub nickname: String,
+   |         ^^^^^^^^ evaluation of `_` failed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0080`.

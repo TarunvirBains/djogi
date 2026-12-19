@@ -332,6 +332,31 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // generated write path, so SQL column names, wrapper order, bind
     // strategy and at-rest codec cannot drift between emitters.
     let storage_fields = storage::StorageFields::build(&struct_item, &model_attrs, &field_attrs)?;
+    // `StorageModel` — the storage owner, table and per-column at-rest
+    // classification as compile-time constants. Encrypted columns encode
+    // and decode under the owner; a proxy additionally checks at compile
+    // time that it maps its parent's table and columns exactly.
+    let storage_model = storage_fields.emit_storage_model(&struct_item, &model_attrs);
+
+    // ModelDescriptor constant + inventory registration. Built before the
+    // other emitters because `Model::descriptor()` returns this constant: if
+    // the descriptor cannot be built (an invalid `tree_edge`, index
+    // declaration or `default_filter`), emit only the struct and that one
+    // diagnostic rather than a cascade of errors from items referencing it.
+    // `computed_attrs` is threaded through so the emitter can populate
+    // `ModelDescriptor.computed_fields` with one `ComputedFieldDescriptor`
+    // literal per parsed `#[computed]` field.
+    let descriptor =
+        match descriptor::expand(&struct_item, &model_attrs, &field_attrs, &computed_attrs) {
+            Ok(tokens) => tokens,
+            Err(err) => {
+                let error = err.to_compile_error();
+                return Ok(quote::quote! {
+                    #expanded
+                    #error
+                });
+            }
+        };
 
     // 1b. Hooks opt-in — 3. Emits the `Sealed` + `HasHooks`
     // impl pair when `#[model(hooks)]` is set; otherwise returns an
@@ -404,12 +429,6 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         &storage_fields,
         &portable_field_info,
     );
-
-    // 4. ModelDescriptor + inventory::submit! for migration-differ consumption.
-    // `computed_attrs` is threaded through so the emitter can
-    // populate `ModelDescriptor.computed_fields` with one
-    // `ComputedFieldDescriptor` literal per parsed `#[computed]` field.
-    let descriptor = descriptor::expand(&struct_item, &model_attrs, &field_attrs, &computed_attrs);
 
     // 4b. Cacheable + DeltaSyncCacheable auto-emission — 2.
     // Both arms route through `sassi-codegen` so the surface stays in
@@ -514,6 +533,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     Ok(quote::quote! {
         #expanded
+        #storage_model
         #hooks_impl
         #auditable_impl
         #soft_deletable_impl

@@ -585,21 +585,18 @@ pub fn expand(
     };
 
     // -------------------------------------------------------------------------
-    // `descriptor()` — looks up the ModelDescriptor emitted by descriptor.rs.
-    // `inventory::iter::<T>` is a ZST implementing IntoIterator — no parens.
-    // Keyed on `type_name` (the struct ident string), NOT `table_name`.
-    // Proxy and parent models share a `table_name` by definition, so a
-    // `table_name`-keyed find is non-deterministic when both are registered.
-    // `type_name` is unique across all registered models — `DuplicateModelTypeName`
-    // validation in projection.rs enforces this invariant.
+    // `descriptor()` — this model's own descriptor, from the associated
+    // constant `descriptor.rs` emits. No inventory search: a lookup keyed on
+    // the bare type name returns whichever registration comes first when
+    // two models share a name, which would hand one model another's
+    // protection metadata. The function-local static gives the descriptor a
+    // single address for the life of the process.
     // -------------------------------------------------------------------------
-    let name_str = name.to_string();
     let descriptor_impl = quote! {
         fn descriptor() -> &'static ::djogi::ModelDescriptor {
-            ::djogi::__private::inventory::iter::<::djogi::ModelDescriptor>
-                .into_iter()
-                .find(|d| d.type_name == #name_str)
-                .expect("ModelDescriptor not registered — did #[model] run?")
+            static __DJOGI_DESCRIPTOR: ::djogi::ModelDescriptor =
+                <#name>::__DJOGI_MODEL_DESCRIPTOR;
+            &__DJOGI_DESCRIPTOR
         }
     };
 
@@ -4459,9 +4456,11 @@ mod tests {
             .collect()
     }
 
+    /// The codec call for `field`, authenticated under the model's storage
+    /// owner rather than a literal struct name.
     fn encode_call(field: &str) -> String {
         format!(
-            "<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::encode(\"SecretBox\",\"{field}\","
+            "<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::encode(<Selfas::djogi::__private::StorageModel>::STORAGE_OWNER,\"{field}\","
         )
     }
 

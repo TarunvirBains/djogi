@@ -26,6 +26,7 @@
 //! the same facts.
 
 use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
 use syn::ItemStruct;
 
 use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
@@ -171,7 +172,7 @@ impl StorageFields {
                     continue;
                 }
             };
-            let storage = match FieldCodecBinding::for_field(fa, &struct_item.ident, &ident) {
+            let storage = match FieldCodecBinding::for_field(fa, &ident) {
                 Some(binding) => StorageClass::Encrypted(binding),
                 None => StorageClass::Plain,
             };
@@ -206,14 +207,156 @@ impl StorageFields {
     pub fn user_column(&self, column: &str) -> Option<&StorageField> {
         self.user().iter().find(|field| field.column == column)
     }
+
+    /// Emit `impl ::djogi::__private::StorageModel` for the model, plus — for
+    /// a proxy — the compile-time checks that it maps its parent's storage
+    /// exactly.
+    ///
+    /// The storage owner is the model's own type name, or for a proxy the
+    /// parent's owner (resolved transitively through
+    /// `<Parent as StorageModel>::STORAGE_OWNER`). Encrypted columns encode
+    /// and decode under that owner, so a proxy reads its parent's
+    /// ciphertext under the identity it was written with.
+    ///
+    /// A proxy's expansion fails to compile when its table differs from the
+    /// parent's, when it declares a column the parent does not declare, when
+    /// a shared column's at-rest codec differs (a proxy cannot read or write
+    /// an encrypted column as plain bytes, nor encrypt a plain one), or when
+    /// an encrypted column's nullability differs. Each diagnostic points at
+    /// the proxy's field or `proxy_for` value.
+    pub fn emit_storage_model(
+        &self,
+        struct_item: &ItemStruct,
+        model_attrs: &ModelAttrs,
+    ) -> TokenStream {
+        let name = &struct_item.ident;
+        let (impl_generics, ty_generics, where_clause) = struct_item.generics.split_for_impl();
+        let table = model_attrs.table.as_str();
+        let columns = self.fields.iter().map(|f| {
+            let column = f.column.as_str();
+            let codec = codec_tokens(f);
+            let nullable = f.shape.is_nullable();
+            quote! { ::djogi::__private::StorageColumn::new(#column, #codec, #nullable) }
+        });
+        let owner = match &model_attrs.proxy_for {
+            Some(parent) => quote! { <#parent as ::djogi::__private::StorageModel>::STORAGE_OWNER },
+            None => {
+                let own = name.to_string();
+                quote! { #own }
+            }
+        };
+        let parity = match &model_attrs.proxy_for {
+            Some(parent) => self.emit_proxy_parity(name, parent, table),
+            None => TokenStream::new(),
+        };
+        quote! {
+            impl #impl_generics ::djogi::__private::StorageModel for #name #ty_generics #where_clause {
+                const STORAGE_OWNER: &'static str = #owner;
+                const STORAGE_TABLE: &'static str = #table;
+                const STORAGE_COLUMNS: &'static [::djogi::__private::StorageColumn] = &[
+                    #(#columns,)*
+                ];
+            }
+            #parity
+        }
+    }
+
+    /// Compile-time parity checks between a proxy and its parent's
+    /// `StorageModel` constants. Each check panics during constant
+    /// evaluation with a message naming the proxy, the column and the
+    /// parent; the panic is spanned on the proxy's field (or `proxy_for`
+    /// value for the table check) so the error points at the declaration.
+    fn emit_proxy_parity(
+        &self,
+        proxy: &syn::Ident,
+        parent: &syn::Ident,
+        table: &str,
+    ) -> TokenStream {
+        let table_msg = format!(
+            "proxy model `{proxy}` declares table `{table}`, which is not the table of its \
+             parent `{parent}`; a proxy shares its parent's table, so declare the parent's \
+             table name"
+        );
+        let mut checks = vec![quote_spanned! {parent.span()=>
+            if !::djogi::__private::storage_str_eq(
+                <#parent as ::djogi::__private::StorageModel>::STORAGE_TABLE,
+                #table,
+            ) {
+                ::core::panic!(#table_msg);
+            }
+        }];
+        for f in self.user() {
+            let column = f.column.as_str();
+            let codec = codec_tokens(f);
+            let nullable = f.shape.is_nullable();
+            let missing_msg = format!(
+                "proxy model `{proxy}` declares column `{column}`, which its parent `{parent}` \
+                 does not declare; a proxy can only map columns of the table it shares"
+            );
+            let declared = match f.codec() {
+                Some(binding) => format!("with at-rest codec `{}`", binding.codec_id),
+                None => "without an at-rest codec".to_owned(),
+            };
+            let codec_msg = format!(
+                "proxy model `{proxy}` declares column `{column}` {declared}, which does not \
+                 match how its parent `{parent}` stores the column; a proxy must declare each \
+                 shared column with the same at-rest codec as its parent, otherwise it could \
+                 read or write the stored ciphertext as a plain value, or store ciphertext the \
+                 parent reads as plaintext"
+            );
+            let nullability_msg = format!(
+                "proxy model `{proxy}` declares encrypted column `{column}` as {}, but its parent \
+                 `{parent}` declares it {}; an encrypted column must have the same nullability \
+                 on a proxy as on its parent",
+                if nullable { "nullable" } else { "non-nullable" },
+                if nullable { "non-nullable" } else { "nullable" },
+            );
+            checks.push(quote_spanned! {f.ident.span()=>
+                match ::djogi::__private::storage_find_column(
+                    <#parent as ::djogi::__private::StorageModel>::STORAGE_COLUMNS,
+                    #column,
+                ) {
+                    ::core::option::Option::None => ::core::panic!(#missing_msg),
+                    ::core::option::Option::Some(__djogi_parent_column) => {
+                        if !::djogi::__private::storage_codec_eq(__djogi_parent_column.codec, #codec) {
+                            ::core::panic!(#codec_msg);
+                        }
+                        if __djogi_parent_column.codec.is_some()
+                            && __djogi_parent_column.nullable != #nullable
+                        {
+                            ::core::panic!(#nullability_msg);
+                        }
+                    }
+                }
+            });
+        }
+        quote! {
+            const _: () = {
+                #(#checks)*
+            };
+        }
+    }
+}
+
+/// `Option<&'static str>` tokens for a field's at-rest codec identifier.
+fn codec_tokens(field: &StorageField) -> TokenStream {
+    match field.codec() {
+        Some(binding) => {
+            let id = binding.codec_id.as_str();
+            quote! { ::core::option::Option::Some(#id) }
+        }
+        None => quote! { ::core::option::Option::None },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quote::quote;
 
-    fn build(attr: TokenStream, item: TokenStream) -> syn::Result<StorageFields> {
+    fn build_with_item(
+        attr: TokenStream,
+        item: TokenStream,
+    ) -> (syn::Result<StorageFields>, ItemStruct, ModelAttrs) {
         let model_attrs = ModelAttrs::parse(attr).expect("model attrs parse");
         let mut struct_item: ItemStruct = syn::parse2(item).expect("struct parses");
         let field_attrs: Vec<FieldAttrs> = struct_item
@@ -223,7 +366,105 @@ mod tests {
             .collect::<syn::Result<_>>()
             .expect("field attrs parse");
         crate::model::inject::expand(&mut struct_item, &model_attrs).expect("inject");
-        StorageFields::build(&struct_item, &model_attrs, &field_attrs)
+        let fields = StorageFields::build(&struct_item, &model_attrs, &field_attrs);
+        (fields, struct_item, model_attrs)
+    }
+
+    fn build(attr: TokenStream, item: TokenStream) -> syn::Result<StorageFields> {
+        build_with_item(attr, item).0
+    }
+
+    fn compact(tokens: &TokenStream) -> String {
+        tokens
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    #[test]
+    fn an_ordinary_model_owns_its_storage() {
+        let (fields, item, attrs) = build_with_item(
+            quote! { table = "vaults" },
+            quote! {
+                pub struct Vault {
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: Option<String>,
+                }
+            },
+        );
+        let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+        assert!(
+            emitted.contains("constSTORAGE_OWNER:&'staticstr=\"Vault\";"),
+            "{emitted}"
+        );
+        assert!(
+            emitted.contains("constSTORAGE_TABLE:&'staticstr=\"vaults\";"),
+            "{emitted}"
+        );
+        assert!(
+            emitted.contains(
+                "::djogi::__private::StorageColumn::new(\"token\",::core::option::Option::Some(\"aes256_gcm_v1\"),true)"
+            ),
+            "{emitted}"
+        );
+        assert!(
+            emitted.contains(
+                "::djogi::__private::StorageColumn::new(\"id\",::core::option::Option::None,false)"
+            ),
+            "{emitted}"
+        );
+        assert!(
+            !emitted.contains("const_:()"),
+            "no parity checks: {emitted}"
+        );
+    }
+
+    #[test]
+    fn a_proxy_inherits_its_owner_and_checks_parity() {
+        let (fields, item, attrs) = build_with_item(
+            quote! { table = "vaults", proxy_for = Vault },
+            quote! {
+                pub struct VaultView {
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: Option<String>,
+                    pub label: String,
+                }
+            },
+        );
+        let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+        assert!(
+            emitted.contains(
+                "constSTORAGE_OWNER:&'staticstr=<Vaultas::djogi::__private::StorageModel>::STORAGE_OWNER;"
+            ),
+            "{emitted}"
+        );
+        // One table check plus one check per user column; framework columns
+        // exist on every model and are not re-checked.
+        assert_eq!(
+            emitted
+                .matches("::djogi::__private::storage_find_column(")
+                .count(),
+            2,
+            "{emitted}"
+        );
+        assert!(emitted.contains("storage_str_eq(<Vaultas"), "{emitted}");
+        assert!(
+            emitted.contains("declarescolumn`token`withat-restcodec`aes256_gcm_v1`"),
+            "{emitted}"
+        );
+        assert!(
+            emitted.contains("declarescolumn`label`withoutanat-restcodec"),
+            "{emitted}"
+        );
     }
 
     #[test]

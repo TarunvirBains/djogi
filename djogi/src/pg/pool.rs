@@ -641,7 +641,11 @@ impl DjogiPoolBuilder {
     /// Returns [`DjogiError::Validation`] if `max_size` is `0` (a
     /// zero-permit pool would hang every `get` call forever). Returns
     /// [`DjogiError::Db`] if the underlying `deadpool` config fails to
-    /// build.
+    /// build. Returns [`DjogiError::StorageIdentity`] when the registered
+    /// models disagree about storage identity (see
+    /// [`crate::storage_identity::validate_storage_registry`]), and the
+    /// presentation / field codec startup errors when a codec key is
+    /// missing or malformed.
     pub async fn build(self) -> Result<DjogiPool, DjogiError> {
         // Validate all registered presentation-codec startup requirements
         // (GH #227). Keyed built-ins (e.g. HmacSha256HexString) confirm their
@@ -649,6 +653,14 @@ impl DjogiPoolBuilder {
         // are surfaced in a single startup message rather than one at a time.
         crate::presentation::validate_startup_inventory()
             .map_err(DjogiError::PresentationStartup)?;
+
+        // Every registered model must have an unambiguous storage identity
+        // before any CRUD path can encode or decode an encrypted column
+        // under it: unique type names, and proxies that agree with their
+        // storage owner's table and at-rest columns.
+        crate::storage_identity::validate_storage_registry(::inventory::iter::<
+            crate::descriptor::ModelDescriptor,
+        >())?;
 
         #[cfg(feature = "aes-codec")]
         crate::field_codec::validate_codec_startup_inventory()

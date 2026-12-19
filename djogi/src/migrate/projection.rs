@@ -205,6 +205,13 @@ pub enum ProjectionError {
     /// carried error value enumerates every offending pair so adopters
     /// can fix the whole registry in one round.
     RelationAccessorCollisions(crate::relation::registry::RelationRegistryError),
+    /// The registered models disagree about storage identity: a proxy's
+    /// parent is unknown or its chain loops, or a proxy's table or declared
+    /// columns do not match its storage owner. Surfaced before any
+    /// per-bucket projection so an encrypted column's identity is never
+    /// projected from an inconsistent registry. See
+    /// [`crate::storage_identity::validate_storage_registry`].
+    StorageIdentity(crate::storage_identity::StorageIdentityError),
 }
 
 impl std::fmt::Display for ProjectionError {
@@ -313,6 +320,7 @@ impl std::fmt::Display for ProjectionError {
                  rather than at a downstream `ambiguous method call` site:\n\
                  {inner}"
             ),
+            ProjectionError::StorageIdentity(inner) => write!(f, "{inner}"),
         }
     }
 }
@@ -491,27 +499,27 @@ where
     }
 
     // First pass — duplicate type_name detection across the entire
-    // inventory. Reject before doing per-bucket work.
-    // Idempotent reinsert (same type_name → same table) is silently
-    // accepted; only disagreement raises.
+    // inventory. Reject before doing per-bucket work. The type name is the
+    // owner half of every encrypted column's identity and the key FK
+    // targets resolve through, so two *distinct* descriptors may not share
+    // it — even on the same table. (The same descriptor passed twice is not
+    // a naming conflict; it is still rejected per bucket as a duplicate
+    // table.)
     let mut type_to_table: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut type_to_descriptor: BTreeMap<&str, &ModelDescriptor> = BTreeMap::new();
     for m in &models {
-        insert_unique(
-            &mut type_to_table,
-            m.type_name,
-            m.table_name,
-            |prev_table, new_table| {
-                if prev_table == new_table {
-                    Ok(())
-                } else {
-                    Err(ProjectionError::DuplicateModelTypeName {
-                        type_name: m.type_name.to_string(),
-                        first_table: (*prev_table).to_string(),
-                        second_table: (*new_table).to_string(),
-                    })
-                }
-            },
-        )?;
+        if let Some(prev) = type_to_descriptor.get(m.type_name) {
+            if std::ptr::eq(*prev, *m) {
+                continue;
+            }
+            return Err(ProjectionError::DuplicateModelTypeName {
+                type_name: m.type_name.to_string(),
+                first_table: prev.table_name.to_string(),
+                second_table: m.table_name.to_string(),
+            });
+        }
+        type_to_descriptor.insert(m.type_name, m);
+        type_to_table.insert(m.type_name, m.table_name);
     }
 
     // Second pass — group models by bucket and build the
@@ -628,6 +636,13 @@ where
             }
         }
     }
+
+    // Proxy storage identity — every proxy's parent resolves, its chain
+    // terminates, and its table and declared columns agree with its storage
+    // owner's. Runs after the FK pass so an FK through an unregistered
+    // proxy parent keeps its relation-specific diagnostic.
+    crate::storage_identity::validate_storage_registry(models.iter().copied())
+        .map_err(ProjectionError::StorageIdentity)?;
 
     // Ensure every registered app has a bucket — even if it has no
     // models. the filesystem layout (`migrations/<db>/<app>/`)
@@ -2762,6 +2777,37 @@ mod tests {
         match err {
             ProjectionError::DuplicateModelTypeName { type_name, .. } => {
                 assert_eq!(type_name, "Widget");
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn distinct_models_sharing_a_type_name_error_even_on_one_table() {
+        // The type name is the owner half of an encrypted column's identity,
+        // so two distinct descriptors may not share it — a proxy-shaped
+        // second registration on the same table included.
+        let a = synth_model("widgets", "Widget");
+        let b = ModelDescriptor {
+            proxy_for: Some("Gadget"),
+            ..synth_model("widgets", "Widget")
+        };
+        let err = project_from_iters(
+            [&a, &b],
+            std::iter::empty::<&EnumDescriptor>(),
+            std::iter::empty::<&AppDescriptor>(),
+            "2026-04-25T00:00:00Z".to_string(),
+        )
+        .expect_err("must reject");
+        match err {
+            ProjectionError::DuplicateModelTypeName {
+                type_name,
+                first_table,
+                second_table,
+            } => {
+                assert_eq!(type_name, "Widget");
+                assert_eq!(first_table, "widgets");
+                assert_eq!(second_table, "widgets");
             }
             other => panic!("wrong variant: {other:?}"),
         }

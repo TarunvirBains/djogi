@@ -119,16 +119,22 @@ fn framework_field_descriptor(
     }
 }
 
+/// Emit the model's descriptor constant and its inventory registration.
+///
+/// # Errors
+///
+/// Returns the span-precise validation error for an invalid
+/// `tree_edge`, `indexes(...)` declaration, or `default_filter` closure.
+/// The caller stops expansion on an error: `Model::descriptor()` returns
+/// the constant emitted here, so no other generated item can compile
+/// without it.
 pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
     field_attrs: &[FieldAttrs],
     computed_attrs: &[(syn::Ident, crate::model::computed::ComputedAttr)],
-) -> TokenStream {
-    match try_expand(struct_item, model_attrs, field_attrs, computed_attrs) {
-        Ok(tokens) => tokens,
-        Err(err) => err.to_compile_error(),
-    }
+) -> syn::Result<TokenStream> {
+    try_expand(struct_item, model_attrs, field_attrs, computed_attrs)
 }
 
 /// Inner emission entry point — returns `syn::Result` so the new
@@ -1159,11 +1165,19 @@ fn try_expand(
         quote! { &[ #(#entries,)* ] }
     };
 
+    // The descriptor is a named associated const so the model's
+    // `Model::descriptor()` returns this model's own descriptor directly.
+    // Looking a descriptor up in the inventory by its bare type name would
+    // pick whichever registration came first when two models share a name.
+    // The inventory submission copies the same constant, so both views are
+    // byte-identical.
     Ok(quote! {
         #tombstone_guard_tokens
 
-        ::djogi::__private::inventory::submit! {
-            ::djogi::ModelDescriptor {
+        impl #source_ident {
+            /// The model's descriptor, as registered in the model inventory.
+            #[doc(hidden)]
+            pub const __DJOGI_MODEL_DESCRIPTOR: ::djogi::ModelDescriptor = ::djogi::ModelDescriptor {
                 type_name: #type_name,
                 table_name: #table_name,
                 pk_type: #pk_type_tokens,
@@ -1231,7 +1245,11 @@ fn try_expand(
                 // soft-delete column name, or `None`. See
                 // `ModelDescriptor::soft_delete_column`.
                 soft_delete_column: #soft_delete_column_lit,
-            }
+            };
+        }
+
+        ::djogi::__private::inventory::submit! {
+            <#source_ident>::__DJOGI_MODEL_DESCRIPTOR
         }
         #(#deferrability_submits)*
         #(#codec_startup_submits)*

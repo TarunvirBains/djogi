@@ -83,6 +83,7 @@ pub mod query;
 pub mod range;
 pub mod relation;
 pub mod snapshot;
+pub mod storage_identity;
 pub mod testing;
 pub mod tracked;
 pub mod trait_registry;
@@ -147,6 +148,15 @@ pub mod __private {
     /// allows Djogi to add wrapper types without changing the macro-emitted
     /// call sites. See `feedback_macro_path_routing.md` for the rationale.
     pub use bytes;
+
+    /// Storage-identity metadata emitted by `#[model]`: the
+    /// [`StorageModel`](crate::storage_identity::StorageModel) trait and the
+    /// const helpers a proxy's expansion uses to check mapping parity with
+    /// its parent.
+    pub use crate::storage_identity::{
+        StorageColumn, StorageModel, codec_eq as storage_codec_eq,
+        find_column as storage_find_column, str_eq as storage_str_eq,
+    };
 
     pub mod pg {
         pub use crate::pg::accumulator::SqlAccumulator;

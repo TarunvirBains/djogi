@@ -1236,6 +1236,60 @@ pub unsafe fn install_presentation_hmac_key_for_testing(key: &str) {
         .expect("install_presentation_hmac_key_for_testing: key validation failed");
 }
 
+/// Read the bytes Postgres stores for one encrypted-at-rest column of one
+/// row, without decoding them — for tests that verify a column holds
+/// ciphertext.
+///
+/// `column` must be a column of `M` declared with an at-rest codec
+/// (`#[field(protected(codec = "..."))]`); plain columns are read through
+/// the model itself. The function issues one `SELECT` of that column for
+/// the row whose primary key is `id` and returns its value, `None` for SQL
+/// `NULL`. It writes nothing: tests inspect ciphertext through this
+/// read-only path instead of declaring a second model that maps the
+/// encrypted column as plain bytes, which `#[model]` rejects because such a
+/// model could also write arbitrary bytes into the column.
+///
+/// # Errors
+///
+/// - [`DjogiError::Validation`] when `column` is not an encrypted-at-rest
+///   column of `M`.
+/// - [`DjogiError::NotFound`] when no row of `M` has primary key `id`.
+/// - [`DjogiError::Decode`] when the stored value is not `BYTEA`.
+/// - Database errors from the `SELECT`.
+#[doc(hidden)]
+pub async fn stored_ciphertext_for_test<M: crate::model::Model>(
+    ctx: &mut DjogiContext,
+    id: &M::Pk,
+    column: &str,
+) -> Result<Option<Vec<u8>>, DjogiError> {
+    let descriptor = M::descriptor();
+    let field = descriptor
+        .fields
+        .iter()
+        .find(|f| f.name == column && f.protected.and_then(|p| p.codec).is_some())
+        .ok_or_else(|| {
+            DjogiError::Validation(format!(
+                "`{column}` is not an encrypted-at-rest column of `{}`",
+                descriptor.type_name
+            ))
+        })?;
+    // Both identifiers come from the macro-validated descriptor, never from
+    // the caller's string: `field.name` is the matched descriptor entry.
+    let sql = format!(
+        "SELECT {} FROM {} WHERE id = $1",
+        field.name,
+        M::table_name()
+    );
+    let rows = ctx
+        .raw_rows(&sql, &[id as &(dyn tokio_postgres::types::ToSql + Sync)])
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| DjogiError::not_found(M::table_name()))?;
+    row.try_get::<_, Option<Vec<u8>>>(0)
+        .map_err(|e| DjogiError::Decode(format!("column `{}`: {e}", field.name)))
+}
+
 /// Minimal outbox row shape used by integration tests.
 /// Runtime outbox tables are framework-owned tables, not ordinary
 /// `#[model]` tables: they carry `id` and `created_at`, but intentionally do

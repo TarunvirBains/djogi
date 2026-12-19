@@ -1167,6 +1167,16 @@ pub enum DjogiError {
     #[non_exhaustive]
     FieldCodecStartup(Vec<crate::field_codec::CodecStartupError>),
 
+    /// The registered models disagree about storage identity — two distinct
+    /// models share a Rust type name, or a proxy's parent, table, or
+    /// columns do not match its storage owner. Raised when a
+    /// [`DjogiPool`](crate::DjogiPool) is built, before any model operation
+    /// can read or write data under an ambiguous identity. See
+    /// [`crate::storage_identity`].
+    /// Classified as **terminal** — the model declarations must change.
+    #[error("model storage identity validation failed: {0}")]
+    StorageIdentity(#[from] crate::storage_identity::StorageIdentityError),
+
     /// Field codec encode failed during CRUD write.
     /// Carries the model, field, and codec ID so operators can identify which
     /// protected field failed from log output. Terminal — not retryable.

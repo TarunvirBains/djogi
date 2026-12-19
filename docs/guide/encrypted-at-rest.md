@@ -17,14 +17,17 @@ djogi = { version = "...", features = ["aes-codec"] }
 What it provides:
 
 - **AEAD encryption** — AES-256-GCM gives confidentiality *and* integrity
-  (tamper detection) in a single pass. Each value is bound to its model and
-  field via AES-GCM additional-authenticated-data (AAD), so ciphertext moved to
-  a different column or row fails authentication rather than decrypting with the
-  wrong context.
+  (tamper detection) in a single pass. Each value is bound to its column's
+  storage identity — the owning model and the column — via AES-GCM
+  additional-authenticated-data (AAD), so ciphertext moved to a different
+  column or model fails authentication rather than decrypting with the wrong
+  context. Values are not bound to their row; see the
+  [threat model](#at-rest-threat-model).
 - **A 32-entry key ring** read from `DJOGI_FIELD_CODEC_KEY_0` …
   `DJOGI_FIELD_CODEC_KEY_31`, with in-band key rotation.
-- **Per-(model, field) subkeys** derived with HKDF-SHA256, so compromise of one
-  field's ciphertext does not expose other fields under the same ring entry.
+- **Per-column subkeys** derived with HKDF-SHA256 from the same storage
+  identity, so compromise of one column's derived key does not expose other
+  columns under the same ring entry.
 - **Startup validation** — if a model in your binary uses the codec but no valid
   key is configured, `DjogiPool` construction fails with a clear error naming the
   missing variable, before any query runs.
@@ -93,6 +96,30 @@ and inherit it. Every write path binds the same `(model, column)` AAD pair that
 the read path supplies, so a value written by any of them decrypts on read.
 `Tracked<String>` and `Option<Tracked<String>>` fields encrypt the same way, and
 `save` re-encrypts a dirty field under a fresh nonce.
+
+### Proxies share their parent's storage identity
+
+A proxy (`#[model(proxy_for = Parent)]`) reads and writes its parent's table,
+so it encodes and decodes an encrypted column under its parent's identity —
+for a chain of proxies, the root parent's. A row written through the proxy
+reads back through the parent and vice versa.
+
+A proxy must declare each column it maps exactly as its parent stores it. The
+proxy fails to compile when it:
+
+- maps an encrypted column without the same `codec` (for example as plain
+  `Vec<u8>`, which could read the ciphertext and write arbitrary bytes), or
+  adds a codec to a column the parent stores in plaintext;
+- declares an encrypted column with different nullability;
+- declares a column its parent does not have, or a different `table`.
+
+To inspect stored ciphertext in tests, use the read-only
+`djogi::testing::stored_ciphertext_for_test::<Model>(ctx, &id, "column")`
+rather than a second model.
+
+When the pool is built and when migrations project the registered models,
+Djogi also rejects two distinct models that register the same Rust type name:
+the type name is the owner half of the identity.
 
 ### Roles an encrypted column cannot play
 
@@ -275,13 +302,17 @@ an operational constraint to monitor.
 The codec provides confidentiality at rest: ciphertext in `BYTEA` columns cannot
 be read without the key ring. Two properties define the boundary:
 
-1. **AAD binding.** Each value's AAD is `model\x00field`, binding ciphertext to
-   its column and model. Ciphertext relocated to a different field or model fails
-   authentication rather than silently decrypting with the wrong context — this
-   defeats row/column-swapping attacks within the same database.
-2. **HKDF-derived field keys.** Every `(model, field)` pair gets a distinct
-   subkey derived from the active ring entry, so compromise of one field's
-   derived key does not expose other fields. Compromise of a *ring entry* exposes
+1. **AAD binding.** Each value's AAD is `owner\x00column`, where `owner` is
+   the Rust type name of the model that owns the table's storage (the model
+   itself, or a proxy's root parent). Ciphertext relocated to a different
+   column or to another model's column fails authentication rather than
+   silently decrypting with the wrong context. The AAD does not include the
+   row: a value copied from one row to another row of the same column
+   authenticates, so anyone able to write the column's raw bytes can swap
+   values between rows.
+2. **HKDF-derived column keys.** Every `(owner, column)` pair gets a distinct
+   subkey derived from the active ring entry, so compromise of one column's
+   derived key does not expose other columns. Compromise of a *ring entry* exposes
    all subkeys derived from it; rotate by appending a new ring entry. Per-tenant
    key scoping (a separate ring entry per tenant) is out of scope.
 

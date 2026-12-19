@@ -222,43 +222,48 @@ pub fn codec_id_to_type_path(codec_id: &str) -> TokenStream {
 ///
 /// Carries what the bind and decode emitters need to route a value through
 /// the field's `::djogi::field_codec::FieldCodec`: which codec to call, and
-/// the `(model, field)` pair an AEAD codec binds as additional authenticated
-/// data (AAD).
+/// the column half of the identity an AEAD codec binds into its subkey and
+/// additional authenticated data (AAD).
+///
+/// The model half of the identity is never the declaring struct's name: the
+/// emitted calls pass `<Self as ::djogi::__private::StorageModel>::
+/// STORAGE_OWNER` — the model that owns the table's storage, which for a
+/// proxy is the root of its proxy chain. A proxy and its parent therefore
+/// encode and decode the same column under one identity.
 ///
 /// Every write path (create, bulk create / upsert, save) and every read path
 /// (`FromPgRow`, `FromJoinedPgRow`) obtains its binding from the field's
 /// storage record, which resolves it once through
-/// [`FieldCodecBinding::for_field`]. Deriving the AAD pair in exactly one
+/// [`FieldCodecBinding::for_field`]. Deriving the identity in exactly one
 /// place keeps encode and decode in lockstep: ciphertext written by any write
-/// path authenticates under the pair every read path supplies.
+/// path authenticates under the identity every read path supplies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldCodecBinding {
     /// Registered codec identifier, validated against `KNOWN_CODEC_IDS` when
     /// the `protected(...)` attribute is parsed.
     pub codec_id: String,
-    /// Model struct name — the first half of the AAD pair.
-    pub model: String,
     /// SQL column name of the field (raw-identifier prefix stripped) — the
-    /// second half of the AAD pair.
+    /// column half of the identity.
     pub field: String,
 }
 
 impl FieldCodecBinding {
-    /// Resolve the codec binding for one user field of `model`.
+    /// Resolve the codec binding for one user field.
     ///
     /// Returns `None` when the field declares no at-rest codec (no
     /// `protected(...)` block, or a `protected(...)` block without `codec`).
-    pub fn for_field(fa: &FieldAttrs, model: &syn::Ident, field: &syn::Ident) -> Option<Self> {
+    pub fn for_field(fa: &FieldAttrs, field: &syn::Ident) -> Option<Self> {
         let codec_id = fa.protected.as_ref()?.codec.clone()?;
         Some(Self {
             codec_id,
-            model: model.to_string(),
             field: crate::syn_util::column_name_from_ident(field),
         })
     }
 
-    fn model_lit(&self) -> syn::LitStr {
-        syn::LitStr::new(&self.model, proc_macro2::Span::call_site())
+    /// The storage owner's type name, as an expression valid inside any impl
+    /// block of the model (`Self` is the model type).
+    fn owner_expr(&self) -> TokenStream {
+        quote! { <Self as ::djogi::__private::StorageModel>::STORAGE_OWNER }
     }
 
     fn field_lit(&self) -> syn::LitStr {
@@ -283,7 +288,7 @@ impl FieldCodecBinding {
     /// `Result<_, ::djogi::DjogiError>`.
     pub fn encode_expr(&self, shape: WrapperShape, place: &TokenStream) -> TokenStream {
         let codec_ty = codec_id_to_type_path(&self.codec_id);
-        let model_lit = self.model_lit();
+        let model_lit = self.owner_expr();
         let field_lit = self.field_lit();
         let borrowed = shape.borrow_value(place);
         let map_err = quote! {
@@ -329,7 +334,7 @@ impl FieldCodecBinding {
     /// `nullable`) into the logical value (`V` / `Option<V>`).
     fn decode_expr(&self, nullable: bool, stored: TokenStream) -> TokenStream {
         let codec_ty = codec_id_to_type_path(&self.codec_id);
-        let model_lit = self.model_lit();
+        let model_lit = self.owner_expr();
         let field_lit = self.field_lit();
         let map_err = quote! {
             |__e| {
@@ -668,7 +673,6 @@ mod tests {
     fn secret_binding() -> FieldCodecBinding {
         FieldCodecBinding {
             codec_id: "aes256_gcm_v1".to_owned(),
-            model: "SecretBox".to_owned(),
             field: "token".to_owned(),
         }
     }
@@ -678,8 +682,11 @@ mod tests {
         WrapperShape::classify(&ty).map(|(shape, value)| (shape, compact(&quote!(#value))))
     }
 
-    const ENCODE_CALL: &str = "<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::encode(\"SecretBox\",\"token\",";
-    const ENCODE_ERROR: &str = "::djogi::DjogiError::field_codec_encode(\"SecretBox\",\"token\",<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::ID,";
+    /// The model half of every codec call is the storage owner constant,
+    /// never a literal struct name.
+    const OWNER: &str = "<Selfas::djogi::__private::StorageModel>::STORAGE_OWNER";
+    const ENCODE_CALL: &str = "<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::encode(<Selfas::djogi::__private::StorageModel>::STORAGE_OWNER,\"token\",";
+    const ENCODE_ERROR: &str = "::djogi::DjogiError::field_codec_encode(<Selfas::djogi::__private::StorageModel>::STORAGE_OWNER,\"token\",<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::ID,";
 
     #[test]
     fn classify_recognises_the_five_supported_shapes() {
@@ -746,18 +753,17 @@ mod tests {
             pub r#token: String
         });
         let fa = FieldAttrs::parse(&field).expect("field attrs parse");
-        let model: syn::Ident = syn::parse_quote!(SecretBox);
         let ident = field.ident.as_ref().expect("named field");
 
-        let binding = FieldCodecBinding::for_field(&fa, &model, ident).expect("codec binding");
-        // The AAD field half is the SQL column name: the raw-identifier
-        // prefix is stripped, matching what every decode path supplies.
+        let binding = FieldCodecBinding::for_field(&fa, ident).expect("codec binding");
+        // The identity's column half is the SQL column name: the
+        // raw-identifier prefix is stripped, matching what every decode path
+        // supplies.
         assert_eq!(binding, secret_binding());
     }
 
     #[test]
     fn for_field_is_none_without_a_codec() {
-        let model: syn::Ident = syn::parse_quote!(SecretBox);
         for tokens in [
             quote! { pub plain: String },
             quote! {
@@ -768,7 +774,7 @@ mod tests {
             let field = user_field(tokens);
             let fa = FieldAttrs::parse(&field).expect("field attrs parse");
             let ident = field.ident.as_ref().expect("named field");
-            assert_eq!(FieldCodecBinding::for_field(&fa, &model, ident), None);
+            assert_eq!(FieldCodecBinding::for_field(&fa, ident), None);
         }
     }
 
@@ -998,6 +1004,12 @@ mod tests {
         ));
         assert!(
             tracked_nullable.starts_with("::djogi::Tracked::new(::core::option::Option::map("),
+            "{tracked_nullable}"
+        );
+        // Decoding authenticates under the storage owner's identity, the
+        // same pair every write path encodes with.
+        assert!(
+            tracked_nullable.contains(&format!("::decode({OWNER},\"token\",&__bytes")),
             "{tracked_nullable}"
         );
         assert!(

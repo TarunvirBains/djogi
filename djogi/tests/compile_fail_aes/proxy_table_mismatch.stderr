@@ -1,0 +1,9 @@
+error[E0080]: evaluation panicked: proxy model `VaultView` declares table `proxy_parity_other_vaults`, which is not the table of its parent `Vault`; a proxy shares its parent's table, so declare the parent's table name
+  --> $DIR/proxy_table_mismatch.rs:12:58
+   |
+12 | #[model(table = "proxy_parity_other_vaults", proxy_for = Vault)]
+   |                                                          ^^^^^ evaluation of `_` failed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0080`.

@@ -255,6 +255,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allowed). Each error points at the offending attribute and explains why
   (#514).
 
+- Encrypted-at-rest columns now authenticate under their table's storage
+  owner, so a proxy and its parent read each other's ciphertext. The codec's
+  identity was the declaring struct's name, so a proxy
+  (`#[model(proxy_for = Parent)]`) and its parent addressed the same bytes
+  under different identities and could not decrypt each other's writes.
+  Every `#[model]` now emits its storage owner (itself, or a proxy chain's
+  root), table, and per-column at-rest classification as compile-time
+  constants, and a proxy fails to compile when its table differs from its
+  parent's or a column it declares is missing on the parent, has a different
+  at-rest codec (for example an encrypted column mapped as plain `Vec<u8>`,
+  which could read ciphertext and write arbitrary bytes), or — when
+  encrypted — different nullability. Ordinary models keep their existing
+  identity, so stored ciphertext is unaffected (#514).
+
+- `Model::descriptor()` returns the model's own descriptor instead of the
+  first registered descriptor with the same type name, and two distinct
+  models registering the same Rust type name are rejected even when they
+  share a table: when a `DjogiPool` is built (new
+  `DjogiError::StorageIdentity`) and when migrations project the registered
+  models. Proxy parents, chains, tables, and at-rest columns are validated at
+  the same points (#514).
+
+- Test support: `djogi::testing::stored_ciphertext_for_test` reads the stored
+  bytes of an encrypted column without decoding them, so tests can
+  authenticate ciphertext under the expected identity without declaring a
+  writable plain-bytes model over the table (#514).
+
 - Fields declared with a Rust raw identifier (`r#type`, `r#ref`, …) now use
   the unprefixed SQL column (`type`, `ref`) on every generated path. The
   `INSERT` column lists of `create`, `create_with_id`, `create_or_find`,

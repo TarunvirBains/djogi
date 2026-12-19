@@ -1,0 +1,444 @@
+//! Storage identity of `#[model]` types.
+//!
+//! # What
+//!
+//! An encrypted-at-rest column authenticates its ciphertext under an
+//! identity — the pair of the **storage owner**'s Rust type name and the
+//! column name — which the AEAD codec binds both into the per-column subkey
+//! and into the additional authenticated data. Every model that reads or
+//! writes the same bytes must use the same identity:
+//!
+//! - an ordinary model owns its table, so its own type name is the owner;
+//! - a proxy (`#[model(proxy_for = Parent)]`) shares its parent's table, so
+//!   it inherits the parent's owner — transitively, the root of the proxy
+//!   chain.
+//!
+//! `#[model]` implements [`StorageModel`] for every model, so the owner,
+//! the table, and each column's at-rest classification are compile-time
+//! constants. A proxy's expansion checks — at compile time — that it shares
+//! its parent's table and that every column it declares exists on the
+//! parent with the same codec (and, for an encrypted column, the same
+//! nullability). A proxy therefore cannot read or write a parent's
+//! encrypted column as plain bytes, and decodes the parent's ciphertext
+//! under the identity it was written with.
+//!
+//! [`validate_storage_registry`] covers what one model's expansion cannot
+//! see: two distinct models registering the same type name (which would
+//! share an owner identity), proxies whose parent is not registered or
+//! whose chain loops, and proxies whose descriptors disagree with their
+//! root's at-rest columns. It runs when a [`crate::DjogiPool`] is built and
+//! when migrations project the registered models.
+//!
+//! # Where
+//!
+//! Adopters never implement or name these items; they are emitted by
+//! `#[model]` and reached by macro-generated code through
+//! `::djogi::__private`.
+
+use std::collections::BTreeMap;
+
+use crate::descriptor::ModelDescriptor;
+
+/// Compile-time storage facts every `#[model]` type carries.
+///
+/// Implemented by `#[model]` only. Generated encode / decode calls pass
+/// [`StorageModel::STORAGE_OWNER`] as the model half of an encrypted
+/// column's identity.
+#[doc(hidden)]
+pub trait StorageModel {
+    /// Rust type name of the model that owns the table's storage identity —
+    /// the model itself, or for a proxy the root of its proxy chain.
+    const STORAGE_OWNER: &'static str;
+    /// SQL table the model reads and writes.
+    const STORAGE_TABLE: &'static str;
+    /// Every column the model declares, framework columns first.
+    const STORAGE_COLUMNS: &'static [StorageColumn];
+}
+
+/// At-rest classification of one declared column.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageColumn {
+    /// SQL column name.
+    pub name: &'static str,
+    /// At-rest codec identifier, or `None` for a plain column.
+    pub codec: Option<&'static str>,
+    /// `true` when the column is nullable.
+    pub nullable: bool,
+}
+
+impl StorageColumn {
+    /// Construct a column record (macro-emitted code uses this so the
+    /// record can gain fields without breaking expansion).
+    #[doc(hidden)]
+    pub const fn new(name: &'static str, codec: Option<&'static str>, nullable: bool) -> Self {
+        Self {
+            name,
+            codec,
+            nullable,
+        }
+    }
+}
+
+/// Byte-wise string equality usable in `const` evaluation.
+#[doc(hidden)]
+pub const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Codec-identifier equality usable in `const` evaluation (`None` equals
+/// only `None`).
+#[doc(hidden)]
+pub const fn codec_eq(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => str_eq(a, b),
+        _ => false,
+    }
+}
+
+/// The column named `name` in `columns`, usable in `const` evaluation.
+#[doc(hidden)]
+pub const fn find_column(columns: &[StorageColumn], name: &str) -> Option<StorageColumn> {
+    let mut i = 0;
+    while i < columns.len() {
+        if str_eq(columns[i].name, name) {
+            return Some(columns[i]);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A registry-wide storage identity conflict found by
+/// [`validate_storage_registry`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum StorageIdentityError {
+    /// Two distinct models register the same Rust type name. The type name
+    /// is the owner half of every encrypted column's identity and the key
+    /// relation targets resolve through, so it must be unique.
+    #[error(
+        "two distinct `#[model]`s register the Rust type name `{type_name}` (tables \
+         `{first_table}` and `{second_table}`); the type name identifies the model's \
+         storage and must be unique — rename one of the structs"
+    )]
+    DuplicateTypeName {
+        /// The repeated type name.
+        type_name: &'static str,
+        /// Table of the first registration.
+        first_table: &'static str,
+        /// Table of the second registration.
+        second_table: &'static str,
+    },
+    /// A proxy names a parent type that is not a registered model.
+    #[error(
+        "proxy model `{proxy}` names `{parent}` as its parent, which is not a registered model"
+    )]
+    UnknownProxyParent {
+        /// The proxy's type name.
+        proxy: &'static str,
+        /// The unregistered parent type name.
+        parent: &'static str,
+    },
+    /// Following `proxy_for` from a proxy never reaches a non-proxy model.
+    #[error("proxy model `{proxy}` belongs to a proxy chain that never reaches a non-proxy model")]
+    ProxyCycle {
+        /// A proxy on the cycle.
+        proxy: &'static str,
+    },
+    /// A proxy declares a different table than its storage owner.
+    #[error(
+        "proxy model `{proxy}` declares table `{proxy_table}`, but its storage owner \
+         `{owner}` uses table `{owner_table}`"
+    )]
+    ProxyTableMismatch {
+        /// The proxy's type name.
+        proxy: &'static str,
+        /// The proxy's declared table.
+        proxy_table: &'static str,
+        /// The storage owner's type name.
+        owner: &'static str,
+        /// The storage owner's table.
+        owner_table: &'static str,
+    },
+    /// A proxy declares a column whose at-rest classification differs from
+    /// its storage owner's column, or that the owner does not declare.
+    #[error(
+        "proxy model `{proxy}` declares column `{column}` with at-rest codec {proxy_codec:?} \
+         and nullable = {proxy_nullable}, but its storage owner `{owner}` declares \
+         {owner_column}"
+    )]
+    ProxyColumnMismatch {
+        /// The proxy's type name.
+        proxy: &'static str,
+        /// The column name.
+        column: &'static str,
+        /// The proxy's codec for the column.
+        proxy_codec: Option<&'static str>,
+        /// The proxy's nullability for the column.
+        proxy_nullable: bool,
+        /// The storage owner's type name.
+        owner: &'static str,
+        /// The owner's declaration, rendered for the message.
+        owner_column: String,
+    },
+}
+
+/// Validate the storage identity of every registered model.
+///
+/// Rejects two distinct descriptors with the same `type_name` (the same
+/// descriptor passed twice is accepted), a proxy whose parent is unknown or
+/// whose chain does not end at a non-proxy model, and a proxy whose table
+/// or declared columns disagree with its storage owner's: every proxy
+/// column must exist on the owner with the same codec, and an encrypted
+/// column must also agree on nullability.
+///
+/// # Errors
+///
+/// Returns the first [`StorageIdentityError`] found, in registration order.
+pub fn validate_storage_registry<'a, I>(models: I) -> Result<(), StorageIdentityError>
+where
+    I: IntoIterator<Item = &'a ModelDescriptor>,
+{
+    let models: Vec<&'a ModelDescriptor> = models.into_iter().collect();
+    let mut by_name: BTreeMap<&'static str, &'a ModelDescriptor> = BTreeMap::new();
+    for m in &models {
+        if let Some(prev) = by_name.get(m.type_name) {
+            if !std::ptr::eq(*prev, *m) {
+                return Err(StorageIdentityError::DuplicateTypeName {
+                    type_name: m.type_name,
+                    first_table: prev.table_name,
+                    second_table: m.table_name,
+                });
+            }
+            continue;
+        }
+        by_name.insert(m.type_name, m);
+    }
+
+    for proxy in by_name.values() {
+        if proxy.proxy_for.is_none() {
+            continue;
+        }
+        let owner = storage_owner(proxy, &by_name)?;
+        if proxy.table_name != owner.table_name {
+            return Err(StorageIdentityError::ProxyTableMismatch {
+                proxy: proxy.type_name,
+                proxy_table: proxy.table_name,
+                owner: owner.type_name,
+                owner_table: owner.table_name,
+            });
+        }
+        for field in proxy.fields {
+            let proxy_codec = field.protected.and_then(|p| p.codec);
+            let owner_field = owner.fields.iter().find(|f| f.name == field.name);
+            let consistent = match owner_field {
+                None => false,
+                Some(owner_field) => {
+                    let owner_codec = owner_field.protected.and_then(|p| p.codec);
+                    owner_codec == proxy_codec
+                        && (proxy_codec.is_none() || owner_field.nullable == field.nullable)
+                }
+            };
+            if !consistent {
+                let owner_column = match owner_field {
+                    None => "no such column".to_owned(),
+                    Some(f) => format!(
+                        "it with at-rest codec {:?} and nullable = {}",
+                        f.protected.and_then(|p| p.codec),
+                        f.nullable
+                    ),
+                };
+                return Err(StorageIdentityError::ProxyColumnMismatch {
+                    proxy: proxy.type_name,
+                    column: field.name,
+                    proxy_codec,
+                    proxy_nullable: field.nullable,
+                    owner: owner.type_name,
+                    owner_column,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Follow `proxy_for` from `model` to the non-proxy model owning its
+/// storage. Bounded by the registry size, so a cycle is reported instead of
+/// looping.
+fn storage_owner<'a>(
+    model: &'a ModelDescriptor,
+    by_name: &BTreeMap<&'static str, &'a ModelDescriptor>,
+) -> Result<&'a ModelDescriptor, StorageIdentityError> {
+    let mut current = model;
+    for _ in 0..=by_name.len() {
+        let Some(parent) = current.proxy_for else {
+            return Ok(current);
+        };
+        current = by_name
+            .get(parent)
+            .copied()
+            .ok_or(StorageIdentityError::UnknownProxyParent {
+                proxy: current.type_name,
+                parent,
+            })?;
+    }
+    Err(StorageIdentityError::ProxyCycle {
+        proxy: model.type_name,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::descriptor::{
+        FieldDescriptor, FieldSqlType, PkType, ProtectedFieldMetadata, RedactionPolicy,
+        RetentionLabel, Sensitivity, field_descriptor, model_descriptor,
+    };
+
+    const ENCRYPTED: Option<ProtectedFieldMetadata> = Some(ProtectedFieldMetadata {
+        sensitivity: Sensitivity::Secret,
+        rationale: "test",
+        redaction: RedactionPolicy::None,
+        codec: Some("aes256_gcm_v1"),
+        retention: RetentionLabel::Standard,
+    });
+
+    const fn encrypted(name: &'static str, nullable: bool) -> FieldDescriptor {
+        FieldDescriptor {
+            protected: ENCRYPTED,
+            ..field_descriptor(name, FieldSqlType::Bytea, nullable)
+        }
+    }
+
+    const fn plain(name: &'static str, nullable: bool) -> FieldDescriptor {
+        field_descriptor(name, FieldSqlType::Bytea, nullable)
+    }
+
+    static OWNER_FIELDS: [FieldDescriptor; 2] = [encrypted("token", true), plain("label", false)];
+    static VIEW_FIELDS: [FieldDescriptor; 1] = [encrypted("token", true)];
+    static RAW_VIEW_FIELDS: [FieldDescriptor; 1] = [plain("token", true)];
+    static NOT_NULL_VIEW_FIELDS: [FieldDescriptor; 1] = [encrypted("token", false)];
+    static UNKNOWN_COLUMN_FIELDS: [FieldDescriptor; 1] = [plain("missing", false)];
+    static PLAIN_NULLABILITY_FIELDS: [FieldDescriptor; 1] = [plain("label", true)];
+
+    fn model(
+        type_name: &'static str,
+        table: &'static str,
+        proxy_for: Option<&'static str>,
+        fields: &'static [FieldDescriptor],
+    ) -> ModelDescriptor {
+        ModelDescriptor {
+            proxy_for,
+            ..model_descriptor(type_name, table, PkType::HeerId, fields)
+        }
+    }
+
+    #[test]
+    fn str_and_codec_equality_are_exact() {
+        assert!(str_eq("token", "token"));
+        assert!(!str_eq("token", "Token"));
+        assert!(!str_eq("token", "tokens"));
+        assert!(codec_eq(None, None));
+        assert!(codec_eq(Some("aes256_gcm_v1"), Some("aes256_gcm_v1")));
+        assert!(!codec_eq(Some("aes256_gcm_v1"), None));
+        let columns = [
+            StorageColumn::new("id", None, false),
+            StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+        ];
+        assert_eq!(
+            find_column(&columns, "token"),
+            Some(StorageColumn::new("token", Some("aes256_gcm_v1"), true))
+        );
+        assert_eq!(find_column(&columns, "missing"), None);
+    }
+
+    #[test]
+    fn consistent_owner_and_proxies_validate() {
+        let owner = model("Secret", "secrets", None, &OWNER_FIELDS);
+        let view = model("SecretView", "secrets", Some("Secret"), &VIEW_FIELDS);
+        let nested = model("SecretNested", "secrets", Some("SecretView"), &VIEW_FIELDS);
+        // A plain column may differ in nullability on a proxy (a proxy can
+        // narrow a nullable column it filters on).
+        let narrowing = model(
+            "SecretLabel",
+            "secrets",
+            Some("Secret"),
+            &PLAIN_NULLABILITY_FIELDS,
+        );
+        assert_eq!(
+            validate_storage_registry([&owner, &view, &nested, &narrowing, &owner]),
+            Ok(()),
+            "the same descriptor registered twice is not a duplicate"
+        );
+    }
+
+    #[test]
+    fn distinct_models_sharing_a_type_name_are_rejected_even_on_one_table() {
+        let first = model("Secret", "secrets", None, &OWNER_FIELDS);
+        let second = model("Secret", "secrets", None, &RAW_VIEW_FIELDS);
+        assert_eq!(
+            validate_storage_registry([&first, &second]),
+            Err(StorageIdentityError::DuplicateTypeName {
+                type_name: "Secret",
+                first_table: "secrets",
+                second_table: "secrets",
+            })
+        );
+    }
+
+    #[test]
+    fn proxies_must_match_their_owner() {
+        let owner = model("Secret", "secrets", None, &OWNER_FIELDS);
+        let cases: [(ModelDescriptor, &str); 5] = [
+            (
+                model("Raw", "secrets", Some("Secret"), &RAW_VIEW_FIELDS),
+                "at-rest codec None",
+            ),
+            (
+                model("NotNull", "secrets", Some("Secret"), &NOT_NULL_VIEW_FIELDS),
+                "nullable = false",
+            ),
+            (
+                model("Unknown", "secrets", Some("Secret"), &UNKNOWN_COLUMN_FIELDS),
+                "no such column",
+            ),
+            (
+                model("Elsewhere", "other_table", Some("Secret"), &VIEW_FIELDS),
+                "declares table `other_table`",
+            ),
+            (
+                model("Orphan", "secrets", Some("Missing"), &VIEW_FIELDS),
+                "not a registered model",
+            ),
+        ];
+        for (proxy, needle) in &cases {
+            let err = validate_storage_registry([&owner, proxy])
+                .expect_err(proxy.type_name)
+                .to_string();
+            assert!(err.contains(needle), "{}: {err}", proxy.type_name);
+        }
+    }
+
+    #[test]
+    fn proxy_cycles_are_rejected() {
+        let a = model("LoopA", "loops", Some("LoopB"), &VIEW_FIELDS);
+        let b = model("LoopB", "loops", Some("LoopA"), &VIEW_FIELDS);
+        assert!(matches!(
+            validate_storage_registry([&a, &b]),
+            Err(StorageIdentityError::ProxyCycle { .. })
+        ));
+    }
+}

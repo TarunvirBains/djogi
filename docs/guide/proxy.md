@@ -197,22 +197,26 @@ parent coexist without surfacing duplicate-table-in-bucket collisions.
 ### Constraint: tables must match
 
 The proxy's `table = "..."` declaration must match the parent's `table` value.
-The macro accepts the declaration verbatim and the cross-type "tables match"
-invariant is enforced at descriptor-lookup time — declaring a different table
-on the proxy will surface as a runtime error when the differ tries to
-register both descriptors.
-
-The macro could enforce this at parse time via cross-type lookup, but proc
-macros cannot reach across type-definition sites at expansion. The runtime
-check is the v0.1.0 backstop; future phases may add a build-time descriptor
-audit pass.
+Every `#[model]` exposes its table and columns as compile-time storage
+metadata, so a proxy whose table differs from its parent's fails to compile,
+with the error on its `proxy_for` value. Building a `DjogiPool` and
+projecting migrations repeat the check across the registered models.
 
 ### Constraint: field shapes must match
 
-Proxies share storage with their parent. If the parent declares `pub price:
-i64` and the proxy declares `pub price: f64`, the resulting `FromPgRow`
-decoding will fail. Keep the field set + types identical between proxy and
-parent.
+Proxies share storage with their parent. Every column a proxy declares must
+exist on the parent — a proxy cannot map a column of a different table — and
+must declare the same at-rest codec as the parent's column; an encrypted
+column must also have the same nullability. A violation fails to compile,
+with the error on the proxy's field. Encrypted columns encode and decode
+under the parent's storage identity (for a chain of proxies, the root
+parent's), so the proxy and the parent read each other's ciphertext; see
+[Encrypted at rest](encrypted-at-rest.md#proxies-share-their-parents-storage-identity).
+
+Rust types are not compared across the two declarations: if the parent
+declares `pub price: i64` and the proxy declares `pub price: f64`, the
+resulting `FromPgRow` decoding fails at runtime. Keep the field types
+identical between proxy and parent.
 
 ## Composition with `#[model(soft_deletable)]` / `#[model(auditable)]`
 
@@ -241,9 +245,12 @@ fire alongside in the normal hook sequence.
 
 ## Constraints summary
 
-- The proxy's `table = "..."` MUST match the parent's.
-- The proxy's field set + types SHOULD match the parent's (storage is
-  shared; mismatched types fail decode).
+- The proxy's `table = "..."` MUST match the parent's (compile error
+  otherwise).
+- Every column the proxy declares MUST exist on the parent with the same
+  at-rest codec, and an encrypted column with the same nullability (compile
+  error otherwise). Field types SHOULD match the parent's (mismatched types
+  fail decode).
 - `default_filter` accepts only inline-literal RHS (bool / integer / float /
   string / `null`); runtime-bound RHS requires hand-implementing
   `Model::default_filter_condition`.

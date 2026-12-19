@@ -11,13 +11,19 @@
 //    `create_or_find`, `get_or_create` / `update_or_create`, `bulk_create`
 //    and `bulk_upsert` all write ciphertext and read the plaintext back, for
 //    non-null, nullable (`Some` and `None`) and `Tracked<_>` fields.
-// 3. **The stored bytes are ciphertext.** Each `*Stored` model below is a
-//    proxy over the same table that declares the encrypted columns as plain
-//    `Vec<u8>` (no codec), so a typed `get` returns exactly the bytes Postgres
-//    holds. `assert_ciphertext` checks them against the documented layout
-//    (`version | key_index | nonce | ciphertext + tag`, `len = plaintext + 30`)
-//    and proves the plaintext appears nowhere in the stored value.
-// 4. **Encrypted fields never reach the outbox.** Payloads of an `events`
+// 3. **The stored bytes are ciphertext for the right identity.**
+//    `assert_stored` reads a column's bytes straight from Postgres through
+//    the framework's read-only `stored_ciphertext_for_test`, checks the
+//    documented layout (`version | key_index | nonce | ciphertext + tag`,
+//    `len = plaintext + 30`), and requires the blob to authenticate and
+//    decrypt to the plaintext under the model's storage identity (owner type
+//    name + column) while failing under any other owner or column. A model
+//    that maps an encrypted column as plain `Vec<u8>` is a compile error, so
+//    the inspection path cannot write.
+// 4. **Proxies share their parent's identity.** A proxy reads ciphertext
+//    its parent wrote and vice versa, including through joined and
+//    `RETURNING` old/new decoding.
+// 5. **Encrypted fields never reach the outbox.** Payloads of an `events`
 //    model omit encrypted columns on every action, and a model whose
 //    `Serialize` renames keys is refused rather than risking a plaintext copy.
 //
@@ -40,12 +46,18 @@
 // # No raw SQL
 //
 // Every value is written and read through the typed surface (`Model::create`
-// and friends, `Model::get`, querysets, the `*Stored` proxies, and the
-// framework-owned outbox reader), so this file lives under
-// `tests/integration/`, the raw-free integration target.
+// and friends, `Model::get`, querysets, and the framework-owned ciphertext
+// and outbox readers), so this file lives under `tests/integration/`, the
+// raw-free integration target. The codec type and the `StorageModel`
+// constants are reached through `djogi::__private` — the hidden path
+// macro-generated code uses — because a test that authenticates stored
+// bytes must name the codec and identity the framework encodes with.
 
 #![cfg(feature = "aes-codec")]
 
+use djogi::__private::StorageModel;
+use djogi::__private::field_codec_aes::Aes256GcmV1;
+use djogi::field_codec::FieldCodec;
 use djogi::migrate::projection::{BucketKey, project_from_inventory};
 use djogi::prelude::*;
 use djogi::types::{DateTime, HeerId};
@@ -58,31 +70,56 @@ fn sentinel_id() -> HeerId {
     <HeerId as PrimaryKey>::sentinel()
 }
 
-/// Shortest plaintext `assert_ciphertext` accepts. The nonce, ciphertext and
-/// tag are pseudorandom, so a short plaintext can occur in them by chance — a
-/// one-byte value does in roughly one blob in nine. With 8 or more bytes the
-/// chance is below 2^-59 per blob, so the "plaintext absent" check cannot flake.
-const MIN_CHECKED_PLAINTEXT_LEN: usize = 8;
-
-/// Assert `stored` is an `aes256_gcm_v1` blob for `plaintext`, not the
-/// plaintext itself: the documented length and version byte hold, and the
-/// plaintext bytes occur nowhere in the stored value.
-fn assert_ciphertext(stored: &[u8], plaintext: &str) {
-    assert!(
-        plaintext.len() >= MIN_CHECKED_PLAINTEXT_LEN,
-        "use a plaintext of at least {MIN_CHECKED_PLAINTEXT_LEN} bytes so the absence \
-         check cannot match random ciphertext by chance: {plaintext:?}",
-    );
+/// Assert what the `column` of the `M` row `id` stores, read straight from
+/// Postgres through the framework's read-only ciphertext inspector.
+///
+/// `Some(plaintext)` requires an `aes256_gcm_v1` blob with the documented
+/// version byte and length that authenticates and decrypts to `plaintext`
+/// under `M`'s storage identity — its storage owner's type name and the
+/// column — and fails authentication under a different owner or column.
+/// Authentication under exactly that identity, not the absence of the
+/// plaintext bytes, proves the column holds ciphertext written for it.
+/// `None` requires SQL `NULL`.
+async fn assert_stored<M>(
+    ctx: &mut djogi::DjogiContext,
+    id: &M::Pk,
+    column: &'static str,
+    expected: Option<&str>,
+) where
+    M: Model + StorageModel,
+{
+    let stored = djogi::testing::stored_ciphertext_for_test::<M>(ctx, id, column)
+        .await
+        .unwrap_or_else(|e| panic!("read the stored `{column}` bytes: {e}"));
+    let Some(expected) = expected else {
+        assert_eq!(stored, None, "`{column}` must store SQL NULL");
+        return;
+    };
+    let stored = stored.unwrap_or_else(|| panic!("`{column}` must store a blob, found NULL"));
+    assert_eq!(stored.first(), Some(&0x01), "aes256_gcm_v1 version byte");
     assert_eq!(
         stored.len(),
-        plaintext.len() + CIPHERTEXT_OVERHEAD,
-        "stored value must be an AES-GCM blob (plaintext + {CIPHERTEXT_OVERHEAD} bytes)",
+        expected.len() + CIPHERTEXT_OVERHEAD,
+        "stored `{column}` must be an AES-GCM blob (plaintext + {CIPHERTEXT_OVERHEAD} bytes)",
     );
-    assert_eq!(stored[0], 0x01, "aes256_gcm_v1 version byte");
-    let needle = plaintext.as_bytes();
+    let decoded = <Aes256GcmV1 as FieldCodec>::decode(M::STORAGE_OWNER, column, &stored)
+        .unwrap_or_else(|e| {
+            panic!(
+                "stored `{column}` must authenticate under its storage identity ({}, {column}): {e}",
+                M::STORAGE_OWNER
+            )
+        });
+    assert_eq!(
+        decoded, expected,
+        "stored `{column}` must decrypt to the plaintext written"
+    );
     assert!(
-        !stored.windows(needle.len()).any(|w| w == needle),
-        "stored bytes must not contain the plaintext {plaintext:?}",
+        <Aes256GcmV1 as FieldCodec>::decode("UnrelatedOwner", column, &stored).is_err(),
+        "stored `{column}` must not authenticate under another owner",
+    );
+    assert!(
+        <Aes256GcmV1 as FieldCodec>::decode(M::STORAGE_OWNER, "unrelated_column", &stored).is_err(),
+        "stored `{column}` must not authenticate under another column",
     );
 }
 
@@ -105,12 +142,48 @@ pub struct SecretBox {
     pub recovery: Option<String>,
 }
 
-/// At-rest view of `secret_box_371`: the encrypted columns as raw `BYTEA`.
+/// Proxy over `secret_box_371`: shares its parent's storage identity, so it
+/// reads and writes the same ciphertext.
 #[model(table = "secret_box_371", pk = HeerId, no_default, proxy_for = SecretBox)]
 #[derive(Debug, Clone)]
-pub struct SecretBoxStored {
-    pub token: Vec<u8>,
-    pub recovery: Option<Vec<u8>>,
+pub struct SecretBoxView {
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "proxy view of the encrypted token",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub token: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "proxy view of the nullable encrypted value",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub recovery: Option<String>,
+}
+
+/// Proxy of a proxy: the storage owner is still the chain's root.
+#[model(
+    table = "secret_box_371",
+    pk = HeerId,
+    no_default,
+    proxy_for = SecretBoxView
+)]
+#[derive(Debug, Clone)]
+pub struct SecretBoxTokenView {
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "nested proxy view of the encrypted token",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub token: String,
+}
+
+/// Plain model with a foreign key to `SecretBox`, for joined decoding.
+#[model(table = "secret_box_note", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct SecretBoxNote {
+    pub body: String,
+    pub secret: ForeignKey<SecretBox>,
 }
 
 fn secret_box(token: &str, recovery: Option<&str>) -> SecretBox {
@@ -149,20 +222,6 @@ pub struct SecretRequest {
     pub note: Option<String>,
 }
 
-/// At-rest view of `secret_request`.
-#[model(
-    table = "secret_request",
-    pk = HeerId,
-    no_default,
-    proxy_for = SecretRequest
-)]
-#[derive(Debug, Clone)]
-pub struct SecretRequestStored {
-    pub request_key: String,
-    pub token: Vec<u8>,
-    pub note: Option<Vec<u8>>,
-}
-
 fn secret_request(key: &str, token: &str, note: Option<&str>) -> SecretRequest {
     SecretRequest {
         id: sentinel_id(),
@@ -193,17 +252,63 @@ pub struct TrackedSecretBox {
     pub recovery: Option<Tracked<String>>,
 }
 
-/// At-rest view of `tracked_secret_box`.
-#[model(
-    table = "tracked_secret_box",
-    pk = HeerId,
-    no_default,
-    proxy_for = TrackedSecretBox
-)]
+/// Every supported wrapper shape on an encrypted field.
+#[model(table = "encrypted_wrapper_shapes", pk = HeerId, no_default)]
 #[derive(Debug, Clone)]
-pub struct TrackedSecretBoxStored {
-    pub token: Vec<u8>,
-    pub recovery: Option<Vec<u8>>,
+pub struct EncryptedShapes {
+    #[field(protected(sensitivity = "secret", rationale = "bare", codec = "aes256_gcm_v1"))]
+    pub bare: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "nullable",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub nullable: Option<String>,
+    #[field(protected(sensitivity = "secret", rationale = "tracked", codec = "aes256_gcm_v1"))]
+    pub tracked: Tracked<String>,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "nullable tracked",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub nullable_tracked: Option<Tracked<String>>,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "tracked nullable",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub tracked_nullable: Tracked<Option<String>>,
+}
+
+fn encrypted_shapes(present: bool) -> EncryptedShapes {
+    EncryptedShapes {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        bare: "shape-bare".to_string(),
+        nullable: present.then(|| "shape-nullable".to_string()),
+        tracked: Tracked::new("shape-tracked".to_string()),
+        nullable_tracked: present.then(|| Tracked::new("shape-nullable-tracked".to_string())),
+        tracked_nullable: Tracked::new(present.then(|| "shape-tracked-nullable".to_string())),
+    }
+}
+
+/// Assert every column of the `EncryptedShapes` row `id` stores `expected`.
+async fn assert_shapes_stored(
+    ctx: &mut djogi::DjogiContext,
+    id: &HeerId,
+    expected: [Option<&str>; 5],
+) {
+    let columns = [
+        "bare",
+        "nullable",
+        "tracked",
+        "nullable_tracked",
+        "tracked_nullable",
+    ];
+    for (column, value) in columns.into_iter().zip(expected) {
+        assert_stored::<EncryptedShapes>(ctx, id, column, value).await;
+    }
 }
 
 /// `events` model with encrypted fields: the outbox must never carry them.
@@ -313,17 +418,14 @@ async fn create_stores_ciphertext_and_round_trips(mut ctx: djogi::DjogiContext) 
     assert_eq!(created.token, "super-secret-value");
     assert_eq!(created.recovery.as_deref(), Some("recovery@example.test"));
 
-    let stored = SecretBoxStored::get(&mut ctx, created.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored.token, "super-secret-value");
-    assert_ciphertext(
-        stored
-            .recovery
-            .as_deref()
-            .expect("Some(recovery) must be stored as a ciphertext blob"),
-        "recovery@example.test",
-    );
+    assert_stored::<SecretBox>(&mut ctx, &created.id, "token", Some("super-secret-value")).await;
+    assert_stored::<SecretBox>(
+        &mut ctx,
+        &created.id,
+        "recovery",
+        Some("recovery@example.test"),
+    )
+    .await;
 
     let fetched = SecretBox::get(&mut ctx, created.id)
         .await
@@ -345,11 +447,8 @@ async fn create_stores_null_for_none(mut ctx: djogi::DjogiContext) {
         .await
         .expect("create with None recovery must succeed");
 
-    let stored = SecretBoxStored::get(&mut ctx, created.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored.token, "token-beside-null");
-    assert_eq!(stored.recovery, None, "None must be stored as SQL NULL");
+    assert_stored::<SecretBox>(&mut ctx, &created.id, "token", Some("token-beside-null")).await;
+    assert_stored::<SecretBox>(&mut ctx, &created.id, "recovery", None).await;
 
     let fetched = SecretBox::get(&mut ctx, created.id)
         .await
@@ -375,10 +474,19 @@ async fn equal_plaintexts_store_distinct_ciphertexts(mut ctx: djogi::DjogiContex
         .await
         .expect("create b");
 
-    let stored_a = SecretBoxStored::get(&mut ctx, a.id).await.expect("read a");
-    let stored_b = SecretBoxStored::get(&mut ctx, b.id).await.expect("read b");
-    assert_ne!(stored_a.token, stored_b.token);
-    assert_ne!(Some(stored_a.token.clone()), stored_a.recovery);
+    let a_token = djogi::testing::stored_ciphertext_for_test::<SecretBox>(&mut ctx, &a.id, "token")
+        .await
+        .expect("read a.token");
+    let b_token = djogi::testing::stored_ciphertext_for_test::<SecretBox>(&mut ctx, &b.id, "token")
+        .await
+        .expect("read b.token");
+    let a_recovery =
+        djogi::testing::stored_ciphertext_for_test::<SecretBox>(&mut ctx, &a.id, "recovery")
+            .await
+            .expect("read a.recovery");
+    assert!(a_token.is_some() && a_recovery.is_some());
+    assert_ne!(a_token, b_token);
+    assert_ne!(a_token, a_recovery);
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -402,14 +510,8 @@ async fn create_with_id_stores_ciphertext_and_round_trips(mut ctx: djogi::DjogiC
     assert_eq!(created.token, "pre-generated-token");
     assert_eq!(created.recovery.as_deref(), Some("pre-generated-recovery"));
 
-    let stored = SecretBoxStored::get(&mut ctx, id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored.token, "pre-generated-token");
-    assert_ciphertext(
-        stored.recovery.as_deref().expect("recovery stored"),
-        "pre-generated-recovery",
-    );
+    assert_stored::<SecretBox>(&mut ctx, &id, "token", Some("pre-generated-token")).await;
+    assert_stored::<SecretBox>(&mut ctx, &id, "recovery", Some("pre-generated-recovery")).await;
 
     // A duplicate submit hits `ON CONFLICT (id) DO NOTHING`: the stored row
     // keeps the first submission's ciphertext.
@@ -438,15 +540,12 @@ async fn create_or_find_stores_ciphertext_and_finds_existing_row(mut ctx: djogi:
     assert_eq!(inserted.token, "first-token");
     assert_eq!(inserted.note.as_deref(), Some("first-note"));
 
-    let stored = SecretRequestStored::get(&mut ctx, inserted.id)
-        .await
-        .expect("at-rest view must read the row");
     assert_eq!(
-        stored.request_key, "req-1",
+        inserted.request_key, "req-1",
         "the key column stays plaintext"
     );
-    assert_ciphertext(&stored.token, "first-token");
-    assert_ciphertext(stored.note.as_deref().expect("note stored"), "first-note");
+    assert_stored::<SecretRequest>(&mut ctx, &inserted.id, "token", Some("first-token")).await;
+    assert_stored::<SecretRequest>(&mut ctx, &inserted.id, "note", Some("first-note")).await;
 
     // A repeated key finds the existing row and decrypts its original values.
     let (existing, created) =
@@ -465,11 +564,8 @@ async fn create_or_find_stores_ciphertext_and_finds_existing_row(mut ctx: djogi:
             .expect("create_or_find with None must succeed");
     assert!(created);
     assert_eq!(null_note.note, None);
-    let stored = SecretRequestStored::get(&mut ctx, null_note.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored.token, "other-token");
-    assert_eq!(stored.note, None);
+    assert_stored::<SecretRequest>(&mut ctx, &null_note.id, "token", Some("other-token")).await;
+    assert_stored::<SecretRequest>(&mut ctx, &null_note.id, "note", None).await;
 }
 
 #[djogi::djogi_test(sync_models = [SecretRequest])]
@@ -484,11 +580,8 @@ async fn get_or_create_and_update_or_create_encrypt_through_create(mut ctx: djog
         .expect("get_or_create must succeed");
     assert!(created);
     assert_eq!(made.token, "get-or-create-token");
-    let stored = SecretRequestStored::get(&mut ctx, made.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored.token, "get-or-create-token");
-    assert_ciphertext(stored.note.as_deref().expect("note stored"), "goc-note");
+    assert_stored::<SecretRequest>(&mut ctx, &made.id, "token", Some("get-or-create-token")).await;
+    assert_stored::<SecretRequest>(&mut ctx, &made.id, "note", Some("goc-note")).await;
 
     // get_or_create: present → decrypted existing row, factory not used.
     let (found, created) = SecretRequest::objects()
@@ -512,11 +605,9 @@ async fn get_or_create_and_update_or_create_encrypt_through_create(mut ctx: djog
     assert!(created);
     assert_eq!(made.token, "update-or-create-token");
     assert_eq!(made.note, None);
-    let stored = SecretRequestStored::get(&mut ctx, made.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored.token, "update-or-create-token");
-    assert_eq!(stored.note, None);
+    assert_stored::<SecretRequest>(&mut ctx, &made.id, "token", Some("update-or-create-token"))
+        .await;
+    assert_stored::<SecretRequest>(&mut ctx, &made.id, "note", None).await;
 
     // update_or_create: present → the updater's values are re-encrypted by save.
     let (updated, created) = SecretRequest::objects()
@@ -533,11 +624,8 @@ async fn get_or_create_and_update_or_create_encrypt_through_create(mut ctx: djog
         .expect("update_or_create update branch must succeed");
     assert!(!created);
     assert_eq!(updated.token, "rotated-token");
-    let stored = SecretRequestStored::get(&mut ctx, updated.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored.token, "rotated-token");
-    assert_ciphertext(stored.note.as_deref().expect("note stored"), "added-note");
+    assert_stored::<SecretRequest>(&mut ctx, &updated.id, "token", Some("rotated-token")).await;
+    assert_stored::<SecretRequest>(&mut ctx, &updated.id, "note", Some("added-note")).await;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -559,19 +647,16 @@ async fn bulk_create_and_bulk_upsert_store_ciphertext(mut ctx: djogi::DjogiConte
     assert_eq!(created[0].token, "bulk-one");
     assert_eq!(created[1].recovery, None);
 
-    let one = SecretBoxStored::get(&mut ctx, created[0].id)
-        .await
-        .expect("read one");
-    assert_ciphertext(&one.token, "bulk-one");
-    assert_ciphertext(
-        one.recovery.as_deref().expect("recovery stored"),
-        "bulk-one-recovery",
-    );
-    let two = SecretBoxStored::get(&mut ctx, created[1].id)
-        .await
-        .expect("read two");
-    assert_ciphertext(&two.token, "bulk-two");
-    assert_eq!(two.recovery, None);
+    assert_stored::<SecretBox>(&mut ctx, &created[0].id, "token", Some("bulk-one")).await;
+    assert_stored::<SecretBox>(
+        &mut ctx,
+        &created[0].id,
+        "recovery",
+        Some("bulk-one-recovery"),
+    )
+    .await;
+    assert_stored::<SecretBox>(&mut ctx, &created[1].id, "token", Some("bulk-two")).await;
+    assert_stored::<SecretBox>(&mut ctx, &created[1].id, "recovery", None).await;
 
     // Upsert on the primary key rewrites both rows with fresh ciphertext.
     let mut rows = created.clone();
@@ -586,13 +671,13 @@ async fn bulk_create_and_bulk_upsert_store_ciphertext(mut ctx: djogi::DjogiConte
         .await
         .expect("fetch one");
     assert_eq!(one.token, "bulk-one-rotated");
-    let two_stored = SecretBoxStored::get(&mut ctx, created[1].id)
-        .await
-        .expect("read two");
-    assert_ciphertext(
-        two_stored.recovery.as_deref().expect("recovery stored"),
-        "bulk-two-recovery",
-    );
+    assert_stored::<SecretBox>(
+        &mut ctx,
+        &created[1].id,
+        "recovery",
+        Some("bulk-two-recovery"),
+    )
+    .await;
 }
 
 #[djogi::djogi_test(sync_models = [SecretBox])]
@@ -636,14 +721,9 @@ async fn tracked_encrypted_fields_encrypt_on_create_and_dirty_save(mut ctx: djog
     .expect("create with Tracked encrypted fields must succeed");
     assert_eq!(*created.token, "tracked-token");
 
-    let stored_before = TrackedSecretBoxStored::get(&mut ctx, created.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored_before.token, "tracked-token");
-    assert_ciphertext(
-        stored_before.recovery.as_deref().expect("recovery stored"),
-        "tracked-recovery",
-    );
+    assert_stored::<TrackedSecretBox>(&mut ctx, &created.id, "token", Some("tracked-token")).await;
+    assert_stored::<TrackedSecretBox>(&mut ctx, &created.id, "recovery", Some("tracked-recovery"))
+        .await;
 
     let mut fetched = TrackedSecretBox::get(&mut ctx, created.id)
         .await
@@ -658,16 +738,261 @@ async fn tracked_encrypted_fields_encrypt_on_create_and_dirty_save(mut ctx: djog
     fetched.recovery = None;
     fetched.save(&mut ctx).await.expect("save dirty fields");
 
-    let stored_after = TrackedSecretBoxStored::get(&mut ctx, created.id)
-        .await
-        .expect("at-rest view must read the row");
-    assert_ciphertext(&stored_after.token, "tracked-token-rotated");
-    assert_eq!(stored_after.recovery, None);
+    assert_stored::<TrackedSecretBox>(
+        &mut ctx,
+        &created.id,
+        "token",
+        Some("tracked-token-rotated"),
+    )
+    .await;
+    assert_stored::<TrackedSecretBox>(&mut ctx, &created.id, "recovery", None).await;
     let refetched = TrackedSecretBox::get(&mut ctx, created.id)
         .await
         .expect("refetch by id");
     assert_eq!(*refetched.token, "tracked-token-rotated");
     assert!(refetched.recovery.is_none());
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Every wrapper shape on an encrypted field
+// ───────────────────────────────────────────────────────────────────────────
+
+#[djogi::djogi_test(sync_models = [EncryptedShapes])]
+async fn every_wrapper_shape_encrypts_decodes_and_clears(mut ctx: djogi::DjogiContext) {
+    let present = EncryptedShapes::create(&mut ctx, encrypted_shapes(true))
+        .await
+        .expect("create with every encrypted shape present");
+    assert_shapes_stored(
+        &mut ctx,
+        &present.id,
+        [
+            Some("shape-bare"),
+            Some("shape-nullable"),
+            Some("shape-tracked"),
+            Some("shape-nullable-tracked"),
+            Some("shape-tracked-nullable"),
+        ],
+    )
+    .await;
+    let absent = EncryptedShapes::create(&mut ctx, encrypted_shapes(false))
+        .await
+        .expect("create with every nullable shape NULL");
+    assert_shapes_stored(
+        &mut ctx,
+        &absent.id,
+        [Some("shape-bare"), None, Some("shape-tracked"), None, None],
+    )
+    .await;
+
+    // Decoding rebuilds the declared wrapper order with clean `Tracked`s.
+    let mut fetched = EncryptedShapes::get(&mut ctx, present.id)
+        .await
+        .expect("fetch present");
+    assert_eq!(fetched.bare, "shape-bare");
+    assert_eq!(fetched.nullable.as_deref(), Some("shape-nullable"));
+    assert_eq!(fetched.tracked.as_str(), "shape-tracked");
+    assert_eq!(
+        fetched.nullable_tracked.as_ref().map(|t| t.as_str()),
+        Some("shape-nullable-tracked")
+    );
+    assert_eq!(
+        fetched.tracked_nullable.as_deref(),
+        Some("shape-tracked-nullable")
+    );
+    assert!(!fetched.tracked.is_dirty() && !fetched.tracked_nullable.is_dirty());
+
+    // Clear every nullable shape and rotate the tracked value.
+    fetched.nullable = None;
+    fetched.nullable_tracked = None;
+    *fetched.tracked_nullable = None;
+    *fetched.tracked = "shape-tracked-rotated".to_string();
+    fetched.save(&mut ctx).await.expect("save clears to NULL");
+    assert_shapes_stored(
+        &mut ctx,
+        &present.id,
+        [
+            Some("shape-bare"),
+            None,
+            Some("shape-tracked-rotated"),
+            None,
+            None,
+        ],
+    )
+    .await;
+
+    // NULL back to fresh ciphertext.
+    fetched.nullable = Some("shape-nullable-again".to_string());
+    fetched.nullable_tracked = Some(Tracked::new("shape-nullable-tracked-again".to_string()));
+    *fetched.tracked_nullable = Some("shape-tracked-nullable-again".to_string());
+    fetched
+        .save(&mut ctx)
+        .await
+        .expect("save sets values again");
+    assert_shapes_stored(
+        &mut ctx,
+        &present.id,
+        [
+            Some("shape-bare"),
+            Some("shape-nullable-again"),
+            Some("shape-tracked-rotated"),
+            Some("shape-nullable-tracked-again"),
+            Some("shape-tracked-nullable-again"),
+        ],
+    )
+    .await;
+
+    let bulk = EncryptedShapes::bulk_create(&mut ctx, vec![encrypted_shapes(true)])
+        .await
+        .expect("bulk_create every shape");
+    assert_eq!(
+        bulk[0].tracked_nullable.as_deref(),
+        Some("shape-tracked-nullable")
+    );
+    assert_shapes_stored(
+        &mut ctx,
+        &bulk[0].id,
+        [
+            Some("shape-bare"),
+            Some("shape-nullable"),
+            Some("shape-tracked"),
+            Some("shape-nullable-tracked"),
+            Some("shape-tracked-nullable"),
+        ],
+    )
+    .await;
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Proxies share their storage owner's identity
+// ───────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn proxies_inherit_the_root_storage_owner() {
+    // An ordinary model keeps its own name as its identity; proxies resolve
+    // to the root of their chain.
+    assert_eq!(<SecretBox as StorageModel>::STORAGE_OWNER, "SecretBox");
+    assert_eq!(<SecretBoxView as StorageModel>::STORAGE_OWNER, "SecretBox");
+    assert_eq!(
+        <SecretBoxTokenView as StorageModel>::STORAGE_OWNER,
+        "SecretBox"
+    );
+    assert_eq!(
+        <SecretBoxView as StorageModel>::STORAGE_TABLE,
+        "secret_box_371"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [SecretBox])]
+async fn proxy_and_parent_read_each_others_ciphertext(mut ctx: djogi::DjogiContext) {
+    // Parent writes, proxies read.
+    let parent_row = SecretBox::create(&mut ctx, secret_box("parent-written", Some("parent-rec")))
+        .await
+        .expect("parent create");
+    let through_view = SecretBoxView::get(&mut ctx, parent_row.id)
+        .await
+        .expect("proxy decodes the parent's ciphertext");
+    assert_eq!(through_view.token, "parent-written");
+    assert_eq!(through_view.recovery.as_deref(), Some("parent-rec"));
+    let through_nested = SecretBoxTokenView::get(&mut ctx, parent_row.id)
+        .await
+        .expect("nested proxy decodes the parent's ciphertext");
+    assert_eq!(through_nested.token, "parent-written");
+
+    // Proxy writes, parent reads; the stored bytes authenticate under the
+    // parent's identity.
+    let view_row = SecretBoxView::create(
+        &mut ctx,
+        SecretBoxView {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            token: "view-written".to_string(),
+            recovery: None,
+        },
+    )
+    .await
+    .expect("proxy create");
+    let through_parent = SecretBox::get(&mut ctx, view_row.id)
+        .await
+        .expect("parent decodes the proxy's ciphertext");
+    assert_eq!(through_parent.token, "view-written");
+    assert_eq!(through_parent.recovery, None);
+    assert_stored::<SecretBox>(&mut ctx, &view_row.id, "token", Some("view-written")).await;
+    assert_stored::<SecretBoxView>(&mut ctx, &view_row.id, "token", Some("view-written")).await;
+
+    // `RETURNING` old/new snapshots decode under the owner's identity too.
+    let mut view = SecretBoxView::get(&mut ctx, parent_row.id)
+        .await
+        .expect("proxy fetch");
+    view.token = "view-rotated".to_string();
+    let pair = view
+        .update_returning_pair(&mut ctx)
+        .await
+        .expect("proxy update_returning_pair");
+    assert_eq!(pair.old.token, "parent-written");
+    assert_eq!(pair.new.token, "view-rotated");
+    let parent_again = SecretBox::get(&mut ctx, parent_row.id)
+        .await
+        .expect("parent re-read");
+    assert_eq!(parent_again.token, "view-rotated");
+}
+
+#[djogi::djogi_test(sync_models = [SecretBox, SecretBoxNote])]
+async fn joined_reads_decode_under_the_owner_identity(mut ctx: djogi::DjogiContext) {
+    let secret = SecretBox::create(&mut ctx, secret_box("joined-token", Some("joined-rec")))
+        .await
+        .expect("create secret");
+    SecretBoxNote::create(
+        &mut ctx,
+        SecretBoxNote {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            body: "note".to_string(),
+            secret: ForeignKey::new(secret.id),
+        },
+    )
+    .await
+    .expect("create note");
+
+    let rows = SecretBoxNote::objects()
+        .select_related(SecretBoxNoteRelated::secret())
+        .fetch_all_joined(&mut ctx)
+        .await
+        .expect("select_related decodes the joined encrypted row");
+    assert_eq!(rows.len(), 1);
+    let joined = rows[0]
+        .get(SecretBoxNoteRelated::secret())
+        .expect("joined secret materialises");
+    assert_eq!(joined.token, "joined-token");
+    assert_eq!(joined.recovery.as_deref(), Some("joined-rec"));
+}
+
+#[djogi::djogi_test(sync_models = [SecretBox])]
+async fn the_inspector_reads_only_encrypted_columns(mut ctx: djogi::DjogiContext) {
+    let created = SecretBox::create(&mut ctx, secret_box("inspected", None))
+        .await
+        .expect("create");
+    let err = djogi::testing::stored_ciphertext_for_test::<SecretBox>(&mut ctx, &created.id, "id")
+        .await
+        .expect_err("a plain column is not inspectable");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err:?}");
+    let err = djogi::testing::stored_ciphertext_for_test::<SecretBox>(
+        &mut ctx,
+        &created.id,
+        "token; DROP TABLE secret_box_371",
+    )
+    .await
+    .expect_err("an unknown column is rejected before any SQL");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err:?}");
+    let missing =
+        djogi::testing::stored_ciphertext_for_test::<SecretBox>(&mut ctx, &sentinel_id(), "token")
+            .await
+            .expect_err("a missing row is reported");
+    assert!(
+        matches!(missing, DjogiError::NotFound { .. }),
+        "{missing:?}"
+    );
 }
 
 // ───────────────────────────────────────────────────────────────────────────
