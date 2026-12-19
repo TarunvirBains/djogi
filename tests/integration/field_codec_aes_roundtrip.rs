@@ -252,6 +252,94 @@ pub struct TrackedSecretBox {
     pub recovery: Option<Tracked<String>>,
 }
 
+/// Raw-identifier fields: the encrypted `r#ref` is the column `ref`, and its
+/// identity's column half is `ref` too.
+#[model(table = "raw_ident_secrets", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct RawIdentSecret {
+    pub r#type: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "encrypted raw-identifier field",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub r#ref: Option<String>,
+}
+
+fn raw_ident_secret(kind: &str, reference: Option<&str>) -> RawIdentSecret {
+    RawIdentSecret {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        r#type: kind.to_string(),
+        r#ref: reference.map(str::to_string),
+    }
+}
+
+/// Tenant-keyed model: its `_insecurely` write variants share the encoder.
+#[model(
+    table = "tenant_secrets",
+    pk = HeerId,
+    no_default,
+    tenant_key = "org_id"
+)]
+#[derive(Debug, Clone)]
+pub struct TenantSecret {
+    pub org_id: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "encrypted tenant token",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub token: String,
+}
+
+fn tenant_secret(org: &str, token: &str) -> TenantSecret {
+    TenantSecret {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        org_id: org.to_string(),
+        token: token.to_string(),
+    }
+}
+
+/// Many-to-many endpoints and a through model carrying an encrypted extra:
+/// `add_related` creates the junction row through `Model::create`.
+#[model(table = "secret_members", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct SecretMember {
+    pub name: String,
+}
+
+#[model(table = "secret_groups", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct SecretGroup {
+    pub name: String,
+}
+
+#[model(table = "secret_memberships", pk = HeerId, no_default, through)]
+#[derive(Debug, Clone)]
+pub struct SecretMembership {
+    pub member_id: ForeignKey<SecretMember>,
+    pub group_id: ForeignKey<SecretGroup>,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "encrypted membership note",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub note: String,
+}
+
+djogi::many_to_many!(
+    SecretMember,
+    SecretGroup,
+    through = SecretMembership,
+    this_fk = member_id,
+    that_fk = group_id,
+    relation = "secret_groups"
+);
+
 /// Every supported wrapper shape on an encrypted field.
 #[model(table = "encrypted_wrapper_shapes", pk = HeerId, no_default)]
 #[derive(Debug, Clone)]
@@ -761,6 +849,107 @@ async fn tracked_encrypted_fields_encrypt_on_create_and_dirty_save(mut ctx: djog
         .expect("refetch by id");
     assert_eq!(*refetched.token, "tracked-token-rotated");
     assert!(refetched.recovery.is_none());
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Raw identifiers, tenant wrappers and through models share the encoder
+// ───────────────────────────────────────────────────────────────────────────
+
+#[djogi::djogi_test(sync_models = [RawIdentSecret])]
+async fn raw_identifier_encrypted_field_round_trips(mut ctx: djogi::DjogiContext) {
+    let created = RawIdentSecret::create(&mut ctx, raw_ident_secret("kind", Some("raw-ident-ref")))
+        .await
+        .expect("create a raw-identifier encrypted field");
+    assert_eq!(created.r#ref.as_deref(), Some("raw-ident-ref"));
+    assert_stored::<RawIdentSecret>(&mut ctx, &created.id, "ref", Some("raw-ident-ref")).await;
+
+    let mut fetched = RawIdentSecret::get(&mut ctx, created.id)
+        .await
+        .expect("get");
+    assert_eq!(fetched.r#ref.as_deref(), Some("raw-ident-ref"));
+    fetched.r#ref = None;
+    fetched
+        .save(&mut ctx)
+        .await
+        .expect("save clears the column");
+    assert_stored::<RawIdentSecret>(&mut ctx, &created.id, "ref", None).await;
+
+    let bulk = RawIdentSecret::bulk_create(
+        &mut ctx,
+        vec![raw_ident_secret("bulk", Some("raw-ident-bulk"))],
+    )
+    .await
+    .expect("bulk_create");
+    assert_stored::<RawIdentSecret>(&mut ctx, &bulk[0].id, "ref", Some("raw-ident-bulk")).await;
+    let mut row = bulk[0].clone();
+    row.r#ref = Some("raw-ident-upserted".to_string());
+    RawIdentSecret::bulk_upsert(&mut ctx, vec![row], &["id"])
+        .await
+        .expect("bulk_upsert");
+    assert_stored::<RawIdentSecret>(&mut ctx, &bulk[0].id, "ref", Some("raw-ident-upserted")).await;
+}
+
+#[djogi::djogi_test(sync_models = [TenantSecret])]
+async fn insecure_tenant_writes_encrypt_through_the_shared_encoder(mut ctx: djogi::DjogiContext) {
+    let mut tx = ctx.begin().await.expect("begin transaction");
+    let created = TenantSecret::create_insecurely(&mut tx, tenant_secret("org_a", "tenant-create"))
+        .await
+        .expect("create_insecurely");
+    assert_eq!(created.token, "tenant-create");
+    let bulk =
+        TenantSecret::bulk_create_insecurely(&mut tx, vec![tenant_secret("org_b", "tenant-bulk")])
+            .await
+            .expect("bulk_create_insecurely");
+    let mut row = bulk[0].clone();
+    row.token = "tenant-upserted".to_string();
+    TenantSecret::bulk_upsert_insecurely(&mut tx, vec![row], &["id"])
+        .await
+        .expect("bulk_upsert_insecurely");
+    tx.commit().await.expect("commit");
+
+    assert_stored::<TenantSecret>(&mut ctx, &created.id, "token", Some("tenant-create")).await;
+    assert_stored::<TenantSecret>(&mut ctx, &bulk[0].id, "token", Some("tenant-upserted")).await;
+}
+
+#[djogi::djogi_test(sync_models = [SecretMember, SecretGroup, SecretMembership])]
+async fn through_model_creation_encrypts_extras(mut ctx: djogi::DjogiContext) {
+    let member = SecretMember::create(
+        &mut ctx,
+        SecretMember {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            name: "member".to_string(),
+        },
+    )
+    .await
+    .expect("create member");
+    let group = SecretGroup::create(
+        &mut ctx,
+        SecretGroup {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            name: "group".to_string(),
+        },
+    )
+    .await
+    .expect("create group");
+    let extras = SecretMembership {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        member_id: ForeignKey::new(member.id),
+        group_id: ForeignKey::new(group.id),
+        note: "membership-note".to_string(),
+    };
+    let junction =
+        <SecretMember as ManyToMany<SecretGroup>>::add_related(&member, &mut ctx, &group, extras)
+            .await
+            .expect("add_related creates the junction row");
+    assert_eq!(junction.note, "membership-note");
+    assert_stored::<SecretMembership>(&mut ctx, &junction.id, "note", Some("membership-note"))
+        .await;
 }
 
 // ───────────────────────────────────────────────────────────────────────────

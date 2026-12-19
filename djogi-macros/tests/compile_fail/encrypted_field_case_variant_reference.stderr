@@ -1,0 +1,7 @@
+error: field `token` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be the model's `tenant_key`: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. The row-level security policy compares the stored value with the session's tenant id, so no row would ever match.
+ --> $DIR/encrypted_field_case_variant_reference.rs:8:37
+  |
+8 | #[model(table = "enc_case_variant", tenant_key = "TOKEN")]
+  |                                     ^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error
