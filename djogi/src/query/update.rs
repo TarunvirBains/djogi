@@ -1,7 +1,7 @@
 //! Bulk update — `QuerySet::update(|f| f.col.set(v))` + `QuerySet::delete`.
 //! # What
 //! [`UpdateAssignment`] is a single `SET column = value` leaf produced by
-//! [`FieldRef::set`]. [`IntoAssignments`] is the closure-return shape — one
+//! a typed field method. [`IntoAssignments`] is the closure-return shape — one
 //! assignment or many — that [`QuerySet::update`] accepts. [`UpdateStmt`]
 //! is the terminal-pending struct the builder returns; the actual `UPDATE`
 //! runs when the caller invokes [`UpdateStmt::execute`] with an executor.
@@ -24,13 +24,10 @@
 //!   `validate_mutation_read_tail(...)` first (mirroring `insert_select.rs`),
 //!   then short-circuit on pure `none()` / empty assignments.
 //! # Constructor-only invariant on `UpdateAssignment`
-//! `UpdateAssignment`'s fields are `pub(crate)`; the only way to build one
-//! from outside this crate is [`FieldRef::set`], which funnels through
-//! [`IntoFilterValue`]. This mirrors [`crate::query::filter::FilterClause`]'s
-//! lock-down added in Task 8: there is no "build a raw assignment" escape
-//! hatch, so the column literal is always macro-baked and the value is
-//! always a structurally-valid scalar `FilterValue` (never a `List`, `Pair`,
-//! or `Null`, which the UPDATE emitter has no sensible rendering for).
+//! Field methods construct assignments with macro-generated column names.
+//! [`FieldRef::set`] and [`FieldRef::set_optional`] bind present values via
+//! [`IntoFilterValue`]. Only an optional field can be cleared with
+//! `set_optional(None)`, which emits a fixed SQL null literal.
 //! Users who need `col = col + N`, `col = other_col`, or other
 //! field-vs-field / arithmetic assignments reach for the expression
 //! builder [`FieldRef::set_expr`]: it wraps an [`crate::expr::Expr<V>`]
@@ -75,15 +72,14 @@ use crate::query::terminal::auto_set_tenant;
 use std::future::Future;
 use std::marker::PhantomData;
 
-/// A single `SET column = value` clause — produced by [`FieldRef::set`]
-/// (literal) or [`FieldRef::set_expr`] (expression IR).
+/// A typed `SET column = value` clause for a required or optional column.
 /// # Invariants
 /// Fields are `pub(crate)` so the only way to construct an
-/// `UpdateAssignment` from outside this crate is [`FieldRef::set`] or
-/// [`FieldRef::set_expr`]. The literal path funnels through
-/// [`IntoFilterValue`], so a `Literal` payload is always a structurally-
-/// valid scalar `FilterValue` (never `List`, `Pair`, or `Null`). The
-/// expression path takes a typed `Expr<V>` wrapper; the inner
+/// `UpdateAssignment` from outside this crate is through the typed field
+/// methods. [`FieldRef::set`] and the present case of [`FieldRef::set_optional`]
+/// use [`IntoFilterValue`] for a single value. An absent optional value
+/// uses the SQL null literal. [`FieldRef::set_expr`] takes a typed `Expr<V>`.
+/// The inner
 /// `ExprNode` is crate-private so downstream code cannot fabricate
 /// unsafe tree shapes. `column` is always a macro-baked `&'static str`.
 /// `Debug` + `Clone` are derived so callers can log pending assignments
@@ -102,7 +98,7 @@ pub struct UpdateAssignment {
 /// arithmetic combinations) is handled by the expression emitter.
 #[derive(Debug, Clone)]
 pub(crate) enum AssignmentValue {
-    /// Literal value — emitted as a single `$n` bind via
+    /// A single bind or a SQL null literal, emitted via
     /// [`crate::query::sql::push_filter_value`].
     Literal(FilterValue),
     /// Expression IR — emitted via
@@ -113,7 +109,7 @@ pub(crate) enum AssignmentValue {
 
 impl UpdateAssignment {
     /// Internal constructor for literal assignments — called only by
-    /// [`FieldRef::set`]. Kept `pub(crate)` because the public-API path
+    /// [`FieldRef::set`] and [`FieldRef::set_optional`]. Kept `pub(crate)` because the public-API path
     /// is the typed `FieldRef::set` surface; hand-building an assignment
     /// from downstream code would bypass the `V: IntoFilterValue` type
     /// check.
@@ -168,6 +164,19 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
     pub fn set(self, value: V) -> UpdateAssignment {
         UpdateAssignment::new(self.column(), value.into_filter_value())
+    }
+}
+
+impl<M: Model, V: IntoFilterValue> FieldRef<M, Option<V>> {
+    /// Assign a nullable column in a typed bulk update.
+    /// A present value uses the same binding as a non-nullable field.
+    /// An absent value emits SQL `NULL` without consuming a bind parameter.
+    #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
+    pub fn set_optional(self, value: Option<V>) -> UpdateAssignment {
+        UpdateAssignment::new(
+            self.column(),
+            value.map_or(FilterValue::Null, IntoFilterValue::into_filter_value),
+        )
     }
 }
 
@@ -518,9 +527,10 @@ impl<T: Model> QuerySet<T> {
     /// statement. The closure receives the model's default-constructed
     /// `Fields` handle and returns one or more typed
     /// [`UpdateAssignment`]s (either a single assignment or a `Vec`).
-    /// Two assignment forms are accepted in the closure:
-    /// - Literal: `f.col().set(value)` where `value: V: IntoFilterValue`.
-    /// - Expression IR: `f.col().set_expr(expr)` for `col = col + 1`,
+    /// The closure can combine these forms.
+    /// - `f.col().set(value)` binds a typed value.
+    /// - `f.col().set_optional(option)` assigns or clears an optional column.
+    /// - `f.col().set_expr(expr)` supports `col = col + 1`,
     ///   `col = NOW()`, `col = other_col`, and similar shapes the
     ///   [`crate::expr`] builder supports.
     ///   For SQL the expression builder cannot express, reach for
