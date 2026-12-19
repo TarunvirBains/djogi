@@ -70,3 +70,58 @@ async fn correlated_exists_returns_authors_with_published_posts(mut ctx: DjogiCo
     assert_eq!(rows[0].id, a1.id);
     assert_eq!(rows[0].name, "a1");
 }
+
+/// Grouping must keep the outer table visible to a qualified reference.
+/// Every inner row also has an id, so losing the qualifier can silently
+/// change the predicate even when PostgreSQL accepts the statement.
+#[djogi::djogi_test(sync_models = [Author, Post])]
+async fn grouped_membership_preserves_qualified_outer_id(mut ctx: DjogiContext) {
+    let published = Author::create(&mut ctx, mk_author("published"))
+        .await
+        .unwrap();
+    let draft = Author::create(&mut ctx, mk_author("draft")).await.unwrap();
+    let silent = Author::create(&mut ctx, mk_author("silent")).await.unwrap();
+    for (author, visible) in [
+        (published.id, true),
+        (published.id, true),
+        (draft.id, false),
+    ] {
+        let post = Post::create(&mut ctx, mk_post(author, visible))
+            .await
+            .unwrap();
+        assert_ne!(post.id, author);
+    }
+    let matching = || {
+        Exists::new(
+            Post::objects()
+                .filter(|p| p.published().eq(true))
+                .filter_expr(|p| {
+                    p.author_id()
+                        .as_expr()
+                        .eq(AuthorOuterRef::id().as_qualified_expr())
+                }),
+        )
+        .as_expr()
+    };
+    let eligible = Author::objects()
+        .filter(|a| a.name().neq("ignored".to_owned()))
+        .filter_expr(|_| matching())
+        .group_by(|a| (a.id(), a.name()))
+        .annotate(|a| a.id().count())
+        .order_by(|(_, name), _| name.asc())
+        .limit(2)
+        .fetch_all(&mut ctx)
+        .await
+        .expect("grouped correlated EXISTS");
+    assert_eq!(eligible, vec![((published.id, published.name), 1)]);
+    let absent = Author::objects()
+        .exclude(|_| matching())
+        .group_by(|a| a.name())
+        .annotate(|a| a.id().count())
+        .order_by(|name, _| name.asc())
+        .limit(2)
+        .fetch_all(&mut ctx)
+        .await
+        .expect("grouped correlated NOT EXISTS");
+    assert_eq!(absent, vec![(draft.name, 1), (silent.name, 1)]);
+}

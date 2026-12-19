@@ -185,9 +185,9 @@ help: the trait `Model` is implemented for `Vehicle`
  18 | #[model(table = "phase8_proxy_runtime_vehicles")]
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: required by a bound in `OuterRef`
-   --> djogi/src/expr/subquery.rs:301:24
+   --> djogi/src/expr/subquery.rs:288:24
     |
-301 | pub struct OuterRef<M: Model, V> {
+288 | pub struct OuterRef<M: Model, V> {
     |                        ^^^^^ required by this bound in `OuterRef`
     = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -471,9 +471,9 @@ help: the trait `Model` is implemented for `Vehicle`
  18 | #[model(table = "phase8_proxy_runtime_vehicles")]
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: required by a bound in `djogi::expr::subquery::__macro_support::__make_outer_ref`
-   --> djogi/src/expr/subquery.rs:488:32
+   --> djogi/src/expr/subquery.rs:474:32
     |
-488 |     pub fn __make_outer_ref<M: Model, V>(column: &'static str) -> OuterRef<M, V> {
+474 |     pub fn __make_outer_ref<M: Model, V>(column: &'static str) -> OuterRef<M, V> {
     |                                ^^^^^ required by this bound in `__make_outer_ref`
     = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
