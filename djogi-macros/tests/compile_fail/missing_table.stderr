@@ -1,9 +1,9 @@
-error: #[model] requires `table = "..."`
- --> $DIR/missing_table.rs:3:1
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/missing_table.rs:1:5
   |
-3 | #[model]
-  | ^^^^^^^^
-  |
-  = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
+1 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

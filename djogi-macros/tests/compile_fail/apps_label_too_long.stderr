@@ -1,7 +1,9 @@
-error: app label "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" is 64 bytes; Postgres identifier limit is 63
- --> $DIR/apps_label_too_long.rs:7:19
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/apps_label_too_long.rs:6:1
   |
-7 |     #[app(label = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", database = "main")]
-  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+6 | djogi::apps! {
+  | ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

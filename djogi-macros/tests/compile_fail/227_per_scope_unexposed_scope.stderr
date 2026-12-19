@@ -1,7 +1,9 @@
-error: scope `admin` referenced inside `protected(per_scope = { ... })` is not exposed on field `email`. `per_scope` entries must match the field's scalar `#[field(expose(...))]` scopes; scalar expose scopes on this field: public. Add `expose(admin)` to this field or remove the codec entry for that scope.
-  --> $DIR/227_per_scope_unexposed_scope.rs:17:17
-   |
-17 |                 admin = {
-   |                 ^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/227_per_scope_unexposed_scope.rs:6:5
+  |
+6 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

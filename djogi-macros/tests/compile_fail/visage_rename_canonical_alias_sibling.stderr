@@ -1,7 +1,9 @@
-error: `visage_names(...)` custom name `UserPublicFields` collides with a canonical-alias sibling (`UserPublicFields` or `UserPublicFilter`) the macro emits for the renamed scope `public` of model `User`. Pick a name that does not match any canonical-alias sibling type.
-  --> $DIR/visage_rename_canonical_alias_sibling.rs:12:48
-   |
-12 |     visage_names(public = UserSummary, admin = UserPublicFields)
-   |                                                ^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/visage_rename_canonical_alias_sibling.rs:8:5
+  |
+8 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

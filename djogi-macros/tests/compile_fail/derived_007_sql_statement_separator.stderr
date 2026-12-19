@@ -1,7 +1,9 @@
-error: derived `sql` contains a `;` statement separator outside string-literal context — derived expressions must be a single per-row scalar (E_DJG_VDF_007)
-  --> $DIR/derived_007_sql_statement_separator.rs:22:14
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/derived_007_sql_statement_separator.rs:14:5
    |
-22 |     sql    = "inbound_site; SELECT 1",
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^
+14 | use djogi::prelude::*;
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

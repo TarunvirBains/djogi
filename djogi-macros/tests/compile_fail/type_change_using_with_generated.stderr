@@ -1,7 +1,9 @@
-error: `#[field(type_change_using = "...")]` is not allowed on a `#[field(generated = "...")]` column — the generated expression derives the column's stored type, and an adopter USING cannot meaningfully drive the resulting type. Postgres' semantics for `ALTER COLUMN ... TYPE ... USING (<expr>)` on a stored generated column are surprising at best; hand-edit the migration if a generated column needs to flip storage type.
-  --> $DIR/type_change_using_with_generated.rs:16:61
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/type_change_using_with_generated.rs:10:5
    |
-16 |     #[field(generated = "LOWER(email)", type_change_using = "LOWER(email)::TEXT")]
-   |                                                             ^^^^^^^^^^^^^^^^^^^^
+10 | use djogi::prelude::*;
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

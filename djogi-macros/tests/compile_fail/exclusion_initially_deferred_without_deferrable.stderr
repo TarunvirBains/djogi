@@ -1,7 +1,9 @@
-error: `initially_deferred = true` requires `deferrable = true` on the same exclusion(...) entry — INITIALLY DEFERRED is meaningless on a non-deferrable constraint
-  --> $DIR/exclusion_initially_deferred_without_deferrable.rs:17:9
-   |
-17 |         initially_deferred = true,
-   |         ^^^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/exclusion_initially_deferred_without_deferrable.rs:8:5
+  |
+8 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

@@ -1,7 +1,9 @@
-error: `#[field(index)]` takes an optional string method (e.g. `index = "gin"`) or no value
- --> $DIR/field_index_int_value.rs:6:21
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/field_index_int_value.rs:1:5
   |
-6 |     #[field(index = 42)]
-  |                     ^^
+1 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

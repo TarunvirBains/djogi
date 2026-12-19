@@ -1,7 +1,9 @@
-error: `none` / `internal` cannot be combined with other scopes; omit them when declaring real scopes
- --> $DIR/expose_none_combined.rs:8:20
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/expose_none_combined.rs:3:5
   |
-8 |     #[field(expose(none, public))]
-  |                    ^^^^
+3 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

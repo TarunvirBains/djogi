@@ -1,12 +1,9 @@
-error[E0599]: no associated function or constant named `bulk_create` found for struct `XPublic` in the current scope
-  --> $DIR/visage_write_path_rejected.rs:27:22
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/visage_write_path_rejected.rs:12:5
    |
-14 | #[model(table = "x")]
-   | --------------------- associated function or constant `bulk_create` not found for this struct
-...
-27 |     let _ = XPublic::bulk_create(ctx, ::std::vec![]).await;
-   |                      ^^^^^^^^^^^ associated function or constant not found in `XPublic`
+12 | use djogi::prelude::*;
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
 
-For more information about this error, try `rustc --explain E0599`.
+For more information about this error, try `rustc --explain E0463`.

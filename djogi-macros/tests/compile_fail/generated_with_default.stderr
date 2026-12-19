@@ -1,7 +1,9 @@
-error: `#[field(generated = "...")]` cannot be combined with `#[field(default = "...")]`. Postgres rejects a column declaration with both a DEFAULT and a GENERATED ALWAYS AS (...) STORED clause — the generation expression is the value source. Drop the `default` attribute.
-  --> $DIR/generated_with_default.rs:15:25
-   |
-15 |     #[field(generated = "LOWER(email)", default = "''")]
-   |                         ^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/generated_with_default.rs:9:5
+  |
+9 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

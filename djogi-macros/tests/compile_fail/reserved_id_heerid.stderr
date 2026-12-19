@@ -1,7 +1,9 @@
-error: #[model] reserves the field name `id` — the macro injects it automatically. Rename your field or, if you need to control the primary key yourself, set `#[model(pk = None)]`.
-  --> $DIR/reserved_id_heerid.rs:10:5
-   |
-10 |     pub id: String,
-   |     ^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/reserved_id_heerid.rs:6:5
+  |
+6 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

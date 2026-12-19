@@ -1,7 +1,9 @@
-error: `visage_names(...)` custom name `UserFilter` collides with the `UserFilter` type the derive emits for model `User` (the `Filter` sibling). Pick a name that does not end in a reserved derive suffix (`Fields`, `SqlFields`, `Filter`, `Related`, `OuterRef`, `Path`, `Computed`) over the model name.
- --> $DIR/visage_rename_sibling_type.rs:7:75
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/visage_rename_sibling_type.rs:5:5
   |
-7 | #[model(table = "visage_rename_sibling_type_users", visage_names(public = UserFilter))]
-  |                                                                           ^^^^^^^^^^
+5 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

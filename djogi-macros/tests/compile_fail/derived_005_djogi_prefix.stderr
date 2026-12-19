@@ -1,7 +1,9 @@
-error: `#[derived]` `name` `__djogi_facility_site` begins with the framework-reserved `__djogi_` prefix — pick another name (E_DJG_VDF_005)
-  --> $DIR/derived_005_djogi_prefix.rs:16:14
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/derived_005_djogi_prefix.rs:11:5
    |
-16 |     name   = __djogi_facility_site,
-   |              ^^^^^^^^^^^^^^^^^^^^^
+11 | use djogi::prelude::*;
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

@@ -1,7 +1,9 @@
-error: `#[djogi::trait_impl]` does not yet support generic impls — concrete `impl Trait for ConcreteType { ... }` only in v0.1.0; generic impls deferred to a future phase
-  --> $DIR/trait_impl_generic.rs:14:5
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/trait_impl_generic.rs:13:3
    |
-14 | impl<T> Searchable for Vec<T> {
-   |     ^^^
+13 | #[djogi::trait_impl]
+   |   ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

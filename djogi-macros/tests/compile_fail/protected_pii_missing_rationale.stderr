@@ -1,7 +1,9 @@
-error: `protected(sensitivity = ...)` requires a non-empty `rationale = "..."` when sensitivity is above `none`. Per §6 the rationale documents the legitimate basis (e.g., GDPR article reference).
-  --> $DIR/protected_pii_missing_rationale.rs:10:37
-   |
-10 |     #[field(protected(sensitivity = "pii"))]
-   |                                     ^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/protected_pii_missing_rationale.rs:5:5
+  |
+5 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

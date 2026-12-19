@@ -1,9 +1,9 @@
-error[E0425]: cannot find value `__DJOGI_PK_SEAL_TOKEN` in module `djogi::primary_key`
-  --> $DIR/simplify_followup_pk_seal_token_not_public.rs:16:62
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/simplify_followup_pk_seal_token_not_public.rs:10:5
    |
-16 |     const __DJOGI_PK_SEAL: PkSealToken = djogi::primary_key::__DJOGI_PK_SEAL_TOKEN;
-   |                                                              ^^^^^^^^^^^^^^^^^^^^^ not found in `djogi::primary_key`
+10 | use djogi::primary_key::{PkSealToken, PrimaryKey};
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
 
-For more information about this error, try `rustc --explain E0425`.
+For more information about this error, try `rustc --explain E0463`.

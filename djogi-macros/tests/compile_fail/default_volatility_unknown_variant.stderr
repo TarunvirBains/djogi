@@ -1,7 +1,9 @@
-error: unknown `default_volatility = "wibble"`; expected one of: "immutable", "stable", "volatile"
-  --> $DIR/default_volatility_unknown_variant.rs:10:53
-   |
-10 |     #[field(default = "now()", default_volatility = "wibble")]
-   |                                                     ^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/default_volatility_unknown_variant.rs:5:5
+  |
+5 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

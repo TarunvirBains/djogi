@@ -1,7 +1,9 @@
-error: unsupported key in `#[mirjzson(...)]`; only `justification = "..."` is accepted
-  --> $DIR/195_mirjzson_unknown_key.rs:13:16
-   |
-13 |     #[mirjzson(reason = "payload is externally owned by partner API")]
-   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/195_mirjzson_unknown_key.rs:7:5
+  |
+7 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

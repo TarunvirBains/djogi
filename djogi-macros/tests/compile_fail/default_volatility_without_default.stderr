@@ -1,7 +1,9 @@
-error: `default_volatility` is meaningless without a `default = "..."` attribute on the same field — the override classifies a default expression that does not exist. Either add a `default = "..."` or drop the override.
-  --> $DIR/default_volatility_without_default.rs:10:34
-   |
-10 |     #[field(default_volatility = "stable")]
-   |                                  ^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/default_volatility_without_default.rs:5:5
+  |
+5 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

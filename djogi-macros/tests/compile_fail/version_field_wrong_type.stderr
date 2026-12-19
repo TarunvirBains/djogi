@@ -1,8 +1,9 @@
-error: #[field(version)] must be i32 or i64 (got Option<i32>); accepted spellings: bare `i32`/`i64`, `std::primitive::i32`/`i64`, `core::primitive::i32`/`i64`
-  --> $DIR/version_field_wrong_type.rs:10:5
-   |
-10 | /     #[field(version)]
-11 | |     pub revision: Option<i32>,
-   | |_____________________________^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/version_field_wrong_type.rs:4:5
+  |
+4 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

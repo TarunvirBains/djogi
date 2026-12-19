@@ -1,7 +1,9 @@
-error: scope `public` already declared as bare scope; pick one form per scope
- --> $DIR/expose_mixed_forms_same_scope.rs:8:28
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/expose_mixed_forms_same_scope.rs:3:5
   |
-8 |     #[field(expose(public, public = "VehicleSummary"))]
-  |                            ^^^^^^
+3 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

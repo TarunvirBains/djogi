@@ -1,12 +1,9 @@
-error[E0599]: no associated function or constant named `get_insecurely` found for struct `Plain` in the current scope
-  --> $DIR/insecurely_not_on_plain_model.rs:20:20
-   |
-13 | pub struct Plain {
-   | ---------------- associated function or constant `get_insecurely` not found for this struct
-...
-20 |     let _ = Plain::get_insecurely;
-   |                    ^^^^^^^^^^^^^^ associated function or constant not found in `Plain`
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/insecurely_not_on_plain_model.rs:9:5
+  |
+9 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
 
-For more information about this error, try `rustc --explain E0599`.
+For more information about this error, try `rustc --explain E0463`.

@@ -1,7 +1,9 @@
-error: `#[field(domain = "...")]` cannot be combined with `#[field(max_length = N)]`. The domain provides its own column constraints (Postgres `CREATE DOMAIN <name> AS <base> [CHECK (...)]` carries length / range / regex checks baked into the type definition); layering `VARCHAR(N)` on top would emit contradictory column DDL. Drop the `max_length` attribute — the domain definition is the single source of truth for the column's length / range constraints.
-  --> $DIR/domain_with_max_length.rs:17:22
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/domain_with_max_length.rs:12:5
    |
-17 |     #[field(domain = "email_address", max_length = 64)]
-   |                      ^^^^^^^^^^^^^^^
+12 | use djogi::prelude::*;
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

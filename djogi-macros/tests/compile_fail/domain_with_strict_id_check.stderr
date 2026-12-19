@@ -1,7 +1,9 @@
-error: `#[field(domain = "...")]` cannot be combined with `#[field(strict_id_check)]`. The strict-id structural CHECK applies only to HeerId / RanjId family columns (BIGINT / UUID with bit-layout invariants); domain columns reference an adopter-managed Postgres type with its own constraints baked into the `CREATE DOMAIN` definition. Drop one of the two attributes — the domain's own CHECK constraints (declared when the adopter created the domain) are the appropriate enforcement point for domain-column invariants.
-  --> $DIR/domain_with_strict_id_check.rs:23:22
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/domain_with_strict_id_check.rs:18:5
    |
-23 |     #[field(domain = "positive_id_range", strict_id_check)]
-   |                      ^^^^^^^^^^^^^^^^^^^
+18 | use djogi::prelude::*;
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

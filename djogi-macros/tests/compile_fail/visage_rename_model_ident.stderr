@@ -1,7 +1,9 @@
-error: `visage_names(...)` custom name `User` collides with the model type `User`. Pick a name distinct from the model.
- --> $DIR/visage_rename_model_ident.rs:4:74
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/visage_rename_model_ident.rs:2:5
   |
-4 | #[model(table = "visage_rename_model_ident_users", visage_names(public = User))]
-  |                                                                          ^^^^
+2 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

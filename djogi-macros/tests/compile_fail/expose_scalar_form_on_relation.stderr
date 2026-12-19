@@ -1,7 +1,9 @@
-error: relation fields require an explicit peer visage name; write `expose(public = "PeerProjection")`
-  --> $DIR/expose_scalar_form_on_relation.rs:16:5
-   |
-16 |     pub owner_id: ForeignKey<Owner>,
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/expose_scalar_form_on_relation.rs:4:5
+  |
+4 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

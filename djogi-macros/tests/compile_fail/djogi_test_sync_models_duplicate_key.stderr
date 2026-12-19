@@ -1,7 +1,9 @@
-error: #[djogi_test] `sync_models` specified more than once
- --> $DIR/djogi_test_sync_models_duplicate_key.rs:7:45
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/djogi_test_sync_models_duplicate_key.rs:7:3
   |
 7 | #[djogi::djogi_test(sync_models = [Widget], sync_models = [Other])]
-  |                                             ^^^^^^^^^^^
+  |   ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

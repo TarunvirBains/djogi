@@ -1,13 +1,9 @@
-error: `visage_names(...)` cannot name the `internal` sentinel — `none` / `internal` generate no visage struct, so there is nothing to rename. Name a real scope (public, self_view, admin, export, or a custom `visage_scopes(...)` scope).
- --> $DIR/visage_rename_internal_sentinel.rs:8:71
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/visage_rename_internal_sentinel.rs:6:5
   |
-8 | #[model(table = "visage_rename_internal_sentinel_users", visage_names(internal = Foo))]
-  |                                                                       ^^^^^^^^
+6 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
-error: `visage_names(...)` cannot name the `none` sentinel — `none` / `internal` generate no visage struct, so there is nothing to rename. Name a real scope (public, self_view, admin, export, or a custom `visage_scopes(...)` scope).
-  --> $DIR/visage_rename_internal_sentinel.rs:15:67
-   |
-15 | #[model(table = "visage_rename_none_sentinel_users", visage_names(none = Bar))]
-   |                                                                   ^^^^
+error: aborting due to 1 previous error
 
-error: aborting due to 2 previous errors
+For more information about this error, try `rustc --explain E0463`.

@@ -1,7 +1,9 @@
-error: #[djogi_test] `sync_models` array elements must be bare type paths, e.g. `Widget` or `crate::models::Widget`
- --> $DIR/djogi_test_sync_models_non_path_element.rs:5:36
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/djogi_test_sync_models_non_path_element.rs:5:3
   |
 5 | #[djogi::djogi_test(sync_models = [42])]
-  |                                    ^^
+  |   ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

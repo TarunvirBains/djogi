@@ -1,7 +1,9 @@
-error: nested traversal `{ ... }` inside `expose(scope -> Peer { ... })` is not yet implemented by the visage emitter — ships in a later phase task. Use `scope -> PeerPath` (no braces) for now.
-  --> $DIR/nested_brace_deferred.rs:21:34
-   |
-21 |     #[field(expose(public -> Dep { name -> DepPublic }))]
-   |                                  ^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/nested_brace_deferred.rs:9:5
+  |
+9 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

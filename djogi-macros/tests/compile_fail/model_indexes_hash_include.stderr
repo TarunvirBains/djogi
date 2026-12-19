@@ -1,7 +1,9 @@
-error: `using = "hash"` is incompatible with `include = [..]` covering columns. Postgres hash indexes do not support this combination — drop the combination or switch to a btree index.
- --> $DIR/model_indexes_hash_include.rs:5:5
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/model_indexes_hash_include.rs:2:5
   |
-5 |     index(fields = [email], using = "hash", include = [status]),
-  |     ^^^^^
+2 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

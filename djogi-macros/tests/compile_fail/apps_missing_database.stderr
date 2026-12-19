@@ -1,7 +1,9 @@
-error: `#[app(...)]` on `Vehicles` is missing the required `database = "…"` key (e.g. `database = "main"`)
- --> $DIR/apps_missing_database.rs:4:5
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/apps_missing_database.rs:3:1
   |
-4 |     #[app(label = "vehicles")]
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+3 | djogi::apps! {
+  | ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

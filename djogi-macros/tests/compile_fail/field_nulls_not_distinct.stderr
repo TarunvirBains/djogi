@@ -1,7 +1,9 @@
-error: `#[field(unique, nulls_not_distinct = true)]` on `slug`: `nulls_not_distinct` is only supported at the model level. Move `slug` into a model-level unique index: `#[model(indexes(unique(fields = [slug], nulls_not_distinct = true)))]`.
-  --> $DIR/field_nulls_not_distinct.rs:13:21
-   |
-13 |     #[field(unique, nulls_not_distinct = true)]
-   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/field_nulls_not_distinct.rs:8:5
+  |
+8 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

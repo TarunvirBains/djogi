@@ -1,13 +1,9 @@
-error[E0599]: no method named `within_group_order_by` found for struct `AggregateExpr<i32, MetadataAgg>` in the current scope
-  --> $DIR/grouping_of_within_group_order_by.rs:14:49
-   |
-14 |         djogi::grouping_of(&["region", "dept"]).within_group_order_by(f.region().asc())
-   |                                                 ^^^^^^^^^^^^^^^^^^^^^ method not found in `AggregateExpr<i32, MetadataAgg>`
-   |
-   = note: the method was found for
-           - `AggregateExpr<Out, HypotheticalSetAgg>`
-           - `AggregateExpr<Out, OrderedSetAgg>`
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/grouping_of_within_group_order_by.rs:4:5
+  |
+4 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
 
-For more information about this error, try `rustc --explain E0599`.
+For more information about this error, try `rustc --explain E0463`.

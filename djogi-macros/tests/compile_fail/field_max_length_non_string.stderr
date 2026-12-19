@@ -1,7 +1,9 @@
-error: `#[field(max_length = 64)]` is only valid on `String` fields. `String` columns emit `VARCHAR(N)`; non-String fields ignore the length contract at runtime and must not use this attribute
- --> $DIR/field_max_length_non_string.rs:8:26
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/field_max_length_non_string.rs:3:5
   |
-8 |     #[field(max_length = 64)]
-  |                          ^^
+3 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

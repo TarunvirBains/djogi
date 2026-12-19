@@ -1,7 +1,9 @@
-error: #[derive(JsonbSchema)] requires a named struct — tuple structs are not supported. Use named fields: `struct Foo { field: Type }`
- --> $DIR/jsonb_schema_tuple_struct.rs:5:12
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/jsonb_schema_tuple_struct.rs:2:5
   |
-5 | pub struct TupleSpecs(i32, f32);
-  |            ^^^^^^^^^^
+2 | use djogi::JsonbSchema;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

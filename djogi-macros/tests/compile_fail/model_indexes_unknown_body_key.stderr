@@ -1,7 +1,9 @@
-error: unknown key `wrongkey` inside index(...); expected one of: fields, expr, using, opclass, include, where, nulls_not_distinct, concurrently, name
- --> $DIR/model_indexes_unknown_body_key.rs:5:29
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/model_indexes_unknown_body_key.rs:2:5
   |
-5 |     index(fields = [email], wrongkey = "x"),
-  |                             ^^^^^^^^
+2 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

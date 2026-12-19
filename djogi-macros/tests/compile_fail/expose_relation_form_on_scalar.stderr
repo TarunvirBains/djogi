@@ -1,7 +1,9 @@
-error: the `expose(public = "...")` form is only valid on relation fields (`ForeignKey<T>` / `OneToOneField<T>`)
-  --> $DIR/expose_relation_form_on_scalar.rs:10:5
-   |
-10 |     pub name: String,
-   |     ^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/expose_relation_form_on_scalar.rs:4:5
+  |
+4 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

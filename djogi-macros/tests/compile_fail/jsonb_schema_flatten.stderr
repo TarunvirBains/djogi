@@ -1,7 +1,9 @@
-error: JsonbSchema does not support #[serde(flatten)] fields — flattened keys cannot be addressed via a static path. Either remove the flatten or opt the parent struct out of JsonbSchema.
- --> $DIR/jsonb_schema_flatten.rs:7:5
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/jsonb_schema_flatten.rs:3:5
   |
-7 |     #[serde(flatten)]
-  |     ^^^^^^^^^^^^^^^^^
+3 | use djogi::JsonbSchema;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

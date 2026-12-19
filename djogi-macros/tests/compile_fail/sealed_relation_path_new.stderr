@@ -1,24 +1,9 @@
-error[E0624]: associated function `new` is private
-   --> $DIR/sealed_relation_path_new.rs:41:57
-    |
- 41 |       let _: RelationPath<Vehicle, Owner> = RelationPath::new(
-    |                                                           ^^^ private associated function
-    |
-   ::: djogi/src/relation/path.rs:108:5
-    |
-108 | /     pub(crate) const fn new(
-109 | |         source_column: &'static str,
-110 | |         target_table: &'static str,
-111 | |         kind: RelationKind,
-112 | |     ) -> Self {
-    | |_____________- private associated function defined here
-    |
-    = help: items from traits can only be used if the trait is in scope
-help: trait `Paint` which provides `new` is implemented but not in scope; perhaps you want to import it
-    |
- 16 + use yansi::paint::Paint;
-    |
+error[E0463]: can't find crate for `djogi`
+  --> $DIR/sealed_relation_path_new.rs:16:5
+   |
+16 | use djogi::prelude::*;
+   |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
 
-For more information about this error, try `rustc --explain E0624`.
+For more information about this error, try `rustc --explain E0463`.

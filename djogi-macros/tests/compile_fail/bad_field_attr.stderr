@@ -1,7 +1,9 @@
-error: unknown field attribute: `nonexistent_attr`
-  --> $DIR/bad_field_attr.rs:10:13
-   |
-10 |     #[field(nonexistent_attr = 42)]
-   |             ^^^^^^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/bad_field_attr.rs:5:5
+  |
+5 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.

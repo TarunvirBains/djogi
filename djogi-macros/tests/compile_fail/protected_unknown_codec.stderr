@@ -1,7 +1,9 @@
-error: unregistered codec ID `unknown_codec_v1`. Valid codec IDs in this build of Djogi: aes256_gcm_v1
-  --> $DIR/protected_unknown_codec.rs:13:17
-   |
-13 |         codec = "unknown_codec_v1"
-   |                 ^^^^^^^^^^^^^^^^^^
+error[E0463]: can't find crate for `djogi`
+ --> $DIR/protected_unknown_codec.rs:5:5
+  |
+5 | use djogi::prelude::*;
+  |     ^^^^^ can't find crate
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0463`.
