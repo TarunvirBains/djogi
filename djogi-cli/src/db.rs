@@ -190,7 +190,14 @@ async fn run_reset(
     // share the same server_version_num.
     let maintenance_url =
         djogi::migrate::replace_db_in_url(&config.database.url, maintenance_database);
-    let preflight_url = maintenance_url.as_deref().unwrap_or(&config.database.url);
+    let Some(preflight_url) = maintenance_url.as_deref() else {
+        eprintln!("djogi db reset: cannot derive a unique maintenance database");
+        return 1;
+    };
+    if !djogi::migrate::is_localhost_connection(preflight_url) {
+        eprintln!("djogi db reset: refused non-local maintenance database");
+        return 2;
+    }
     let preflight_pool = match djogi::pg::pool::DjogiPool::connect(preflight_url).await {
         Ok(p) => p,
         Err(e) => {
@@ -261,8 +268,8 @@ async fn run_reset(
 ///   committed app DDL (see [`super::audit`]'s
 ///   `record_ddl_audit_for_plan` doc).
 ///   **Operator visibility.** Degradation paths detected before replay
-///   print a warning to stderr and also emit a `tracing::warn!` with the
-///   offending URL (when known). A syntactically valid but unreachable
+///   print a warning to stderr and also emit a `tracing::warn!` without
+///   disclosing the connection string. A syntactically valid but unreachable
 ///   audit DB may not fail until the runner's first audit insert; that
 ///   later path follows the runner's existing best-effort tracing warning.
 async fn resolve_audit_pool_best_effort(config: &DjogiConfig) -> Option<deadpool_postgres::Pool> {
@@ -286,12 +293,11 @@ async fn resolve_audit_pool_best_effort(config: &DjogiConfig) -> Option<deadpool
         Ok(pool) => Some(pool),
         Err(e) => {
             eprintln!(
-                "djogi db reset: warning — audit-pool construction failed for `{url}`; \
+                "djogi db reset: warning — audit-pool construction failed; \
                  proceeding without djogi_ddl_audit rows: {e}"
             );
             tracing::warn!(
                 target: "djogi::cli::db::reset",
-                audit_url = %url,
                 error = %e,
                 "audit-pool construction failed; db reset will proceed without writing \
                  djogi_ddl_audit rows"
@@ -336,10 +342,16 @@ fn print_reset_report(report: &ResetReport) {
 fn interactive_confirm(database_url: &str) -> std::io::Result<bool> {
     let stderr = std::io::stderr();
     let mut handle = stderr.lock();
+    let database = database_url
+        .parse::<tokio_postgres::Config>()
+        .ok()
+        .and_then(|config| config.get_dbname().map(str::to_owned))
+        .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .unwrap_or_else(|| "<invalid database>".to_string());
     writeln!(
         handle,
         "WARNING: db reset will DROP and RECREATE the application database \
-         pointed at by DATABASE_URL ({database_url}); every row will be lost. \
+         pointed at by DATABASE_URL ({database}); every row will be lost. \
          Migrations under `migrations/<database>/` will be replayed onto the \
          freshly-created database. This action cannot be undone."
     )?;
@@ -410,13 +422,19 @@ async fn run_seed(
         Some(u) => u,
         None => {
             let err = SeedError::MalformedApplicationUrl {
-                application_url: config.database.url.clone(),
+                application_url: "<redacted>".into(),
             };
             eprintln!("djogi db seed: {err} (--database `{database}`)");
             return 1;
         }
     };
 
+    if !allow_non_localhost && !djogi::migrate::is_localhost_connection(&routed_url) {
+        eprintln!(
+            "djogi db seed: refused non-local database; pass `--allow-non-localhost` to override"
+        );
+        return 2;
+    }
     // Build a context against the routed (per-database) URL.
     let pool = match djogi::pg::pool::DjogiPool::connect(&routed_url).await {
         Ok(p) => p,
@@ -444,9 +462,9 @@ async fn run_seed(
             print_seed_report(&report);
             0
         }
-        Err(SeedError::LocalhostGate { database_url }) => {
+        Err(SeedError::LocalhostGate { .. }) => {
             eprintln!(
-                "djogi db seed: refused — DATABASE_URL `{database_url}` is not \
+                "djogi db seed: refused — DATABASE_URL is not \
                  localhost; pass `--allow-non-localhost` to override"
             );
             2
@@ -530,9 +548,8 @@ pub fn cleanup_test_dbs_cmd(
     // `--allow-non-localhost`.
     if !allow_non_localhost && !djogi::migrate::is_localhost_connection(&config.database.url) {
         eprintln!(
-            "djogi db cleanup-test-dbs: refused — DATABASE_URL `{}` is not \
-             localhost; pass `--allow-non-localhost` to override",
-            config.database.url
+            "djogi db cleanup-test-dbs: refused — DATABASE_URL is not \
+             localhost; pass `--allow-non-localhost` to override"
         );
         return ExitCode::from(2);
     }
@@ -582,9 +599,8 @@ pub fn cleanup_test_dbs_cmd(
         Some(u) => u,
         None => {
             eprintln!(
-                "djogi db cleanup-test-dbs: malformed application URL `{}` — \
-                 cannot derive maintenance connection URL",
-                config.database.url
+                "djogi db cleanup-test-dbs: malformed application URL — \
+                 cannot derive maintenance connection URL"
             );
             return ExitCode::from(1);
         }

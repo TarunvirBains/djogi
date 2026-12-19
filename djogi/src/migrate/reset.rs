@@ -393,10 +393,10 @@ impl std::fmt::Display for ResetError {
                  has been recreated but is now in a partial state — fix the \
                  underlying issue and re-run db reset",
             ),
-            ResetError::DatabaseUrlMalformed { database_url } => write!(
+            ResetError::DatabaseUrlMalformed { .. } => write!(
                 f,
-                "db reset: DATABASE_URL `{database_url}` does not contain a \
-                 database-name component (no `/` after the host); db reset \
+                "db reset: DATABASE_URL must have an unambiguous \
+                 database-name component without routing options; db reset \
                  cannot derive the database name to drop"
             ),
             ResetError::InvalidDatabaseName { name } => write!(
@@ -426,9 +426,9 @@ impl std::fmt::Display for ResetError {
 impl std::fmt::Display for ResetRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ResetRefusal::NotLocalhost { database_url } => write!(
+            ResetRefusal::NotLocalhost { .. } => write!(
                 f,
-                "DATABASE_URL is not localhost (got `{database_url}`); db reset is \
+                "DATABASE_URL is not localhost; db reset is \
                  a destructive operation and must not be invoked against a remote \
                  database"
             ),
@@ -516,9 +516,14 @@ impl std::error::Error for ResetError {
 pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, ResetError> {
     // 1. Triple gate — every gate runs BEFORE any I/O so a refusal
     // leaves zero side effects on the workspace OR the database.
+    if !has_unambiguous_route(req.database_url) {
+        return Err(ResetError::DatabaseUrlMalformed {
+            database_url: "<redacted>".into(),
+        });
+    }
     if !is_localhost_connection(req.database_url) {
         return Err(ResetError::Refused(ResetRefusal::NotLocalhost {
-            database_url: req.database_url.to_string(),
+            database_url: "<redacted>".into(),
         }));
     }
     if req.profile == "production" {
@@ -568,7 +573,7 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
     // default `postgres`) so it's validated separately.
     let database =
         extract_database_from_url(req.database_url).ok_or(ResetError::DatabaseUrlMalformed {
-            database_url: req.database_url.to_string(),
+            database_url: "<redacted>".into(),
         })?;
     if !is_valid_pg_identifier(&database) {
         return Err(ResetError::InvalidDatabaseName { name: database });
@@ -580,7 +585,7 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
     }
     let maintenance_url = replace_db_in_url(req.database_url, req.maintenance_database).ok_or(
         ResetError::DatabaseUrlMalformed {
-            database_url: req.database_url.to_string(),
+            database_url: "<redacted>".into(),
         },
     )?;
 
@@ -1808,9 +1813,7 @@ fn extract_database_from_url(url: &str) -> Option<String> {
 /// exactly two hex digits (case-insensitive ASCII); any other shape
 /// returns `None`. Output is treated as UTF-8 — non-UTF-8 byte
 /// sequences also return `None`.
-/// Kept private to this module so the destructive `db reset` path is
-/// the only consumer; if a future caller needs the same primitive we
-/// can promote it without churning the public surface.
+/// Shared by the database path and connection-option name checks.
 fn percent_decode_strict(bytes: &[u8]) -> Option<String> {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
@@ -1878,40 +1881,61 @@ fn is_valid_pg_identifier(name: &str) -> bool {
     true
 }
 
-/// Replace the database-name component in a Postgres URL with a new
-/// value. Preserves the scheme, authority, and any trailing query
-/// string.
-/// Returns `None` when the URL has no recognisable database component.
-/// Visible to the rest of the crate so the seed runner (
-/// can reuse the same splice — `db seed --database <name>` derives
-/// the per-database connection URL from the application URL by
-/// replacing the path component in place.
-pub fn replace_db_in_url(url: &str, new_db: &str) -> Option<String> {
-    let body = url
+/// Reject ambiguous destinations before opening a connection. PostgreSQL
+/// accepts connection options after the path, including routing settings.
+/// Decode option names just as the driver does. Preserve other options
+/// byte-for-byte when deriving a URL.
+pub(crate) fn has_unambiguous_route(url: &str) -> bool {
+    // The PostgreSQL driver looks for the first unescaped @ across the
+    // full URL. Do not allow a path or option to be parsed as credentials.
+    if let Some(body) = url
         .strip_prefix("postgres://")
-        .or_else(|| url.strip_prefix("postgresql://"))?;
-    let scheme = if url.starts_with("postgres://") {
-        "postgres://"
-    } else {
-        "postgresql://"
-    };
-    // Find the path slash.
-    let mut idx = 0usize;
-    let body_bytes = body.as_bytes();
-    while idx < body_bytes.len() && body_bytes[idx] != b'/' {
-        idx += 1;
+        .or_else(|| url.strip_prefix("postgresql://"))
+    {
+        let (authority, tail) = body.split_at(body.find(['/', '?']).unwrap_or(body.len()));
+        if tail.contains('@')
+            || authority.matches('@').count() > 1
+            || body.contains('#')
+            || body.chars().any(char::is_control)
+        {
+            return false;
+        }
     }
-    if idx >= body_bytes.len() {
+    let Some((_, query)) = url.split_once('?') else {
+        return true;
+    };
+    query.split('&').all(|option| {
+        let key = option.split_once('=').map_or(option, |(key, _)| key);
+        percent_decode_strict(key.as_bytes()).is_some_and(|name| {
+            !matches!(
+                name.to_ascii_lowercase().as_str(),
+                "dbname" | "host" | "hostaddr" | "port" | "service" | "servicefile"
+            )
+        })
+    })
+}
+
+/// Replace the database path in a PostgreSQL URL, preserving the scheme,
+/// authority and non-routing options. Return `None` for a missing path,
+/// ambiguous destination or a replacement that is not a single path segment.
+pub fn replace_db_in_url(url: &str, new_db: &str) -> Option<String> {
+    if new_db.is_empty()
+        || matches!(new_db, "." | "..")
+        || new_db.contains(['@', '/', '?', '#', '%', '\\'])
+        || new_db.chars().any(char::is_control)
+        || !has_unambiguous_route(url)
+    {
         return None;
     }
-    let authority = &body[..idx];
-    // Capture any trailing `?query` from the original path.
-    let path_start = idx + 1;
-    let mut path_end = path_start;
-    while path_end < body_bytes.len() && body_bytes[path_end] != b'?' {
-        path_end += 1;
+    let prefix = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"))?;
+    let (authority_and_path, trailing) = prefix.split_at(prefix.find('?').unwrap_or(prefix.len()));
+    let (authority, path) = authority_and_path.split_once('/')?;
+    if path.is_empty() || path.contains('/') {
+        return None;
     }
-    let trailing = &body[path_end..]; // includes leading `?` if present, else empty.
+    let scheme = &url[..url.len() - prefix.len()];
     Some(format!("{scheme}{authority}/{new_db}{trailing}"))
 }
 
@@ -2027,7 +2051,7 @@ mod tests {
         .await;
         match res {
             Err(ResetError::Refused(ResetRefusal::NotLocalhost { database_url })) => {
-                assert_eq!(database_url, "postgres://prod.example.com:5432/main");
+                assert_eq!(database_url, "<redacted>");
             }
             other => panic!("expected NotLocalhost refusal, got {other:?}"),
         }
@@ -2333,6 +2357,49 @@ mod tests {
         }
 
         safe_remove_workspace(&work);
+    }
+
+    #[test]
+    fn derived_database_requires_one_destination() {
+        for key in [
+            "dbname",
+            "host",
+            "hostaddr",
+            "port",
+            "service",
+            "servicefile",
+            "%64bname",
+            "ho%73t",
+            "%zz",
+        ] {
+            let url = format!("postgres://localhost/main?sslmode=disable&{key}=other");
+            assert!(replace_db_in_url(&url, "test").is_none());
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "second/path",
+            "ambiguous@name",
+            "ambiguous?option",
+            "one#two",
+            "invalid%name",
+        ] {
+            assert!(replace_db_in_url("postgres://localhost/main", name).is_none());
+        }
+        for url in [
+            "postgres://localhost/main?application_name=a@b",
+            "postgres://localhost/name@other",
+            "postgres://one@two@localhost/main",
+            "postgres://localhost/main#fragment",
+        ] {
+            assert!(replace_db_in_url(url, "test").is_none());
+        }
+        let url = "postgres://localhost/main?application_name=a%20b&sslmode=disable";
+        assert_eq!(
+            replace_db_in_url(url, "test").as_deref(),
+            Some("postgres://localhost/test?application_name=a%20b&sslmode=disable")
+        );
     }
 
     #[test]

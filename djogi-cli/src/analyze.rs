@@ -205,13 +205,11 @@ pub fn recommend(
 pub enum AnalyzeError {
     /// Loading `Djogi.toml` (and its env overlays) failed.
     Config(String),
-    /// Could not connect to the application database. URL is included
-    /// for diagnostics; the underlying `DjogiError` is rendered into
+    /// Could not connect to the application database. The URL is redacted. The underlying `DjogiError` is rendered into
     /// `message` so `AnalyzeError` stays `Send + Sync` regardless of
     /// the variant we received.
     Pool {
-        /// The application DB URL we attempted to reach. Echoed in the
-        /// operator-facing message so the resolution path is visible.
+        /// Redacted application URL retained for API compatibility.
         url: String,
         /// Underlying error message. The framework's
         /// `DjogiError::Pool` enum carries trait-object inner values
@@ -252,9 +250,9 @@ impl std::fmt::Display for AnalyzeError {
                 "config load: {message}. \
                  Verify the Djogi.toml workspace path and the [database] section.",
             ),
-            AnalyzeError::Pool { url, message } => write!(
+            AnalyzeError::Pool { message, .. } => write!(
                 f,
-                "application DB at `{url}` unreachable: {message}. \
+                "application DB unreachable: {message}. \
                  Verify Djogi.toml::database.url is reachable and the \
                  credentials grant CONNECT.",
             ),
@@ -595,13 +593,13 @@ pub async fn run(
     let pool = DjogiPool::connect(&url)
         .await
         .map_err(|e| AnalyzeError::Pool {
-            url: url.clone(),
+            url: "<redacted>".into(),
             message: e.to_string(),
         })?;
     djogi::pg::preflight::check_postgres_version(&pool)
         .await
         .map_err(|e| AnalyzeError::Pool {
-            url: url.clone(),
+            url: "<redacted>".into(),
             message: format!("support boundary: {e}"),
         })?;
 
@@ -1212,14 +1210,14 @@ mod tests {
             "config display must point at Djogi.toml: {s}"
         );
 
-        // Pool — surfaces the URL, the cause, AND a remediation pointer
+        // Pool — report the cause and a remediation pointer
         // to Djogi.toml::database.url.
         let pool = AnalyzeError::Pool {
             url: "postgres://localhost/x".to_string(),
             message: "refused".to_string(),
         };
         let s = format!("{pool}");
-        assert!(s.contains("postgres://localhost/x"), "pool display: {s}");
+        assert!(!s.contains("postgres://localhost/x"), "pool display: {s}");
         assert!(s.contains("refused"), "pool display: {s}");
         assert!(
             s.contains("Djogi.toml::database.url"),
