@@ -828,7 +828,7 @@ async fn attune_squash_refuses_on_remote_db(mut ctx: djogi::DjogiContext) {
     let err = attune(&mut ctx, req).await.expect_err("must refuse");
     match err {
         AttuneError::Refused(AttuneRefusal::SquashNotLocalhost { database_url }) => {
-            assert_eq!(database_url, "postgres://prod.example.com:5432/main");
+            assert_eq!(database_url, "<redacted>");
         }
         other => panic!("expected SquashNotLocalhost, got {other:?}"),
     }
@@ -1237,7 +1237,7 @@ async fn attune_squash_refuses_remote_via_padded_equals(mut ctx: djogi::DjogiCon
     let err = attune(&mut ctx, req).await.expect_err("must refuse");
     match err {
         AttuneError::Refused(AttuneRefusal::SquashNotLocalhost { database_url }) => {
-            assert_eq!(database_url, "host = prod.example.com dbname=main");
+            assert_eq!(database_url, "<redacted>");
         }
         other => panic!("expected SquashNotLocalhost, got {other:?}"),
     }
