@@ -348,7 +348,7 @@ pub async fn verify_with_policy(
         // zero user tables — the schema was likely dropped out-of-band.
         // (This used to share `D610` with the index-missing diagnostic;
         // A-2 split them so each code carries one stable meaning.)
-        let live_for_ledger_check = project_live_schema(ctx).await?;
+        let live_for_ledger_check = project_live_schema(ctx, IndexProjection::Verify).await?;
         if !ledger_rows.is_empty()
             && live_for_ledger_check.models.is_empty()
             && !snapshot.models.is_empty()
@@ -388,7 +388,7 @@ pub async fn verify_with_policy(
 
     // Project the live catalog. Any catalog read failure is fatal
     // we cannot produce useful diagnostics from a partial read.
-    let live = project_live_schema(ctx).await?;
+    let live = project_live_schema(ctx, IndexProjection::Verify).await?;
 
     // Compare snapshot tables to live tables (includes per-column
     // default + nullability + type comparison; PK comparison from).
@@ -488,7 +488,7 @@ pub async fn verify_bucket(
             // `!snapshot.models.is_empty()`): an orphan-only database has no
             // registered models, so D601 is the actionable signal and D699
             // would be redundant.
-            let live_for_ledger_check = project_live_schema(ctx).await?;
+            let live_for_ledger_check = project_live_schema(ctx, IndexProjection::Verify).await?;
             if !ledger_rows.is_empty()
                 && live_for_ledger_check.models.is_empty()
                 && database_has_models
@@ -709,7 +709,10 @@ async fn ledger_table_exists(ctx: &mut DjogiContext) -> Result<bool, VerifyRunEr
 /// **Excludes the migration ledger table itself.** The
 /// `djogi_schema_migrations` table is bookkeeping, not user schema
 /// surfacing it as drift would noise up every verify run.
-async fn project_live_schema(ctx: &mut DjogiContext) -> Result<AppliedSchema, VerifyRunError> {
+async fn project_live_schema(
+    ctx: &mut DjogiContext,
+    projection: IndexProjection,
+) -> Result<AppliedSchema, VerifyRunError> {
     let foreign_keys = read_foreign_keys(ctx).await?;
     let tables = read_tables(ctx, &foreign_keys).await?;
     let mut models: BTreeMap<String, TableSchema> = BTreeMap::new();
@@ -717,7 +720,7 @@ async fn project_live_schema(ctx: &mut DjogiContext) -> Result<AppliedSchema, Ve
         models.insert(t.table.clone(), t);
     }
 
-    let indexes = read_indexes(ctx).await?;
+    let indexes = read_indexes(ctx, projection).await?;
 
     Ok(AppliedSchema {
         djogi_version: String::new(),
@@ -1009,6 +1012,12 @@ async fn read_all_primary_key_columns(
     Ok(out)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexProjection {
+    Verify,
+    Snapshot,
+}
+
 /// Read every non-PK index in `public` along with its shape
 /// columns in order, uniqueness, method (btree / gin / ...).
 /// Skips:
@@ -1019,7 +1028,10 @@ async fn read_all_primary_key_columns(
 ///   `INCLUDE(...)` columns and partial-predicate `WHERE` clauses are
 ///   deliberately NOT projected here — they are kept at advisory `Info`
 ///   level for now (D693).
-async fn read_indexes(ctx: &mut DjogiContext) -> Result<Vec<IndexSchema>, VerifyRunError> {
+async fn read_indexes(
+    ctx: &mut DjogiContext,
+    projection: IndexProjection,
+) -> Result<Vec<IndexSchema>, VerifyRunError> {
     // Step 1 — one row per index with name + table + uniqueness +
     // access method. Step 2 (read_all_index_columns, batched per
     // cluster-2 simplify Finding 4) produces every index's per-
@@ -1030,7 +1042,13 @@ async fn read_indexes(ctx: &mut DjogiContext) -> Result<Vec<IndexSchema>, Verify
             "SELECT i.relname::text, \
                     t.relname::text, \
                     ix.indisunique, \
-                    am.amname::text \
+                    am.amname::text, \
+                    (ix.indisvalid AND ix.indisready AND ix.indimmediate \
+                     AND NOT ix.indnullsnotdistinct AND ix.indnatts = 1 \
+                     AND ix.indnkeyatts = 1 AND ix.indpred IS NULL AND ix.indexprs IS NULL \
+                     AND EXISTS (SELECT 1 FROM pg_constraint con \
+                                 WHERE con.conindid = ix.indexrelid AND con.conrelid = ix.indrelid \
+                                   AND con.contype = 'u' AND con.conname = i.relname)) AS inline_unique \
              FROM pg_index ix \
              JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_class t ON t.oid = ix.indrelid \
@@ -1082,13 +1100,22 @@ async fn read_indexes(ctx: &mut DjogiContext) -> Result<Vec<IndexSchema>, Verify
                 source: DjogiError::from(e),
             })?;
 
+        // A referencing foreign key can also point at a unique index via conindid.
+        let inline_unique: bool =
+            row.try_get(4)
+                .map_err(|e| VerifyRunError::CatalogQueryFailed {
+                    query_label: "indexes.inline_unique",
+                    source: DjogiError::from(e),
+                })?;
         let index_columns = columns_by_index.remove(&name).unwrap_or_default();
 
         out.push(IndexSchema {
             extension_dependency: None,
             include: Vec::new(),
             index_type: pg_amname_to_index_type(&amname),
-            kind: if is_unique {
+            kind: if is_unique && inline_unique && projection == IndexProjection::Verify {
+                IndexKindSchema::UniqueConstraint
+            } else if is_unique {
                 IndexKindSchema::UniqueIndex
             } else {
                 IndexKindSchema::NonUnique
@@ -1557,6 +1584,27 @@ fn diff_primary_key(
     }
 }
 
+/// Match the bare UNIQUE emitted by Djogi for a non-PK column. The
+/// catalog reader has already checked ownership and constraint semantics.
+fn matches_inline_unique(snapshot: &AppliedSchema, index: &IndexSchema) -> bool {
+    let IndexTargetSchema::Columns(columns) = &index.target else {
+        return false;
+    };
+    let [column] = columns.as_slice() else {
+        return false;
+    };
+    index.kind == IndexKindSchema::UniqueConstraint
+        && index.index_type == IndexTypeSchema::BTree
+        && index.name == super::sql::unique_constraint_name(&index.table, &column.name)
+        && snapshot.models.get(&index.table).is_some_and(|table| {
+            !table.primary_key.columns.contains(&column.name)
+                && table
+                    .columns
+                    .iter()
+                    .any(|c| c.unique && c.name == column.name)
+        })
+}
+
 /// Compare the snapshot's index list to the live projection.
 /// Diagnostics emitted:
 /// - D610 — snapshot index missing in live DB (Error).
@@ -1595,13 +1643,9 @@ fn diff_indexes(
         }
     }
 
-    // D611 — live index not in snapshot. Auto-created indexes
-    // (e.g. ones backing `UNIQUE` constraints) reach the projection;
-    // surface as `Warning` because Postgres legitimately creates
-    // these for snapshot-declared `UNIQUE` columns / constraints
-    // and the snapshot does not record them as separate indexes.
-    for name in live_by_name.keys() {
-        if !snap_by_name.contains_key(name) {
+    // Explicit snapshot indexes still go through all shared-name comparisons.
+    for (name, index) in &live_by_name {
+        if !snap_by_name.contains_key(name) && !matches_inline_unique(snapshot, index) {
             diagnostics.push(VerifyDiagnostic {
                 code: "D611".to_string(),
                 severity: VerifySeverity::Warning,
@@ -1899,6 +1943,20 @@ fn render_type_for_compare(s: &str) -> String {
         .iter()
         .map(|b| b.to_ascii_lowercase() as char)
         .collect();
+    // PostGIS format_type omits whitespace after the SRID separator.
+    // Preserve quoted identifiers and every subtype, dimension and SRID.
+    for spatial in ["geography", "geometry"] {
+        if let Some(args) = lower
+            .strip_prefix(spatial)
+            .and_then(|s| s.strip_prefix('('))
+            .and_then(|s| s.strip_suffix(')'))
+            && let Some((shape, srid)) = args.split_once(',')
+            && shape.trim_end().bytes().all(|b| b.is_ascii_alphanumeric())
+            && srid.trim_start().parse::<i32>().is_ok()
+        {
+            return format!("{spatial}({},{})", shape.trim_end(), srid.trim_start());
+        }
+    }
     // Common alias collapses. Order matters: longer aliases first so
     // a substring of one alias does not match another.
     let aliases: &[(&str, &str)] = &[
@@ -1980,7 +2038,13 @@ pub(super) async fn live_schema_for_repair(
     bucket: &BucketKey,
     fallback_table_names: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<AppliedSchema, VerifyRunError> {
-    let mut full = project_live_schema(ctx).await?;
+    // Only verify supplies a fallback. Keep baseline and repair snapshots byte-compatible.
+    let projection = if fallback_table_names.is_some() {
+        IndexProjection::Verify
+    } else {
+        IndexProjection::Snapshot
+    };
+    let mut full = project_live_schema(ctx, projection).await?;
 
     // Build the set of table names declared in inventory, grouped by
     // app label. We only walk inventory once and produce two sets:
@@ -2498,6 +2562,75 @@ mod tests {
         let mut diagnostics = Vec::new();
         diff_indexes(&snap, &live, &mut diagnostics);
         assert!(diagnostics.iter().any(|d| d.code == "D610"));
+    }
+
+    #[test]
+    fn spatial_typmod_spacing_preserves_drift() {
+        let expected = render_type_for_compare("geography(Point, 4326)");
+        assert_eq!(expected, render_type_for_compare("geography(point,4326)"));
+        assert_eq!(
+            render_type_for_compare("geometry(PointZ , 3857)"),
+            "geometry(pointz,3857)"
+        );
+        for changed in [
+            "geography(point,3857)",
+            "geometry(point,4326)",
+            "geography(pointz,4326)",
+            "geography(polygon,4326)",
+        ] {
+            assert_ne!(expected, render_type_for_compare(changed));
+        }
+        assert_ne!(
+            render_type_for_compare("other(point, 1)"),
+            render_type_for_compare("other(point,1)")
+        );
+    }
+
+    #[test]
+    fn only_matching_inline_unique_avoids_d611() {
+        let mut snap = empty_snapshot();
+        let mut email = col("email", "TEXT", false);
+        email.unique = true;
+        snap.models
+            .insert("users".into(), table("users", vec![email]));
+        let mut live = empty_snapshot();
+        let mut index = idx("users_email_key", "users", true);
+        index.kind = IndexKindSchema::UniqueConstraint;
+        let column = IndexColumnSchema {
+            name: "email".into(),
+            nulls: IndexNullsOrderSchema::Default,
+            opclass: None,
+            order: IndexOrderSchema::Asc,
+        };
+        index.target = IndexTargetSchema::Columns(vec![column.clone()]);
+        live.indexes.push(index.clone());
+        let mut diagnostics = vec![];
+        diff_indexes(&snap, &live, &mut diagnostics);
+        assert!(diagnostics.is_empty());
+        for other in [
+            IndexSchema {
+                kind: IndexKindSchema::UniqueIndex,
+                ..index.clone()
+            },
+            IndexSchema {
+                name: "users_email_key1".into(),
+                ..index.clone()
+            },
+            IndexSchema {
+                target: IndexTargetSchema::Columns(vec![column.clone(), column]),
+                ..index.clone()
+            },
+        ] {
+            live.indexes[0] = other;
+            diagnostics.clear();
+            diff_indexes(&snap, &live, &mut diagnostics);
+            assert_eq!(diagnostics[0].code, "D611");
+        }
+        live.indexes[0] = index;
+        snap.models.get_mut("users").unwrap().columns[0].unique = false;
+        diagnostics.clear();
+        diff_indexes(&snap, &live, &mut diagnostics);
+        assert_eq!(diagnostics[0].code, "D611");
     }
 
     #[test]
