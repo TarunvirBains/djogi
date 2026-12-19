@@ -17,7 +17,25 @@ pub struct ProbeWidget {
     pub name: String,
 }
 
-#[djogi::djogi_test(sync_models = [ProbeWidget])]
+fn check_selected_url(selected: &str) -> Result<(), &'static str> {
+    if std::env::var("DATABASE_URL").as_deref() == Ok(selected) {
+        Ok(())
+    } else {
+        Err("unexpected test destination")
+    }
+}
+
+fn refuse_setup(_: &str) -> Result<(), &'static str> {
+    Err("fixture destination refused")
+}
+
+#[djogi::djogi_test(before_setup = refuse_setup, sync_models = [ProbeWidget])]
+#[should_panic(expected = "fixture destination refused")]
+async fn before_setup_rejection_stops_the_test(_ctx: djogi::DjogiContext) {
+    panic!("rejected test must never start")
+}
+
+#[djogi::djogi_test(before_setup = check_selected_url, sync_models = [ProbeWidget])]
 async fn djogi_test_context_is_usable(mut ctx: djogi::DjogiContext) {
     let created = ProbeWidget::create(
         &mut ctx,

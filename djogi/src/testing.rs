@@ -358,6 +358,22 @@ pub async fn setup_test_db() -> Result<(TestDbCleanup, DjogiContext), DjogiError
 pub async fn setup_test_db_with_extensions(
     extensions: &[&str],
 ) -> Result<(TestDbCleanup, DjogiContext), DjogiError> {
+    setup_test_db_with_extensions_checked(extensions, |_| Ok(())).await
+}
+
+/// Prepare an isolated database after applying the adopter's test policy.
+///
+/// The check receives exactly the `DATABASE_URL` that setup will use. It
+/// runs before opening a connection, provisioning extensions or creating
+/// a database. Return a static diagnostic without connection details.
+///
+/// # Errors
+/// Returns a database error on refusal, invalid configuration, or any
+/// setup failure described in [`setup_test_db_with_extensions`].
+pub async fn setup_test_db_with_extensions_checked(
+    extensions: &[&str],
+    before_setup: fn(&str) -> Result<(), &'static str>,
+) -> Result<(TestDbCleanup, DjogiContext), DjogiError> {
     // Validate extension names up front so we fail before CREATE DATABASE
     // when the attribute author made a typo. This means an invalid name
     // does not leak a stray `djogi_test_<uuid>` database.
@@ -370,6 +386,12 @@ pub async fn setup_test_db_with_extensions(
         DjogiError::Db(DbError::other(
             "DATABASE_URL env var is not set; djogi_test requires it to connect to Postgres",
         ))
+    })?;
+
+    before_setup(&database_url).map_err(|reason| {
+        DjogiError::Db(DbError::other(format!(
+            "test database policy refused setup: {reason}"
+        )))
     })?;
 
     // Generate a unique database name: djogi_test_ + 32 hex chars (UUID v4,
