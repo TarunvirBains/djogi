@@ -65,6 +65,7 @@ fn escape_like(s: &str) -> String {
 /// `IS NOT NULL` operator branch.
 pub(crate) fn push_filter_value(acc: &mut SqlAccumulator, v: FilterValue) {
     match v {
+        FilterValue::PgEnum { bind, .. } => acc.push_boxed_bind(bind()),
         FilterValue::String(s) => {
             acc.push_bind(s);
         }
@@ -220,6 +221,7 @@ pub(crate) fn push_filter_value(acc: &mut SqlAccumulator, v: FilterValue) {
 /// helper produced; only the entry point differs.
 pub(crate) fn push_filter_value_ref(acc: &mut SqlAccumulator, v: &FilterValue) {
     match v {
+        FilterValue::PgEnum { bind, .. } => acc.push_boxed_bind(bind()),
         FilterValue::String(s) => {
             acc.push_bind(s.clone());
         }

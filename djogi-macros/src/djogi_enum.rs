@@ -278,20 +278,15 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let matches_field_type_fn =
         format_ident!("__djogi_enum_matches_field_type_{}", enum_name_snake);
 
-    // ── Emit IntoFilterValue match arms (, Step 8) ─────────
-    // A `DjogiEnum` round-trips as a Postgres enum column (backed by a
-    // wire string), so for filter-closure use it converts into
-    // `FilterValue::String(<wire>)`. This lets users write
-    // `f.status().eq(VehicleStatus::Active)` in a filter closure and have
-    // the clause encode the enum variant as its wire label.
-    // The match mirrors the `ToSql` arms — same `(variant, wire)` pairs,
-    // re-emitted as an owned `String`. Keeping a dedicated match (rather
-    // than delegating to `variants()[self as usize]`) avoids taking a
-    // dependency on discriminant ordering and keeps the encoding
-    // branch-free at the call site.
+    // Query literals must keep the concrete enum's checked ToSql
+    // implementation. A unit variant needs no captured data, so a cloned
+    // query can build a fresh bind without storing a boxed trait object.
     let into_filter_value_arms = variant_pairs.iter().map(|(ident, wire)| {
         quote! {
-            #enum_name::#ident => #wire,
+            #enum_name::#ident => ::djogi::query::internal::FilterValue::PgEnum {
+                label: #wire,
+                bind: || ::std::boxed::Box::new(#enum_name::#ident),
+            },
         }
     });
 
@@ -552,20 +547,11 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             }
         }
 
-        // Filter-closure support. Encoding the enum
-        // variant as its Postgres wire string (`FilterValue::String`)
-        // matches how the `ToSql` impl sends it over the wire, so
-        // `.eq(MyEnum::Variant)` / `.neq(...)` / `.in_list([...])` in a
-        // filter closure produce the same bind shape the SELECT emitter
-        // itself uses for the column. No ordinal coupling — the match
-        // arms enumerate the same `(variant, wire)` pairs as the
-        // `ToSql` branch above.
         impl ::djogi::IntoFilterValue for #enum_name {
             fn into_filter_value(self) -> ::djogi::query::internal::FilterValue {
-                let wire: &'static str = match self {
+                match self {
                     #(#into_filter_value_arms)*
-                };
-                ::djogi::query::internal::FilterValue::String(::std::string::String::from(wire))
+                }
             }
         }
     };
