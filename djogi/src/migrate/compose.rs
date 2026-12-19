@@ -1202,6 +1202,45 @@ struct DBContext {
     add_enum_variant_ops: std::collections::BTreeMap<(String, String), Vec<(BucketKey, usize)>>,
 }
 
+/// Test databases start empty, but their tables and shared enum types
+/// have the same ownership and ordering constraints as composed migrations.
+pub(crate) fn order_sync_deltas(
+    deltas: &mut [SchemaDelta],
+    models: &std::collections::BTreeMap<BucketKey, AppliedSchema>,
+) -> Result<(), ComposeError> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut dependencies = cross_bucket_dependencies(deltas, &table_to_bucket_index(models));
+    let owners =
+        reconcile_enum_ops_across_buckets(deltas, models, &BTreeMap::new(), &dependencies)?;
+    for (bucket, edges) in owners {
+        dependencies.entry(bucket).or_default().extend(edges);
+    }
+
+    let mut databases = BTreeMap::<&str, BTreeSet<String>>::new();
+    for delta in deltas.iter_mut() {
+        delta.classification = super::diff::classify_operations(&delta.operations);
+        databases
+            .entry(&delta.bucket.database)
+            .or_default()
+            .insert(delta.bucket.app.clone());
+    }
+    let mut ranks = BTreeMap::new();
+    for (database, apps) in databases {
+        for app in order_buckets(database, &apps, &dependencies)? {
+            ranks.insert(
+                BucketKey {
+                    database: database.into(),
+                    app,
+                },
+                ranks.len(),
+            );
+        }
+    }
+    deltas.sort_by_key(|delta| ranks[&delta.bucket]);
+    Ok(())
+}
+
 /// Cross-bucket FK dependency map: for each delta bucket, the set of
 /// SAME-DATABASE buckets owning tables its new FKs reference.
 /// Within-bucket refs are segment.rs's job; targets absent from the
@@ -6283,6 +6322,36 @@ mod tests {
     /// system.event_log carries an FK to users.users (different bucket,
     /// same database) — compose must record system -> depends_on ["users"]
     /// and leave users' depends_on empty.
+    #[test]
+    fn sync_creates_referenced_users_before_alphabetically_earlier_system() {
+        let users = BucketKey {
+            database: "main".into(),
+            app: "users".into(),
+        };
+        let system = BucketKey {
+            database: "main".into(),
+            app: "system".into(),
+        };
+        let mut user_schema = empty_snapshot(&users);
+        user_schema
+            .models
+            .insert("users".into(), table_users(&users));
+        let mut system_schema = empty_snapshot(&system);
+        system_schema
+            .models
+            .insert("event_log".into(), table_event_log_with_fk(&system));
+        let models = BTreeMap::from([
+            (users.clone(), user_schema),
+            (system.clone(), system_schema),
+        ]);
+        let mut deltas = diff_bucket_maps(&BTreeMap::new(), &models).expect("fresh schema");
+        order_sync_deltas(&mut deltas, &models).expect("acyclic FK");
+        assert_eq!(
+            deltas.into_iter().map(|d| d.bucket).collect::<Vec<_>>(),
+            [users, system]
+        );
+    }
+
     #[test]
     fn cross_bucket_fk_records_depends_on() {
         let work = temp_workspace("two-bucket-fk");

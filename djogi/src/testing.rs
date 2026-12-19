@@ -1093,10 +1093,9 @@ fn replace_db_in_url(url: &str, new_db: &str) -> Result<String, DjogiError> {
 /// or not the offending models happen to be in the `sync_models = [...]`
 /// set, since the underlying inventory is link-time-global.
 /// # Bucket ordering
-/// Buckets are walked in [`BucketKey`] order
-/// (`(database, app)` pair, alphabetically). A multi-bucket
-/// `sync_models` call therefore applies its DDL in a deterministic,
-/// reproducible order across runs.
+/// Tables and shared enum types are created in dependency order within each
+/// database. Independent apps are ordered alphabetically. A cycle fails
+/// planning before any DDL runs.
 /// # Errors
 /// Returns [`DjogiError::Db`] for:
 /// - Projection failures (unknown app label, duplicate type name,
@@ -1393,7 +1392,7 @@ pub fn build_sync_plans(
     // differ runs the closure unconditionally — the empty-target
     // path just happens to always produce `Additive` ops, but the
     // closure still validates the FK shape.
-    let deltas = diff_bucket_maps(&before, &target)
+    let mut deltas = diff_bucket_maps(&before, &target)
         .map_err(|e| DjogiError::Db(DbError::other(format!("sync_models differ failed: {e}"))))?;
 
     // ── Step 4 — invariant + classification check. The empty-target
@@ -1425,10 +1424,12 @@ pub fn build_sync_plans(
         }
     }
 
-    // ── Step 5 — lower each non-NoOp delta to a plan. Bucket order
-    // is the natural BTreeMap order (alphabetic by
-    // `(database, app)`), so multi-bucket runs are
-    // deterministic.
+    // Resolve foreign keys and shared enum ownership before emitting any DDL.
+    crate::migrate::compose::order_sync_deltas(&mut deltas, &target).map_err(|e| {
+        DjogiError::Db(DbError::other(format!(
+            "sync_models dependency planning failed: {e}"
+        )))
+    })?;
     let mut plans = Vec::new();
     for delta in &deltas {
         if matches!(delta.classification, Classification::NoOp) {
