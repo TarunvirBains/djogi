@@ -109,7 +109,9 @@ fn validate_field_names(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> s
     if let syn::Fields::Named(named) = &struct_item.fields {
         for field in &named.named {
             let Some(ident) = &field.ident else { continue };
-            let name = ident.to_string();
+            // Compare SQL column names: a raw identifier (`r#id`) is the
+            // same Rust field and the same column as `id`.
+            let name = crate::syn_util::column_name_from_ident(ident);
             if is_framework_column(&name, model_attrs) {
                 return Err(syn::Error::new(
                     field.span(),
@@ -179,7 +181,11 @@ fn generate_default_impl(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> 
         .fields
         .iter()
         .filter(|f| {
-            let n = f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+            let n = f
+                .ident
+                .as_ref()
+                .map(crate::syn_util::column_name_from_ident)
+                .unwrap_or_default();
             !is_framework_column(&n, model_attrs)
         })
         .map(|f| {
@@ -285,5 +291,30 @@ fn is_builtin_pk_type(ty: &syn::Type) -> bool {
         2 => segs[0].ident == "djogi",
         3 => segs[0].ident == "djogi" && segs[1].ident == "types",
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+
+    #[test]
+    fn a_raw_identifier_cannot_redeclare_a_framework_column() {
+        // `r#id` is the field `id` and the column `id`; the macro reports the
+        // reservation instead of leaving rustc to report a duplicate field.
+        for (field, column) in [
+            (quote! { pub r#id: i64 }, "id"),
+            (quote! { pub r#created_at: i64 }, "created_at"),
+        ] {
+            let out = crate::model::expand(
+                quote! { table = "raw_reserved" },
+                quote! { pub struct RawReserved { #field } },
+            )
+            .to_string();
+            assert!(
+                out.contains(&format!("reserves the field name `{column}`")),
+                "{out}"
+            );
+        }
     }
 }
