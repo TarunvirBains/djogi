@@ -1,0 +1,7 @@
+error: #[model] table name "Accounts" contains an uppercase letter. Migrations create the table with a quoted, case-preserving name, while generated queries name it unquoted, which Postgres folds to lowercase — the two would refer to different tables. Use a lowercase table name.
+ --> $DIR/table_name_uppercase.rs:8:17
+  |
+8 | #[model(table = "Accounts")]
+  |                 ^^^^^^^^^^
+
+error: aborting due to 1 previous error

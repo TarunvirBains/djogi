@@ -17,8 +17,11 @@
 //!    identifiers, to keep the class trivial to reason about.
 //!    (Implementation is pure `u8::is_ascii_alphabetic` /
 //!    `u8::is_ascii_alphanumeric` — no regex engine, no dependency.)
-//! 4. Not a reserved Postgres keyword (case-insensitive; catcode `R`
-//!    in `pg_get_keywords()` as of Postgres 18).
+//! 4. Not a Postgres keyword that cannot appear unquoted as a column
+//!    name (case-insensitive): the fully reserved keywords (catcode `R`
+//!    in `pg_get_keywords()` as of Postgres 18) and the keywords reserved
+//!    except as a function or type name (catcode `T`, such as `left` or
+//!    `join`).
 //!    Callers that emit literals from `#[derive(Model)]` are the intended
 //!    audience; the panic messages read as framework bugs or bypass attempts.
 
@@ -164,6 +167,48 @@ const RESERVED_KEYWORDS: &[&str] = &[
     "with",
 ];
 
+/// Postgres keywords reserved except as a function or type name
+/// (catcode `T` in `pg_get_keywords()` as of Postgres 18). They cannot
+/// appear unquoted as a column name — `INSERT INTO t (left)` and
+/// `SELECT left FROM t` are syntax errors, and an unquoted
+/// `current_schema` reads the session's schema instead of a column — so
+/// every validator that rejects [`RESERVED_KEYWORDS`] rejects these too.
+/// Lowercase and sorted for `binary_search`; mirrors
+/// `djogi-macros/src/ident.rs::TYPE_FUNC_NAME_KEYWORDS` — keep the two in
+/// sync.
+const TYPE_FUNC_NAME_KEYWORDS: &[&str] = &[
+    "authorization",
+    "binary",
+    "collation",
+    "concurrently",
+    "cross",
+    "current_schema",
+    "freeze",
+    "full",
+    "ilike",
+    "inner",
+    "is",
+    "isnull",
+    "join",
+    "left",
+    "like",
+    "natural",
+    "notnull",
+    "outer",
+    "overlaps",
+    "right",
+    "similar",
+    "tablesample",
+    "verbose",
+];
+
+/// `true` when the lowercase identifier `lower` is a keyword that cannot
+/// appear unquoted as a column name.
+fn is_unquotable_keyword(lower: &str) -> bool {
+    RESERVED_KEYWORDS.binary_search(&lower).is_ok()
+        || TYPE_FUNC_NAME_KEYWORDS.binary_search(&lower).is_ok()
+}
+
 /// Compile-time-evaluable identifier check.
 /// Mirrors the four rules in [`assert_plain_ident`] but implemented
 /// with exclusively const-stable primitives so the result can panic
@@ -223,21 +268,27 @@ pub(crate) const fn const_assert_plain_ident(value: &'static str, role: &'static
     // linear and case-folds byte-by-byte inline. Every byte is ASCII
     // alphanumeric or `_` by the preceding checks, so the case-fold
     // is just "toggle bit 0x20 on ASCII uppercase".
-    let mut k = 0;
-    while k < RESERVED_KEYWORDS.len() {
-        let kw = RESERVED_KEYWORDS[k].as_bytes();
-        if const_eq_ignore_ascii_case(bytes, kw) {
-            // Const-panic path — `panic!` (not `assert!(false, ...)`)
-            // both satisfies `clippy::assertions_on_constants` and
-            // matches the "unreachable under a well-formed emission"
-            // intent of the seal.
-            panic!(
-                "djogi::ident: macro-emitted identifier is a reserved Postgres keyword and \
-                 cannot appear unquoted in generated SQL — either the proc-macro emission \
-                 is broken or downstream code bypassed the macro-support seal"
-            );
+    let lists: [&[&str]; 2] = [RESERVED_KEYWORDS, TYPE_FUNC_NAME_KEYWORDS];
+    let mut l = 0;
+    while l < lists.len() {
+        let list = lists[l];
+        let mut k = 0;
+        while k < list.len() {
+            let kw = list[k].as_bytes();
+            if const_eq_ignore_ascii_case(bytes, kw) {
+                // Const-panic path — `panic!` (not `assert!(false, ...)`)
+                // both satisfies `clippy::assertions_on_constants` and
+                // matches the "unreachable under a well-formed emission"
+                // intent of the seal.
+                panic!(
+                    "djogi::ident: macro-emitted identifier is a reserved Postgres keyword and \
+                     cannot appear unquoted in generated SQL — either the proc-macro emission \
+                     is broken or downstream code bypassed the macro-support seal"
+                );
+            }
+            k += 1;
         }
-        k += 1;
+        l += 1;
     }
     // `role` is threaded in for diagnostic parity with the runtime
     // validator; the actual string does not participate in any check.
@@ -315,7 +366,8 @@ pub(crate) enum IdentError {
     BadFirst { byte: u8 },
     /// A byte after the first is not ASCII alphanumeric or underscore.
     BadByte { idx: usize, byte: u8 },
-    /// Lowercased name is in the [`RESERVED_KEYWORDS`] table.
+    /// Lowercased name is in the [`RESERVED_KEYWORDS`] or
+    /// [`TYPE_FUNC_NAME_KEYWORDS`] table.
     Reserved,
     /// Name starts with the framework-reserved [`RESERVED_DJOGI_PREFIX`]
     /// (`__djogi_`, ASCII-case-insensitive). Only emitted by
@@ -363,7 +415,7 @@ pub(crate) fn check_plain_ident(value: &str, check_reserved: bool) -> Result<(),
         lower_buf[..len].make_ascii_lowercase();
         let lower = std::str::from_utf8(&lower_buf[..len])
             .expect("ASCII identifier must be valid UTF-8 after lowercasing");
-        if RESERVED_KEYWORDS.binary_search(&lower).is_ok() {
+        if is_unquotable_keyword(lower) {
             return Err(IdentError::Reserved);
         }
     }
@@ -427,7 +479,7 @@ pub(crate) fn assert_plain_ident(value: &'static str, role: &'static str) {
     let lower = std::str::from_utf8(&lower_buf[..len])
         .expect("ASCII identifier must be valid UTF-8 after lowercasing");
     assert!(
-        RESERVED_KEYWORDS.binary_search(&lower).is_err(),
+        !is_unquotable_keyword(lower),
         "djogi::ident: macro-emitted {role} {value:?} is a reserved Postgres keyword and cannot \
          appear unquoted in generated SQL — either the proc-macro emission is broken or \
          downstream code bypassed the macro-support seal"
@@ -618,26 +670,55 @@ mod tests {
     }
 
     #[test]
-    fn reserved_keywords_is_sorted_and_lowercase() {
+    fn keyword_lists_are_sorted_and_lowercase() {
         // binary_search in assert_plain_ident assumes sorted, lowercase
         // entries. Guard against a later edit that adds keywords out of
         // order or in uppercase (which would silently fail to match the
         // lowercased-input lookup).
-        for pair in RESERVED_KEYWORDS.windows(2) {
-            assert!(
-                pair[0] < pair[1],
-                "RESERVED_KEYWORDS must be sorted for binary_search: {:?} !< {:?}",
-                pair[0],
-                pair[1],
-            );
+        for (name, list) in [
+            ("RESERVED_KEYWORDS", RESERVED_KEYWORDS),
+            ("TYPE_FUNC_NAME_KEYWORDS", TYPE_FUNC_NAME_KEYWORDS),
+        ] {
+            for pair in list.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "{name} must be sorted for binary_search: {:?} !< {:?}",
+                    pair[0],
+                    pair[1],
+                );
+            }
+            for kw in list {
+                assert_eq!(
+                    kw.to_ascii_lowercase().as_str(),
+                    *kw,
+                    "{name} must be lowercase: {kw:?}"
+                );
+            }
         }
-        for kw in RESERVED_KEYWORDS {
+    }
+
+    #[test]
+    fn type_and_function_name_keywords_are_rejected_like_reserved_ones() {
+        for kw in ["left", "JOIN", "Is", "current_schema", "verbose"] {
             assert_eq!(
-                kw.to_ascii_lowercase().as_str(),
-                *kw,
-                "RESERVED_KEYWORDS must be lowercase: {kw:?}"
+                check_plain_ident(kw, true),
+                Err(IdentError::Reserved),
+                "{kw}"
             );
+            assert!(try_assert(kw).is_err(), "{kw}");
         }
+        // The reserved-keyword toggle governs both categories.
+        assert_eq!(check_plain_ident("left", false), Ok(()));
+        // Unreserved keywords remain valid unquoted column names.
+        for kw in ["type", "time", "values", "between"] {
+            assert_eq!(check_plain_ident(kw, true), Ok(()), "{kw}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "reserved Postgres keyword")]
+    fn const_validator_rejects_type_and_function_name_keywords() {
+        const_assert_plain_ident("natural", "field_name");
     }
 
     #[test]

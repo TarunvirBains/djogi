@@ -1,0 +1,7 @@
+error: #[model] field name "displayName" contains an uppercase letter. Migrations create the column with a quoted, case-preserving name, while generated queries name it unquoted, which Postgres folds to lowercase — the two would refer to different columns. Use a lowercase (snake_case) field name.
+  --> $DIR/field_name_uppercase.rs:12:9
+   |
+12 |     pub displayName: String,
+   |         ^^^^^^^^^^^
+
+error: aborting due to 1 previous error

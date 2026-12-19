@@ -651,7 +651,10 @@ fn is_reserved_postgres_keyword(value: &str) -> bool {
     // want to surface here.
     crate::ident::check_one(value, Span::call_site()).is_err_and(|e| {
         let msg = e.to_string();
+        // Both keyword categories that cannot appear unquoted: fully
+        // reserved, and reserved except as a function or type name.
         msg.contains("reserved Postgres keyword")
+            || msg.contains("reserved except as a function or type name")
     })
 }
 

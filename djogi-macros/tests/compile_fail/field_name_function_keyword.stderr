@@ -1,0 +1,7 @@
+error: #[model] field name "left" is a Postgres keyword that is reserved except as a function or type name, so it cannot appear unquoted as a column in generated SQL. Rename the Rust field to a non-reserved column name; use `#[field(renamed_from = "…")]` only when migrating from an existing old column.
+  --> $DIR/field_name_function_keyword.rs:13:9
+   |
+13 |     pub left: i64,
+   |         ^^^^
+
+error: aborting due to 1 previous error

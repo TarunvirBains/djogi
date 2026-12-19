@@ -989,7 +989,7 @@ impl ModelAttrs {
                                 "duplicate `renamed_from` key in #[model(...)]",
                             ));
                         }
-                        crate::ident::check_table_name(&s.value(), s.span())?;
+                        crate::ident::check_quoted_object_name(&s.value(), s.span())?;
                         renamed_from = Some(s.value());
                     } else if path.is_ident("tree_edge") {
                         // `#[model(tree_edge = "parent_id")]` default
@@ -1112,7 +1112,7 @@ impl ModelAttrs {
                                 "duplicate `tablespace` key in #[model(...)]",
                             ));
                         }
-                        crate::ident::check_table_name(&s.value(), s.span())?;
+                        crate::ident::check_quoted_object_name(&s.value(), s.span())?;
                         tablespace = Some(s.value());
                     } else if path.is_ident("proxy_for") {
                         // 2 — string-literal form rejected

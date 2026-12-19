@@ -274,6 +274,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mark_clean` follows it. Any other nesting (`Option<Option<T>>`,
   `Tracked<Tracked<T>>`, …) is now a compile error on the field's type.
 
+- `#[model]` now rejects, at compile time, field and table names that the
+  generated SQL could not reference unquoted. Migrations create columns and
+  tables with quoted names while queries name them unquoted, so a field named
+  after a keyword reserved except as a function or type name (`left`,
+  `right`, `join`, `is`, `like`, `natural`, …) compiled but produced invalid
+  `INSERT` / `SELECT` text (and `current_schema` read the session schema
+  instead of the column), and a name containing an uppercase letter created
+  one identifier and queried another. These now fail with a diagnostic on the
+  field identifier or table literal. The runtime identifier validator rejects
+  the same keywords, and `#[derived]` field names follow the same keyword
+  rule (#525).
+
 - fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
   transparent `Tracked<_>` wrappers (alongside the existing `Option<_>`

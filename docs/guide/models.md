@@ -54,6 +54,27 @@ The macro also generates:
 
 For the CRUD method signatures, see the [`Model` trait API](#the-model-trait-api) below.
 
+### Column names
+
+Each field's SQL column is the field name. A Rust raw identifier maps to the
+unprefixed name: `pub r#type: String` is the column `type` in every generated
+statement, filter, and migration.
+
+Migrations create columns and tables with quoted names (`"type"`), while
+generated queries name them unquoted. For the two spellings to reach the
+same object, the macro rejects at compile time:
+
+- a field or table name containing an uppercase letter — Postgres folds the
+  unquoted spelling to lowercase, so `displayName` would query `displayname`;
+- a fully reserved Postgres keyword (`select`, `order`, `user`, …);
+- a keyword reserved except as a function or type name (`left`, `right`,
+  `join`, `is`, `like`, `natural`, `current_schema`, …), which is not a valid
+  unquoted column reference.
+
+Unreserved keywords such as `type`, `time`, or `values` are valid column
+names. To keep an existing column with a rejected name, rename the Rust field
+and declare the old name with `#[field(renamed_from = "...")]`.
+
 ---
 
 ## Model Attributes (`#[model(...)]`)
@@ -67,7 +88,7 @@ The Postgres table name. Must be provided on every model.
 pub struct Article { ... }
 ```
 
-Table names are the developer's choice — Djogi performs no automatic pluralization or case transformation.
+Table names are the developer's choice — Djogi performs no automatic pluralization or case transformation. They follow the same rules as [column names](#column-names): lowercase, and not a keyword that cannot appear unquoted.
 
 ---
 
