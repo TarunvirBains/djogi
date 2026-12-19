@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `#[djogi_test(before_setup = path)]` accepts an optional synchronous check
+  of the test database URL before connecting or allocating a database.
+
 - **Automatic soft-delete default filter:** `objects()` on a
   `#[model(soft_deletable)]` model now excludes `deleted_at IS NOT NULL`
   rows by default — no manual `.not_deleted()` call required. The filter

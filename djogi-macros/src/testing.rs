@@ -50,6 +50,9 @@
 //! # Attribute grammar
 //! The attribute accepts zero or more comma-separated `key = value` entries.
 //! Recognized keys:
+//! - `before_setup = path` checks the selected database URL before any
+//!   connection or database creation. It accepts a synchronous function
+//!   of type `fn(&str) -> Result<(), &'static str>`.
 //! - `extensions = [ "name1", "name2", ... ]` — array of string literals;
 //!   each element names a Postgres extension to provision. Extension names
 //!   are validated at runtime against a strict allowlist (ASCII letters /
@@ -140,6 +143,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     // executes zero iterations in that case.
     let extensions = &args.extensions;
     let extensions_slice = quote! { &[ #( #extensions ),* ] as &[&str] };
+    let setup = match &args.before_setup {
+        Some(check) => quote! {
+            ::djogi::testing::setup_test_db_with_extensions_checked(#extensions_slice, #check)
+        },
+        None => quote! {
+            ::djogi::testing::setup_test_db_with_extensions(#extensions_slice)
+        },
+    };
 
     // Emit a call to `::djogi::testing::sync_models` when
     // the attribute carried `sync_models = [...]` with at least one
@@ -207,9 +218,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 // the lint when sync_models is absent and no `&mut ctx` is taken
                 // between setup and the inner fn call.
                 #[allow(unused_mut)]
-                let (cleanup, mut ctx) = ::djogi::testing::setup_test_db_with_extensions(
-                    #extensions_slice,
-                )
+                let (cleanup, mut ctx) = #setup
                     .await
                     .expect("djogi_test: failed to set up per-test database");
 
@@ -245,6 +254,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// also requires the `Ok` half implement `Debug`.
 #[derive(Debug, Default)]
 struct Args {
+    /// Optional synchronous check of the selected test database URL.
+    before_setup: Option<Path>,
     /// Postgres extensions to provision via `CREATE EXTENSION IF NOT EXISTS`.
     /// Stored as the original string literals so we can re-emit them with
     /// their original spans inside the generated slice expression.
@@ -282,7 +293,25 @@ fn parse_args(attr: TokenStream) -> Result<Args, syn::Error> {
     let mut saw_sync_models = false;
 
     for meta in metas {
-        if meta.path().is_ident("extensions") {
+        if meta.path().is_ident("before_setup") {
+            if args.before_setup.is_some() {
+                return Err(syn::Error::new_spanned(
+                    meta.path(),
+                    "#[djogi_test] `before_setup` specified more than once",
+                ));
+            }
+            let diagnostic = "#[djogi_test] expected `before_setup = path::to::check`";
+            let Meta::NameValue(value) = &meta else {
+                return Err(syn::Error::new_spanned(&meta, diagnostic));
+            };
+            let Expr::Path(ExprPath {
+                path, qself: None, ..
+            }) = &value.value
+            else {
+                return Err(syn::Error::new_spanned(&value.value, diagnostic));
+            };
+            args.before_setup = Some(path.clone());
+        } else if meta.path().is_ident("extensions") {
             if saw_extensions {
                 return Err(syn::Error::new_spanned(
                     meta.path(),
@@ -310,7 +339,7 @@ fn parse_args(attr: TokenStream) -> Result<Args, syn::Error> {
                 meta.path(),
                 format!(
                     "#[djogi_test] unknown argument `{path_display}`; \
-                     supported arguments: `extensions = [...]`, `sync_models = [...]`",
+                     supported arguments: `extensions = [...]`, `sync_models = [...]`, `before_setup = path`",
                 ),
             ));
         }
@@ -494,6 +523,40 @@ mod tests {
         let args = parse("").unwrap();
         assert!(args.extensions.is_empty());
         assert!(args.sync_models.is_none());
+    }
+
+    #[test]
+    fn before_setup_uses_checked_setup_before_model_sync() {
+        let expansion = render_expansion(
+            r#"extensions = ["postgis"], before_setup = crate::policy::check, sync_models = [Widget]"#,
+        );
+        let setup = expansion
+            .find("setup_test_db_with_extensions_checked")
+            .unwrap();
+        let check = expansion.find("crate :: policy :: check").unwrap();
+        let sync = expansion.find(":: testing :: sync_models").unwrap();
+        assert!(setup < check && check < sync);
+        assert_eq!(expansion.matches("crate :: policy :: check").count(), 1);
+        assert!(!render_expansion("").contains("setup_test_db_with_extensions_checked"));
+    }
+
+    #[test]
+    fn before_setup_rejects_duplicates_and_non_paths() {
+        for input in [
+            "before_setup = a, before_setup = b",
+            "before_setup",
+            "before_setup(check)",
+            "before_setup = check()",
+            "before_setup = [check]",
+            "before_setup = true",
+        ] {
+            assert!(
+                parse(input)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("before_setup")
+            );
+        }
     }
 
     #[test]
