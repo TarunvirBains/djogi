@@ -17,8 +17,8 @@ note: the trait `Iterator` must be implemented
    = help: items from traits can only be used if the trait is implemented and in scope
    = note: the following traits define an item `filter`, perhaps you need to implement one of them:
            candidate $TYPEID: `Iterator`
-           candidate $TYPEID: `fallible_iterator::FallibleIterator`
-           candidate $TYPEID: `futures_util::stream::stream::StreamExt`
+           candidate $TYPEID: `djogi::__private::futures::StreamExt`
+           candidate $TYPEID: `djogi::__private::tokio_postgres::fallible_iterator::FallibleIterator`
 
 error: aborting due to 1 previous error
 

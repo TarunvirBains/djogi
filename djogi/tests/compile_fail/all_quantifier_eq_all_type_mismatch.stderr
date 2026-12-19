@@ -13,6 +13,16 @@ note: method defined here
      |
 4738 |     pub fn eq_all<__V>(
      |            ^^^^^^
+note: the `eq_all` call is resolved to the method in `djogi::FieldRef<M, V>`, shadowing the method of the same name on the inherent impl for `djogi::FieldRef<M, std::option::Option<U>>`
+    --> $DIR/all_quantifier_eq_all_type_mismatch.rs:21:50
+     |
+  21 |     let _ = PostPublic::filter(|f| f.author_id().eq_all(bad));
+     |                                                  ^^^^^^ refers to `djogi::FieldRef::<M, V>::eq_all`
+help: you might have meant to call the other method; you can use the fully-qualified path to call it explicitly
+     |
+  21 -     let _ = PostPublic::filter(|f| f.author_id().eq_all(bad));
+  21 +     let _ = PostPublic::filter(|f| FieldRef::eq_all(f.author_id(), bad));
+     |
 
 error: aborting due to 1 previous error
 

@@ -10,14 +10,14 @@ help: the trait `queryset::distinct_seal::Sealed` is not implemented for `Hostil
   15 | pub struct Hostile;
      | ^^^^^^^^^^^^^^^^^^
      = help: the following other types implement trait `queryset::distinct_seal::Sealed`:
-               (DjogiField<M, A>, DjogiField<M, B>)
-               (DjogiField<M, A>, DjogiField<M, B>, DjogiField<M, C>)
-               (DjogiField<M, A>, DjogiField<M, B>, DjogiField<M, C>, DjogiField<M, D>)
-               (DjogiField<M, A>, DjogiField<M, B>, DjogiField<M, C>, DjogiField<M, D>, DjogiField<M, E>)
-               (DjogiField<M, A>, DjogiField<M, B>, DjogiField<M, C>, ..., ..., ...)
                (DjogiField<M, A>,)
+               (FieldRef<M, A>,)
+               (DjogiField<M, A>, DjogiField<M, B>)
                (FieldRef<M, A>, FieldRef<M, B>)
+               (DjogiField<M, A>, DjogiField<M, B>, DjogiField<M, C>)
                (FieldRef<M, A>, FieldRef<M, B>, FieldRef<M, C>)
+               (DjogiField<M, A>, DjogiField<M, B>, DjogiField<M, C>, DjogiField<M, D>)
+               (FieldRef<M, A>, FieldRef<M, B>, FieldRef<M, C>, FieldRef<M, D>)
              and 6 others
 note: required by a bound in `IntoDistinctColumns`
     --> djogi/src/query/queryset.rs:2282:32

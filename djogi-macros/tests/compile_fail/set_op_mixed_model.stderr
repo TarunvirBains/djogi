@@ -16,6 +16,8 @@ help: the trait `IntoSetOpArm<Dog>` is not implemented for `QuerySet<Cat>`
 note: required by a bound in `set_op::<impl QuerySet<T>>::union`
    --> djogi/src/query/set_op.rs:607:21
     |
+579 | impl<T: Model> QuerySet<T> {
+...
 607 |     pub fn union<A: IntoSetOpArm<T>>(self, other: A) -> SetOpQuerySet<T> {
     |                     ^^^^^^^^^^^^^^^ required by this bound in `set_op::<impl QuerySet<T>>::union`
 

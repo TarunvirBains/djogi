@@ -1,18 +1,16 @@
 error[E0599]: the method `eq` exists for struct `JsonbPathRef<Doc, PrimitiveDateTime>`, but its trait bounds were not satisfied
   --> $DIR/jsonb_path_primitive_date_time_not_comparable.rs:42:14
    |
-39 | /         f.meta()
-40 | |             .explicit_pg_predicate()
-41 | |             .path::<time::PrimitiveDateTime>("seen_at")
-42 | |             .eq(probe)
-   | |             -^^ method cannot be called on `JsonbPathRef<Doc, PrimitiveDateTime>` due to unsatisfied trait bounds
-   | |_____________|
-   |
+39 |         f.meta()
+40 |             .explicit_pg_predicate()
+41 |             .path::<time::PrimitiveDateTime>("seen_at")
+42 |             .eq(probe)
+   |              ^^ method cannot be called on `JsonbPathRef<Doc, PrimitiveDateTime>` due to unsatisfied trait bounds
    |
   ::: djogi/src/jsonb/path.rs:79:1
    |
-79 |   pub struct JsonbPathRef<M, V> {
-   |   ----------------------------- doesn't satisfy `JsonbPathRef<Doc, PrimitiveDateTime>: Iterator`
+79 | pub struct JsonbPathRef<M, V> {
+   | ----------------------------- doesn't satisfy `JsonbPathRef<Doc, PrimitiveDateTime>: Iterator`
    |
   ::: $CARGO/registry/src/$CARGO_HASH/time-0.3.47/src/primitive_date_time.rs
    |

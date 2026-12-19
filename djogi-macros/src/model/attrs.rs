@@ -1,3 +1,8 @@
+#![allow(
+    clippy::redundant_field_names,
+    reason = "Darling generates explicit field names for multiple renamed attributes"
+)]
+
 //! Attribute parsing for `#[model(table = "...", pk = X)]`
 //! and `#[field(unique, index, max_length = N, renamed_from = "...", on_delete = "...")]`.
 //! `pk` takes a bare identifier — `HeerId`,

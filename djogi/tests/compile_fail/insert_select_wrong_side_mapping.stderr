@@ -1,4 +1,4 @@
-error[E0277]: the trait bound `Vec<InsertSelectColumn<..., ...>>: IntoInsertColumns<..., ...>` is not satisfied
+error[E0277]: the trait bound `Vec<InsertSelectColumn<WrongSideTarget, _>>: IntoInsertColumns<_, _>` is not satisfied
     --> $DIR/insert_select_wrong_side_mapping.rs:37:44
      |
   37 |         .insert_into::<WrongSideTarget, _, _>(|target, source| {
@@ -15,8 +15,9 @@ help: the trait `IntoInsertColumns<WrongSideSource, WrongSideTarget>` is not imp
 note: required by a bound in `insert_select::<impl QuerySet<S>>::insert_into`
     --> djogi/src/query/insert_select.rs:2523:12
      |
+2455 | impl<S: Model> QuerySet<S> {
+...
 2519 |     pub fn insert_into<T, F, I>(self, f: F) -> InsertSelectStmt<S, T>
-     |            ----------- required by a bound in this associated function
 ...
 2523 |         I: IntoInsertColumns<S, T>,
      |            ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `insert_select::<impl QuerySet<S>>::insert_into`

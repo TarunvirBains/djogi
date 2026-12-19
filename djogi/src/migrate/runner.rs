@@ -43,6 +43,11 @@
 //! [`MigrateConfig::strict_concurrent_warnings`] the warn upgrades
 //! to a hard `RunnerError::RelpagesThresholdExceeded`.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "RunnerError and RollbackError expose configuration and database errors by value"
+)]
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -2374,9 +2379,6 @@ pub async fn rollback_plan(
 /// This operates against the materialized replay plan (partition-expanded),
 /// not the original unexpanded plan, so per-leaf lossy markers are properly
 /// detected (GH #317).
-// RollbackError is a large enum by design; this sync helper returns it by
-// value and needs the suppression. Same rationale as handle_release_result.
-#[allow(clippy::result_large_err)]
 fn rollback_lossy_allow_reason(
     plan: &MigrationPlan,
     lossy_policy: &LossyRollbackPolicy,
@@ -3691,11 +3693,6 @@ pub(crate) async fn release_advisory_lock(ctx: &mut PinnedCtx<'_>, key: i64) -> 
 /// The `false` case on the success path is the hard correctness failure
 /// added by GH #274 / #280: it means the migration SQL may have run but
 /// the advisory lock was not protecting it on the correct session.
-// RunnerError is a large enum by design (it carries full operator context in
-// every variant). Async callers return it through boxed futures so clippy
-// does not flag them; this sync helper also returns it and needs the
-// suppression. Same rationale as reset.rs / compose.rs.
-#[allow(clippy::result_large_err)]
 pub(crate) fn handle_release_result<T>(
     result: Result<T, RunnerError>,
     released: bool,
@@ -4081,7 +4078,6 @@ fn segment_kind_name(kind: SegmentKind) -> &'static str {
     }
 }
 
-#[allow(clippy::result_large_err)]
 fn preflight_segment_sql_execution_compatibility(plan: &MigrationPlan) -> Result<(), RunnerError> {
     for (segment_index, segment) in plan.segments.iter().enumerate() {
         if segment.kind == SegmentKind::MetadataOnly {
@@ -4909,9 +4905,6 @@ async fn lookup_partition_leaves(
 /// statement immediately after each leaf's CONCURRENTLY index build
 /// so the partitioned parent's UNIQUE index becomes valid as soon as
 /// the last leaf attaches.
-// RunnerError is a large enum by design; this sync helper returns it by
-// value and needs the suppression. Same rationale as handle_release_result.
-#[allow(clippy::result_large_err)]
 fn expand_partition_statement(
     stmt: &OperationSql,
     parent: &str,

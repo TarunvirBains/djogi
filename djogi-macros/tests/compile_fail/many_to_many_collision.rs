@@ -4,9 +4,9 @@
 // `{Source}{Relation-pascal}ManyToManyRelation` plus its impl (GH issue
 // #39 — coherence-rule rationale, see `djogi-macros/src/many_to_many.rs`
 // module docs); two invocations with the same source/relation pair
-// emit the same trait twice and trip rustc's E0428 / E0119
-// duplicate-definition errors. The trait `ManyToMany<Group>` impl on
-// `Person` is also redefined, compounding the failure.
+// emit the same trait twice and trip rustc's E0428 duplicate-definition
+// error. The `ManyToMany<Group>` impl on `Person` is also redefined
+// by the second invocation.
 //
 // ## Collision-coverage scope (matters for whoever audits this fixture)
 //
@@ -62,8 +62,8 @@ djogi::many_to_many!(
 // type. The emitted per-relation trait `PersonGroupsManyToManyRelation`
 // (and its `impl ... for Person`) is defined twice, tripping rustc's
 // duplicate-definition check (E0428) and failing the build here. The
-// `impl ManyToMany<Group> for Person` blanket also duplicates, so
-// E0119 (conflicting trait implementation) fires alongside.
+// `impl ManyToMany<Group> for Person` blanket also duplicates. Earlier
+// compilers reported that conflict separately as E0119.
 djogi::many_to_many!(
     Person, Group,
     through = PersonGroup,

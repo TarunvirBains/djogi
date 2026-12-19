@@ -24,6 +24,11 @@
 //! filename ends in `".sql"` and the rest is non-empty after the
 //! `.sql` suffix is stripped.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "SeedError exposes the failing seed and its database error by value"
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -279,7 +284,6 @@ impl SeedLedgerStatus {
         }
     }
 
-    #[allow(clippy::result_large_err)]
     fn from_db_str(value: &str) -> Result<Self, SeedError> {
         match value {
             "running" => Ok(Self::Running),
@@ -365,9 +369,6 @@ pub fn derive_per_database_url(application_url: &str, database: &str) -> Option<
 /// reasonably include spaces, capitals, or version prefixes (`01_init`,
 /// `02 reference data.sql`); we leave validation of the recorded name
 /// to the unique-key constraint on `djogi_seed_runs.seed_name`.
-// The public `SeedError` enum intentionally keeps rich operator context on
-// its variants instead of boxing away seed names, paths, and source errors.
-#[allow(clippy::result_large_err)]
 pub fn discover_seeds(
     workspace_root: &Path,
     database: &str,
@@ -816,7 +817,6 @@ async fn try_acquire_seed_run_lock(
     }
 }
 
-#[allow(clippy::result_large_err)]
 fn handle_seed_unlock(
     result: Result<SeedReport, SeedError>,
     released: bool,

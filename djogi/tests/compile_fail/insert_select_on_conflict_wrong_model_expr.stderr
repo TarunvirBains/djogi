@@ -23,8 +23,9 @@ help: the following other types implement trait `IntoConflictExpr<T, V>`
 note: required by a bound in `DjogiField::<M, V>::conflict_set_expr`
     --> djogi/src/query/field.rs:1082:12
      |
+ 983 | impl<M: Model, V> DjogiField<M, V> {
+...
 1077 |     pub fn conflict_set_expr<S: Model, E>(
-     |            ----------------- required by a bound in this associated function
 ...
 1082 |         E: crate::query::insert_select::IntoConflictExpr<M, V>,
      |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiField::<M, V>::conflict_set_expr`

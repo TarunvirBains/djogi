@@ -6,8 +6,8 @@ error[E0308]: mismatched types
     |                   |
     |                   arguments to this method are incorrect
     |
-    = note: expected struct `djogi::query::ValuesFieldRef<i64>`
-               found struct `djogi::query::ValuesFieldRef<f64>`
+    = note: expected struct `ValuesFieldRef<i64>`
+               found struct `ValuesFieldRef<f64>`
 note: method defined here
    --> djogi/src/query/values.rs:715:12
     |
