@@ -100,6 +100,11 @@
 //! not surface through `information_schema` (e.g. `pg_attribute.atttypmod`
 //! for `VARCHAR(N)` length).
 
+#![allow(
+    clippy::result_large_err,
+    reason = "VerifyRunError exposes the failing catalog query and its database error by value"
+)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

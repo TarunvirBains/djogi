@@ -8,11 +8,11 @@ error[E0277]: the trait bound `Option<djogi::ConflictTarget<WrongTgtTarget>>: Fr
      |
      = help: the following other types implement trait `From<T>`:
                `Option<&T>` implements `From<&Option<T>>`
+               `Option<&djogi::__private::tracing::Metadata<'_>>` implements `From<&tracing_core::span::Current>`
+               `Option<&djogi::__private::tracing::span::Id>` implements `From<&djogi::__private::tracing::Span>`
+               `Option<&djogi::__private::tracing::span::Id>` implements `From<&djogi::__private::tracing::span::EnteredSpan>`
+               `Option<&djogi::__private::tracing::span::Id>` implements `From<&tracing_core::span::Current>`
                `Option<&mut T>` implements `From<&mut Option<T>>`
-               `Option<&tracing_core::metadata::Metadata<'_>>` implements `From<&tracing_core::span::Current>`
-               `Option<&tracing_core::span::Id>` implements `From<&djogi::__private::tracing::span::EnteredSpan>`
-               `Option<&tracing_core::span::Id>` implements `From<&djogi::__private::tracing::span::Span>`
-               `Option<&tracing_core::span::Id>` implements `From<&tracing_core::span::Current>`
                `Option<PlanClassification>` implements `From<OnlineSafetyClassification>`
                `Option<T>` implements `From<T>`
              and 22 others
@@ -20,6 +20,8 @@ error[E0277]: the trait bound `Option<djogi::ConflictTarget<WrongTgtTarget>>: Fr
 note: required by a bound in `InsertSelectStmt::<S, T>::on_conflict_do_nothing`
     --> djogi/src/query/insert_select.rs:2179:58
      |
+1958 | impl<S: Model, T: Model> InsertSelectStmt<S, T> {
+...
 2179 |     pub fn on_conflict_do_nothing(mut self, target: impl Into<Option<ConflictTarget<T>>>) -> Self {
      |                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `InsertSelectStmt::<S, T>::on_conflict_do_nothing`
 

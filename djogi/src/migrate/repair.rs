@@ -51,6 +51,11 @@
 //!    changed, so the operator can audit (and replay-via-shell-history
 //!    when needed).
 
+#![expect(
+    clippy::result_large_err,
+    reason = "RepairError preserves the public runner and resume-step diagnostics by value"
+)]
+
 use std::path::{Path, PathBuf};
 
 use crate::__bypass::guarded_batch_execute;
@@ -653,10 +658,6 @@ async fn acquire_advisory_lock_repair(
 /// - Success + true → Ok (lock properly released)
 /// - Success + false → `RepairError::AdvisoryUnlockReturnedFalse`
 /// - Failure + _ → the original error (false is already logged)
-// RepairError is a large enum by design. Async callers return it through
-// boxed futures so clippy does not flag them; this sync helper also returns
-// it and needs the suppression. Same rationale as reset.rs / compose.rs.
-#[allow(clippy::result_large_err)]
 fn handle_repair_release<T>(
     result: Result<T, RepairError>,
     released: bool,
@@ -1232,7 +1233,6 @@ async fn repair_resume_pinned(
 /// `applied_steps_count >= total` short-circuit and reported as
 /// `NothingToResume`. `total_steps` is `Option` because transactional-only
 /// rows have no `total_steps`.
-#[allow(clippy::result_large_err)] // RepairError carries large variants (ResumeStepFailed)
 fn check_ledger_step_counts(
     applied_steps_count: i32,
     total_steps: Option<i32>,
@@ -1770,8 +1770,6 @@ async fn load_row(
     }
 }
 
-// RepairError is intentionally rich and unboxed; size is accepted for typed caller matching.
-#[allow(clippy::result_large_err)]
 fn ensure_row_matches_bucket_app(
     row: &LedgerRow,
     bucket: &BucketKey,

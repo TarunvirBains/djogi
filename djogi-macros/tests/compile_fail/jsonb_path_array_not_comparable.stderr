@@ -1,13 +1,11 @@
 error[E0599]: the method `eq` exists for struct `JsonbPathRef<Doc, Vec<i32>>`, but its trait bounds were not satisfied
    --> $DIR/jsonb_path_array_not_comparable.rs:31:14
     |
- 28 | /         f.meta()
- 29 | |             .explicit_pg_predicate()
- 30 | |             .path::<Vec<i32>>("tags")
- 31 | |             .eq(vec![1, 2])
-    | |             -^^ method cannot be called on `JsonbPathRef<Doc, Vec<i32>>` due to unsatisfied trait bounds
-    | |_____________|
-    |
+ 28 |           f.meta()
+ 29 |               .explicit_pg_predicate()
+ 30 |               .path::<Vec<i32>>("tags")
+ 31 |               .eq(vec![1, 2])
+    |                ^^ method cannot be called on `JsonbPathRef<Doc, Vec<i32>>` due to unsatisfied trait bounds
     |
    ::: $RUST/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs
    |

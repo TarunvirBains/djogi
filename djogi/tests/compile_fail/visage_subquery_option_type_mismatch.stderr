@@ -13,6 +13,16 @@ note: method defined here
      |
 3003 |     pub fn in_visage<__V>(
      |            ^^^^^^^^^
+note: the `in_visage` call is resolved to the method in `djogi::query::DjogiField<M, std::option::Option<U>>`, shadowing the method of the same name on the inherent impl for `djogi::query::DjogiField<M, V>`
+    --> $DIR/visage_subquery_option_type_mismatch.rs:21:56
+     |
+  21 |     let _ = User::objects().filter(|f| f.maybe_score().in_visage(wrong_subquery));
+     |                                                        ^^^^^^^^^ refers to `djogi::query::DjogiField::<M, std::option::Option<U>>::in_visage`
+help: you might have meant to call the other method; you can use the fully-qualified path to call it explicitly
+     |
+  21 -     let _ = User::objects().filter(|f| f.maybe_score().in_visage(wrong_subquery));
+  21 +     let _ = User::objects().filter(|f| DjogiField::in_visage(f.maybe_score(), wrong_subquery));
+     |
 
 error: aborting due to 1 previous error
 

@@ -456,18 +456,14 @@ async fn flip_single_table_ranj_asc_to_desc(mut ctx: djogi::DjogiContext) {
     let _guard = acquire_test_workspace_guard();
     bootstrap_ledger(&mut ctx).await.expect("bootstrap");
 
-    // RanjId requires its own node id setting; pool connections are
-    // separate sessions, so set the value at the user level (which
-    // every new connection inherits) rather than per-session.
-    ctx.raw_ddl("ALTER USER djogi SET heer.ranj_node_id = '1'")
+    // Phase zero seeds the per-test database before the pool opens.
+    // Verify that pooled connections inherit the RanjId setting without
+    // changing the login role shared by other databases.
+    let node_id: i32 = ctx
+        .raw_scalar("SELECT current_setting('heer.ranj_node_id')::int", &[])
         .await
-        .expect("ranj node id");
-    // Reissue per-connection so the current-session value is set
-    // immediately (the ALTER USER above only applies to NEW
-    // connections).
-    ctx.raw_ddl("SET heer.ranj_node_id = '1'")
-        .await
-        .expect("ranj node id session");
+        .expect("read the RanjId node ID seeded by the test harness");
+    assert_eq!(node_id, djogi::migrate::DEFAULT_NODE_ID);
     ctx.raw_ddl(
         "CREATE TABLE r_authors (id UUID PRIMARY KEY DEFAULT ranjid_next(), \
          name TEXT)",

@@ -21,8 +21,9 @@ help: the trait `Cacheable` is not implemented for `WatermarkMissingRow`
 note: required by a bound in `DjogiContext::punnu`
    --> djogi/src/context/mod.rs:458:12
     |
+206 | impl DjogiContext {
+...
 456 |     pub fn punnu<T>(&self) -> Option<Arc<sassi::Punnu<T>>>
-    |            ----- required by a bound in this associated function
 457 |     where
 458 |         T: crate::types::Cacheable + 'static,
     |            ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiContext::punnu`
@@ -31,8 +32,7 @@ note: required by a bound in `DjogiContext::punnu`
 error[E0599]: the method `invalidate` exists for struct `Arc<Punnu<WatermarkMissingRow>>`, but its trait bounds were not satisfied
   --> $DIR/watermark_field_does_not_exist.rs:31:1
    |
-31 |   #[model(
-   |  _^
+31 | / #[model(
 32 | |     table = "phase8_t7_watermark_missing_rows",
 33 | |     watermark_field = "no_such_field",
 34 | | )]

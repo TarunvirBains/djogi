@@ -22,33 +22,6 @@ error[E0428]: the name `PersonGroupsManyToManyRelation` is defined multiple time
    = note: `PersonGroupsManyToManyRelation` must be defined only once in the type namespace of this module
    = note: this error originates in the macro `djogi::many_to_many` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0119]: conflicting implementations of trait `ManyToMany<Group>` for type `Person`
-  --> $DIR/many_to_many_collision.rs:67:1
-   |
-53 | / djogi::many_to_many!(
-54 | |     Person, Group,
-   | |__________- first implementation here
-...
-67 | / djogi::many_to_many!(
-68 | |     Person, Group,
-   | |__________^ conflicting implementation for `Person`
-   |
-   = note: this error originates in the macro `djogi::many_to_many` (in Nightly builds, run with -Z macro-backtrace for more info)
+error: aborting due to 1 previous error
 
-error[E0119]: conflicting implementations of trait `PersonGroupsManyToManyRelation` for type `Person`
-  --> $DIR/many_to_many_collision.rs:67:1
-   |
-53 | / djogi::many_to_many!(
-54 | |     Person, Group,
-   | |__________- first implementation here
-...
-67 | / djogi::many_to_many!(
-68 | |     Person, Group,
-   | |__________^ conflicting implementation for `Person`
-   |
-   = note: this error originates in the macro `djogi::many_to_many` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error: aborting due to 3 previous errors
-
-Some errors have detailed explanations: E0119, E0428.
-For more information about an error, try `rustc --explain E0119`.
+For more information about this error, try `rustc --explain E0428`.

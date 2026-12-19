@@ -1,4 +1,4 @@
-error[E0277]: the trait bound `(AggregateExpr<f64>, AggregateExpr<f64, ...>): PlainAnnotationTuple` is not satisfied
+error[E0277]: the trait bound `(AggregateExpr<f64>, AggregateExpr<f64, _>): PlainAnnotationTuple` is not satisfied
     --> $DIR/plain_annotate_mixed_tuple_non_windowable.rs:14:10
      |
   14 |         .annotate(|f| (f.score().sum(), f.score().percentile_cont(0.5)));
@@ -30,8 +30,9 @@ help: the following other types implement trait `djogi::query::annotate::PlainAn
 note: required by a bound in `annotate::<impl QuerySet<T>>::annotate`
     --> djogi/src/query/annotate.rs:1236:12
      |
+1202 | impl<T: Model> QuerySet<T> {
+...
 1233 |     pub fn annotate<F, A>(self, f: F) -> AnnotatedQuerySet<T, A>
-     |            -------- required by a bound in this associated function
 ...
 1236 |         A: PlainAnnotationTuple,
      |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `annotate::<impl QuerySet<T>>::annotate`

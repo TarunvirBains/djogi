@@ -22,7 +22,6 @@ note: required by a bound in `union_as`
    --> djogi/src/query/cross_set_op.rs:303:8
     |
 300 | pub fn union_as<R, A, B>(left: A, right: B) -> CrossModelSetOpQuerySet<R>
-    |        -------- required by a bound in this function
 ...
 303 |     A: IntoCrossArm<R>,
     |        ^^^^^^^^^^^^^^^ required by this bound in `union_as`

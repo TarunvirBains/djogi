@@ -1,4 +1,4 @@
-error[E0277]: the trait bound `Vec<MergeUpdateAssignment<..., ...>>: IntoMergeUpdates<..., ...>` is not satisfied
+error[E0277]: the trait bound `Vec<MergeUpdateAssignment<WrongSideTarget, _>>: IntoMergeUpdates<_, _>` is not satisfied
    --> $DIR/merge_wrong_side.rs:31:96
     |
  31 |           .when_matched_and_update(None::<MergeWhenCondition<WrongSideSource, WrongSideTarget>>, vec![
@@ -21,8 +21,9 @@ help: the trait `IntoMergeUpdates<WrongSideSource, WrongSideTarget>` is not impl
 note: required by a bound in `MergeStmt::<S, T>::when_matched_and_update`
    --> djogi/src/query/merge.rs:97:12
     |
+ 92 | impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
+ 93 |     /// Add a `WHEN MATCHED [AND condition] THEN UPDATE SET ...` branch.
  94 |     pub fn when_matched_and_update<C, U>(mut self, condition: Option<C>, updates: U) -> Self
-    |            ----------------------- required by a bound in this associated function
 ...
  97 |         U: IntoMergeUpdates<S, T>,
     |            ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `MergeStmt::<S, T>::when_matched_and_update`

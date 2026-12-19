@@ -14,8 +14,9 @@ help: the trait `djogi::query::annotate::PlainAnnotationSlot` is implemented for
 note: required by a bound in `annotate::<impl QuerySet<T>>::annotate`
     --> djogi/src/query/annotate.rs:1236:12
      |
+1202 | impl<T: Model> QuerySet<T> {
+...
 1233 |     pub fn annotate<F, A>(self, f: F) -> AnnotatedQuerySet<T, A>
-     |            -------- required by a bound in this associated function
 ...
 1236 |         A: PlainAnnotationTuple,
      |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `annotate::<impl QuerySet<T>>::annotate`

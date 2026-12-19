@@ -20,8 +20,9 @@ help: the following other types implement trait `IntoMergeTargetExpr<T, V>`
 note: required by a bound in `merge::<impl DjogiField<T, V>>::merge_set_expr`
     --> djogi/src/query/merge.rs:1291:12
      |
+1259 | impl<T: Model, V> DjogiField<T, V> {
+...
 1289 |     pub fn merge_set_expr<S: Model, E>(self, value: E) -> MergeUpdateAssignment<S, T>
-     |            -------------- required by a bound in this associated function
 1290 |     where
 1291 |         E: IntoMergeTargetExpr<T, V>,
      |            ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `merge::<impl DjogiField<T, V>>::merge_set_expr`

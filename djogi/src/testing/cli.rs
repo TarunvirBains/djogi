@@ -28,34 +28,44 @@ use std::path::{Path, PathBuf};
 use crate::__bypass::RawAccessExt as _;
 use crate::DjogiContext;
 
-/// Walk from the running test executable to the workspace's compiled
-/// `djogi` binary.
-/// Test binaries live at `target/<profile>/deps/<test_name>-<hash>`; the
-/// CLI binary lives at `target/<profile>/djogi`. We walk up one level
-/// (drop the test-binary file) to reach `deps/`, then up another level to
-/// reach `<profile>/`, then join `djogi`.
-/// # Why the `option_env!` branch is structurally retained
-/// Cargo only sets `CARGO_BIN_EXE_<name>` for integration tests in the
-/// same package as the matching `[[bin]]`. In today's `djogi-cli`
-/// tests this helper is compiled by the `djogi` crate, so the env-var
-/// branch is expected to be inactive and the walk fallback is
-/// load-bearing. The branch is preserved verbatim so the helper's
-/// surface stays identical to the per-file copies it replaces, and so
-/// a future relocation that compiles this code in the binary package
-/// can use Cargo's direct path without touching call sites. The walk
-/// reliably finds the binary because Cargo builds the package's
-/// `[[bin]]` targets before its `[[test]]` targets when running
-/// `cargo test -p djogi-cli`.
+/// Locate the workspace's compiled `djogi` binary for a CLI integration test.
+///
+/// Cargo supplies `CARGO_BIN_EXE_djogi` when compiling integration tests in
+/// `djogi-cli`. This helper is compiled in the `djogi` library, so it also
+/// needs to resolve the profile directory from the running test executable.
 pub fn djogi_binary_path() -> PathBuf {
     if let Some(path) = option_env!("CARGO_BIN_EXE_djogi") {
         return PathBuf::from(path);
     }
 
     let exe = std::env::current_exe().expect("current_exe");
-    // exe = target/<profile>/deps/<test>-<hash>
-    let deps = exe.parent().expect("current_exe has parent (deps/)");
-    let profile_dir = deps.parent().expect("deps has parent (profile/)");
-    profile_dir.join("djogi")
+    let profile = test_profile_dir(&exe)
+        .unwrap_or_else(|| panic!("unrecognized Cargo test executable path: {}", exe.display()));
+    profile.join(format!("djogi{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn test_profile_dir(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    // Cargo 1.100 moved test binaries from deps/ to build/<package>/<unit>/out/.
+    if dir.ends_with("deps") {
+        return dir.parent();
+    }
+    if dir.ends_with("out") {
+        let build = dir.parent()?.parent()?.parent()?;
+        if build.ends_with("build") {
+            return build.parent();
+        }
+    }
+    None
+}
+
+#[test]
+fn resolves_cargo_test_layouts_without_assuming_a_target_or_profile_name() {
+    let profile = Path::new("custom-target/triple/custom-profile");
+    for path in ["deps/test-abc", "build/djogi-cli/abc/out/test-abc"] {
+        assert_eq!(test_profile_dir(&profile.join(path)), Some(profile));
+    }
+    assert_eq!(test_profile_dir(&profile.join("other/abc/out/test")), None);
 }
 
 /// Resolve the connected test context's `current_database()` so callers

@@ -10,6 +10,7 @@ error[E0423]: cannot initialize a tuple struct which contains private fields
 53 |     SassiBootHook(registration_fn)
    |     ^^^^^^^^^^^^^
    |
+   = note: a struct named `SassiBootHook` exists in another namespace
 note: constructor is not visible here due to private fields
   --> djogi/src/cache/boot.rs:70:26
    |
