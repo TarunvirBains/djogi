@@ -581,6 +581,15 @@ impl<M: Model, V: IntoFilterValue + JsonbPathComparable + 'static> JsonbPathRef<
         V::jsonb_sql_cast().map(JsonbSqlCast::suffix)
     }
 
+    // JSONB extraction compares text for enum-valued paths. Only a native
+    // enum column can accept the enum's checked PostgreSQL parameter.
+    fn path_value(value: V) -> FilterValue {
+        match value.into_filter_value() {
+            FilterValue::PgEnum { label, .. } => FilterValue::String(label.to_owned()),
+            other => other,
+        }
+    }
+
     fn leaf_condition(
         self,
         op: crate::query::condition::LookupOp,
@@ -599,42 +608,42 @@ impl<M: Model, V: IntoFilterValue + JsonbPathComparable + 'static> JsonbPathRef<
     #[must_use = "conditions are lazy — dropping one silently omits the filter"]
     pub fn eq(self, value: V) -> Condition {
         use crate::query::condition::LookupOp;
-        self.leaf_condition(LookupOp::Eq, value.into_filter_value())
+        self.leaf_condition(LookupOp::Eq, Self::path_value(value))
     }
 
     /// `(col->...'key')::cast <> value`.
     #[must_use = "conditions are lazy — dropping one silently omits the filter"]
     pub fn neq(self, value: V) -> Condition {
         use crate::query::condition::LookupOp;
-        self.leaf_condition(LookupOp::Neq, value.into_filter_value())
+        self.leaf_condition(LookupOp::Neq, Self::path_value(value))
     }
 
     /// `(col->...'key')::cast > value`.
     #[must_use = "conditions are lazy — dropping one silently omits the filter"]
     pub fn gt(self, value: V) -> Condition {
         use crate::query::condition::LookupOp;
-        self.leaf_condition(LookupOp::Gt, value.into_filter_value())
+        self.leaf_condition(LookupOp::Gt, Self::path_value(value))
     }
 
     /// `(col->...'key')::cast >= value`.
     #[must_use = "conditions are lazy — dropping one silently omits the filter"]
     pub fn gte(self, value: V) -> Condition {
         use crate::query::condition::LookupOp;
-        self.leaf_condition(LookupOp::Gte, value.into_filter_value())
+        self.leaf_condition(LookupOp::Gte, Self::path_value(value))
     }
 
     /// `(col->...'key')::cast < value`.
     #[must_use = "conditions are lazy — dropping one silently omits the filter"]
     pub fn lt(self, value: V) -> Condition {
         use crate::query::condition::LookupOp;
-        self.leaf_condition(LookupOp::Lt, value.into_filter_value())
+        self.leaf_condition(LookupOp::Lt, Self::path_value(value))
     }
 
     /// `(col->...'key')::cast <= value`.
     #[must_use = "conditions are lazy — dropping one silently omits the filter"]
     pub fn lte(self, value: V) -> Condition {
         use crate::query::condition::LookupOp;
-        self.leaf_condition(LookupOp::Lte, value.into_filter_value())
+        self.leaf_condition(LookupOp::Lte, Self::path_value(value))
     }
 
     /// `(col->...'key')::cast IS NULL`.
@@ -655,12 +664,7 @@ impl<M: Model, V: IntoFilterValue + JsonbPathComparable + 'static> JsonbPathRef<
     #[must_use = "conditions are lazy — dropping one silently omits the filter"]
     pub fn in_list<I: IntoIterator<Item = V>>(self, values: I) -> Condition {
         use crate::query::condition::LookupOp;
-        let list = FilterValue::List(
-            values
-                .into_iter()
-                .map(IntoFilterValue::into_filter_value)
-                .collect(),
-        );
+        let list = FilterValue::List(values.into_iter().map(Self::path_value).collect());
         self.leaf_condition(LookupOp::In, list)
     }
 }
