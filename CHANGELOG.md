@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
+  in typed bulk updates. A clear operation leaves subsequent bind positions intact.
+
 - `#[djogi_test(before_setup = path)]` accepts an optional synchronous check
   of the test database URL before connecting or allocating a database.
 

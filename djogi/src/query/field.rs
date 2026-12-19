@@ -926,6 +926,29 @@ impl<M: Model, V> DjogiField<M, V> {
     }
 }
 
+impl<M: Model, V: IntoFilterValue> DjogiField<M, Option<V>> {
+    /// Assign or clear a nullable field inside [`crate::query::QuerySet::update`].
+    /// See [`FieldRef::set_optional`] for binding behavior.
+    ///
+    /// ```compile_fail
+    /// use djogi::{model::Model, query::DjogiField};
+    /// fn required<M: Model>(field: DjogiField<M, String>) {
+    ///     field.set_optional(None);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use djogi::{model::Model, query::DjogiField};
+    /// fn wrong_value<M: Model>(field: DjogiField<M, Option<i32>>) {
+    ///     field.set_optional(Some("not an integer"));
+    /// }
+    /// ```
+    #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
+    pub fn set_optional(self, value: Option<V>) -> crate::query::update::UpdateAssignment {
+        self.sql.set_optional(value)
+    }
+}
+
 impl<M: Model, V: IntoFilterValue> DjogiField<M, V> {
     /// Build a typed `SET column = value` assignment.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]

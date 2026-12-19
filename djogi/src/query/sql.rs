@@ -2352,9 +2352,9 @@ pub(crate) fn build_exists<T: Model>(
 
 /// Build `UPDATE <table> SET col = $1, col = $2, updated_at = now()
 /// [WHERE ...]`.
-/// Every assignment's value flows through [`push_filter_value`] — i.e.
-/// `push_bind` — so the emitted SQL has one positional parameter per
-/// user-supplied value. The `updated_at = now()` tail is always appended,
+/// Present literal values consume one bind through [`push_filter_value`].
+/// Clearing an optional column consumes none. Expression assignments
+/// bind their operands as needed. The `updated_at = now()` tail is always appended,
 /// even when the caller's closure omitted it: parity with the single-row
 /// `save()` path, which also bumps `updated_at` on every write. Users who
 /// need to preserve `updated_at` across a bulk update reach for raw SQL
@@ -2382,15 +2382,12 @@ pub(crate) fn build_update<T: Model>(
         if i > 0 {
             acc.push_sql(", ");
         }
-        // Column names are macro-baked `&'static str` literals — `push_sql`
-        // (not `push_bind`). Values always go through `push_filter_value`
-        // which calls `push_bind` for every variant except `Null`
-        // (unreachable here because `FieldRef::set` requires
-        // `V: IntoFilterValue`, which never produces `FilterValue::Null`).
+        // Column names come from the model. Present literal values bind
+        // parameters. An absent nullable assignment writes a fixed NULL.
         acc.push_sql(a.column());
         acc.push_sql(" = ");
         // Dispatch literal vs expression-IR payload. Literals go through
-        // `push_filter_value` (a single `$n` bind); expression trees
+        // `push_filter_value` (one bind or NULL). Expression trees
         // recurse through `emit_expr`, which emits arithmetic, field
         // refs, and nested binds. `clone()` on the literal path retains
         // the `UpdateStmt`'s payload for retry; the Expr arm borrows
