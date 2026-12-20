@@ -53,7 +53,7 @@
 //! 5. **`validate_startup_inventory()` returns `Err` when the HMAC key is
 //!    missing** — the freestanding validator surfaces the same error as the pool
 //!    connection path. *(feature `hmac-codec` only)*
-//! 6. **Test-key install before pool connect** *(feature `hmac-codec` only)* — the doc-hidden,
+//! 6. **Test-key install before pool connect** *(features `hmac-codec` and `testing`)* — the doc-hidden,
 //!    unsafe testing helper `djogi::testing::install_presentation_hmac_key_for_testing`
 //!    installs a 64-hex-char key and allows `DjogiPool::connect` to succeed; a
 //!    `UserWithCodec::create` / fetch round-trip then works end-to-end.
@@ -687,7 +687,7 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
 ///    normal create/fetch round-trip still works.
 #[serial_test::serial]
 #[tokio::test]
-#[cfg(feature = "hmac-codec")]
+#[cfg(all(feature = "hmac-codec", feature = "testing"))]
 async fn test_key_installed_before_pool_connect() {
     use djogi::__private::futures::FutureExt as _;
     use std::panic::AssertUnwindSafe;

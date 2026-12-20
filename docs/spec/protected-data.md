@@ -288,7 +288,8 @@ HMAC presentation codecs are optional and gated behind the crate feature
 
 - `djogi::presentation::builtins::HmacSha256HexString`
 - `djogi::presentation::builtins::HmacSha256HexOptionString`
-- `djogi::testing::install_presentation_hmac_key_for_testing` (`#[doc(hidden)]`, `unsafe`)
+- `djogi::testing::install_presentation_hmac_key_for_testing` (`#[doc(hidden)]`, `unsafe`; also
+  requires the `testing` feature)
 
 When `hmac-codec` is disabled, those symbols are unavailable and no HMAC-key
 startup requirement exists for presentation codecs.
@@ -345,7 +346,7 @@ Then run `djogi::presentation::validate_startup_inventory()` (or a pool connect 
 same binary after installing/removing `DJOGI_PRESENTATION_HMAC_KEY` as needed for the
 assertion.
 
-**Testing (`hmac-codec` enabled):** use the doc-hidden `unsafe`
+**Testing (`hmac-codec` and `testing` enabled):** use the doc-hidden `unsafe`
 `djogi::testing::install_presentation_hmac_key_for_testing("aabbcc...")`
 helper only from a window where no other code in the process is concurrently
 reading or writing environment variables, or otherwise satisfies the

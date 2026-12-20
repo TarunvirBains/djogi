@@ -270,7 +270,7 @@ proxy fails to compile when it:
 
 To inspect stored ciphertext in tests, use the read-only
 `djogi::testing::stored_ciphertext_for_test::<Model>(ctx, &id, "column")`
-rather than a second model.
+(available with the `testing` feature) rather than a second model.
 
 When the pool is built and when migrations project the registered models,
 Djogi also rejects two distinct models that register the same Rust type name

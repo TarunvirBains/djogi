@@ -1088,7 +1088,7 @@ let pool = DjogiPool::connect(&database_url).await?;
 // Err(DjogiError::PresentationStartup(vec![...]))
 ```
 
-In tests (with `hmac-codec` enabled), use the helper:
+In tests (with the `hmac-codec` and `testing` features enabled), use the helper:
 
 ```rust
 #[tokio::test]

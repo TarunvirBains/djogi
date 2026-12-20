@@ -43,16 +43,27 @@
 //! "block_on called from async context" panic that a Drop impl would face
 //! inside a running Tokio runtime.
 //! # Usage
-//! This module is always compiled (it depends only on crates that are already
-//! in the djogi runtime dep-graph: tokio-postgres, heeranjid, uuid). Only call
-//! its functions from test code — the runtime overhead of importing this module
-//! in production is negligible, but its entry points are meaningless outside
-//! tests. The HMAC installer helper below is additionally gated on
-//! `hmac-codec` and is `unsafe` because it mutates process-global
-//! environment state; callers must ensure no concurrent environment
-//! reads or writes occur process-wide while it runs (or otherwise satisfy
-//! the platform-specific stronger requirement). A mutex for only
-//! `DJOGI_PRESENTATION_HMAC_KEY` is not sufficient by itself.
+//! The per-test-database lifecycle (`setup_test_db`, `sync_models`,
+//! `teardown_test_db`, …) is always compiled, because `#[djogi_test]`
+//! expands to calls into it in any test target (it depends only on crates
+//! already in the djogi runtime dep-graph: tokio-postgres, heeranjid, uuid).
+//! Only call its functions from test code — its entry points are
+//! meaningless outside tests.
+//!
+//! The helpers that read or write arbitrary tables, install schema fixtures
+//! or keys, or read stored ciphertext and outbox payloads —
+//! `stored_ciphertext_for_test`, `outbox_rows_for_test` /
+//! `OutboxRowForTest`, `clear_outbox_for_test`,
+//! `install_accounts_balance_increment_trigger_for_test` and
+//! `install_presentation_hmac_key_for_testing` — exist only when the
+//! `testing` feature is enabled (or under `cfg(test)`), so a production
+//! build cannot reach them; `#[doc(hidden)]` alone would leave them
+//! callable. The HMAC installer is additionally gated on `hmac-codec` and is
+//! `unsafe` because it mutates process-global environment state; callers
+//! must ensure no concurrent environment reads or writes occur process-wide
+//! while it runs (or otherwise satisfy the platform-specific stronger
+//! requirement). A mutex for only `DJOGI_PRESENTATION_HMAC_KEY` is not
+//! sufficient by itself.
 
 #![allow(clippy::disallowed_methods)]
 
@@ -1179,6 +1190,7 @@ pub async fn sync_models(
 /// setup rather than typed Djogi behavior. Keeping the raw DDL inside the
 /// framework test harness avoids reopening raw SQL escape hatches in ordinary
 /// integration tests.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn install_accounts_balance_increment_trigger_for_test(
     ctx: &mut DjogiContext,
@@ -1223,7 +1235,7 @@ pub async fn install_accounts_balance_increment_trigger_for_test(
 /// a mutex for only `DJOGI_PRESENTATION_HMAC_KEY` is not sufficient by
 /// itself. In a lib-test context, a caller annotated with
 /// `#[serial_test::serial]` (default key) satisfies this requirement.
-#[cfg(feature = "hmac-codec")]
+#[cfg(all(feature = "hmac-codec", any(test, feature = "testing")))]
 #[doc(hidden)]
 pub unsafe fn install_presentation_hmac_key_for_testing(key: &str) {
     // SAFETY: caller has ensured the process-wide env-mutation invariant
@@ -1256,6 +1268,7 @@ pub unsafe fn install_presentation_hmac_key_for_testing(key: &str) {
 /// - [`DjogiError::NotFound`] when no row of `M` has primary key `id`.
 /// - [`DjogiError::Decode`] when the stored value is not `BYTEA`.
 /// - Database errors from the `SELECT`.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn stored_ciphertext_for_test<M: crate::model::Model>(
     ctx: &mut DjogiContext,
@@ -1296,6 +1309,7 @@ pub async fn stored_ciphertext_for_test<M: crate::model::Model>(
 /// not carry the usual `updated_at` framework column. Tests that need to
 /// inspect outbox rows should use this helper shape instead of declaring a
 /// fake model for `{table}_outbox`.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct OutboxRowForTest {
@@ -1311,6 +1325,7 @@ pub struct OutboxRowForTest {
     pub state: String,
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn validate_outbox_table_for_test(table: &str) -> Result<(), DjogiError> {
     crate::ident::check_user_supplied_ident(table, false).map_err(|error| {
         DjogiError::Db(DbError::other(format!(
@@ -1320,6 +1335,7 @@ fn validate_outbox_table_for_test(table: &str) -> Result<(), DjogiError> {
 }
 
 /// Read all rows from a framework-owned outbox table for integration tests.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn outbox_rows_for_test(
     ctx: &mut DjogiContext,
@@ -1369,6 +1385,7 @@ pub async fn outbox_rows_for_test(
 }
 
 /// Delete all rows from a framework-owned outbox table for integration tests.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn clear_outbox_for_test(ctx: &mut DjogiContext, table: &str) -> Result<(), DjogiError> {
     validate_outbox_table_for_test(table)?;

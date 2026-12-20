@@ -107,16 +107,25 @@ network = []
 # an index every row is scanned in full for every similarity call.
 trgm = []
 
-# testing — exposes `djogi::testing::setup_test_db` and other general test
-# helpers in non-test builds (e.g. for integration harnesses that can't use
-# `cfg(test)`). The HMAC key installer is gated separately by `hmac-codec`.
+# testing — exposes the test-only surface in non-test builds (integration
+# harnesses can't use `cfg(test)`): the helpers that read or write arbitrary
+# tables, install fixtures or keys, or read stored ciphertext and outbox
+# payloads (`djogi::testing::stored_ciphertext_for_test`,
+# `outbox_rows_for_test`, `clear_outbox_for_test`,
+# `install_accounts_balance_increment_trigger_for_test`, and — with
+# `hmac-codec` — `install_presentation_hmac_key_for_testing`), the SQL
+# renderers and cache-binding hooks suffixed `_for_testing` / `_for_test`,
+# and `djogi::testing::cli`. A production build without the feature cannot
+# reach them. The per-test-database lifecycle `#[djogi_test]` calls
+# (`setup_test_db`, `sync_models`, `teardown_test_db`) is always available.
 testing = []
 
 # hmac-codec — gates presentation HMAC built-ins
-# (`HmacSha256HexString`, `HmacSha256HexOptionString`) and the doc-hidden
-# unsafe test helper `djogi::testing::install_presentation_hmac_key_for_testing`.
-# The helper remains under this gate so HMAC support and test-key installation
-# stay aligned instead of leaking into non-HMAC builds.
+# (`HmacSha256HexString`, `HmacSha256HexOptionString`) and, together with
+# `testing`, the doc-hidden unsafe test helper
+# `djogi::testing::install_presentation_hmac_key_for_testing`. The helper
+# needs both gates so test-key installation never leaks into non-HMAC or
+# production builds.
 #
 # The `hmac` crate dependency itself remains always-on because the snapshot
 # signing module also uses HMAC-SHA256 independently of presentation codecs.
@@ -322,6 +331,7 @@ harness = true
 name = "queryset"
 path = "../tests/integration/queryset.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "relations"
@@ -332,6 +342,7 @@ harness = true
 name = "transactions_expressions"
 path = "../tests/integration/transactions_expressions.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "visages"
@@ -638,6 +649,7 @@ harness = true
 name = "hooks_delete"
 path = "../tests/integration/hooks_delete.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "hooks_canonical_sequence"
@@ -1222,6 +1234,7 @@ harness = true
 name = "outbox_tombstones"
 path = "../tests/integration/outbox_tombstones.rs"
 harness = true
+required-features = ["testing"]
 
 # ── T8.8 — DeltaRefreshHandle knobs: LRU warn + recovery + periodic ──
 
@@ -1322,7 +1335,7 @@ harness = true
 name = "field_codec_aes_roundtrip"
 path = "../tests/integration/field_codec_aes_roundtrip.rs"
 harness = true
-required-features = ["aes-codec"]
+required-features = ["aes-codec", "testing"]
 
 # Columns encrypted at rest never move through SQL: INSERT ... SELECT,
 # MERGE, closure tables, set operations, row exports and visage reads

@@ -477,6 +477,18 @@ jobs:
         # renderer, so Cargo skips it in the default-feature workspace sweep.
         run: cargo test -p djogi --features testing --test cache_modifier
 
+      - name: Test-support targets
+        # These targets read outbox payloads or install a schema fixture
+        # through `djogi::testing` helpers that exist only with the `testing`
+        # feature, so they declare `required-features = ["testing"]` and the
+        # default-feature workspace sweep skips them.
+        run: >
+          cargo test -p djogi --features testing
+          --test queryset
+          --test transactions_expressions
+          --test hooks_delete
+          --test outbox_tombstones
+
       - name: Raw SQL bypass pin tests
         run: >
           cargo test -p djogi --features testing
@@ -493,24 +505,28 @@ jobs:
 
       - name: Presentation codec HMAC feature gate
         # `presentation_codec` always runs in the workspace default-feature lane,
-        # but HMAC-specific assertions are gated behind `feature = "hmac-codec"`.
-        # Run the target once with that feature enabled so keyed-codec startup
-        # and round-trip behavior stay covered in CI.
-        run: cargo test -p djogi --features hmac-codec --test presentation_codec
+        # but HMAC-specific assertions are gated behind `feature = "hmac-codec"`
+        # (and the test-key installer additionally behind `testing`). Run the
+        # target once with both enabled so keyed-codec startup and round-trip
+        # behavior stay covered in CI.
+        run: cargo test -p djogi --features hmac-codec,testing --test presentation_codec
 
       - name: Field codec AES feature gate
         # The AES-256-GCM at-rest codec, its unit tests, and the live
-        # `field_codec_aes_roundtrip` target only compile with `aes-codec`,
-        # which the default-feature workspace sweep never enables (the target
-        # declares `required-features = ["aes-codec"]`). Pool startup validates
-        # the codec key ring before any test body runs, so the step supplies a
-        # fixed test-only ring entry; it is not a production secret.
+        # `field_codec_aes_roundtrip` / `field_codec_aes_transfers` targets
+        # only compile with `aes-codec`, which the default-feature workspace
+        # sweep never enables (the targets declare it in `required-features`;
+        # the round-trip target also needs `testing` to read stored ciphertext
+        # and outbox rows). All three commands share one `aes-codec,testing`
+        # build. Pool startup validates the codec key ring before any test body
+        # runs, so the step supplies a fixed test-only ring entry; it is not a
+        # production secret.
         env:
           DJOGI_FIELD_CODEC_KEY_0: "0000000000000000000000000000000000000000000000000000000000000001"
         run: |
-          cargo test -p djogi --features aes-codec --lib field_codec
-          cargo test -p djogi --features aes-codec --test field_codec_aes_roundtrip
-          cargo test -p djogi --features aes-codec --test field_codec_aes_transfers
+          cargo test -p djogi --features aes-codec,testing --lib field_codec
+          cargo test -p djogi --features aes-codec,testing --test field_codec_aes_roundtrip
+          cargo test -p djogi --features aes-codec,testing --test field_codec_aes_transfers
 
   adopter-cli-tests-1:
     name: Adopter CLI Tests (Part 1)

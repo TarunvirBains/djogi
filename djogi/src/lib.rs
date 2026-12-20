@@ -454,10 +454,11 @@ pub use pg::decode::FromPgRow;
 pub use pg::decode::{FromJoinedPgRow, try_get_scalar};
 pub use primary_key::{PrimaryKey, PrimaryKeyClientGen, PrimaryKeyDbGen};
 // The `#[djogi_test]` attribute macro re-exported for convenience. The macro
-// itself is always available (proc macros have no runtime component); the
-// *runtime helper* it calls (`::djogi::testing::setup_test_db`) is gated on
-// `cfg(any(test, feature = "testing"))` so the generated code only compiles
-// in test or feature-enabled builds.
+// itself is always available (proc macros have no runtime component), and so
+// is the per-test-database lifecycle it calls (`::djogi::testing::setup_test_db`
+// and friends). The helpers that read or write arbitrary tables, install
+// fixtures or keys, or read stored ciphertext and outbox payloads are gated
+// on `cfg(any(test, feature = "testing"))`; see `crate::testing`.
 pub use djogi_macros::djogi_test;
 pub use error::{DbError, DjogiError, JsonError, JsonErrorCategory};
 
