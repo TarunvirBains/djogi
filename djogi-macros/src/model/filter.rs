@@ -20,8 +20,8 @@
 //! the generated `IntoQ` bridge lazily reconstructs portable `Q` leaves
 //! for owner-approved `bool`/`String` Eq/Neq/In/NotIn cases and
 //! conservatively falls back to `Q::Condition` otherwise. The erased
-//! builder shape is what makes closure-free callers (shell, admin,
-//! dynamic UIs) possible at all.
+//! builder shape is what makes closure-free callers (dynamic assemblers
+//! today, and the planned shell and admin UI) possible at all.
 //! Setters consume `self` and return `Self` — the idiomatic Rust
 //! owned-builder pattern that matches [`QuerySet`]'s own chain shape.
 //! Dropping an intermediate builder is fine; only the final call's
@@ -241,7 +241,7 @@ pub fn expand(
 
     let struct_doc = format!(
         "Programmatic filter builder for [`{name}`] — one setter per user field. \
-         Use with `QuerySet::filter_struct` for closure-free filtering (shell, admin, dynamic UI). \
+         Use with `QuerySet::filter_struct` for closure-free filtering (dynamic assemblers; the planned shell and admin UI). \
          The closure API (`QuerySet::filter(|f| ...)`) is the preferred surface when a closure is writable; \
          both paths preserve the same database result semantics."
     );

@@ -480,8 +480,9 @@ query code.
   `#[model(table = "...")]` attribute macro.** Same module, same
   visibility. Use it
   (`filter_struct(PostFilter::new().published(Lookup::Eq(true)))`) when
-  you cannot write a `|f|` closure at compile time — shell bindings,
-  admin UIs, dynamic assemblers. Row-set output is identical to the
+  you cannot write a `|f|` closure at compile time — dynamic
+  assemblers today, and the planned shell bindings and admin UIs.
+  Row-set output is identical to the
   closure form; an integration test asserts parity.
 
 - **`order_by` stacks across calls.** Successive `.order_by(...)` calls

@@ -322,7 +322,7 @@ fn expand_parsed(parsed: ReverseRelationInput, kind: AccessorKind) -> TokenStrea
     };
 
     // Doc strings assembled once so the emitted `impl` has human-readable
-    // documentation on the accessor method. and the admin UI
+    // documentation on the accessor method. Rustdoc (and the planned admin UI)
     // render model method docs; keeping them informative here pays off
     // at every downstream surface.
     let method_doc = match kind {

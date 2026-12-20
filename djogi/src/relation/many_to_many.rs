@@ -162,8 +162,8 @@ where
 
     /// Human-readable relation name, e.g. `"groups"` on
     /// `impl ManyToMany<Group> for Person`.
-    /// Used by admin / shell tooling and by the migration-differ's audit
-    /// output. Following the framework's
+    /// Used by the migration-differ's audit output (and by the planned admin
+    /// and shell tooling). Following the framework's
     /// explicit-over-implicit stance, the name is not auto-pluralised from
     /// `Target::table_name()`: you pick the accessor verb.
     const RELATION: &'static str;

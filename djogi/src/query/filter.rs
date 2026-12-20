@@ -19,13 +19,13 @@
 //! # Why
 //! The closure API (`QuerySet::filter(|f| ...)`) is the preferred user
 //! surface — the compiler type-checks every lookup against the column's
-//! declared type. But three real callers cannot write a closure:
-//! 1. **Shell** — Rhai cannot express a Rust closure that closes over the
-//!    model's ZST `Fields`. The shell's filter-builder bindings need a
-//!    runtime object they can populate one lookup at a time.
-//! 2. **Admin UI** — the filter bar sends key/op/value triples over HTTP;
-//!    the server reconstructs a filter without ever seeing a user-written
-//!    closure.
+//! declared type. But three kinds of caller cannot write a closure:
+//! 1. **Shell** (planned) — Rhai cannot express a Rust closure that closes
+//!    over the model's ZST `Fields`. The shell's filter-builder bindings will
+//!    need a runtime object they can populate one lookup at a time.
+//! 2. **Admin UI** (planned) — the filter bar will send key/op/value triples
+//!    over HTTP; the server reconstructs a filter without ever seeing a
+//!    user-written closure.
 //! 3. **Dynamic SQL assemblers** — search/export jobs that stitch a query
 //!    from a config file or a feature flag.
 //!    Both paths preserve the same **query result semantics**, but they do

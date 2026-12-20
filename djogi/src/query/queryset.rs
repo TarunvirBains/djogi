@@ -961,9 +961,9 @@ impl<T: Model> QuerySet<T> {
     /// fallback clauses remain a plain `Condition::Leaf` inside
     /// `Q::Condition(_)`, so SQL emission avoids redundant parentheses.
     /// This is the closure-free sibling of [`QuerySet::filter`]. Use this
-    /// method from shell bindings, admin UIs, any dynamic assembler that can't
-    /// write a `|f|` closure at compile time, and any new caller composing a
-    /// `Q<T>` directly through the public algebra.
+    /// method from any dynamic assembler that can't write a `|f|` closure at
+    /// compile time (the planned shell bindings and admin UI among them), and
+    /// any new caller composing a `Q<T>` directly through the public algebra.
     /// ```ignore
     /// // ModelFilter — closure-free
     /// let filter = PostFilter::new()

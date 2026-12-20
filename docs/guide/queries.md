@@ -343,8 +343,8 @@ Short-circuit identities per terminal:
 The closure API is the preferred user surface, but three callers cannot
 write a Rust closure at compile time:
 
-- The Rhai **shell** — no Rust closures.
-- The admin UI — filter criteria arrive over HTTP as `(column, op, value)` triples.
+- The planned Rhai **shell** — no Rust closures.
+- The planned admin UI — filter criteria will arrive over HTTP as `(column, op, value)` triples.
 - Dynamic assemblers — search/export jobs built from a config file.
 
 The `#[model(table = "...")]` attribute macro emits a `{Model}Filter`
