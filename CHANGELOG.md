@@ -193,6 +193,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repeated targets — before the empty-`ids` return and before lifting row
   security.
 
+- **Filter clauses validate their column.** `FilterClause::from_lookup` (and
+  the hidden parts path the generated filter builders use) panics when the
+  column is not a plain SQL identifier, matching the generated field
+  handles, instead of emitting the string into SQL text unchecked.
+
 - **Update assignments carry their model.** `UpdateAssignment` is now
   `UpdateAssignment<M>` and `IntoAssignments` is `IntoAssignments<M>`;
   `QuerySet::update`, `bulk_update` and `bulk_update_insecurely` accept only

@@ -76,32 +76,6 @@ fn cte_keeps_dollar_digits_in_a_schema_name() {
 }
 
 #[test]
-fn cte_keeps_dollar_digits_in_a_column_reference() {
-    let code_is_open = FilterClause::from_lookup(
-        "tenant$1.placeholder_entries.code",
-        Lookup::Eq("open".to_string()),
-    );
-    let sql = Entry::objects()
-        .with("recent", Entry::objects().filter(|f| f.score().gte(10_i64)))
-        .expect("first term")
-        .with(
-            "open_codes",
-            Entry::objects().filter_struct(code_is_open.into_condition()),
-        )
-        .expect("second term")
-        .from_cte("open_codes")
-        .expect("from_cte")
-        .__sql_for_test()
-        .expect("sql");
-
-    assert!(sql.contains("score >= $1"), "{sql}");
-    assert!(
-        sql.contains("WHERE tenant$1.placeholder_entries.code = $2"),
-        "{sql}"
-    );
-}
-
-#[test]
 fn cte_accepts_a_schema_name_with_a_large_number() {
     let sql = Entry::objects()
         .with("recent", Entry::objects().filter(|f| f.score().gte(10_i64)))
