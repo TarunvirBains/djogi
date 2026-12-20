@@ -1323,6 +1323,314 @@ fn retry_error_kind(error: &DjogiError) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
+// Event write scope — the framework-owned atomic scope of one write that
+// emits outbox events.
+// ---------------------------------------------------------------------------
+
+/// The panic payload [`EventWriteScope::catch`] captures from a write body.
+pub type WritePanic = Box<dyn std::any::Any + Send + 'static>;
+
+/// The framework-owned atomic scope around one write that emits outbox
+/// events.
+///
+/// A write to a `#[model(events)]` model runs several statements — the
+/// mutation, the outbox insert, the transactional notification, and any
+/// statements its lifecycle hooks issue — and builds each event payload in
+/// Rust between them. They commit together or not at all: a failure after
+/// the mutation (a payload that fails to serialize, a hook error, a panic)
+/// leaves neither the mutation nor any part of its events behind, even when
+/// the caller catches the error and goes on to commit its own transaction.
+///
+/// - On a **pool-backed** context the write runs on a transaction of its
+///   own: [`open`](Self::open) checks out a connection and issues `BEGIN`
+///   (the transaction shares the context's cache registry, auth and
+///   tenant-scope setting, as `atomic(&mut ctx, ..)` does), and
+///   [`finish`](Self::finish) commits — running the on-commit callbacks
+///   queued inside — or rolls back.
+/// - On a **transaction-backed** context the write runs inside a
+///   savepoint. Success releases it and keeps the on-commit callbacks
+///   queued inside for the enclosing commit; failure rolls back to it,
+///   discards those callbacks and restores the context's auth and tenant
+///   state.
+///
+/// Dropping the scope before `finish` completes — the write's future was
+/// cancelled — closes the connection of a scope-owned transaction, so the
+/// server rolls it back, or poisons the enclosing transaction, whose commit
+/// then fails rather than committing a partial write. A savepoint that
+/// cannot be released or rolled back poisons the enclosing transaction too.
+///
+/// Generated `#[model(events)]` write methods and the event-emitting
+/// queryset terminals run their writes through it:
+///
+/// ```ignore
+/// let mut scope = EventWriteScope::open(ctx).await?;
+/// let outcome = EventWriteScope::catch(async {
+///     let ctx = scope.context();
+///     // mutation, event projection, outbox insert, notification ...
+///     Ok(value)
+/// })
+/// .await;
+/// scope.finish(outcome).await
+/// ```
+///
+/// Not adopter API: application code that needs several writes to commit
+/// together uses [`atomic`].
+#[doc(hidden)]
+pub struct EventWriteScope<'a> {
+    /// The caller's context. For a savepoint scope the write runs on it
+    /// directly; for a transaction scope it receives the transaction's
+    /// request state on success.
+    parent: &'a mut DjogiContext,
+    kind: EventScopeKind,
+    /// `true` once the scope's transaction or savepoint is closed; `Drop`
+    /// cleans up only an unfinished scope.
+    finished: bool,
+}
+
+enum EventScopeKind {
+    /// The caller's context is pool-backed; the write owns this
+    /// transaction-backed context.
+    Transaction(Box<DjogiContext>),
+    /// The caller's context holds a transaction; the write runs inside the
+    /// savepoint `name`.
+    Savepoint {
+        name: String,
+        /// On-commit queue length before the savepoint, restored when it
+        /// rolls back.
+        callbacks_before: usize,
+        /// Auth and tenant state before the savepoint, restored when it
+        /// rolls back so the in-memory trackers match the reverted GUCs.
+        auth: AuthStateSnapshot,
+        /// Whether the context's savepoint depth still counts this scope.
+        depth_held: bool,
+    },
+}
+
+impl<'a> EventWriteScope<'a> {
+    /// Open the scope on `parent`: `BEGIN` on a fresh connection for a
+    /// pool-backed context, `SAVEPOINT` for a transaction-backed one.
+    ///
+    /// # Errors
+    /// - [`DjogiError::TransactionPoisoned`] when `parent`'s transaction is
+    ///   poisoned.
+    /// - Pool checkout or `BEGIN` / `SAVEPOINT` failures.
+    pub async fn open(parent: &'a mut DjogiContext) -> Result<Self, DjogiError> {
+        if let Some(pool) = parent.pool().cloned() {
+            let conn = pool.get().await?;
+            let mut tx = DjogiContext::from_connection_with_sassi(
+                conn,
+                std::sync::Arc::clone(&parent.sassi),
+            );
+            tx.auth = parent.auth.clone();
+            tx.tenant_scope_suppressed = parent.tenant_scope_suppressed;
+            let mut scope = EventWriteScope {
+                parent,
+                kind: EventScopeKind::Transaction(Box::new(tx)),
+                finished: false,
+            };
+            // A failed or cancelled `BEGIN` drops `scope`, whose `Drop`
+            // closes the connection instead of returning it to the pool.
+            scope.context().batch_execute("BEGIN").await?;
+            Ok(scope)
+        } else {
+            let callbacks_before = parent.on_commit_queue_len();
+            let auth = parent.snapshot_auth_state();
+            parent.increment_savepoint_depth();
+            let name = format!("djogi_write_{}", parent.savepoint_depth());
+            let sql = format!("SAVEPOINT {name}");
+            let mut scope = EventWriteScope {
+                parent,
+                kind: EventScopeKind::Savepoint {
+                    name,
+                    callbacks_before,
+                    auth,
+                    depth_held: true,
+                },
+                finished: false,
+            };
+            if let Err(error) = scope.parent.batch_execute(&sql).await {
+                // No savepoint was created (a poisoned transaction is
+                // refused before any SQL): undo the depth and leave the
+                // enclosing transaction as it was. A cancelled `SAVEPOINT`
+                // never reaches this arm; `Drop` poisons the transaction.
+                scope.parent.decrement_savepoint_depth();
+                scope.finished = true;
+                return Err(error);
+            }
+            Ok(scope)
+        }
+    }
+
+    /// The context the write runs on: the scope's own transaction, or the
+    /// caller's context inside the savepoint.
+    pub fn context(&mut self) -> &mut DjogiContext {
+        match &mut self.kind {
+            EventScopeKind::Transaction(tx) => tx,
+            EventScopeKind::Savepoint { .. } => &mut *self.parent,
+        }
+    }
+
+    /// Run `body`, capturing a panic so [`finish`](Self::finish) can roll
+    /// back before resuming it.
+    pub async fn catch<T, F>(body: F) -> Result<Result<T, DjogiError>, WritePanic>
+    where
+        F: Future<Output = Result<T, DjogiError>>,
+    {
+        AssertUnwindSafe(body).catch_unwind().await
+    }
+
+    /// Close the scope according to `outcome`: commit or release on
+    /// `Ok(Ok(_))` and return the value; otherwise roll back, then return
+    /// the body's error or resume its panic.
+    ///
+    /// # Errors
+    /// The body's error, or — when the body succeeded — a failed `COMMIT`
+    /// or `RELEASE SAVEPOINT`. A failed release poisons the enclosing
+    /// transaction, so it cannot commit the write the caller was told
+    /// failed.
+    ///
+    /// # Panics
+    /// Resumes the body's panic after rolling back.
+    pub async fn finish<T>(
+        mut self,
+        outcome: Result<Result<T, DjogiError>, WritePanic>,
+    ) -> Result<T, DjogiError> {
+        match outcome {
+            Ok(Ok(value)) => {
+                self.commit().await?;
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                self.rollback().await;
+                Err(error)
+            }
+            Err(panic) => {
+                self.rollback().await;
+                resume_unwind(panic)
+            }
+        }
+    }
+
+    async fn commit(&mut self) -> Result<(), DjogiError> {
+        match &mut self.kind {
+            EventScopeKind::Transaction(tx) => {
+                // `commit_in_place` runs the callbacks queued inside after
+                // the COMMIT succeeds. On failure the connection's state is
+                // unknown, so the scope stays unfinished and `Drop` closes
+                // it.
+                let committed = tx.commit_in_place().await;
+                clear_pool_context_transaction_trackers(self.parent);
+                committed?;
+                self.parent.auth = tx.auth.clone();
+                self.parent.tenant_scope_suppressed = tx.tenant_scope_suppressed;
+                self.finished = true;
+                Ok(())
+            }
+            EventScopeKind::Savepoint {
+                name, depth_held, ..
+            } => {
+                let sql = format!("RELEASE SAVEPOINT {name}");
+                let released = self.parent.batch_execute(&sql).await;
+                self.parent.decrement_savepoint_depth();
+                *depth_held = false;
+                self.finished = true;
+                if let Err(error) = released {
+                    self.parent
+                        .poison_transaction(EVENT_WRITE_RELEASE_FAILED_POISON_REASON);
+                    return Err(error);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn rollback(&mut self) {
+        match &mut self.kind {
+            EventScopeKind::Transaction(tx) => {
+                let rolled_back = tx.rollback_in_place().await;
+                clear_pool_context_transaction_trackers(self.parent);
+                match rolled_back {
+                    Ok(()) => self.finished = true,
+                    // The scope stays unfinished: `Drop` closes the
+                    // connection rather than returning it mid-transaction.
+                    Err(error) => tracing::error!(
+                        error = %error.diagnostic(),
+                        "event write: rollback after a failed write failed; closing the connection",
+                    ),
+                }
+            }
+            EventScopeKind::Savepoint {
+                name,
+                callbacks_before,
+                auth,
+                depth_held,
+            } => {
+                self.parent.truncate_on_commit_queue(*callbacks_before);
+                self.parent.restore_auth_state(auth.clone());
+                let rb_sql = format!("ROLLBACK TO SAVEPOINT {name}");
+                let rel_sql = format!("RELEASE SAVEPOINT {name}");
+                if let Some(error) = self.parent.run_rollback_to_release(&rb_sql, &rel_sql).await {
+                    tracing::error!(
+                        error = %error.diagnostic(),
+                        "event write: ROLLBACK TO SAVEPOINT failed; poisoning the transaction",
+                    );
+                    self.parent
+                        .poison_transaction(EVENT_WRITE_ROLLBACK_FAILED_POISON_REASON);
+                }
+                self.parent.decrement_savepoint_depth();
+                *depth_held = false;
+                self.finished = true;
+            }
+        }
+    }
+}
+
+impl Drop for EventWriteScope<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        match &mut self.kind {
+            EventScopeKind::Transaction(tx) => {
+                // Closing the connection makes the server roll the
+                // transaction back; returning it to the pool would hand
+                // the next checkout an open transaction.
+                tx.detach_transaction_connection_mut();
+                clear_pool_context_transaction_trackers(self.parent);
+            }
+            EventScopeKind::Savepoint {
+                callbacks_before,
+                auth,
+                depth_held,
+                ..
+            } => {
+                // The savepoint cannot be rolled back without awaiting, so
+                // the enclosing transaction is poisoned: its commit fails
+                // instead of committing a partial write.
+                self.parent.truncate_on_commit_queue(*callbacks_before);
+                self.parent.restore_auth_state(auth.clone());
+                if *depth_held {
+                    self.parent.decrement_savepoint_depth();
+                    *depth_held = false;
+                }
+                self.parent
+                    .poison_transaction(EVENT_WRITE_CANCELLED_POISON_REASON);
+            }
+        }
+    }
+}
+
+/// Poison reason when an event write's future is dropped inside a savepoint.
+pub(crate) const EVENT_WRITE_CANCELLED_POISON_REASON: &str =
+    "event write future dropped before its savepoint was closed";
+/// Poison reason when an event write's savepoint cannot be released.
+pub(crate) const EVENT_WRITE_RELEASE_FAILED_POISON_REASON: &str =
+    "event write savepoint could not be released";
+/// Poison reason when an event write's savepoint cannot be rolled back.
+pub(crate) const EVENT_WRITE_ROLLBACK_FAILED_POISON_REASON: &str =
+    "event write savepoint could not be rolled back";
+
+// ---------------------------------------------------------------------------
 // Internal helpers bolted onto `DjogiContext` for the nested path.
 // ---------------------------------------------------------------------------
 

@@ -157,6 +157,72 @@ async fn rollback_suppresses_notify(mut ctx: djogi::DjogiContext) {
     );
 }
 
+/// An events model whose `after_create` refuses the label `"refused"` —
+/// after its row, outbox row and notification were issued.
+#[model(table = "refusing_evt", pk = HeerId, events, hooks)]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RefusingEvtRow {
+    pub label: String,
+}
+
+impl djogi::hooks::ModelHooks for RefusingEvtRow {
+    async fn after_create(&self, _ctx: &mut djogi::DjogiContext) -> Result<(), djogi::DjogiError> {
+        if self.label == "refused" {
+            return Err(djogi::DjogiError::Validation(
+                "after_create refused".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+// ── Test 3 — a write that fails after its notification sends none ───────────
+//
+// On a pool-backed context the write runs on a transaction of its own, so
+// the notification it issued before its `after_create` hook refused is
+// discarded with the rollback: the first event a subscriber sees is the
+// next write's.
+#[djogi::djogi_test(sync_models = [RefusingEvtRow])]
+async fn failed_pool_write_sends_no_notification(mut ctx: djogi::DjogiContext) {
+    let pool = ctx
+        .share_pool()
+        .expect("djogi_test context must have a pool");
+    let mut rx = subscribe::<RefusingEvtRow>(&pool)
+        .await
+        .expect("subscribe must succeed");
+
+    let refused = RefusingEvtRow::create(
+        &mut ctx,
+        RefusingEvtRow {
+            label: "refused".to_string(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(refused.is_err(), "after_create refuses the write");
+
+    let accepted = RefusingEvtRow::create(
+        &mut ctx,
+        RefusingEvtRow {
+            label: "accepted".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create the accepted row");
+
+    let event = timeout(RECV_TIMEOUT, rx.recv())
+        .await
+        .expect("the accepted write's notification arrives")
+        .expect("decode the event");
+    assert_eq!(event.kind, EventKind::Created);
+    assert_eq!(
+        event.id, accepted.id,
+        "the first notification is the accepted write's; the refused write's \
+         notification was rolled back with it"
+    );
+}
+
 #[djogi::djogi_test(sync_models = [EvtRow])]
 async fn multiple_subscribers_fan_out(mut ctx: djogi::DjogiContext) {
     let pool = ctx

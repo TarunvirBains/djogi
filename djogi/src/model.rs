@@ -309,6 +309,16 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// result — `updated_at` advances, and any column mutated by a
     /// `BEFORE UPDATE` trigger or server-side default surfaces in the
     /// receiver. In-memory state cannot drift from database truth.
+    /// On failure `self` is left as it was, including the dirty flags of
+    /// its `Tracked` fields, so a retry writes the same changes; only a
+    /// `before_save` hook may have changed it.
+    /// # Events
+    /// For a `#[model(events)]` model the update, its `Save` outbox row,
+    /// its notification and the statements its hooks issue run in one
+    /// framework-owned transaction (pool-backed context) or savepoint
+    /// (inside a transaction), and `self` is rehydrated only after that
+    /// scope commits. The same scope wraps every write method of an
+    /// events model. See the [outbox module](crate::outbox#atomicity).
     fn save<'ctx>(
         &'ctx mut self,
         ctx: &'ctx mut DjogiContext,

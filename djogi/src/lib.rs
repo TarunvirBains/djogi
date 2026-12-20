@@ -151,6 +151,11 @@ pub mod __private {
         pub use crate::outbox::__macro_support::{EventColumns, serialized_row};
     }
 
+    /// The framework-owned transaction or savepoint every write of a
+    /// `#[model(events)]` model runs in, so the mutation, its outbox rows
+    /// and its notifications commit together or not at all.
+    pub use crate::transaction::{EventWriteScope, WritePanic};
+
     /// New SQL substrate re-exports for macro-emitted code.
     /// Macro emission routes through `::djogi::__private::pg::*` rather than
     /// directly importing `tokio_postgres::*` or `postgres_types::*` — this

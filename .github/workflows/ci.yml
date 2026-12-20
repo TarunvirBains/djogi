@@ -488,6 +488,13 @@ jobs:
           --test transactions_expressions
           --test hooks_delete
           --test outbox_tombstones
+          --test event_write_atomicity
+
+      - name: Notify feature gate
+        # `subscribe::<M>` and the publisher hook in `emit_event` only compile
+        # with `notify`, which the default-feature workspace sweep never
+        # enables, so `notify_roundtrip` declares it in `required-features`.
+        run: cargo test -p djogi --features notify --test notify_roundtrip
 
       - name: Raw SQL bypass pin tests
         run: >

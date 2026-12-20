@@ -413,6 +413,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as an unknown subcommand. Supported direct invocations of `cargo-djogi`
   remain unchanged (#551).
 
+- **Writes of `#[model(events)]` models commit with their events.** A write
+  ran the mutation, the outbox insert, the notification and its hooks'
+  statements as separate commits on a pool-backed context, and inside a
+  transaction a caller that caught a failure after the mutation — a payload
+  that failed to build, an outbox insert the database rejected, a hook
+  error — could still commit the mutation without its event. Every write
+  method of an events model (`create`, `save`, `delete`,
+  `update_returning_pair`, `delete_returning`, `create_or_find`,
+  `bulk_create`, `bulk_upsert` and the single-row `_insecurely` wrappers that
+  delegate to them) now runs in
+  a framework-owned transaction on a pool-backed context, or a savepoint
+  inside a transaction, so the write and its events commit together or not
+  at all; inside a transaction a failed write rolls back to its own
+  savepoint and the caller's other writes stay committable. `save`
+  rehydrates the caller's value only after the whole write succeeded, so a
+  failed save keeps its changes and dirty flags for a retry, and on-commit
+  callbacks registered by an events model's hooks run when the write's own
+  transaction commits instead of being dropped on a pool-backed context
+  (#514).
+
 - Schema verification and migration preflight report D610 when a column is
   missing its inline UNIQUE constraint. PostgreSQL-generated alternate names
   still receive the existing advisory check (#539).

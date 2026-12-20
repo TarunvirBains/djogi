@@ -144,6 +144,20 @@ write that hook gates, not for writes that already committed. When you need
 all-or-nothing semantics across multiple writes, wrap the entire operation
 in `djogi::transaction::atomic(...)`.
 
+### Models with `#[model(events)]`
+
+A write to a model that also declares `events` runs the whole sequence
+above — tenant setup, hooks, the SQL write, the outbox insert — in a
+framework-owned scope: a transaction of its own on a pool-backed context,
+a savepoint inside `atomic()`. An `Err` (or a panic) from any hook rolls
+back the write, its outbox row and every statement the hooks issued
+through `ctx`, also outside `atomic()`; inside `atomic()` the rollback
+stops at the write's savepoint, so the caller may catch the error and
+commit its other writes. The `on_commit` callbacks a hook registers run
+when the write's own transaction commits on a pool-backed context — they
+are not dropped — and are discarded with a rolled-back write. See the
+[outbox guide](./outbox.md#every-write-commits-with-its-events).
+
 ---
 
 ## `#[model(auditable)]` — who-created-this

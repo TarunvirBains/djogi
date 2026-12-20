@@ -20,11 +20,11 @@ error[E0277]: the trait bound `djogi::Interval: serde::Serialize` is not satisfi
               (T0, T1, T2, T3, T4)
             and 258 others
 note: required by a bound in `djogi::__private::outbox::EventColumns::column`
-   --> djogi/src/outbox/mod.rs:390:26
+   --> djogi/src/outbox/mod.rs:397:26
     |
-385 |     impl EventColumns {
+392 |     impl EventColumns {
 ...
-390 |         pub fn column<V: Serialize + ?Sized>(
+397 |         pub fn column<V: Serialize + ?Sized>(
     |                          ^^^^^^^^^ required by this bound in `EventColumns::column`
 
 error: aborting due to 1 previous error

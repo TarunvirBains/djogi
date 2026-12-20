@@ -1,0 +1,408 @@
+//! Writes of a `#[model(events)]` model commit atomically.
+//!
+//! The mutation, its outbox row, its notification and the statements its
+//! lifecycle hooks issue run in one framework-owned scope — a transaction
+//! of its own on a pool-backed context, a savepoint inside an enclosing
+//! transaction — so a failure anywhere after the mutation leaves neither the
+//! mutation nor its event behind, and a caller that catches the error and
+//! commits its own transaction commits only the writes that succeeded.
+//!
+//! Failures are injected through typed facilities only: the model's label
+//! serializer fails the event payload for one marker and produces a payload
+//! the database rejects (`JSONB` cannot hold `U+0000`) for another, and its
+//! hooks refuse for further markers. Each test runs on its own database.
+
+use djogi::prelude::*;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// The event payload fails to build (the serializer errors).
+const FAIL_PROJECTION: &str = "fail-projection";
+/// The event payload builds, but the database rejects the outbox insert.
+const FAIL_OUTBOX_INSERT: &str = "fail-outbox-insert";
+/// `after_create` refuses the write.
+const FAIL_AFTER_CREATE: &str = "fail-after-create";
+/// `after_save` refuses the write.
+const FAIL_AFTER_SAVE: &str = "fail-after-save";
+/// `after_delete` refuses the write.
+const FAIL_AFTER_DELETE: &str = "fail-after-delete";
+
+fn probe_label<S: serde::Serializer>(label: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    if label.starts_with(FAIL_PROJECTION) {
+        Err(serde::ser::Error::custom("payload projection refused"))
+    } else if label.starts_with(FAIL_OUTBOX_INSERT) {
+        serializer.serialize_str("nul\u{0}byte")
+    } else {
+        serializer.serialize_str(label)
+    }
+}
+
+#[model(table = "atomic_events", pk = HeerId, events, hooks)]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AtomicEvent {
+    #[serde(serialize_with = "probe_label")]
+    pub label: String,
+    pub note: Tracked<String>,
+}
+
+/// On-commit callbacks that ran, by the label of the row whose hook
+/// registered them. Labels are unique per test, so parallel tests in this
+/// binary never share a key.
+static COMMITTED: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+fn committed(label: &str) -> usize {
+    COMMITTED
+        .lock()
+        .expect("callback ledger")
+        .as_ref()
+        .and_then(|ledger| ledger.get(label).copied())
+        .unwrap_or(0)
+}
+
+fn register_commit_callback(ctx: &mut DjogiContext, label: &str) {
+    let label = label.to_owned();
+    ctx.on_commit(move || async move {
+        let mut ledger = COMMITTED.lock().expect("callback ledger");
+        *ledger
+            .get_or_insert_with(HashMap::new)
+            .entry(label)
+            .or_insert(0) += 1;
+        Ok(())
+    });
+}
+
+fn refuse(hook: &str) -> DjogiError {
+    DjogiError::Validation(format!("{hook} refused the write"))
+}
+
+impl djogi::hooks::ModelHooks for AtomicEvent {
+    async fn after_create(&self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        register_commit_callback(ctx, &self.label);
+        if self.label.starts_with(FAIL_AFTER_CREATE) {
+            return Err(refuse("after_create"));
+        }
+        Ok(())
+    }
+
+    async fn after_save(&self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        register_commit_callback(ctx, &self.label);
+        if self.label.starts_with(FAIL_AFTER_SAVE) {
+            return Err(refuse("after_save"));
+        }
+        Ok(())
+    }
+
+    async fn after_delete(&self, _ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        if self.label.starts_with(FAIL_AFTER_DELETE) {
+            return Err(refuse("after_delete"));
+        }
+        Ok(())
+    }
+}
+
+fn event(label: &str) -> AtomicEvent {
+    AtomicEvent {
+        label: label.to_owned(),
+        note: Tracked::new("initial".to_owned()),
+        ..Default::default()
+    }
+}
+
+async fn stored_labels(ctx: &mut DjogiContext) -> Vec<String> {
+    let mut labels: Vec<String> = AtomicEvent::objects()
+        .fetch_all(ctx)
+        .await
+        .expect("read rows")
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    labels.sort();
+    labels
+}
+
+/// `(action, payload label)` of every outbox row, in insertion order.
+async fn outbox_events(ctx: &mut DjogiContext) -> Vec<(String, String)> {
+    djogi::testing::outbox_rows_for_test(ctx, "atomic_events_outbox")
+        .await
+        .expect("read outbox rows")
+        .into_iter()
+        .map(|row| {
+            let label = row
+                .payload
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("<missing>")
+                .to_owned();
+            (row.action, label)
+        })
+        .collect()
+}
+
+fn pair(action: &str, label: &str) -> (String, String) {
+    (action.to_owned(), label.to_owned())
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn pool_create_with_a_failing_payload_writes_nothing(mut ctx: DjogiContext) {
+    let label = format!("{FAIL_PROJECTION}:pool-create");
+    let err = AtomicEvent::create(&mut ctx, event(&label))
+        .await
+        .expect_err("a payload that fails to build fails the create");
+    assert!(matches!(err, DjogiError::Serde(_)), "{err}");
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn pool_create_with_a_rejected_outbox_insert_writes_nothing(mut ctx: DjogiContext) {
+    let label = format!("{FAIL_OUTBOX_INSERT}:pool-create");
+    let err = AtomicEvent::create(&mut ctx, event(&label))
+        .await
+        .expect_err("a rejected outbox insert fails the create");
+    assert!(matches!(err, DjogiError::Db(_)), "{err}");
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn pool_create_refused_by_its_after_hook_writes_nothing(mut ctx: DjogiContext) {
+    let label = format!("{FAIL_AFTER_CREATE}:pool");
+    let err = AtomicEvent::create(&mut ctx, event(&label))
+        .await
+        .expect_err("after_create refuses");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err}");
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+    assert_eq!(committed(&label), 0, "a rolled-back write runs no callback");
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn caught_failure_inside_a_transaction_keeps_only_the_successful_writes(
+    mut ctx: DjogiContext,
+) {
+    let failing = format!("{FAIL_PROJECTION}:caught");
+    djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            AtomicEvent::create(tx, event("caught-before")).await?;
+            let refused = AtomicEvent::create(tx, event(&failing)).await;
+            assert!(
+                matches!(refused, Err(DjogiError::Serde(_))),
+                "the failing create surfaces its error"
+            );
+            let refused_insert =
+                AtomicEvent::create(tx, event(&format!("{FAIL_OUTBOX_INSERT}:caught"))).await;
+            assert!(
+                matches!(refused_insert, Err(DjogiError::Db(_))),
+                "a rejected outbox insert rolls back to the write's savepoint \
+                 and leaves the transaction usable"
+            );
+            AtomicEvent::create(tx, event("caught-after")).await?;
+            Ok::<_, DjogiError>(())
+        })
+    })
+    .await
+    .expect("the transaction commits the writes that succeeded");
+
+    assert_eq!(
+        stored_labels(&mut ctx).await,
+        vec!["caught-after".to_owned(), "caught-before".to_owned()]
+    );
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![
+            pair("create", "caught-before"),
+            pair("create", "caught-after")
+        ]
+    );
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn rolled_back_transaction_discards_writes_events_and_callbacks(mut ctx: DjogiContext) {
+    let result = djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            AtomicEvent::create(tx, event("outer-rollback")).await?;
+            Err::<(), _>(DjogiError::Validation("caller rolls back".into()))
+        })
+    })
+    .await;
+    assert!(result.is_err());
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+    assert_eq!(committed("outer-rollback"), 0);
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn callbacks_follow_the_outcome_of_their_write(mut ctx: DjogiContext) {
+    // Pool-backed: the write's own transaction commits and runs the
+    // callback its hook queued before `create` returns.
+    AtomicEvent::create(&mut ctx, event("callback-pool"))
+        .await
+        .expect("create");
+    assert_eq!(committed("callback-pool"), 1);
+
+    // Inside a transaction: a successful write's callback waits for the
+    // enclosing commit; a failed write's callback is discarded with its
+    // savepoint.
+    let refused = format!("{FAIL_AFTER_CREATE}:callback");
+    let refused_in_tx = refused.clone();
+    djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            AtomicEvent::create(tx, event("callback-nested")).await?;
+            assert_eq!(committed("callback-nested"), 0, "not before the commit");
+            let failed = AtomicEvent::create(tx, event(&refused_in_tx)).await;
+            assert!(failed.is_err());
+            Ok::<_, DjogiError>(())
+        })
+    })
+    .await
+    .expect("commit");
+    assert_eq!(committed("callback-nested"), 1);
+    assert_eq!(committed(&refused), 0);
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn failed_save_leaves_the_callers_value_and_dirty_flags(mut ctx: DjogiContext) {
+    let mut row = AtomicEvent::create(&mut ctx, event("save-original"))
+        .await
+        .expect("create");
+    let created_at = row.created_at;
+    let updated_at = row.updated_at;
+
+    *row.note = "changed".to_owned();
+    row.label = format!("{FAIL_PROJECTION}:save");
+    assert!(row.note.is_dirty());
+    let err = row
+        .save(&mut ctx)
+        .await
+        .expect_err("the save's payload fails");
+    assert!(matches!(err, DjogiError::Serde(_)), "{err}");
+
+    // Nothing was rehydrated: the caller still holds its own changes, still
+    // marked dirty, so a retry sends them again.
+    assert_eq!(row.label, format!("{FAIL_PROJECTION}:save"));
+    assert_eq!(*row.note, "changed");
+    assert!(row.note.is_dirty());
+    assert_eq!(row.updated_at, updated_at);
+    assert_eq!(row.created_at, created_at);
+
+    let stored = AtomicEvent::get(&mut ctx, row.id).await.expect("get");
+    assert_eq!(stored.label, "save-original");
+    assert_eq!(*stored.note, "initial");
+
+    // The retry succeeds and only then rehydrates and cleans the value.
+    row.label = "save-retried".to_owned();
+    row.save(&mut ctx).await.expect("retry");
+    assert!(!row.note.is_dirty());
+    assert!(row.updated_at > updated_at);
+    let stored = AtomicEvent::get(&mut ctx, row.id).await.expect("get");
+    assert_eq!(stored.label, "save-retried");
+    assert_eq!(*stored.note, "changed");
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![
+            pair("create", "save-original"),
+            pair("save", "save-retried")
+        ]
+    );
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn save_refused_by_its_after_hook_writes_nothing(mut ctx: DjogiContext) {
+    let mut row = AtomicEvent::create(&mut ctx, event("save-hook-original"))
+        .await
+        .expect("create");
+    let refused = format!("{FAIL_AFTER_SAVE}:save");
+    row.label = refused.clone();
+    let err = row.save(&mut ctx).await.expect_err("after_save refuses");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err}");
+    let stored = AtomicEvent::get(&mut ctx, row.id).await.expect("get");
+    assert_eq!(stored.label, "save-hook-original");
+    assert_eq!(committed(&refused), 0);
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![pair("create", "save-hook-original")]
+    );
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn update_returning_pair_refused_by_its_after_hook_writes_nothing(mut ctx: DjogiContext) {
+    let mut row = AtomicEvent::create(&mut ctx, event("pair-original"))
+        .await
+        .expect("create");
+    let id = row.id;
+    row.label = format!("{FAIL_AFTER_SAVE}:pair");
+    let err = row
+        .update_returning_pair(&mut ctx)
+        .await
+        .expect_err("after_save refuses");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err}");
+    let stored = AtomicEvent::get(&mut ctx, id).await.expect("get");
+    assert_eq!(stored.label, "pair-original");
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![pair("create", "pair-original")]
+    );
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn delete_refused_by_its_after_hook_keeps_the_row(mut ctx: DjogiContext) {
+    let label = format!("{FAIL_AFTER_DELETE}:delete");
+    let row = AtomicEvent::create(&mut ctx, event(&label))
+        .await
+        .expect("create");
+    let id = row.id;
+    let err = row
+        .delete(&mut ctx)
+        .await
+        .expect_err("after_delete refuses");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err}");
+    let stored = AtomicEvent::get(&mut ctx, id)
+        .await
+        .expect("the row is still there");
+    assert_eq!(stored.label, label);
+    assert_eq!(outbox_events(&mut ctx).await, vec![pair("create", &label)]);
+
+    let err = stored
+        .delete_returning(&mut ctx)
+        .await
+        .expect_err("after_delete refuses delete_returning too");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err}");
+    AtomicEvent::get(&mut ctx, id)
+        .await
+        .expect("the row is still there");
+    assert_eq!(outbox_events(&mut ctx).await, vec![pair("create", &label)]);
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn bulk_create_with_a_failing_row_writes_no_row(mut ctx: DjogiContext) {
+    let err = AtomicEvent::bulk_create(
+        &mut ctx,
+        vec![
+            event("bulk-first"),
+            event(&format!("{FAIL_OUTBOX_INSERT}:bulk")),
+            event("bulk-last"),
+        ],
+    )
+    .await
+    .expect_err("one rejected event fails the batch");
+    assert!(matches!(err, DjogiError::Db(_)), "{err}");
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+
+    let ids = <HeerId as djogi::primary_key::PrimaryKeyDbGen>::generate_many(&mut ctx, 2)
+        .await
+        .expect("allocate ids");
+    let mut rows = vec![
+        event("upsert-first"),
+        event(&format!("{FAIL_PROJECTION}:upsert")),
+    ];
+    for (row, id) in rows.iter_mut().zip(ids) {
+        row.id = id;
+    }
+    let err = AtomicEvent::bulk_upsert(&mut ctx, rows, &["id"])
+        .await
+        .expect_err("one failing payload fails the upsert");
+    assert!(matches!(err, DjogiError::Serde(_)), "{err}");
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+}

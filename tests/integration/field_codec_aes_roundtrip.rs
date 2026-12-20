@@ -1872,6 +1872,119 @@ async fn outbox_payloads_ignore_hostile_model_serializers(mut ctx: djogi::DjogiC
     );
 }
 
+/// An `events` + `hooks` model with an encrypted field whose `after_create`
+/// refuses the label [`REFUSED_LABEL`]: that create fails after the row, its
+/// ciphertext and its outbox row were written.
+#[model(table = "refused_secret_events", pk = HeerId, no_default, events, hooks)]
+#[derive(Clone)]
+pub struct RefusedSecretEvent {
+    pub label: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "token of a write its hook refuses",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub token: String,
+}
+
+const REFUSED_LABEL: &str = "refused";
+
+impl djogi::hooks::ModelHooks for RefusedSecretEvent {
+    async fn after_create(&self, _ctx: &mut djogi::DjogiContext) -> Result<(), DjogiError> {
+        if self.label == REFUSED_LABEL {
+            return Err(DjogiError::Validation("after_create refused".into()));
+        }
+        Ok(())
+    }
+}
+
+fn refused_secret_event(label: &str, token: &str) -> RefusedSecretEvent {
+    RefusedSecretEvent {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: label.to_string(),
+        token: token.to_string(),
+    }
+}
+
+/// A failed write of an encrypted `events` model leaves neither its
+/// ciphertext nor its event behind — on a pool-backed context, whose write
+/// runs on its own transaction, and inside a transaction whose caller
+/// catches the error and commits, where the write rolls back to its own
+/// savepoint while the surrounding writes commit with their events.
+#[djogi::djogi_test(sync_models = [RefusedSecretEvent])]
+async fn failed_encrypted_event_writes_roll_back(mut ctx: djogi::DjogiContext) {
+    let err = RefusedSecretEvent::create(&mut ctx, refused_secret_event(REFUSED_LABEL, "tok-pool"))
+        .await
+        .expect_err("after_create refuses the pool-backed write");
+    assert!(matches!(err, DjogiError::Validation(_)), "{err}");
+    assert_eq!(
+        RefusedSecretEvent::objects()
+            .count(&mut ctx)
+            .await
+            .expect("count"),
+        0,
+        "the refused row and its ciphertext were rolled back"
+    );
+    let outbox = djogi::testing::outbox_rows_for_test(&mut ctx, "refused_secret_events_outbox")
+        .await
+        .expect("outbox rows");
+    assert!(outbox.is_empty(), "the refused write left no event");
+
+    let (kept_first, kept_last) = djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            let first =
+                RefusedSecretEvent::create(tx, refused_secret_event("kept-first", "tok-first"))
+                    .await?;
+            let refused =
+                RefusedSecretEvent::create(tx, refused_secret_event(REFUSED_LABEL, "tok-refused"))
+                    .await;
+            assert!(refused.is_err(), "the refused write surfaces its error");
+            let last =
+                RefusedSecretEvent::create(tx, refused_secret_event("kept-last", "tok-last"))
+                    .await?;
+            Ok::<_, DjogiError>((first.id, last.id))
+        })
+    })
+    .await
+    .expect("the caller commits the writes that succeeded");
+
+    let mut labels: Vec<String> = RefusedSecretEvent::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("rows")
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["kept-first", "kept-last"]);
+    assert_stored::<RefusedSecretEvent>(&mut ctx, &kept_first, "token", Some("tok-first")).await;
+    assert_stored::<RefusedSecretEvent>(&mut ctx, &kept_last, "token", Some("tok-last")).await;
+
+    let outbox = djogi::testing::outbox_rows_for_test(&mut ctx, "refused_secret_events_outbox")
+        .await
+        .expect("outbox rows");
+    let events: Vec<(&str, &str)> = outbox
+        .iter()
+        .map(|entry| {
+            (
+                entry.action.as_str(),
+                entry.payload["label"].as_str().unwrap_or("<missing>"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [("create", "kept-first"), ("create", "kept-last")],
+        "only the committed writes published events"
+    );
+    assert_payloads_omit(
+        &outbox,
+        &["tok-pool", "tok-first", "tok-refused", "tok-last"],
+    );
+}
+
 /// The restricted handle of a nullable encrypted field filters on presence:
 /// `is_null` / `is_not_null` through the root and SQL-only handles and the
 /// filter builder's `NullLookup` setter match exactly the rows whose value

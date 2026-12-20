@@ -66,19 +66,46 @@ primary-key SQL type.
 ## Semantics
 
 - `Notification::create(ctx, n)` → INSERT the row, INSERT the outbox
-  row, both inside `ctx`'s transaction (if any).
+  row.
 - `n.save(ctx)` → UPDATE the row with RETURNING *, then INSERT an
   outbox row whose payload reflects the DB-rehydrated state (so
   trigger-mutated columns surface in the payload).
 - `n.delete(ctx)` → DELETE the row, INSERT an outbox row carrying the
   pre-delete snapshot.
-- Rollback of `ctx`'s enclosing `atomic()` scope removes both the
-  main row change and the outbox row — no half-emitted events.
 - Raw writes that bypass `DjogiContext` (e.g. running a statement
   directly against an underlying `tokio_postgres::Client`) skip the
   outbox path entirely. The outbox is tied to `DjogiContext`, not to
   the transaction. `ctx.raw_execute(...)` does NOT bypass — it routes
   through the same context plumbing.
+
+### Every write commits with its events
+
+A write to an events model runs several statements — the mutation, the
+outbox insert, the `pg_notify` of the `notify` feature and whatever its
+[lifecycle hooks](./hooks.md) issue — and builds each payload in Rust
+between them. Djogi runs the whole write in a scope of its own:
+
+- on a **pool-backed** context, a transaction of its own, committed
+  before the method returns;
+- on a **transaction-backed** context (inside `atomic()`), a savepoint,
+  released into the enclosing transaction.
+
+A failure anywhere after the mutation — a payload that fails to build,
+an outbox insert the database rejects, a hook that returns `Err`, a
+panic — rolls the scope back: the method returns the error, and neither
+the row change, its outbox row nor its notification survive. Inside a
+transaction the rollback stops at the write's savepoint, so a caller
+that catches the error can still commit its other writes, each with
+exactly its own events. Rollback of the enclosing `atomic()` scope removes
+everything it contains.
+
+A failed `save` leaves the caller's value untouched — its fields and the
+dirty flags of its `Tracked` fields — so a retry sends the same changes;
+the value is rehydrated from the database only once the whole write
+commits. On-commit callbacks a hook registers follow the write: on a
+pool-backed context they run when the write's own transaction commits;
+inside a transaction they wait for the enclosing commit, and a write that
+rolls back discards them.
 
 ## Consumer pattern
 

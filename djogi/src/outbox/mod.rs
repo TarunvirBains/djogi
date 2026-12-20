@@ -2,11 +2,10 @@
 //! Models annotated with `#[model(events)]` emit one outbox row into
 //! `{table}_outbox` on every successful `create`, `save`, `delete`,
 //! `update_returning_pair`, or `delete_returning` performed through a
-//! [`DjogiContext`]. Because the outbox INSERT shares the same context (and
-//! therefore the same active transaction), the outbox row commits or rolls back
-//! atomically with the primary write — no separate "event publisher" fan-out is
-//! required at the write side. A downstream poller / CDC consumer drains
-//! `{table}_outbox` asynchronously.
+//! [`DjogiContext`]. Every such write runs in a framework-owned scope, so the
+//! outbox row commits or rolls back atomically with the primary write — no
+//! separate "event publisher" fan-out is required at the write side. A
+//! downstream poller / CDC consumer drains `{table}_outbox` asynchronously.
 //! # PG18 OLD/NEW RETURNING and the outbox
 //! `Model::update_returning_pair` and `QuerySet::execute_returning_pairs`
 //! expose both the pre- and post-update row snapshots to the **caller**, but
@@ -43,20 +42,32 @@
 //! 1. **Easier to audit.** Reviewers read plain Rust rather than a
 //!    `quote! { ... }` block to understand payload exclusion, bind
 //!    layout, and error flow.
-//! 2. **One place to evolve.** Later-phase additions (encrypted payload
-//!    fields, tenant partitioning, per-action `rationale` columns) land
-//!    here without touching the macro.
+//! 2. **One place to evolve.** Changes to payload shaping and dispatch
+//!    land here without touching the macro.
 //! 3. **Unit-testable.** `emit_event` is a plain async function; its
 //!    payload-shaping helper is testable without bringing up a proc-macro
 //!    harness.
-//! # How it composes with `atomic()`
-//! The emitter takes `&mut DjogiContext` and dispatches via the same
-//! execution helpers the macro CRUD uses. A pool-backed context writes
-//! outside any transaction; a transaction-backed context writes inside
-//! the outermost atomic scope. Rollback of the outer scope removes both
-//! the primary row and its outbox companion — the "transactional" in
+//! # Atomicity
+//! A write to an events model runs several statements — the mutation, the
+//! outbox insert, the transactional notification, and whatever its
+//! lifecycle hooks issue — and builds each payload in Rust between them.
+//! The generated write methods therefore run the whole write in a
+//! framework-owned scope: a transaction of its own when the context is
+//! pool-backed, a savepoint when it already holds a transaction. A failure
+//! after the mutation — a payload that fails to build, an outbox insert
+//! the database rejects, a hook error, a panic — rolls the scope back, so
+//! no primary write survives without its event and no event without its
+//! write, even when the caller catches the error and commits its own
+//! transaction. Rollback of an enclosing `atomic()` scope removes both the
+//! primary row and its outbox companion — the "transactional" in
 //! *transactional outbox* is Postgres' own ACID guarantee, not a
 //! framework-level two-phase dance.
+//!
+//! [`emit_event`] and [`emit_save_events_batch`] themselves open no scope:
+//! application code that calls them directly — to re-emit an event for an
+//! existing row, for example — runs them inside
+//! [`atomic`](crate::transaction::atomic) so the outbox row and its
+//! notification commit together.
 //! # Payload construction
 //! Every payload comes from the row's [`EventPayload`] impl, which
 //! `#[model(events)]` generates; [`emit_event`] and
@@ -79,15 +90,11 @@
 //!   key or quote it in an error — plays no part, so the primary table's
 //!   ciphertext never reaches the outbox as plaintext, whatever serde
 //!   attributes or hand-written impls the model carries.
-//! # DDL side-channel (handoff — deferred)
-//! The eventual plan is for the macro to write a DDL stub to
-//! `target/djogi_outbox/{table}_outbox.sql` at build time so the Phase
-//! 7 migration differ can consume it. **That emission is not shipped
-//! today** — this module ships only the runtime payload/insert path.
-//! Integration tests hand-write the matching DDL in
-//! `tests/integration/migrations/transactions/*.sql`; a later change will
-//! land the macro-side side-channel and retire those hand-written
-//! fixtures.
+//! # The companion table
+//! The migration projection synthesizes `{table}_outbox` for every model
+//! whose descriptor has `has_outbox` set, so `djogi migrations compose`,
+//! `djogi::testing::sync_models` and `#[djogi_test(sync_models = [...])]`
+//! all create it; nothing in this module issues DDL.
 
 // ---------------------------------------------------------------------------
 // Worker / publisher sub-modules — feature-gated on `outbox`.

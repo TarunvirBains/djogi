@@ -126,6 +126,34 @@ fn cache_invalidation(
     }
 }
 
+/// The body of a write method, run inside the framework-owned event write
+/// scope when the model emits events.
+///
+/// `body` is a sequence of statements that uses `ctx` and ends in an
+/// expression of type `Result<T, DjogiError>`. For a `#[model(events)]`
+/// model it runs inside `::djogi::__private::EventWriteScope` — a
+/// transaction of its own on a pool-backed context, a savepoint inside an
+/// enclosing transaction — with `ctx` rebound to the scope's context, so
+/// the mutation, its outbox rows, its notifications and the statements its
+/// hooks issue commit together or not at all; a `return` or `?` inside the
+/// body ends the scoped block, which the scope then rolls back. Without
+/// events the body runs inline, unchanged.
+fn event_scoped(events: bool, body: TokenStream) -> TokenStream {
+    if !events {
+        return body;
+    }
+    quote! {
+        let mut __djogi_event_scope =
+            ::djogi::__private::EventWriteScope::open(ctx).await?;
+        let __djogi_event_outcome = ::djogi::__private::EventWriteScope::catch(async {
+            let ctx: &mut ::djogi::context::DjogiContext = __djogi_event_scope.context();
+            #body
+        })
+        .await;
+        __djogi_event_scope.finish(__djogi_event_outcome).await
+    }
+}
+
 fn old_new_returning_alias(prefix: &str, idx: usize, col: &str) -> String {
     match prefix {
         "__djogi_old__" => format!("o{idx}"),
@@ -214,11 +242,13 @@ pub fn expand(
     } else {
         quote! {}
     };
+    // `save` emits from the row its UPDATE returned; the caller's value is
+    // rehydrated from that row only after the whole write succeeded.
     let emit_outbox_save = if model_attrs.events {
         quote! {
             ::djogi::outbox::emit_event(
                 ctx,
-                &*self,
+                &row,
                 ::djogi::outbox::OutboxAction::Save,
             ).await?;
         }
@@ -357,7 +387,7 @@ pub fn expand(
     // snapshot. Empty token streams for a model Djogi does not cache.
     let invalidate_saved = cache_invalidation(
         cacheable,
-        &quote! { &self.id },
+        &quote! { &row.id },
         &on_save,
         "Punnu::invalidate L2 backend failed during on_commit drain",
     );
@@ -1208,8 +1238,7 @@ pub fn expand(
         TokenStream::new()
     };
 
-    let create_body = quote! {
-        async move {
+    let create_body_statements = quote! {
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
             #create_value_binding
@@ -1254,9 +1283,9 @@ pub fn expand(
             )
             .await?;
             let row = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_row)?;
-            // outbox emission (no-op for non-events models).
-            // Runs in the same ctx so a transactional caller gets the
-            // outbox row committed/rolled back atomically with `row`.
+            // outbox emission (no-op for non-events models). An events
+            // model runs this whole body inside its event write scope, so
+            // the outbox row commits or rolls back with `row`.
             #emit_outbox_create
             // after_create runs AFTER the outbox emission
             // per the hook sequence: "after_create … can read the just-inserted
@@ -1264,6 +1293,11 @@ pub fn expand(
             // bearing.
             #after_create_call
             ::std::result::Result::Ok(row)
+    };
+    let create_scoped = event_scoped(model_attrs.events, create_body_statements);
+    let create_body = quote! {
+        async move {
+            #create_scoped
         }
     };
 
@@ -1333,9 +1367,11 @@ pub fn expand(
         };
         (
             before_save_call,
+            // `row` is the UPDATE's returned row — the values `self` is
+            // rehydrated to once the write has succeeded.
             quote! {
                 <Self as ::djogi::__private::hooks::ModelHooks>::after_save(
-                    &*self,
+                    &row,
                     ctx,
                 ).await?;
             },
@@ -1344,22 +1380,19 @@ pub fn expand(
         (TokenStream::new(), TokenStream::new())
     };
 
-    let save_body = if let Some((ver_ident, ver_col)) = &version_field_info {
+    let save_body_statements = if let Some((ver_ident, ver_col)) = &version_field_info {
         // Shape B — version-aware save.
         let ver_set = format!(", {ver_col} = {ver_col} + 1");
         let ver_where = format!(" AND {ver_col} = ");
         let ver_conflict_msg =
             format!("optimistic lock conflict: {ver_col} mismatch in table {table}");
         quote! {
-            async move {
                 #snapshot_auth_state_before_auto_set
                 #auto_set_tenant
                 // before_save fires after auto_set_tenant
                 // is in scope (so the hook can read tenant context) but
                 // before the UPDATE composes its SET clause. Returning Err
-                // short-circuits via `?` — no UPDATE, no outbox row,
-                // surrounding atomic() rolls back via standard error
-                // propagation.
+                // short-circuits — no UPDATE, no outbox row.
                 #before_save_call
                 // Build the SET clause dynamically. Tracked<T> fields are only
                 // included when dirty; non-Tracked fields are always included.
@@ -1397,20 +1430,13 @@ pub fn expand(
                 .await? {
                     ::std::option::Option::Some(__raw_row) => {
                         let row: Self = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_row)?;
-                        *self = row;
-                        // After `*self = row`, mark every Tracked field clean.
-                        // from_pg_row already constructs Tracked::new (dirty=false),
-                        // but the explicit walk is required by the Task 2 contract.
-                        #(#mark_clean_fragments)*
-                        // outbox after DB-refreshed rehydration.
+                        // The outbox payload and after_save read the returned
+                        // row: server-side defaults, triggers and the bumped
+                        // version counter (hook sequence: "after_save … reads
+                        // DB truth, not pre-call value"). MUST stay inside the
+                        // success arm — the None branch (LockConflict) skips
+                        // both.
                         #emit_outbox_save
-                        // after_save runs AFTER the outbox
-                        // emission AND after `*self = row` rehydration so
-                        // the hook observes server-side defaults, triggers,
-                        // and the bumped version counter (hook sequence:
-                        // "after_save … reads DB truth, not pre-call
-                        // value"). MUST stay inside the success arm — the
-                        // None branch (LockConflict) skips after_save.
                         #after_save_call
                         // Enqueue on_commit cache invalidation. The
                         // callback is captured by value so it does not
@@ -1420,24 +1446,16 @@ pub fn expand(
                         // the `if let Some(...)` gate skips a context with
                         // no registered Punnu. Pool-backed contexts log a
                         // warn and drop the callback — no special-case
-                        // needed here.
-                        // L2 backend errors are logged explicitly at
-                        // `warn!` level (not `error!`): L1 is still
-                        // correctly invalidated; only L2 distribution
-                        // failed. Returning Ok(()) keeps the substrate
-                        // from treating this as a transaction-level
-                        // failure.
+                        // needed here. L2 backend errors are logged at
+                        // `warn!` level: L1 is still correctly invalidated.
                         #invalidate_saved
-                        ::std::result::Result::Ok(())
+                        ::std::result::Result::Ok(row)
                     }
                     ::std::option::Option::None => {
                         // Zero rows updated — DB version has moved ahead of our
                         // in-memory version. Signal optimistic lock conflict.
-                        // after_save deliberately NOT
-                        // dispatched here: the UPDATE didn't actually
-                        // mutate the row, so observing stale in-memory
-                        // state would violate the hook sequence guarantee
-                        // that after_save sees DB truth.
+                        // after_save deliberately NOT dispatched here: the
+                        // UPDATE didn't mutate the row.
                         ::std::result::Result::Err(
                             ::djogi::DjogiError::LockConflict(
                                 ::djogi::DbError::other(#ver_conflict_msg)
@@ -1445,20 +1463,16 @@ pub fn expand(
                         )
                     }
                 }
-            }
         }
     } else {
-        // Shape A — no version field: existing behavior.
+        // Shape A — no version field.
         quote! {
-            async move {
                 #snapshot_auth_state_before_auto_set
                 #auto_set_tenant
                 // before_save fires after auto_set_tenant
                 // is in scope (so the hook can read tenant context) but
                 // before the UPDATE composes its SET clause. Returning Err
-                // short-circuits via `?` — no UPDATE, no outbox row,
-                // surrounding atomic() rolls back via standard error
-                // propagation.
+                // short-circuits — no UPDATE, no outbox row.
                 #before_save_call
                 // Build the SET clause dynamically. Tracked<T> fields are only
                 // included when dirty; non-Tracked fields are always included.
@@ -1492,28 +1506,39 @@ pub fn expand(
                 )
                 .await?;
                 let row: Self = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_row)?;
-                *self = row;
-                // After `*self = row`, walk every Tracked field and call mark_clean().
-                // `from_pg_row` uses `Tracked::new(T)` which already starts clean,
-                // so this is defensive — but required by the Task 2 contract.
-                #(#mark_clean_fragments)*
-                // outbox payload must reflect the DB-refreshed
-                // values (triggers, column defaults), so emission runs AFTER the
-                // `*self = row` rehydration. No-op for non-events models.
+                // The outbox payload reflects the DB-refreshed values
+                // (triggers, column defaults) of the returned row. No-op for
+                // non-events models.
                 #emit_outbox_save
-                // after_save runs AFTER the outbox emission
-                // AND after `*self = row` rehydration so the hook observes
-                // server-side defaults, triggers, and any DB-bumped column
-                // values (hook sequence).
+                // after_save runs AFTER the outbox emission and observes the
+                // returned row: server-side defaults, triggers, and any
+                // DB-bumped column values (hook sequence).
                 #after_save_call
-                // 5 — enqueue on_commit cache invalidation.
-                // Captured by value; pool-backed contexts warn + drop.
-                // L2 backend errors are logged at `warn!` level — L1 is
-                // still correctly invalidated; only L2 distribution
-                // failed.
+                // Enqueue on_commit cache invalidation. Captured by value;
+                // pool-backed contexts warn + drop. L2 backend errors are
+                // logged at `warn!` level — L1 is still correctly
+                // invalidated; only L2 distribution failed.
                 #invalidate_saved
-                ::std::result::Result::Ok(())
-            }
+                ::std::result::Result::Ok(row)
+        }
+    };
+    let save_scoped = event_scoped(model_attrs.events, save_body_statements);
+    // `self` is rehydrated from the returned row — and its Tracked fields
+    // marked clean — only once every statement of the save has succeeded
+    // (and, for an events model, its scope committed). A failed save leaves
+    // the caller's value as it was, dirty flags included, so a retry sends
+    // the same changes again.
+    let save_body = quote! {
+        async move {
+            let __djogi_saved: ::std::result::Result<Self, ::djogi::DjogiError> = {
+                #save_scoped
+            };
+            let row = __djogi_saved?;
+            *self = row;
+            // `from_pg_row` builds Tracked fields clean already; the explicit
+            // walk keeps the invariant if rehydration ever changes.
+            #(#mark_clean_fragments)*
+            ::std::result::Result::Ok(())
         }
     };
 
@@ -1592,8 +1617,7 @@ pub fn expand(
         quote! { self }
     };
 
-    let delete_body = quote! {
-        async move {
+    let delete_body_statements = quote! {
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
             // D3 step 1: before_delete fires before the
@@ -1627,6 +1651,11 @@ pub fn expand(
             // failed.
             #invalidate_deleted
             ::std::result::Result::Ok(())
+    };
+    let delete_scoped = event_scoped(model_attrs.events, delete_body_statements);
+    let delete_body = quote! {
+        async move {
+            #delete_scoped
         }
     };
 
@@ -1778,7 +1807,6 @@ pub fn expand(
     // update_returning_pair body — non-versioned shape (Shape A).
     // Mirrors save() Shape A but decodes pair instead of rehydrating self.
     let update_returning_pair_body_shape_a = quote! {
-        async move {
             // `mut self` so before_save can take `&mut self`.
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
@@ -1822,18 +1850,18 @@ pub fn expand(
                     ::std::result::Result::Err(::djogi::DjogiError::not_found(#table))
                 }
             }
-        }
     };
 
     // update_returning_pair body — versioned shape (Shape B).
     // Mirrors save() Shape B: version predicate in WHERE, query_opt, LockConflict.
-    let update_returning_pair_body = if let Some((ver_ident, ver_col)) = &version_field_info {
+    let update_returning_pair_body_statements = if let Some((ver_ident, ver_col)) =
+        &version_field_info
+    {
         let ver_set = format!(", {ver_col} = {ver_col} + 1");
         let ver_where = format!(" AND {ver_col} = ");
         let ver_conflict_msg =
             format!("optimistic lock conflict: {ver_col} mismatch in table {table}");
         quote! {
-            async move {
                 #snapshot_auth_state_before_auto_set
                 #auto_set_tenant
                 #before_urp_call
@@ -1893,17 +1921,22 @@ pub fn expand(
                         }
                     }
                 }
-            }
         }
     } else {
         update_returning_pair_body_shape_a
+    };
+    let update_returning_pair_scoped =
+        event_scoped(model_attrs.events, update_returning_pair_body_statements);
+    let update_returning_pair_body = quote! {
+        async move {
+            #update_returning_pair_scoped
+        }
     };
 
     // delete_returning body.
     // Mirrors delete() but adds RETURNING WITH (OLD AS __djogi_old) and
     // returns the DB-returned snapshot instead of ().
-    let delete_returning_body = quote! {
-        async move {
+    let delete_returning_body_statements = quote! {
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
             #before_drp_call
@@ -1930,6 +1963,12 @@ pub fn expand(
                     ::std::result::Result::Err(::djogi::DjogiError::not_found(#table))
                 }
             }
+    };
+    let delete_returning_scoped =
+        event_scoped(model_attrs.events, delete_returning_body_statements);
+    let delete_returning_body = quote! {
+        async move {
+            #delete_returning_scoped
         }
     };
 
@@ -2307,24 +2346,7 @@ pub fn expand(
         // `i32` deliberately does not implement `PrimaryKeyDbGen`.
         let insert_prefix = format!("INSERT INTO {table} ({bulk_insert_col_list}) VALUES ");
         let bulk_returning_suffix = format!(" RETURNING {column_list}");
-        quote! {
-            /// Bulk-insert every row in `rows` and return the rehydrated
-            /// results.
-            /// `pk = Serial` models insert with per-row `DEFAULT` on
-            /// `id` — Postgres advances the backing sequence once per
-            /// row, exactly as row-by-row [`create`] does. There is no
-            /// bulk-allocation path for `Serial` because the sequence
-            /// is owned by the database and has no `generate_many`
-            /// primitive.
-            /// Empty `rows` short-circuits to `Ok(Vec::new())` without
-            /// SQL — an empty `VALUES ()` clause is invalid Postgres.
-            pub async fn bulk_create(
-                ctx: &mut ::djogi::context::DjogiContext,
-                rows: ::std::vec::Vec<Self>,
-            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
-                if rows.is_empty() {
-                    return ::std::result::Result::Ok(::std::vec::Vec::new());
-                }
+        let serial_bulk_create_statements = quote! {
                 #auto_set_tenant
                 let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
                 {
@@ -2348,6 +2370,28 @@ pub fn expand(
                     .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
                 #emit_outbox_bulk_create
                 ::std::result::Result::Ok(created)
+        };
+        let serial_bulk_create_scoped =
+            event_scoped(model_attrs.events, serial_bulk_create_statements);
+        quote! {
+            /// Bulk-insert every row in `rows` and return the rehydrated
+            /// results.
+            /// `pk = Serial` models insert with per-row `DEFAULT` on
+            /// `id` — Postgres advances the backing sequence once per
+            /// row, exactly as row-by-row [`create`] does. There is no
+            /// bulk-allocation path for `Serial` because the sequence
+            /// is owned by the database and has no `generate_many`
+            /// primitive.
+            /// Empty `rows` short-circuits to `Ok(Vec::new())` without
+            /// SQL — an empty `VALUES ()` clause is invalid Postgres.
+            pub async fn bulk_create(
+                ctx: &mut ::djogi::context::DjogiContext,
+                rows: ::std::vec::Vec<Self>,
+            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                if rows.is_empty() {
+                    return ::std::result::Result::Ok(::std::vec::Vec::new());
+                }
+                #serial_bulk_create_scoped
             }
         }
     } else {
@@ -2358,42 +2402,7 @@ pub fn expand(
         let insert_prefix_with_id =
             format!("INSERT INTO {table} (id, {bulk_insert_col_list}) VALUES ");
         let bulk_returning_suffix = format!(" RETURNING {column_list}");
-        quote! {
-            /// Bulk-insert every row in `rows` and return the rehydrated
-            /// results.
-            /// Two round trips per call: one
-            /// `<Self::Pk as PrimaryKeyDbGen>::generate_many(ctx, n)`
-            /// to pre-allocate every row's primary key, followed by the
-            /// main
-            /// `INSERT INTO <table> (id, <user-cols>) VALUES (...) RETURNING <column_list>`.
-            /// The pre-allocation round trip replaces N separate
-            /// per-row `DEFAULT` calls with a single batched
-            /// `generate_ids` / `generate_ranjids` / custom `bulk_sql`
-            /// invocation — a hard scalability win on tables larger
-            /// than a few hundred rows.
-            /// Caller-supplied `row.id` values are overwritten by the
-            /// pre-allocated ids. Row-by-row [`create`] is the
-            /// escape hatch when a specific id must be preserved;
-            /// [`bulk_upsert`] also preserves caller-supplied ids by
-            /// construction.
-            /// Empty `rows` short-circuits to `Ok(Vec::new())` without
-            /// SQL — an empty `VALUES ()` clause is invalid Postgres.
-            /// Postgres caps bound parameters at 65_535. With `N` user
-            /// columns per model plus the `id` column, the effective
-            /// cap is `65_535 / (N + 1)` rows per call. Chunk larger
-            /// batches at the call site.
-            /// When the model has `#[model(events)]`, outbox rows are
-            /// written per inserted row **after** rehydration (so the
-            /// outbox payload reflects DB-truth column defaults and
-            /// trigger mutations). Runs inside the caller's
-            /// transaction / atomic scope when `ctx` holds one.
-            pub async fn bulk_create(
-                ctx: &mut ::djogi::context::DjogiContext,
-                mut rows: ::std::vec::Vec<Self>,
-            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
-                if rows.is_empty() {
-                    return ::std::result::Result::Ok(::std::vec::Vec::new());
-                }
+        let prealloc_bulk_create_statements = quote! {
                 #auto_set_tenant
                 // Pre-allocate N ids in one round trip. The allocated
                 // ids are written onto each row's `id` field in order,
@@ -2446,6 +2455,46 @@ pub fn expand(
                     .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
                 #emit_outbox_bulk_create
                 ::std::result::Result::Ok(created)
+        };
+        let prealloc_bulk_create_scoped =
+            event_scoped(model_attrs.events, prealloc_bulk_create_statements);
+        quote! {
+            /// Bulk-insert every row in `rows` and return the rehydrated
+            /// results.
+            /// Two round trips per call: one
+            /// `<Self::Pk as PrimaryKeyDbGen>::generate_many(ctx, n)`
+            /// to pre-allocate every row's primary key, followed by the
+            /// main
+            /// `INSERT INTO <table> (id, <user-cols>) VALUES (...) RETURNING <column_list>`.
+            /// The pre-allocation round trip replaces N separate
+            /// per-row `DEFAULT` calls with a single batched
+            /// `generate_ids` / `generate_ranjids` / custom `bulk_sql`
+            /// invocation — a hard scalability win on tables larger
+            /// than a few hundred rows.
+            /// Caller-supplied `row.id` values are overwritten by the
+            /// pre-allocated ids. Row-by-row [`create`] is the
+            /// escape hatch when a specific id must be preserved;
+            /// [`bulk_upsert`] also preserves caller-supplied ids by
+            /// construction.
+            /// Empty `rows` short-circuits to `Ok(Vec::new())` without
+            /// SQL — an empty `VALUES ()` clause is invalid Postgres.
+            /// Postgres caps bound parameters at 65_535. With `N` user
+            /// columns per model plus the `id` column, the effective
+            /// cap is `65_535 / (N + 1)` rows per call. Chunk larger
+            /// batches at the call site.
+            /// When the model has `#[model(events)]`, outbox rows are
+            /// written per inserted row **after** rehydration (so the
+            /// outbox payload reflects DB-truth column defaults and
+            /// trigger mutations). Runs inside the caller's
+            /// transaction / atomic scope when `ctx` holds one.
+            pub async fn bulk_create(
+                ctx: &mut ::djogi::context::DjogiContext,
+                mut rows: ::std::vec::Vec<Self>,
+            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                if rows.is_empty() {
+                    return ::std::result::Result::Ok(::std::vec::Vec::new());
+                }
+                #prealloc_bulk_create_scoped
             }
         }
     };
@@ -2472,6 +2521,48 @@ pub fn expand(
         let insert_prefix = format!("INSERT INTO {table} (id, {bulk_insert_col_list}) VALUES ");
         let do_update_set_clause =
             format!(" DO UPDATE SET {bulk_upsert_set_list} RETURNING {column_list}");
+        let bulk_upsert_statements = quote! {
+                #auto_set_tenant
+
+                let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
+                {
+                    let mut __first = true;
+                    for row in rows.into_iter() {
+                        if __first { __first = false; } else { __acc.push_sql(", "); }
+                        #id_first_per_row_binds
+                    }
+                }
+                __acc.push_sql(" ON CONFLICT (");
+                {
+                    let mut __first = true;
+                    for col in conflict_cols {
+                        if __first { __first = false; } else { __acc.push_sql(", "); }
+                        __acc.push_sql(*col);
+                    }
+                }
+                __acc.push_sql(")");
+                __acc.push_sql(#do_update_set_clause);
+                let (__sql, __binds) = __acc.into_parts();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
+                let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
+                    ctx, &__sql, &__params,
+                )
+                .await?;
+                let created: ::std::vec::Vec<Self> = __raw_rows
+                    .iter()
+                    .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
+                    .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
+                // Upsert outbox policy: emit a Save event per returned
+                // row — the caller does not tell us whether each row
+                // was inserted or updated, and "Save" is the
+                // action-agnostic variant. Consumers that need
+                // fine-grained distinction can read the row's
+                // `created_at == updated_at` tautology from the payload.
+                #emit_outbox_bulk_save
+                ::std::result::Result::Ok(created)
+        };
+        let bulk_upsert_scoped = event_scoped(model_attrs.events, bulk_upsert_statements);
 
         // `id_first_per_row_binds` (hoisted above `bulk_create_impl`)
         // emits the id-first per-row tuple bindings — same shape
@@ -2514,45 +2605,7 @@ pub fn expand(
                 if rows.is_empty() {
                     return ::std::result::Result::Ok(::std::vec::Vec::new());
                 }
-                #auto_set_tenant
-
-                let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
-                {
-                    let mut __first = true;
-                    for row in rows.into_iter() {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        #id_first_per_row_binds
-                    }
-                }
-                __acc.push_sql(" ON CONFLICT (");
-                {
-                    let mut __first = true;
-                    for col in conflict_cols {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(*col);
-                    }
-                }
-                __acc.push_sql(")");
-                __acc.push_sql(#do_update_set_clause);
-                let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
-                let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
-                    ctx, &__sql, &__params,
-                )
-                .await?;
-                let created: ::std::vec::Vec<Self> = __raw_rows
-                    .iter()
-                    .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
-                    .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
-                // Upsert outbox policy: emit a Save event per returned
-                // row — the caller does not tell us whether each row
-                // was inserted or updated, and "Save" is the
-                // action-agnostic variant. Consumers that need
-                // fine-grained distinction can read the row's
-                // `created_at == updated_at` tautology from the payload.
-                #emit_outbox_bulk_save
-                ::std::result::Result::Ok(created)
+                #bulk_upsert_scoped
             }
         }
     };
@@ -2650,33 +2703,7 @@ pub fn expand(
             let (cof_key_pre_decl, cof_key_entry) =
                 key_field.slice_param(quote! { row.#key_ident }, 0);
 
-            quote! {
-                /// Idempotent create — insert a row keyed off the
-                /// descriptor's `idempotency_key` attribute, or
-                /// return the existing row when the key conflicts.
-                /// Shape:
-                /// `INSERT INTO <table> (<user-cols>) VALUES ($1,...)
-                /// ON CONFLICT (<key>) DO NOTHING RETURNING <column_list>`.
-                /// On empty RETURNING (the "key already existed"
-                /// branch) the method re-SELECTs the existing row by
-                /// `<key> = row.<key>` and returns `(existing, false)`.
-                /// New rows return `(inserted, true)`.
-                /// When the model does **not** declare
-                /// `#[model(idempotency_key = "...")]`, this method
-                /// emits [`DjogiError::MissingIdempotencyKey`] at
-                /// runtime pointing at the attribute that must be
-                /// added. Shipping the stub (rather than hiding the
-                /// method behind a cfg flag) keeps the API shape
-                /// uniform across models and surfaces the missing
-                /// attribute eagerly when a consumer expects it.
-                /// When `#[model(events)]` is also set, only the
-                /// **newly-inserted** branch emits an outbox row
-                /// the "found existing" branch reflects no state
-                /// change.
-                pub async fn create_or_find(
-                    ctx: &mut ::djogi::context::DjogiContext,
-                    row: Self,
-                ) -> ::std::result::Result<(Self, bool), ::djogi::DjogiError> {
+            let create_or_find_statements = quote! {
                     #auto_set_tenant
                     // Widened-type temporaries (empty for direct-mapped types).
                     // Must be declared before the slice literal so the borrows
@@ -2715,6 +2742,37 @@ pub fn expand(
                             ::std::result::Result::Ok((existing, false))
                         }
                     }
+            };
+            let create_or_find_scoped = event_scoped(model_attrs.events, create_or_find_statements);
+
+            quote! {
+                /// Idempotent create — insert a row keyed off the
+                /// descriptor's `idempotency_key` attribute, or
+                /// return the existing row when the key conflicts.
+                /// Shape:
+                /// `INSERT INTO <table> (<user-cols>) VALUES ($1,...)
+                /// ON CONFLICT (<key>) DO NOTHING RETURNING <column_list>`.
+                /// On empty RETURNING (the "key already existed"
+                /// branch) the method re-SELECTs the existing row by
+                /// `<key> = row.<key>` and returns `(existing, false)`.
+                /// New rows return `(inserted, true)`.
+                /// When the model does **not** declare
+                /// `#[model(idempotency_key = "...")]`, this method
+                /// emits [`DjogiError::MissingIdempotencyKey`] at
+                /// runtime pointing at the attribute that must be
+                /// added. Shipping the stub (rather than hiding the
+                /// method behind a cfg flag) keeps the API shape
+                /// uniform across models and surfaces the missing
+                /// attribute eagerly when a consumer expects it.
+                /// When `#[model(events)]` is also set, only the
+                /// **newly-inserted** branch emits an outbox row
+                /// the "found existing" branch reflects no state
+                /// change.
+                pub async fn create_or_find(
+                    ctx: &mut ::djogi::context::DjogiContext,
+                    row: Self,
+                ) -> ::std::result::Result<(Self, bool), ::djogi::DjogiError> {
+                    #create_or_find_scoped
                 }
 
                 /// Bulk-upsert keyed off the descriptor's

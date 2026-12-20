@@ -1236,6 +1236,15 @@ path = "../tests/integration/outbox_tombstones.rs"
 harness = true
 required-features = ["testing"]
 
+# Writes of a `#[model(events)]` model commit their mutation, outbox rows,
+# notifications and hook statements together or not at all. Reads outbox
+# rows through `djogi::testing`, so it needs `testing`.
+[[test]]
+name = "event_write_atomicity"
+path = "../tests/integration/event_write_atomicity.rs"
+harness = true
+required-features = ["testing"]
+
 # ── T8.8 — DeltaRefreshHandle knobs: LRU warn + recovery + periodic ──
 
 [[test]]
