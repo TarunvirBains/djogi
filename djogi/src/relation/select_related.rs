@@ -141,18 +141,15 @@ impl std::fmt::Debug for ErasedSelectRelated {
 
 /// Monomorphised join decoder for a concrete `Child`.
 /// Probes the child `id` column (under the prefixed alias) for NULL to
-/// distinguish LEFT JOIN misses (NULL child columns end-to-end) from live
-/// child rows. The probe uses `row.try_get::<Option<i64>>(id_alias)`
-/// a `None` result indicates a LEFT JOIN miss (NULL FK or orphan target).
-/// This works for `HeerId`-keyed models (BIGINT) and is the standard
-/// Standard probe pattern. A future pass may generalise this to other PK types via the
-/// `FromPgRow` trait's column-index probing.
-/// Returns `Ok(None)` on miss so the caller can omit the child from
-/// the row's relation map; returns `Ok(Some(box))` on hit; propagates
-/// decode errors on decode failure. A missing `{prefix}id` column
-/// surfaces as a conservative `None` (rather than a cryptic decode
-/// error) because a schema mismatch at that level is a framework bug
-/// the test suite would catch, not a user-facing fault.
+/// distinguish a LEFT JOIN miss (NULL child columns end-to-end) from a live
+/// child row. The probe decodes `Option<Child::Pk>`, so it works for every
+/// primary-key type (`BIGINT`, `UUID`, `INTEGER`, custom keys): SQL `NULL`
+/// is a miss, a value is a hit.
+/// Returns `Ok(None)` on miss so the caller can omit the child from the
+/// row's relation map; returns `Ok(Some(box))` on hit. A probe that cannot
+/// decode — a missing alias or a key of an unexpected type — is a decode
+/// error, never a silent miss: treating it as absence would drop real
+/// children without a trace.
 pub(crate) fn join_decoder<Child>(
     row: &PgRow,
     prefix: &str,
@@ -164,21 +161,10 @@ where
     // is fine — the hot path is one call per (row, path), which is a
     // negligible allocation next to the row decode itself.
     let id_alias = format!("{prefix}id");
-
-    // Probe for LEFT JOIN miss: if the aliased `id` column is NULL then
-    // the join found no child row. `try_get::<Option<i64>>` returns
-    // `Ok(None)` for SQL NULL and `Ok(Some(v))` for a live integer.
-    // A missing column (schema/aliasing bug) returns `Err` — we treat
-    // that conservatively as "no child" and emit a debug assertion so
-    // the test suite catches the framework-level mismatch early.
-    let id_probe: Result<Option<i64>, _> = row.try_get(id_alias.as_str());
-    debug_assert!(
-        id_probe.is_ok(),
-        "select_related: missing join alias '{id_alias}' on joined row — framework bug (check select_columns emission vs push_joins alias)"
-    );
-    let child_is_null = id_probe.map(|v| v.is_none()).unwrap_or(true);
-
-    if child_is_null {
+    let child_pk: Option<Child::Pk> = row
+        .try_get(id_alias.as_str())
+        .map_err(|error| crate::pg::decode::decode_failure(&id_alias, &error))?;
+    if child_pk.is_none() {
         return Ok(None);
     }
 

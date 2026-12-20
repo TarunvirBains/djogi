@@ -228,6 +228,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decode as the target type, so equal arity could carry ciphertext into
   another type's decoder.
 
+- **`select_related` resolves children of any key type.** The joined-row
+  decoder probed a child's key as `Option<i64>`, so a child keyed by
+  `RanjId` (UUID), `Serial` or a custom key failed the probe and silently
+  decoded as absent in release builds. It now probes `Option<Child::Pk>`:
+  SQL `NULL` is a join miss, and a probe that cannot decode is a decode
+  error rather than a missing child.
+
 - **Visages present encrypted fields explicitly.** Exposing a field
   encrypted at rest in a visage scope without a per-scope presentation codec
   is now a compile error (use a masking codec, or `Identity` to reveal the

@@ -490,3 +490,105 @@ async fn visages_decode_encrypted_fields_and_present_them_once(mut ctx: djogi::D
         .expect_err("the in-memory export rejects the same token");
     assert!(!format!("{in_memory} {in_memory:?}").contains("reject-me-token"));
 }
+
+// ── Joined and prefetched reads ────────────────────────────────────────────
+
+/// An encrypted model keyed by a UUID-backed `RanjId`.
+#[model(table = "ranj_secrets", pk = RanjId, no_default)]
+#[derive(Debug, Clone)]
+pub struct RanjSecret {
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "encrypted token behind a UUID key",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub token: String,
+}
+
+#[model(table = "ranj_secret_notes", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct RanjSecretNote {
+    pub body: String,
+    pub secret: Option<ForeignKey<RanjSecret>>,
+}
+
+/// A plain model referencing the proxy, so a prefetch decodes proxy rows.
+#[model(table = "transfer_vault_refs", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct TransferVaultRef {
+    pub vault: ForeignKey<TransferVaultView>,
+}
+
+#[djogi::djogi_test(sync_models = [RanjSecret, RanjSecretNote])]
+async fn select_related_decodes_children_of_any_key_type(mut ctx: djogi::DjogiContext) {
+    let secret = RanjSecret::create(
+        &mut ctx,
+        RanjSecret {
+            id: <djogi::types::RanjId as PrimaryKey>::sentinel(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            token: "ranj-token".to_string(),
+        },
+    )
+    .await
+    .expect("create secret");
+    for (body, secret) in [
+        ("linked", Some(ForeignKey::new(secret.id))),
+        ("unlinked", None),
+    ] {
+        RanjSecretNote::create(
+            &mut ctx,
+            RanjSecretNote {
+                id: sentinel_id(),
+                created_at: DateTime::UNIX_EPOCH,
+                updated_at: DateTime::UNIX_EPOCH,
+                body: body.to_string(),
+                secret,
+            },
+        )
+        .await
+        .expect("create note");
+    }
+
+    let mut rows = RanjSecretNote::objects()
+        .select_related(RanjSecretNoteRelated::secret())
+        .fetch_all_joined(&mut ctx)
+        .await
+        .expect("select_related over a UUID-keyed encrypted child");
+    rows.sort_by(|a, b| a.row.body.cmp(&b.row.body));
+    let linked = rows[0]
+        .get(RanjSecretNoteRelated::secret())
+        .expect("the linked child materialises");
+    assert_eq!(linked.token, "ranj-token");
+    assert!(
+        rows[1].get(RanjSecretNoteRelated::secret()).is_none(),
+        "a NULL foreign key is a join miss"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [TransferVault, TransferVaultView, TransferVaultRef])]
+async fn prefetch_decodes_a_proxy_under_the_owner_identity(mut ctx: djogi::DjogiContext) {
+    let stored = TransferVault::create(&mut ctx, vault("v-p", "tok-prefetch"))
+        .await
+        .expect("create vault");
+    TransferVaultRef::create(
+        &mut ctx,
+        TransferVaultRef {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            vault: ForeignKey::new(stored.id),
+        },
+    )
+    .await
+    .expect("create reference");
+    let rows = TransferVaultRef::objects()
+        .prefetch(TransferVaultRefRelated::vault())
+        .fetch_all_prefetched(&mut ctx)
+        .await
+        .expect("prefetch a proxy target");
+    let view = rows[0]
+        .get(TransferVaultRefRelated::vault())
+        .expect("the proxy row resolves");
+    assert_eq!(view.token, "tok-prefetch");
+}
