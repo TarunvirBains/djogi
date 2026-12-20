@@ -141,6 +141,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fields()` constructor in place of `Cacheable::fields()`, and rejects
   `#[model(watermark_field = "...")]` (#515).
 
+- **Models encrypted at rest format and serialize without plaintext.** A
+  model value holds its encrypted fields decrypted, and the derived `Debug`
+  printed them into logs, panic messages and the `Debug` of returning pairs,
+  `delete_returning` snapshots and loaded relation rows. For a model with a
+  `#[field(protected(codec = "..."))]` field, `#[model]` now implements
+  `Debug` itself, printing encrypted fields as `<redacted>`, and
+  `#[derive(Debug)]` on such a model is a compile error (also behind
+  `cfg_attr`). `#[derive(Serialize)]` is accepted only when every encrypted
+  field carries an unconditional `#[serde(skip)]` or
+  `#[serde(skip_serializing)]`, so neither the model nor a value nesting it
+  serializes the plaintext. Models without encrypted fields are unaffected.
+
 - **Encrypted-at-rest fields get restricted query handles.** For a
   `#[field(protected(codec = "..."))]` field, the generated `{Model}Fields` and
   `{Model}SqlFields` accessors return `EncryptedField<M, V>` and

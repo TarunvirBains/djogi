@@ -10,7 +10,7 @@ pub struct Label {
 }
 
 #[model(table = "proxy_parity_labels", proxy_for = Label)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SealedLabel {
     #[field(protected(
         sensitivity = "secret",

@@ -11,7 +11,7 @@ use djogi::prelude::*;
     no_default,
     indexes(index(fields = [label], include = [token]))
 )]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AllowedRolesSecret {
     #[field(unique)]
     pub label: String,
@@ -33,7 +33,7 @@ pub struct AllowedRolesSecret {
     default_filter = |f| f.token.is_not_null().and_with(f.label.eq("x")),
     default_order = [(label, Asc)]
 )]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WithToken {
     pub label: String,
     #[field(protected(

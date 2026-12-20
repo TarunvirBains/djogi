@@ -1,0 +1,13 @@
+error: `DebugVault` stores a field encrypted at rest, so `#[model]` implements `Debug` for it and prints encrypted fields as `<redacted>`; remove `Debug` from this derive
+ --> $DIR/encrypted_model_derives_debug.rs:9:10
+  |
+9 | #[derive(Debug, Clone)]
+  |          ^^^^^
+
+error: `DebugVaultCopy` stores a field encrypted at rest, so `#[model]` implements `Debug` for it and prints encrypted fields as `<redacted>`; remove `Debug` from this derive
+  --> $DIR/encrypted_model_derives_debug.rs:22:30
+   |
+22 | #[cfg_attr(not(test), derive(std::fmt::Debug))]
+   |                              ^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors

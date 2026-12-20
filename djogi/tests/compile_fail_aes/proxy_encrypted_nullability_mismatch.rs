@@ -4,7 +4,7 @@
 use djogi::prelude::*;
 
 #[model(table = "proxy_parity_recoveries")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Recovery {
     #[field(protected(
         sensitivity = "secret",
@@ -15,7 +15,7 @@ pub struct Recovery {
 }
 
 #[model(table = "proxy_parity_recoveries", proxy_for = Recovery)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RecoveryView {
     #[field(protected(
         sensitivity = "secret",

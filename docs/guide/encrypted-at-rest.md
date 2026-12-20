@@ -47,7 +47,7 @@ like `sensitivity` and `rationale` (see the
 use djogi::prelude::*;
 
 #[model(table = "accounts")]
-#[derive(Debug, Clone)]
+#[derive(Clone)] // `#[model]` implements a redacting `Debug` — see below
 pub struct Account {
     pub email: String,
 
@@ -227,6 +227,46 @@ A visage cannot embed a full model that stores an encrypted column
 the visage. Embed one of its visages (`expose(scope -> AccountPublic)`), which
 presents each encrypted field explicitly; the full embed is a compile error
 on the relation field.
+
+### Formatting and serialization redact encrypted fields
+
+A model value holds every encrypted field decrypted, so the automatic derives
+would copy the plaintext into log lines, panic messages and JSON. For a model
+with an encrypted field, `#[model]` therefore:
+
+- **implements `Debug` itself**, printing each encrypted field as `<redacted>`
+  and every other field through its own `Debug`. Remove `Debug` from the
+  model's `#[derive(...)]` — deriving it is a compile error, in any spelling
+  and also behind `cfg_attr`. Framework containers that format a model
+  (`ReturningPair`, `JoinedRow`, `PrefetchedRow`, resolved relation wrappers)
+  delegate to this impl, so `{:?}` / `{:#?}` of a returning pair or a
+  `delete_returning` snapshot redacts too.
+- **accepts `#[derive(Serialize)]` only when every encrypted field opts out**
+  with an unconditional `#[serde(skip_serializing)]` (or `#[serde(skip)]`);
+  `skip_serializing_if` is not enough. The derived impl — and any value that
+  serializes the model nested inside it — then never carries the plaintext.
+  Serde container attributes such as `rename_all` keep working.
+
+```rust
+#[model(table = "accounts")]
+#[derive(Clone, Serialize)]
+pub struct Account {
+    pub email: String,
+    #[serde(skip_serializing)]
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "API token — encrypted at rest",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub api_token: String,
+}
+```
+
+To hand the plaintext to a client deliberately, serialize an explicit DTO or
+a visage whose presentation codec reveals it (`Identity`). Keep `#[model]`
+above `#[derive(...)]`, as everywhere in Djogi: a derive placed before
+`#[model]` expands on the struct without its injected columns and is not
+checked.
 
 ### Models with encrypted fields are never cached
 

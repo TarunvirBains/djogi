@@ -4379,7 +4379,7 @@ mod tests {
         expand_model(
             quote! { table = "secret_box_emit", pk = HeerId, idempotency_key = "request_key" },
             quote! {
-                #[derive(Debug, Clone)]
+                #[derive(Clone)]
                 pub struct SecretBox {
                     pub request_key: String,
                     #[field(protected(
@@ -4498,7 +4498,7 @@ mod tests {
         let file = expand_model(
             quote! { table = "tenant_secret_emit", pk = HeerId, tenant_key = "org_id" },
             quote! {
-                #[derive(Debug, Clone)]
+                #[derive(Clone)]
                 pub struct TenantSecret {
                     pub org_id: String,
                     #[field(protected(
@@ -4549,7 +4549,7 @@ mod tests {
         let expanded = crate::model::expand(
             quote! { table = "raw_ident_emit", pk = HeerId, idempotency_key = "type" },
             quote! {
-                #[derive(Debug, Clone)]
+                #[derive(Clone)]
                 pub struct RawIdentEmit {
                     #[field(unique)]
                     pub r#type: String,

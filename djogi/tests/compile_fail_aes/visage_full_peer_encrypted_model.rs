@@ -2,9 +2,10 @@ use djogi::__private::serde::{Deserialize, Serialize};
 use djogi::prelude::*;
 
 #[model(table = "vsq_full_peer_secret")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(crate = "::djogi::__private::serde")]
 pub struct Secret {
+    #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
         rationale = "encrypted column of an embedded peer",

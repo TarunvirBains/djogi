@@ -1,7 +1,7 @@
 use djogi::prelude::*;
 
 #[model(table = "vsq_encrypted_unpresented")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretNote {
     #[field(
         expose(public, admin),

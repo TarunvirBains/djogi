@@ -36,7 +36,7 @@ fn sentinel_id() -> HeerId {
 
 /// An encrypted model with a plain column beside its encrypted ones.
 #[model(table = "transfer_vaults", pk = HeerId, no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TransferVault {
     pub label: String,
     #[field(protected(
@@ -61,7 +61,7 @@ pub struct TransferVault {
     no_default,
     proxy_for = TransferVault
 )]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TransferVaultView {
     pub label: String,
     #[field(protected(
@@ -368,7 +368,7 @@ impl djogi::presentation::TryPresentationCodec<String> for RejectsSentinel {
 /// Encrypted fields presented per scope: masked publicly, revealed
 /// deliberately to admins, and through a fallible codec on export.
 #[model(table = "presented_vaults", pk = HeerId, no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PresentedVault {
     #[field(expose(public, admin, export))]
     pub label: String,
@@ -495,7 +495,7 @@ async fn visages_decode_encrypted_fields_and_present_them_once(mut ctx: djogi::D
 
 /// An encrypted model keyed by a UUID-backed `RanjId`.
 #[model(table = "ranj_secrets", pk = RanjId, no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RanjSecret {
     #[field(protected(
         sensitivity = "secret",

@@ -568,9 +568,11 @@ impl<T: Model> UpdateStmt<T> {
     /// `execute_returning_pairs`, or process rows in application-level chunks
     /// using multiple filtered update passes.
     /// # Protected fields
-    /// Both `old` and `new` contain full model values, including
-    /// `#[field(protected(...))]` fields. Field-level redaction is presently
-    /// not implemented. Log or persist pairs with care.
+    /// Both `old` and `new` hold every field decoded, including the
+    /// plaintext of fields encrypted at rest. `Debug` output redacts those
+    /// fields (the model's generated `Debug` prints them as `<redacted>`);
+    /// the values themselves are application data — persist or export them
+    /// deliberately.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -727,9 +729,10 @@ impl<T: Model> QuerySet<T> {
     /// the queryset with `.filter(...)` or process rows in application-level
     /// chunks.
     /// # Protected fields
-    /// The returned snapshots contain full model values, including
-    /// `#[field(protected(...))]` fields. Field-level redaction is presently
-    /// not implemented.
+    /// The returned snapshots hold every field decoded, including the
+    /// plaintext of fields encrypted at rest. `Debug` output redacts those
+    /// fields (the model's generated `Debug` prints them as `<redacted>`);
+    /// the values themselves are application data.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.

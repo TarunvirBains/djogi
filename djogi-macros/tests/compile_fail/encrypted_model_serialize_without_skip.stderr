@@ -1,0 +1,13 @@
+error: `token` is encrypted at rest, and `SerializedVault` derives `Serialize`, which would serialize its decrypted value; add `#[serde(skip_serializing)]` to the field, or serialize an explicit DTO or a visage instead
+  --> $DIR/encrypted_model_serialize_without_skip.rs:18:9
+   |
+18 |     pub token: String,
+   |         ^^^^^
+
+error: `recovery` is encrypted at rest, and `SerializedVault` derives `Serialize`, which would serialize its decrypted value; add `#[serde(skip_serializing)]` to the field, or serialize an explicit DTO or a visage instead
+  --> $DIR/encrypted_model_serialize_without_skip.rs:25:9
+   |
+25 |     pub recovery: Option<String>,
+   |         ^^^^^^^^
+
+error: aborting due to 2 previous errors

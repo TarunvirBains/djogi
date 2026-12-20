@@ -2,7 +2,7 @@ use djogi::prelude::*;
 use djogi::presentation::builtins::MaskString;
 
 #[model(table = "vsq_at_rest_codec_absent")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretBox {
     #[field(
         expose(public),

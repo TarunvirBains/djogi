@@ -4,7 +4,7 @@
 use djogi::prelude::*;
 
 #[model(table = "restricted_vaults", no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Vault {
     pub label: String,
     #[field(protected(

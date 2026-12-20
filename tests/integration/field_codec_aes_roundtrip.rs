@@ -129,7 +129,7 @@ async fn assert_stored<M>(
 // ── Models ─────────────────────────────────────────────────────────────────
 
 #[model(table = "secret_box_371", pk = HeerId, no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretBox {
     #[field(protected(
         sensitivity = "secret",
@@ -148,7 +148,7 @@ pub struct SecretBox {
 /// Proxy over `secret_box_371`: shares its parent's storage identity, so it
 /// reads and writes the same ciphertext.
 #[model(table = "secret_box_371", pk = HeerId, no_default, proxy_for = SecretBox)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretBoxView {
     #[field(protected(
         sensitivity = "secret",
@@ -171,7 +171,7 @@ pub struct SecretBoxView {
     no_default,
     proxy_for = SecretBoxView
 )]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretBoxTokenView {
     #[field(protected(
         sensitivity = "secret",
@@ -207,7 +207,7 @@ fn secret_box(token: &str, recovery: Option<&str>) -> SecretBox {
     no_default,
     idempotency_key = "request_key"
 )]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretRequest {
     #[field(unique)]
     pub request_key: String,
@@ -239,7 +239,7 @@ fn secret_request(key: &str, token: &str, note: Option<&str>) -> SecretRequest {
 /// Dirty-tracked encrypted fields: `Tracked<String>` and
 /// `Option<Tracked<String>>`.
 #[model(table = "tracked_secret_box", pk = HeerId, no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TrackedSecretBox {
     #[field(protected(
         sensitivity = "secret",
@@ -258,7 +258,7 @@ pub struct TrackedSecretBox {
 /// Raw-identifier fields: the encrypted `r#ref` is the column `ref`, and its
 /// identity's column half is `ref` too.
 #[model(table = "raw_ident_secrets", pk = HeerId, no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RawIdentSecret {
     pub r#type: String,
     #[field(protected(
@@ -286,7 +286,7 @@ fn raw_ident_secret(kind: &str, reference: Option<&str>) -> RawIdentSecret {
     no_default,
     tenant_key = "org_id"
 )]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TenantSecret {
     pub org_id: String,
     #[field(protected(
@@ -322,7 +322,7 @@ pub struct SecretGroup {
 }
 
 #[model(table = "secret_memberships", pk = HeerId, no_default, through)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretMembership {
     pub member_id: ForeignKey<SecretMember>,
     pub group_id: ForeignKey<SecretGroup>,
@@ -345,7 +345,7 @@ djogi::many_to_many!(
 
 /// Every supported wrapper shape on an encrypted field.
 #[model(table = "encrypted_wrapper_shapes", pk = HeerId, no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EncryptedShapes {
     #[field(protected(sensitivity = "secret", rationale = "bare", codec = "aes256_gcm_v1"))]
     pub bare: String,
@@ -404,15 +404,17 @@ async fn assert_shapes_stored(
 
 /// `events` model with encrypted fields: the outbox must never carry them.
 #[model(table = "secret_event_box", pk = HeerId, no_default, events)]
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct SecretEventBox {
     pub label: String,
+    #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
         rationale = "encrypted token on an events model",
         codec = "aes256_gcm_v1"
     ))]
     pub token: String,
+    #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
         rationale = "nullable encrypted value on an events model",
@@ -435,10 +437,11 @@ fn secret_event(label: &str, token: &str, recovery: Option<&str>) -> SecretEvent
 /// `events` model whose `Serialize` renames keys, so the outbox cannot prove
 /// the encrypted column is absent from its payload.
 #[model(table = "renamed_secret_event_box", pk = HeerId, no_default, events)]
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenamedSecretEventBox {
     pub display_label: String,
+    #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
         rationale = "encrypted token under a renamed serde key",
@@ -1297,6 +1300,174 @@ async fn only_models_without_encrypted_columns_register_a_cache(ctx: djogi::Djog
     );
     // `Model::fields()` of an encrypted model is an inherent constructor.
     let _: SecretBoxFields = SecretBox::fields();
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Formatting and serialization
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Assert neither `Debug` rendering of `value` carries any of `canaries`
+/// and that encrypted fields show the redaction marker. A failure names the
+/// canary, never the rendering that carried it.
+fn assert_debug_redacted(label: &str, value: &impl std::fmt::Debug, canaries: &[&str]) {
+    let text = format!("{value:?}\n{value:#?}");
+    for canary in canaries {
+        assert!(
+            !text.contains(canary),
+            "{label} `Debug` output carries the decrypted value {canary:?}"
+        );
+    }
+    assert!(
+        text.contains("<redacted>"),
+        "{label} `Debug` output marks encrypted fields: {text}"
+    );
+}
+
+/// A model's `Debug` — generated by `#[model]` for a model with encrypted
+/// fields — prints every encrypted field as `<redacted>` in each wrapper
+/// shape, and the framework containers that format a model inherit it:
+/// returning pairs, deleted snapshots, bulk returning results and loaded
+/// relation rows.
+#[djogi::djogi_test(sync_models = [EncryptedShapes, SecretRequest, SecretMember, SecretGroup, SecretMembership])]
+async fn debug_output_never_carries_decrypted_values(mut ctx: djogi::DjogiContext) {
+    let shape_canaries = [
+        "shape-bare",
+        "shape-nullable",
+        "shape-tracked",
+        "shape-nullable-tracked",
+        "shape-tracked-nullable",
+    ];
+    let created = EncryptedShapes::create(&mut ctx, encrypted_shapes(true))
+        .await
+        .expect("create");
+    assert_debug_redacted("EncryptedShapes", &created, &shape_canaries);
+    let rendered = format!("{created:?}");
+    assert_eq!(
+        rendered.matches("<redacted>").count(),
+        5,
+        "one marker per encrypted field: {rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("id: {:?}", created.id)),
+        "plain fields keep their value: {rendered}"
+    );
+
+    let mut rotated = created.clone();
+    *rotated.tracked = "shape-tracked-rotated".to_string();
+    let pair = rotated
+        .update_returning_pair(&mut ctx)
+        .await
+        .expect("update_returning_pair");
+    let mut pair_canaries = shape_canaries.to_vec();
+    pair_canaries.push("shape-tracked-rotated");
+    assert_debug_redacted("ReturningPair<EncryptedShapes>", &pair, &pair_canaries);
+    let deleted = pair
+        .new
+        .delete_returning(&mut ctx)
+        .await
+        .expect("delete_returning");
+    assert_debug_redacted("delete_returning snapshot", &deleted, &pair_canaries);
+
+    SecretRequest::create(
+        &mut ctx,
+        secret_request("fmt-key", "fmt-token", Some("fmt-note")),
+    )
+    .await
+    .expect("create request");
+    let pairs = SecretRequest::objects()
+        .filter(|f| f.request_key().eq("fmt-key"))
+        .update(|f| f.request_key().set("fmt-key-2".to_string()))
+        .execute_returning_pairs(&mut ctx)
+        .await
+        .expect("execute_returning_pairs");
+    assert_eq!(pairs.len(), 1);
+    assert_debug_redacted("bulk returning pairs", &pairs, &["fmt-token", "fmt-note"]);
+    let removed = SecretRequest::objects()
+        .delete_returning(&mut ctx)
+        .await
+        .expect("queryset delete_returning");
+    assert_eq!(removed.len(), 1);
+    assert_debug_redacted(
+        "bulk deleted snapshots",
+        &removed,
+        &["fmt-token", "fmt-note"],
+    );
+
+    let member = SecretMember::create(
+        &mut ctx,
+        SecretMember {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            name: "member".to_string(),
+        },
+    )
+    .await
+    .expect("create member");
+    let group = SecretGroup::create(
+        &mut ctx,
+        SecretGroup {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            name: "group".to_string(),
+        },
+    )
+    .await
+    .expect("create group");
+    SecretMembership::create(
+        &mut ctx,
+        SecretMembership {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            member_id: ForeignKey::new(member.id),
+            group_id: ForeignKey::new(group.id),
+            note: "fmt-membership-note".to_string(),
+        },
+    )
+    .await
+    .expect("create membership");
+    let joined = SecretMembership::objects()
+        .select_related(SecretMembershipRelated::member())
+        .fetch_all_joined(&mut ctx)
+        .await
+        .expect("select_related");
+    assert_eq!(joined.len(), 1);
+    assert_debug_redacted("JoinedRow", &joined, &["fmt-membership-note"]);
+    let prefetched = SecretMembership::objects()
+        .prefetch(SecretMembershipRelated::group())
+        .fetch_all_prefetched(&mut ctx)
+        .await
+        .expect("prefetch");
+    assert_eq!(prefetched.len(), 1);
+    assert_debug_redacted("PrefetchedRow", &prefetched, &["fmt-membership-note"]);
+}
+
+/// A model with encrypted fields can derive `Serialize` only by skipping
+/// them, so serializing it — on its own or nested in another value — never
+/// carries their plaintext.
+#[djogi::djogi_test(sync_models = [SecretEventBox])]
+async fn derived_serialization_omits_encrypted_fields(mut ctx: djogi::DjogiContext) {
+    let row = SecretEventBox::create(
+        &mut ctx,
+        secret_event("serialized", "serde-token", Some("serde-recovery")),
+    )
+    .await
+    .expect("create");
+    let value = serde_json::to_value(&row).expect("serialize");
+    let object = value.as_object().expect("a JSON object");
+    assert_eq!(object["label"], "serialized");
+    assert!(object.contains_key("id"));
+    assert!(!object.contains_key("token"));
+    assert!(!object.contains_key("recovery"));
+    let nested = serde_json::to_string(&[("row", &row)]).expect("serialize nested");
+    for canary in ["serde-token", "serde-recovery"] {
+        assert!(
+            !value.to_string().contains(canary) && !nested.contains(canary),
+            "serialization carries the decrypted value {canary:?}"
+        );
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────

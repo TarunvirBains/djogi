@@ -12,6 +12,7 @@ pub mod derived;
 pub mod descriptor;
 pub mod exclusion;
 pub mod filter;
+pub mod formatting;
 pub mod from_joined_row;
 pub mod from_row;
 pub mod hooks;
@@ -341,6 +342,11 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // and decode under the owner; a proxy additionally checks at compile
     // time that it maps its parent's table and columns exactly.
     let storage_model = storage_fields.emit_storage_model(&struct_item, &model_attrs);
+    // A model that maps a field encrypted at rest holds its plaintext in
+    // memory: reject the derives that would print or serialize it, and
+    // generate the redacting `Debug` impl in place of the derive.
+    formatting::validate_derives(&struct_item, &storage_fields)?;
+    let redacting_debug = formatting::emit_debug(&struct_item, &storage_fields);
 
     // ModelDescriptor constant + inventory registration. Built before the
     // other emitters because `Model::descriptor()` returns this constant: if
@@ -550,6 +556,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     Ok(quote::quote! {
         #expanded
         #storage_model
+        #redacting_debug
         #hooks_impl
         #auditable_impl
         #soft_deletable_impl

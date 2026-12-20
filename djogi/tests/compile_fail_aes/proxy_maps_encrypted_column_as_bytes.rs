@@ -6,7 +6,7 @@
 use djogi::prelude::*;
 
 #[model(table = "proxy_parity_secrets")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Secret {
     #[field(protected(
         sensitivity = "secret",

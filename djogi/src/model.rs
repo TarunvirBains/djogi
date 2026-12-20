@@ -113,6 +113,21 @@ pub mod __sealed {
 /// - **Getting started** — [`docs/guide/getting-started.md`](https://github.com/tarunvir/djogi/blob/main/docs/guide/getting-started.md)
 ///   for an end-to-end walkthrough.
 /// - **Crate root rustdoc** — module table summarising the public surface.
+/// # Formatting and serialization
+/// A model value holds every field decoded, including the plaintext of
+/// fields encrypted at rest (`#[field(protected(codec = "..."))]`). For a
+/// model with such a field, `#[model]` implements `Debug` itself — encrypted
+/// fields print as `<redacted>`, every other field through its own `Debug`
+/// — and rejects `#[derive(Debug)]`; a `#[derive(Serialize)]` is accepted
+/// only when each encrypted field carries `#[serde(skip)]` or
+/// `#[serde(skip_serializing)]`. Containers that format a model
+/// ([`ReturningPair`](crate::query::ReturningPair),
+/// [`JoinedRow`](crate::relation::JoinedRow),
+/// [`PrefetchedRow`](crate::relation::PrefetchedRow), resolved relation
+/// wrappers) delegate to its `Debug`, so they redact too. Models without
+/// encrypted fields derive `Debug` and `Serialize` as usual. Exporting an
+/// encrypted value deliberately goes through an explicit DTO or a visage
+/// with a revealing presentation codec.
 /// # Why the seal
 /// Every `Model` method composes through emitter sites that trust
 /// `Self::table_name()` and `Self::descriptor().fields[].name` to be
@@ -335,9 +350,12 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// not the (stale) consumed `self`. No diff-shaped outbox payload is
     /// emitted in this release — see the outbox module docs for the v1 policy.
     /// # Protected fields
-    /// Both `old` and `new` expose full model field values, including
-    /// `#[field(protected(...))]` fields. Redaction policy is deferred to
-    /// issue #227.
+    /// Both `old` and `new` are ordinary model values, so they hold every
+    /// field decoded, including the plaintext of fields encrypted at rest.
+    /// Their `Debug` output prints those fields as `<redacted>` (see
+    /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
+    /// and a derived `Serialize` must skip them; what the application does
+    /// with the decrypted values themselves is its own responsibility.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -378,9 +396,12 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// `after_delete` and outbox consumers, while the return value remains the
     /// DB snapshot (`deleted`) returned by `RETURNING`.
     /// # Protected fields
-    /// The returned snapshot contains full model field values, including
-    /// `#[field(protected(...))]` fields. Redaction policy is deferred to
-    /// issue #227.
+    /// The returned snapshot is an ordinary model value, so it holds every
+    /// field decoded, including the plaintext of fields encrypted at rest.
+    /// Its `Debug` output prints those fields as `<redacted>` (see
+    /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
+    /// and a derived `Serialize` must skip them; what the application does
+    /// with the decrypted values themselves is its own responsibility.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.

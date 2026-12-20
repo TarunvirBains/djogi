@@ -2,7 +2,7 @@ use djogi::prelude::*;
 use djogi::presentation::builtins::Identity;
 
 #[model(table = "vsq_encrypted_handle")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SecretNote {
     #[field(
         expose(admin),

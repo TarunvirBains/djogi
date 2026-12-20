@@ -19,7 +19,7 @@ struct Vec;
 trait Sync {}
 
 #[model(table = "shadowed_prelude_rows", no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ShadowedPreludeRow {
     pub title: String,
     pub level: u8,

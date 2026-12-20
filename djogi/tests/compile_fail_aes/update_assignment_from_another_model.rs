@@ -8,7 +8,7 @@
 use djogi::prelude::*;
 
 #[model(table = "typed_assignment_vaults", no_default)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Vault {
     #[field(protected(
         sensitivity = "secret",
