@@ -200,16 +200,29 @@ impl Frame {
     }
 }
 
+/// How a bare (unqualified) column name resolves in a scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bare {
+    /// Innermost table first, as PostgreSQL resolves names in nested
+    /// queries.
+    InnermostFirst,
+    /// A pair query renders each side's columns qualified by its alias,
+    /// but an expression built from either side's fields carries only bare
+    /// names; such a name is checked against every side rather than
+    /// resolved to one.
+    EverySide,
+    /// The statement qualifies every bare name with the outermost table's
+    /// alias (a `MERGE` renders a target field as `tgt.column`), so a bare
+    /// name resolves only there.
+    Root,
+}
+
 /// The tables a query's column references can resolve to, outermost first.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct OperandScope {
     frames: Vec<Frame>,
-    /// A pair query renders each side's columns qualified by its alias,
-    /// but an expression built from either side's fields carries only bare
-    /// names; such a name is checked against every side rather than
-    /// resolved to one.
-    every_side: bool,
+    bare: Bare,
 }
 
 impl OperandScope {
@@ -225,7 +238,7 @@ impl OperandScope {
                 storage,
                 alias: None,
             }],
-            every_side: false,
+            bare: Bare::InnermostFirst,
         }
     }
 
@@ -246,7 +259,30 @@ impl OperandScope {
                     alias: Some(right_alias),
                 },
             ],
-            every_side: true,
+            bare: Bare::EverySide,
+        }
+    }
+
+    /// The scope of a `MERGE` into `T` (alias `target_alias`) from a
+    /// source relation over `S` (alias `source_alias`). Every bare name
+    /// is rendered qualified by the target alias, and source columns are
+    /// referenced only through `source_alias`.
+    pub(crate) fn merge<T: Model, S: Model>(
+        target_alias: &'static str,
+        source_alias: &'static str,
+    ) -> Self {
+        Self {
+            frames: vec![
+                Frame {
+                    storage: T::__djogi_table_storage(),
+                    alias: Some(target_alias),
+                },
+                Frame {
+                    storage: S::__djogi_table_storage(),
+                    alias: Some(source_alias),
+                },
+            ],
+            bare: Bare::Root,
         }
     }
 
@@ -259,7 +295,7 @@ impl OperandScope {
         });
         Self {
             frames,
-            every_side: false,
+            bare: Bare::InnermostFirst,
         }
     }
 
@@ -285,12 +321,15 @@ impl OperandScope {
                     Resolution::Column(frame.storage, c)
                 });
         }
-        let mut declaring = self
-            .frames
+        let frames = match self.bare {
+            Bare::Root => &self.frames[..1],
+            Bare::InnermostFirst | Bare::EverySide => &self.frames[..],
+        };
+        let mut declaring = frames
             .iter()
             .rev()
             .filter_map(|frame| frame.storage.column(reference).map(|c| (frame.storage, c)));
-        if self.every_side {
+        if self.bare == Bare::EverySide {
             // Prefer a side that declares the name encrypted.
             let all: Vec<_> = declaring.collect();
             return all

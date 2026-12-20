@@ -1292,6 +1292,10 @@ source_qs.merge_into::<Target, _, _>(|target, source| {
 .execute(&mut ctx).await?;
 ```
 
+A column encrypted at rest cannot be matched, copied or written by `MERGE`
+— see
+[SQL transfers never carry an encrypted column](encrypted-at-rest.md#sql-transfers-never-carry-an-encrypted-column).
+
 ### Convenience: `when_matched_update_changed`
 
 Building a manual "update if changed" condition for multiple columns is tedious.

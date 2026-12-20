@@ -173,3 +173,73 @@ async fn insert_select_refuses_every_encrypted_transfer(mut ctx: djogi::DjogiCon
         .expect("a plain-column copy from an encrypted model");
     assert_eq!(copied, 1);
 }
+
+#[djogi::djogi_test(sync_models = [TransferVault, TransferNote])]
+async fn merge_refuses_every_encrypted_match_copy_and_write(mut ctx: djogi::DjogiContext) {
+    let stored = TransferVault::create(&mut ctx, vault("v-a", "tok-a"))
+        .await
+        .expect("create vault");
+    TransferNote::create(&mut ctx, note("v-a", "body-a"))
+        .await
+        .expect("create note");
+    let token = __make_field_ref::<TransferVault, String>(None, "token");
+    let label = __make_field_ref::<TransferVault, String>(None, "label");
+    let note_body = __make_field_ref::<TransferNote, String>(None, "body");
+    let note_label = __make_field_ref::<TransferNote, String>(None, "label");
+    let no_condition: Option<djogi::query::MergeWhenCondition<TransferNote, TransferVault>> = None;
+
+    // Writing a plain value into the encrypted column, on a matching and
+    // on a `none()` source.
+    let write = |source: QuerySet<TransferNote>| {
+        source
+            .merge_into::<TransferVault, _, _>(move |_, _| label.merge_on_eq(note_label))
+            .when_matched_and_update(no_condition.clone(), vec![token.merge_copy_from(note_body)])
+    };
+    assert_refused(
+        write(TransferNote::objects()).execute(&mut ctx).await,
+        "token",
+    );
+    assert_refused(
+        write(TransferNote::objects().none())
+            .execute(&mut ctx)
+            .await,
+        "token",
+    );
+
+    // Copying ciphertext out into a plain column, and matching on it.
+    let no_vault_condition: Option<djogi::query::MergeWhenCondition<TransferVault, TransferNote>> =
+        None;
+    let copy_out = TransferVault::objects()
+        .merge_into::<TransferNote, _, _>(move |_, _| note_label.merge_on_eq(label))
+        .when_not_matched_then_insert(
+            no_vault_condition.clone(),
+            vec![
+                note_label.merge_insert_from(label),
+                note_body.merge_insert_from(token),
+            ],
+        );
+    assert_refused(copy_out.execute(&mut ctx).await, "token");
+    let match_on_token = TransferVault::objects()
+        .merge_into::<TransferNote, _, _>(move |_, _| note_body.merge_on_eq(token))
+        .when_matched_and_delete(no_vault_condition);
+    assert_refused(match_on_token.execute(&mut ctx).await, "token");
+
+    assert_untouched(&mut ctx, stored.id).await;
+
+    // A merge over plain columns of the encrypted model still runs.
+    let merged = TransferNote::objects()
+        .merge_into::<TransferVault, _, _>(move |_, _| label.merge_on_eq(note_label))
+        .when_matched_and_update(
+            no_condition,
+            vec![label.merge_set("v-a-merged".to_string())],
+        )
+        .execute(&mut ctx)
+        .await
+        .expect("a plain-column merge into an encrypted model");
+    assert_eq!(merged.total_affected, 1);
+    let reloaded = TransferVault::get(&mut ctx, stored.id)
+        .await
+        .expect("reload");
+    assert_eq!(reloaded.label, "v-a-merged");
+    assert_eq!(reloaded.token, "tok-a");
+}

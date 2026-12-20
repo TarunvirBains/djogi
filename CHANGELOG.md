@@ -204,6 +204,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares (`ProtectedOperandError::UnresolvedConstraint` otherwise).
   `OperandUse` gains `InsertTarget` and `CopySource`.
 
+- **`MERGE` refuses encrypted columns.** `MergeStmt::execute` refuses, with
+  `DjogiError::ProtectedOperand` and before any SQL, tenant statement or
+  `none()` short-circuit, a column encrypted at rest used as an `ON` key, in
+  a branch condition (null tests excepted), as an update or insert target,
+  as a copied source value, or inside an action expression — in every
+  branch, including ones no source row reaches.
+
 - **Filter clauses validate their column.** `FilterClause::from_lookup` (and
   the hidden parts path the generated filter builders use) panics when the
   column is not a plain SQL identifier, matching the generated field

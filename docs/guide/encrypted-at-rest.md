@@ -159,8 +159,13 @@ encrypted column cannot take part in them:
   encrypted columns must be a unique or exclusion constraint the model
   declares; name the primary key or a field-level `unique` arbiter through
   `ConflictTarget::columns` instead.
+- **`MERGE`** (`QuerySet::merge_into`) refuses an encrypted column as an
+  `ON` key, in any branch condition (null tests excepted), as an update or
+  insert target, as a value copied from the source, and inside an action
+  expression. Every branch is checked, including one no source row would
+  reach.
 
-Both terminals refuse before any SQL, tenant statement or `none()`
+The terminals refuse before any SQL, tenant statement or `none()`
 short-circuit. To copy rows of an encrypted model, read them and write them
 through the model (`create` / `bulk_create`), which encrypts each value under
 its target's identity.

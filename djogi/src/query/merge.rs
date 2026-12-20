@@ -26,6 +26,19 @@
 //! .execute(&mut ctx)
 //! .await?;
 //! ```
+//! # Columns encrypted at rest
+//! `MERGE` matches, copies and writes values inside the database, where no
+//! field codec runs. A column declared `#[field(protected(codec = "..."))]`
+//! cannot be an `ON` key, appear in a branch condition (a null test on a
+//! nullable encrypted column excepted), be an update or insert target, be
+//! copied from the source, or appear inside an action expression: a written
+//! value would bypass the codec, and copied ciphertext would be exposed or
+//! moved to a column that authenticates under another identity. The
+//! restricted handles of an encrypted field have no `merge_*` methods, and
+//! [`MergeStmt::execute`] refuses a statement built any other way with
+//! [`DjogiError::ProtectedOperand`] before any SQL, tenant statement or
+//! `none()` short-circuit — checking every branch, including one no source
+//! row would reach.
 
 use crate::DjogiError;
 use crate::context::DjogiContext;
@@ -241,7 +254,60 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
         })
     }
 
+    /// Validate every column the statement reads or writes against columns
+    /// encrypted at rest.
+    ///
+    /// `MERGE` matches, copies and writes values inside the database, where
+    /// no field codec runs, so an encrypted column is refused as an `ON`
+    /// key, in any branch condition (null tests excepted), as an update or
+    /// insert target, as a copied source value and inside an action
+    /// expression. Every branch is checked, including one no row of the
+    /// supplied source would reach, and the source queryset's filter and
+    /// ordering are checked against the source model.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{
+            OperandScope, OperandUse, check_column, check_expr, check_queryset,
+        };
+        check_queryset(&self.source)?;
+        let target = OperandScope::of::<T>();
+        let source = OperandScope::of::<S>();
+        let statement = OperandScope::merge::<T, S>(TGT_ALIAS, SRC_ALIAS);
+        for on in &self.on {
+            check_column(&target, on.target_col, OperandUse::JoinKey)?;
+            check_column(&source, on.source_col, OperandUse::JoinKey)?;
+        }
+        let check_value = |value: &MergeValue<S, T>| match value {
+            MergeValue::Literal(..) => Ok(()),
+            MergeValue::SourceField(column, _) => {
+                check_column(&source, column, OperandUse::CopySource)
+            }
+            MergeValue::TargetExpr(node, _) => check_expr(&statement, node, OperandUse::Expression),
+        };
+        for branch in &self.branches {
+            if let Some(condition) = &branch.condition {
+                check_expr(&statement, &condition.node, OperandUse::Predicate)?;
+            }
+            match &branch.action {
+                MergeAction::Update(updates) => {
+                    for update in updates {
+                        check_column(&target, update.target_col, OperandUse::Assignment)?;
+                        check_value(&update.value)?;
+                    }
+                }
+                MergeAction::Insert(columns) => {
+                    for column in columns {
+                        check_column(&target, column.target_col, OperandUse::InsertTarget)?;
+                        check_value(&column.value)?;
+                    }
+                }
+                MergeAction::Delete | MergeAction::_Marker(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), DjogiError> {
+        self.check_operands()?;
         let target_table = T::table_name();
         if self.on.is_empty() {
             return Err(DjogiError::MergeNoBranches {
@@ -1823,5 +1889,215 @@ mod tests {
             ),
             "SQL did not preserve nested OR grouping: {sql}"
         );
+    }
+
+    mod encrypted {
+        //! Matches, copies and writes against columns encrypted at rest.
+        use super::super::*;
+        use crate::query::ProtectedOperandError;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        fn field<M: Model, V>(column: &'static str) -> FieldRef<M, V> {
+            FieldRef::new(column)
+        }
+
+        fn refused<S: Model + FromPgRow, T: Model>(
+            stmt: MergeStmt<S, T>,
+            column: &str,
+            usage: OperandUse,
+        ) {
+            match stmt.validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                })) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        /// `MERGE INTO vaults USING entries ON vaults.label = entries.note`.
+        fn into_vault(source: QuerySet<Entry>) -> MergeStmt<Entry, Vault> {
+            source.merge_into::<Vault, _, _>(|_, _| {
+                field::<Vault, String>("label").merge_on_eq(field::<Entry, String>("note"))
+            })
+        }
+
+        /// `MERGE INTO entries USING vaults ON entries.note = vaults.label`.
+        fn from_vault() -> MergeStmt<Vault, Entry> {
+            QuerySet::<Vault>::new().merge_into::<Entry, _, _>(|_, _| {
+                field::<Entry, String>("note").merge_on_eq(field::<Vault, String>("label"))
+            })
+        }
+
+        const NONE: Option<MergeWhenCondition<Entry, Vault>> = None;
+        const NONE_FROM_VAULT: Option<MergeWhenCondition<Vault, Entry>> = None;
+
+        #[test]
+        fn on_keys_cannot_compare_ciphertext() {
+            let on_target = QuerySet::<Entry>::new()
+                .merge_into::<Vault, _, _>(|_, _| {
+                    field::<Vault, String>("token").merge_on_eq(field::<Entry, String>("note"))
+                })
+                .when_matched_and_delete(NONE);
+            refused(on_target, "token", OperandUse::JoinKey);
+            let on_source = QuerySet::<Vault>::new()
+                .merge_into::<Entry, _, _>(|_, _| {
+                    field::<Entry, String>("note").merge_on_eq(field::<Vault, String>("Secret"))
+                })
+                .when_matched_and_delete(NONE_FROM_VAULT);
+            refused(on_source, "secret", OperandUse::JoinKey);
+        }
+
+        #[test]
+        fn actions_cannot_write_or_copy_encrypted_columns() {
+            let token = field::<Vault, String>("token");
+            refused(
+                into_vault(QuerySet::new())
+                    .when_matched_and_update(NONE, vec![token.merge_set("plain".to_string())]),
+                "token",
+                OperandUse::Assignment,
+            );
+            refused(
+                into_vault(QuerySet::new()).when_not_matched_by_source_then_update(
+                    NONE,
+                    vec![token.merge_set_expr(field::<Vault, String>("label"))],
+                ),
+                "token",
+                OperandUse::Assignment,
+            );
+            // An insert branch no row reaches, on a `none()` source, is
+            // still refused.
+            refused(
+                into_vault(QuerySet::new().none()).when_not_matched_then_insert(
+                    NONE,
+                    vec![token.merge_insert_from(field::<Entry, String>("note"))],
+                ),
+                "token",
+                OperandUse::InsertTarget,
+            );
+            refused(
+                from_vault().when_matched_and_update(
+                    NONE_FROM_VAULT,
+                    vec![
+                        field::<Entry, String>("note")
+                            .merge_copy_from(field::<Vault, String>("token")),
+                    ],
+                ),
+                "token",
+                OperandUse::CopySource,
+            );
+            refused(
+                from_vault().when_not_matched_then_insert(
+                    NONE_FROM_VAULT,
+                    vec![
+                        field::<Entry, String>("note")
+                            .merge_insert_from(field::<Vault, String>("secret")),
+                    ],
+                ),
+                "secret",
+                OperandUse::CopySource,
+            );
+            refused(
+                into_vault(QuerySet::new()).when_matched_and_update(
+                    NONE,
+                    vec![field::<Vault, String>("label").merge_set_expr(token)],
+                ),
+                "token",
+                OperandUse::Expression,
+            );
+        }
+
+        #[test]
+        fn branch_conditions_cannot_compare_ciphertext() {
+            let token = field::<Vault, String>("token");
+            refused(
+                into_vault(QuerySet::new()).when_matched_and_delete(Some(
+                    token.is_distinct_from_source(field::<Entry, String>("note")),
+                )),
+                "token",
+                OperandUse::Predicate,
+            );
+            refused(
+                into_vault(QuerySet::new()).when_not_matched_by_source_then_delete(Some(
+                    token.merge_target_eq_value::<Entry, _>("plain".to_string()),
+                )),
+                "token",
+                OperandUse::Predicate,
+            );
+            refused(
+                from_vault().when_not_matched_then_insert(
+                    Some(
+                        field::<Vault, String>("token")
+                            .merge_source_eq_value::<Entry, _>("plain".to_string()),
+                    ),
+                    vec![
+                        field::<Entry, String>("note")
+                            .merge_insert_from(field::<Vault, String>("label")),
+                    ],
+                ),
+                "token",
+                OperandUse::Predicate,
+            );
+            // The changed-value helper compares each copied pair.
+            refused(
+                from_vault().when_matched_update_changed(vec![
+                    field::<Entry, String>("note").merge_copy_from(field::<Vault, String>("token")),
+                ]),
+                "token",
+                OperandUse::Predicate,
+            );
+        }
+
+        #[test]
+        fn plain_columns_and_null_tests_still_merge() {
+            let present = MergeWhenCondition::<Entry, Vault> {
+                node: ExprNode::IsNotNull(Box::new(ExprNode::Field { column: "token" })),
+                _marker: PhantomData,
+            };
+            let stmt = into_vault(QuerySet::new())
+                .when_matched_and_update(
+                    Some(present),
+                    vec![field::<Vault, String>("label").merge_set("x".to_string())],
+                )
+                .when_not_matched_then_insert(
+                    NONE,
+                    vec![
+                        field::<Vault, String>("label")
+                            .merge_insert_from(field::<Entry, String>("note")),
+                    ],
+                );
+            assert!(stmt.validate().is_ok());
+        }
+
+        #[test]
+        fn debug_output_carries_no_values() {
+            const CANARY: &str = "merge-canary";
+            let label = field::<Vault, String>("label");
+            let stmt = into_vault(
+                QuerySet::new().filter(|_| field::<Entry, String>("note").eq(CANARY.to_string())),
+            )
+            .when_matched_and_update(
+                Some(label.merge_target_eq_value::<Entry, _>(CANARY.to_string())),
+                vec![label.merge_set(CANARY.to_string())],
+            )
+            .when_not_matched_then_insert(
+                Some(
+                    field::<Entry, String>("note")
+                        .merge_source_eq_value::<Vault, _>(CANARY.to_string()),
+                ),
+                vec![label.merge_insert_value(CANARY.to_string())],
+            );
+            for text in [format!("{stmt:?}"), format!("{stmt:#?}")] {
+                assert!(!text.contains(CANARY), "{text}");
+                assert!(text.contains("label"), "{text}");
+            }
+        }
     }
 }
