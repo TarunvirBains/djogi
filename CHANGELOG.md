@@ -99,8 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or a correlated outer reference — fails with the new
   `DjogiError::ProtectedOperand(ProtectedOperandError)`, which names the
   model, table, column and use and never a value. References resolve as
-  PostgreSQL resolves them; a qualified reference to a table outside the
-  query fails closed.
+  PostgreSQL resolves them — names compare ASCII case-insensitively because
+  generated SQL is unquoted, so `TOKEN` reaches the column `token`; a
+  qualified reference to a table outside the query fails closed.
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
   in typed bulk updates. A clear operation leaves subsequent bind positions intact.

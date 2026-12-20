@@ -93,9 +93,20 @@ impl TableStorage {
         }
     }
 
-    /// The declared column named `name`.
+    /// The declared column `name` refers to. Generated SQL names columns
+    /// unquoted, so PostgreSQL folds a reference's ASCII letters to
+    /// lowercase before resolving it; declared names are lowercase, so the
+    /// lookup compares ASCII case-insensitively.
     pub(crate) fn column(&self, name: &str) -> Option<&'static StorageColumn> {
-        self.columns.iter().find(|column| column.name == name)
+        self.columns
+            .iter()
+            .find(|column| column.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether `qualifier` names this table, compared the way PostgreSQL
+    /// folds an unquoted identifier.
+    pub(crate) fn is_named(&self, qualifier: &str) -> bool {
+        self.table.eq_ignore_ascii_case(qualifier)
     }
 }
 

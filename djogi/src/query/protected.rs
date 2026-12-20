@@ -27,7 +27,10 @@
 //!
 //! Column references are resolved the way PostgreSQL resolves the SQL they
 //! are emitted into, against the query's scope: the model the query runs on
-//! and, inside a subquery, the subquery's model nested within it.
+//! and, inside a subquery, the subquery's model nested within it. Generated
+//! SQL names columns, tables and aliases unquoted, and PostgreSQL folds an
+//! unquoted identifier's ASCII letters to lowercase, so every name compares
+//! ASCII case-insensitively: `TOKEN` refers to the column `token`.
 //!
 //! - A bare name resolves innermost-first: the first table in scope that
 //!   declares the column decides its classification. A name no table in
@@ -159,6 +162,17 @@ struct Frame {
     alias: Option<&'static str>,
 }
 
+impl Frame {
+    /// Whether `qualifier` names this table or its alias. Qualifiers are
+    /// emitted unquoted, so they compare ASCII case-insensitively.
+    fn is_named(&self, qualifier: &str) -> bool {
+        self.storage.is_named(qualifier)
+            || self
+                .alias
+                .is_some_and(|alias| alias.eq_ignore_ascii_case(qualifier))
+    }
+}
+
 /// The tables a query's column references can resolve to, outermost first.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
@@ -229,10 +243,11 @@ impl OperandScope {
     /// Resolve `reference` as PostgreSQL would resolve it in this scope.
     fn resolve(&self, reference: &'static str) -> Resolution {
         if let Some((qualifier, column)) = reference.rsplit_once('.') {
-            let Some(frame) =
-                self.frames.iter().rev().find(|frame| {
-                    frame.storage.table == qualifier || frame.alias == Some(qualifier)
-                })
+            let Some(frame) = self
+                .frames
+                .iter()
+                .rev()
+                .find(|frame| frame.is_named(qualifier))
             else {
                 return Resolution::Unresolved;
             };
@@ -606,7 +621,7 @@ fn check_qualified(
         .frames
         .iter()
         .rev()
-        .find(|frame| frame.storage.table == table || frame.alias == Some(table))
+        .find(|frame| frame.is_named(table))
     else {
         let root = scope.root_storage();
         return Err(ProtectedOperandError::UnresolvedColumn {
@@ -1027,6 +1042,40 @@ mod tests {
             "token",
             OperandUse::Predicate,
         );
+    }
+
+    #[test]
+    fn references_fold_case_like_unquoted_sql() {
+        // `TOKEN` and `VAULTS.Token` reach the column `token` once
+        // PostgreSQL folds the unquoted identifiers.
+        let bare = field::<Vault, String>("TOKEN").eq("plain".to_string());
+        assert_encrypted(
+            check_queryset(&vault_qs(bare)),
+            "token",
+            OperandUse::Predicate,
+        );
+        let qualified = Condition::Leaf(Leaf::new(
+            "VAULTS.Token",
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ));
+        assert_encrypted(
+            check_queryset(&vault_qs(qualified)),
+            "token",
+            OperandUse::Predicate,
+        );
+        let ordering: QuerySet<Vault> =
+            QuerySet::new().order_by(|_| field::<Vault, String>("Secret").asc());
+        assert_encrypted(check_queryset(&ordering), "secret", OperandUse::Ordering);
+        let target: UpdateAssignment<Vault> = field::<Vault, Vec<u8>>("TOKEN").set(vec![1]);
+        assert_encrypted(
+            check_assignments(&OperandScope::of::<Vault>(), &[target]),
+            "token",
+            OperandUse::Assignment,
+        );
+        // A null test keeps its exemption under any spelling.
+        let null = field::<Vault, Option<String>>("Token").is_null();
+        assert_eq!(check_queryset(&vault_qs(null)), Ok(()));
     }
 
     #[test]
