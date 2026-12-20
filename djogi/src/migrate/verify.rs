@@ -105,7 +105,7 @@
     reason = "VerifyRunError exposes the failing catalog query and its database error by value"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::context::DjogiContext;
@@ -1607,25 +1607,75 @@ fn diff_primary_key(
     }
 }
 
-/// Match the bare UNIQUE emitted by Djogi for a non-PK column. The
-/// catalog reader has already checked ownership and constraint semantics.
-fn matches_inline_unique(snapshot: &AppliedSchema, index: &IndexSchema) -> bool {
+/// The Verify projection checks ownership, validity, immediacy and key
+/// semantics in the catalog. A standalone index cannot satisfy a column
+/// constraint even when it has the expected name.
+fn inline_key(index: &IndexSchema) -> Option<(&str, &str)> {
     let IndexTargetSchema::Columns(columns) = &index.target else {
-        return false;
+        return None;
     };
     let [column] = columns.as_slice() else {
+        return None;
+    };
+    (index.kind == IndexKindSchema::UniqueConstraint
+        && index.index_type == IndexTypeSchema::BTree
+        && index.include.is_empty()
+        && index.predicate.is_none()
+        && !index.nulls_not_distinct)
+        .then_some((&index.table, &column.name))
+}
+
+fn matches_inline_unique(snapshot: &AppliedSchema, index: &IndexSchema) -> bool {
+    let Some((table, column)) = inline_key(index) else {
         return false;
     };
-    index.kind == IndexKindSchema::UniqueConstraint
-        && index.index_type == IndexTypeSchema::BTree
-        && index.name == super::sql::unique_constraint_name(&index.table, &column.name)
-        && snapshot.models.get(&index.table).is_some_and(|table| {
-            !table.primary_key.columns.contains(&column.name)
-                && table
-                    .columns
-                    .iter()
-                    .any(|c| c.unique && c.name == column.name)
+    index.name == super::sql::unique_constraint_name(table, column)
+        && snapshot.models.get(table).is_some_and(|model| {
+            !matches!(model.primary_key.columns.as_slice(), [pk] if pk == column)
+                && model.columns.iter().any(|c| c.unique && c.name == column)
         })
+}
+
+/// Inline UNIQUE is recorded on the column, outside the explicit index
+/// list. PostgreSQL chooses names for bare UNIQUE and may clip long names
+/// or disambiguate collisions. Check the key by shape for D610, leaving
+/// unexpected names to D611. A separately declared key has its own checks.
+fn diff_inline_keys(
+    snapshot: &AppliedSchema,
+    live: &AppliedSchema,
+    explicit: &BTreeMap<&str, &IndexSchema>,
+    diagnostics: &mut Vec<VerifyDiagnostic>,
+) {
+    let available: BTreeSet<_> = live
+        .indexes
+        .iter()
+        .filter(|index| !explicit.contains_key(index.name.as_str()))
+        .filter_map(inline_key)
+        .collect();
+    for (table, model) in &snapshot.models {
+        let Some(actual) = live.models.get(table) else {
+            continue; // D601 already identifies the missing table.
+        };
+        let present: BTreeSet<_> = actual.columns.iter().map(|c| c.name.as_str()).collect();
+        for column in model.columns.iter().filter(|c| c.unique) {
+            let name = column.name.as_str();
+            if matches!(model.primary_key.columns.as_slice(), [pk] if pk == name)
+                || !present.contains(name)
+                || available.contains(&(table.as_str(), name))
+            {
+                continue; // D608 covers the PK and D603 covers a missing column.
+            }
+            let key = super::sql::unique_constraint_name(table, name);
+            diagnostics.push(VerifyDiagnostic {
+                code: "D610".into(),
+                severity: VerifySeverity::Error,
+                message: format!(
+                    "missing UNIQUE constraint on `{table}.{name}` in the live database"
+                ),
+                location: Some(format!("index:{key}")),
+            });
+        }
+    }
 }
 
 /// Compare the snapshot's index list to the live projection.
@@ -1650,6 +1700,8 @@ fn diff_indexes(
         .collect();
     let live_by_name: BTreeMap<&str, &IndexSchema> =
         live.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
+
+    diff_inline_keys(snapshot, live, &snap_by_name, diagnostics);
 
     // D610 — snapshot index missing in live DB.
     for name in snap_by_name.keys() {
@@ -2654,6 +2706,98 @@ mod tests {
         diagnostics.clear();
         diff_indexes(&snap, &live, &mut diagnostics);
         assert_eq!(diagnostics[0].code, "D611");
+    }
+
+    #[test]
+    fn inline_unique_drift_checks_shape_and_keeps_explicit_keys_separate() {
+        let mut snap = empty_snapshot();
+        let mut email = col("email", "TEXT", true);
+        email.unique = true;
+        snap.models
+            .insert("users".into(), table("users", vec![email]));
+        let mut live = snap.clone();
+        let mut key = idx_with_columns("users_email_key", "users", &["email"]);
+        key.kind = IndexKindSchema::UniqueConstraint;
+        let mut alternate = key.clone();
+        alternate.name = "users_email_key1".into();
+
+        let codes = |snapshot: &AppliedSchema, actual: &AppliedSchema| {
+            let mut out = Vec::new();
+            diff_indexes(snapshot, actual, &mut out);
+            out.into_iter().map(|d| d.code).collect::<Vec<_>>()
+        };
+        assert_eq!(codes(&snap, &live), ["D610"]);
+        live.indexes = vec![alternate.clone()];
+        assert_eq!(codes(&snap, &live), ["D611"]);
+        let mut composite = idx_with_columns(&key.name, "users", &["email", "tenant"]);
+        composite.kind = IndexKindSchema::UniqueConstraint;
+        for substitute in [
+            composite,
+            IndexSchema {
+                kind: IndexKindSchema::UniqueIndex,
+                ..key.clone()
+            },
+            IndexSchema {
+                table: "elsewhere".into(),
+                ..key.clone()
+            },
+            IndexSchema {
+                nulls_not_distinct: true,
+                ..key.clone()
+            },
+            IndexSchema {
+                include: vec!["name".into()],
+                ..key.clone()
+            },
+            IndexSchema {
+                predicate: Some("active".into()),
+                ..key.clone()
+            },
+            IndexSchema {
+                target: idx_with_columns("x", "users", &["phone"]).target,
+                ..key.clone()
+            },
+        ] {
+            live.indexes = vec![substitute];
+            assert_eq!(codes(&snap, &live), ["D610", "D611"]);
+        }
+        snap.indexes.push(alternate.clone());
+        live.indexes = vec![alternate];
+        assert_eq!(codes(&snap, &live), ["D610"]);
+        live.indexes.push(key);
+        assert!(codes(&snap, &live).is_empty());
+    }
+
+    #[test]
+    fn composite_pk_does_not_imply_single_column_uniqueness() {
+        let mut snap = empty_snapshot();
+        let mut id = col("id", "BIGINT", false);
+        id.unique = true;
+        snap.models.insert(
+            "people".into(),
+            table("people", vec![id, col("region", "TEXT", false)]),
+        );
+        let mut live = snap.clone();
+        let mut out = Vec::new();
+        diff_indexes(&snap, &live, &mut out);
+        assert!(out.is_empty());
+        snap.models
+            .get_mut("people")
+            .unwrap()
+            .primary_key
+            .columns
+            .push("region".into());
+        diff_indexes(&snap, &live, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].code, "D610");
+        out.clear();
+        live.models.get_mut("people").unwrap().columns.remove(0);
+        diff_indexes(&snap, &live, &mut out);
+        diff_indexes(&snap, &empty_snapshot(), &mut out);
+        assert!(
+            out.is_empty(),
+            "missing tables and columns have separate diagnostics"
+        );
     }
 
     #[test]

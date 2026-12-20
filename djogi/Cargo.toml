@@ -1321,3 +1321,8 @@ required-features = ["aes-codec"]
 name = "verify_outbox_scoping"
 path = "../tests/integration/verify_outbox_scoping.rs"
 harness = true
+
+[[test]]
+name = "verify_column_unique"
+path = "../tests/integration/verify_column_unique.rs"
+harness = true
