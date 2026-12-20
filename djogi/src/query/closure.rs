@@ -250,6 +250,11 @@ pub struct MaterializeClosureReport {
 /// bad identifier surfaces as [`DjogiError::Validation`] before any
 /// SQL is built — adopters cannot accidentally smuggle SQL through
 /// the column-name accessors or shadow framework-internal aliases.
+/// # Columns encrypted at rest
+/// The helper writes and joins the four closure columns in SQL, where no
+/// field codec runs, so none of them may be encrypted at rest; a terminal
+/// refuses such a closure model with
+/// [`DjogiError::ProtectedOperand`] before any SQL.
 /// # `Source = T` binding
 /// The associated `Source` type pins the closure model to its source
 /// model at the type level. `T::materialize_closure::<C>` accepts only
@@ -305,20 +310,6 @@ where
     C: ClosureModel<Source = T>,
 {
     async move {
-        // Empty-roots short-circuit. `roots: Some(vec![])` means
-        // "walk closure for no source rows" — we honour that by
-        // returning a zeroed report rather than emitting `WHERE id
-        // IN ()` which Postgres rejects as a syntax error. Doing
-        // this before identifier validation is intentional: even a
-        // mis-configured closure model with bad column names
-        // shouldn't fail when the caller asked for no work.
-        if matches!(&opts.roots, Some(ids) if ids.is_empty()) {
-            return Ok(MaterializeClosureReport {
-                rows_written: 0,
-                sources_visited: 0,
-            });
-        }
-
         // Reject self-FK-less source models with a descriptive
         // error before reaching the SQL builder. Mirrors B3's
         // `check_edges_present` contract for `full_ancestors`.
@@ -333,6 +324,20 @@ where
         // Validate every closure-model column-name accessor up-front.
         // See [`validate_closure_metadata_idents`] for the contract.
         validate_closure_metadata_idents::<C>()?;
+        check_closure_columns::<C>(crate::query::protected::OperandUse::InsertTarget)?;
+
+        // Empty-roots short-circuit. `roots: Some(vec![])` means
+        // "walk closure for no source rows" — we honour that by
+        // returning a zeroed report rather than emitting `WHERE id
+        // IN ()` which Postgres rejects as a syntax error. It runs
+        // after validation, so a misconfigured closure model fails for
+        // every input rather than only once there is work to do.
+        if matches!(&opts.roots, Some(ids) if ids.is_empty()) {
+            return Ok(MaterializeClosureReport {
+                rows_written: 0,
+                sources_visited: 0,
+            });
+        }
 
         auto_set_tenant::<T>(ctx).await?;
 
@@ -398,6 +403,77 @@ pub(crate) fn validate_closure_metadata_idents<C: ClosureModel>() -> Result<(), 
         })?;
     }
     Ok(())
+}
+
+/// Refuse a closure table whose key columns are encrypted at rest.
+///
+/// Materialization writes structural ids, depths and path counts into the
+/// four closure columns, arbitrates `ON CONFLICT` on three of them and
+/// assigns the fourth from `EXCLUDED`, and a closure-pair join compares
+/// them with row keys — all in SQL where no field codec runs. Each
+/// column is classified against the closure model's own storage and, when
+/// [`ClosureModel::table`] names a different relation, against every
+/// registered model mapping that table. A relation no model maps (a view
+/// over another table) has no at-rest metadata; there the integer values
+/// the helper writes and compares cannot meet an encrypted (`BYTEA`)
+/// column at all, so PostgreSQL rejects the statement.
+fn check_closure_columns<C: ClosureModel>(
+    usage: crate::query::protected::OperandUse,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    check_closure_columns_against::<C>(
+        usage,
+        ::inventory::iter::<crate::descriptor::ModelDescriptor>(),
+    )
+}
+
+/// [`check_closure_columns`] against an explicit set of registered models.
+fn check_closure_columns_against<'a, C: ClosureModel>(
+    usage: crate::query::protected::OperandUse,
+    registered: impl IntoIterator<Item = &'a crate::descriptor::ModelDescriptor>,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    use crate::query::ProtectedOperandError;
+    use crate::query::protected::{OperandScope, check_column};
+    let columns = [
+        C::source_column(),
+        C::ancestor_column(),
+        C::depth_column(),
+        C::path_count_column(),
+    ];
+    let own = C::__djogi_table_storage();
+    let scope = OperandScope::root(own);
+    for column in columns {
+        check_column(&scope, column, usage)?;
+    }
+    if own.is_named(C::table()) {
+        return Ok(());
+    }
+    for model in registered {
+        if !model.table_name.eq_ignore_ascii_case(C::table()) {
+            continue;
+        }
+        for column in columns {
+            let encrypted = model.fields.iter().find(|field| {
+                field.name.eq_ignore_ascii_case(column)
+                    && field.protected.is_some_and(|p| p.codec.is_some())
+            });
+            if let Some(field) = encrypted {
+                return Err(ProtectedOperandError::EncryptedColumn {
+                    model: model.type_name,
+                    table: model.table_name,
+                    column: field.name,
+                    usage,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`check_closure_columns`] for a closure-pair join, whose closure columns
+/// are join keys.
+pub(crate) fn check_closure_join_columns<C: ClosureModel>()
+-> Result<(), crate::query::ProtectedOperandError> {
+    check_closure_columns::<C>(crate::query::protected::OperandUse::JoinKey)
 }
 
 /// Pure SQL emitter for the materialize-closure CTE — never touches a
@@ -1215,5 +1291,123 @@ mod tests {
         static MINI_DESC_NO_EDGES: ModelDescriptor =
             model_descriptor("MiniNoEdges", "mini_no_edges", PkType::HeerId, NO_FIELDS);
         assert_eq!(MINI_DESC_NO_EDGES.self_fk_count(), 0);
+    }
+
+    mod encrypted {
+        //! Closure columns are classified against columns encrypted at rest.
+        use super::super::*;
+        use crate::descriptor::{
+            FieldDescriptor, FieldSqlType, ModelDescriptor, PkType, ProtectedFieldMetadata,
+            RedactionPolicy, RetentionLabel, Sensitivity, field_descriptor, model_descriptor,
+        };
+        use crate::query::ProtectedOperandError;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+
+        fake_storage_model!(VaultClosure, "vaults", VAULT_COLUMNS);
+        impl ClosureModel for VaultClosure {
+            type Source = super::MiniTree;
+            fn source_column() -> &'static str {
+                "id"
+            }
+            fn ancestor_column() -> &'static str {
+                "label"
+            }
+            fn depth_column() -> &'static str {
+                "TOKEN"
+            }
+            fn path_count_column() -> &'static str {
+                "label"
+            }
+        }
+
+        // A closure model whose own storage is plain but whose table
+        // override names another relation.
+        fake_storage_model!(ViewClosure, "closure_view_owner", VAULT_COLUMNS_PLAIN);
+        static VAULT_COLUMNS_PLAIN: [crate::storage_identity::StorageColumn; 0] = [];
+        impl ClosureModel for ViewClosure {
+            type Source = super::MiniTree;
+            fn table() -> &'static str {
+                "secret_rows"
+            }
+            fn source_column() -> &'static str {
+                "source_id"
+            }
+            fn ancestor_column() -> &'static str {
+                "ancestor_id"
+            }
+            fn depth_column() -> &'static str {
+                "depth"
+            }
+            fn path_count_column() -> &'static str {
+                "payload"
+            }
+        }
+
+        const ENCRYPTED: Option<ProtectedFieldMetadata> = Some(ProtectedFieldMetadata {
+            sensitivity: Sensitivity::Secret,
+            rationale: "test",
+            redaction: RedactionPolicy::None,
+            codec: Some("aes256_gcm_v1"),
+            retention: RetentionLabel::Standard,
+        });
+        static SECRET_ROW_FIELDS: [FieldDescriptor; 2] = [
+            field_descriptor("source_id", FieldSqlType::BigInt, false),
+            FieldDescriptor {
+                protected: ENCRYPTED,
+                ..field_descriptor("payload", FieldSqlType::Bytea, true)
+            },
+        ];
+        static SECRET_ROWS: ModelDescriptor = model_descriptor(
+            "SecretRow",
+            "secret_rows",
+            PkType::HeerId,
+            &SECRET_ROW_FIELDS,
+        );
+
+        #[test]
+        fn closure_columns_cannot_be_encrypted() {
+            for usage in [OperandUse::InsertTarget, OperandUse::JoinKey] {
+                assert_eq!(
+                    check_closure_columns_against::<VaultClosure>(usage, []),
+                    Err(ProtectedOperandError::EncryptedColumn {
+                        model: "VaultClosure",
+                        table: "vaults",
+                        column: "token",
+                        usage,
+                    })
+                );
+            }
+            assert_eq!(
+                check_closure_join_columns::<VaultClosure>(),
+                Err(ProtectedOperandError::EncryptedColumn {
+                    model: "VaultClosure",
+                    table: "vaults",
+                    column: "token",
+                    usage: OperandUse::JoinKey,
+                })
+            );
+        }
+
+        #[test]
+        fn an_overridden_table_is_classified_through_its_registered_model() {
+            assert_eq!(
+                check_closure_columns_against::<ViewClosure>(
+                    OperandUse::InsertTarget,
+                    [&SECRET_ROWS]
+                ),
+                Err(ProtectedOperandError::EncryptedColumn {
+                    model: "SecretRow",
+                    table: "secret_rows",
+                    column: "payload",
+                    usage: OperandUse::InsertTarget,
+                })
+            );
+            // A relation no model maps carries no at-rest metadata.
+            assert_eq!(
+                check_closure_columns_against::<ViewClosure>(OperandUse::InsertTarget, []),
+                Ok(())
+            );
+        }
     }
 }

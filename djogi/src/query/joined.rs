@@ -379,6 +379,11 @@ pub struct JoinedQuerySet<L: Model, R: Model> {
     /// Optional closure-pair join — set by
     /// [`left_join_closure_pair`](JoinedQuerySet::left_join_closure_pair).
     pub(crate) closure_pair: Option<ClosurePairJoin>,
+    /// Classifies the joined closure model's key columns against columns
+    /// encrypted at rest; set with [`Self::closure_pair`] and run by every
+    /// terminal's operand check.
+    pub(crate) closure_columns_check:
+        Option<fn() -> Result<(), crate::query::ProtectedOperandError>>,
     /// Covariant tag for both model parameters; never owned or borrowed.
     pub(crate) _marker: PhantomData<fn() -> (L, R)>,
 }
@@ -409,6 +414,7 @@ impl<L: Model, R: Model> Clone for JoinedQuerySet<L, R> {
             limit: self.limit,
             offset: self.offset,
             closure_pair: self.closure_pair.clone(),
+            closure_columns_check: self.closure_columns_check,
             _marker: PhantomData,
         }
     }
@@ -422,6 +428,9 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
         use crate::query::protected::{OperandScope, check_order, check_queryset};
         check_queryset(&self.left)?;
         check_queryset(&self.right)?;
+        if let Some(check) = self.closure_columns_check {
+            check()?;
+        }
         for pair_order in &self.ordering {
             let scope = match pair_order.side {
                 PairSide::Left => OperandScope::of::<L>(),
@@ -619,6 +628,7 @@ impl<L: Model> JoinedQuerySet<L, L> {
             depth_column: C::depth_column(),
             path_count_column: C::path_count_column(),
         });
+        self.closure_columns_check = Some(crate::query::closure::check_closure_join_columns::<C>);
         self
     }
 }
@@ -772,6 +782,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_columns_check: None,
             _marker: PhantomData,
         }
     }
@@ -816,6 +827,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_columns_check: None,
             _marker: PhantomData,
         }
     }

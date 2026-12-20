@@ -164,6 +164,10 @@ encrypted column cannot take part in them:
   insert target, as a value copied from the source, and inside an action
   expression. Every branch is checked, including one no source row would
   reach.
+- **Closure tables** (`Model::materialize_closure`, and closure-pair joins)
+  write and join on the closure model's four key columns in SQL; a key
+  column that is encrypted — on the closure model, or on a registered model
+  of the table an overridden `ClosureModel::table` names — is refused.
 
 The terminals refuse before any SQL, tenant statement or `none()`
 short-circuit. To copy rows of an encrypted model, read them and write them

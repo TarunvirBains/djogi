@@ -211,6 +211,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a copied source value, or inside an action expression — in every
   branch, including ones no source row reaches.
 
+- **Closure tables validate their key columns.** `materialize_closure` and
+  closure-pair joins refuse a closure key column encrypted at rest — on the
+  closure model or on a registered model of the table an overridden
+  `ClosureModel::table` names — with `DjogiError::ProtectedOperand`.
+  `materialize_closure` now validates its closure model before the
+  empty-`roots` return, so a misconfigured model fails for every input.
+
 - **Filter clauses validate their column.** `FilterClause::from_lookup` (and
   the hidden parts path the generated filter builders use) panics when the
   column is not a plain SQL identifier, matching the generated field
