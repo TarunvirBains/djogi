@@ -301,7 +301,7 @@ pub(crate) fn decode_linestring(bytes: &[u8]) -> Result<super::LineString, GeoEr
         points.push(p);
         pos = next;
     }
-    super::LineString::new(&points)
+    super::LineString::from_points(points)
         .map_err(|e| GeoError::MalformedEwkb(format!("decoded LineString failed validation: {e}")))
 }
 
@@ -425,7 +425,7 @@ pub(crate) fn decode_multipoint(bytes: &[u8]) -> Result<super::MultiPoint, GeoEr
         points.push(p);
         pos = next;
     }
-    super::MultiPoint::new(&points)
+    super::MultiPoint::from_points(points)
         .map_err(|e| GeoError::MalformedEwkb(format!("decoded MultiPoint failed validation: {e}")))
 }
 
@@ -509,7 +509,7 @@ pub(crate) fn decode_multilinestring(bytes: &[u8]) -> Result<super::MultiLineStr
             points.push(p);
             pos = next;
         }
-        let ls = super::LineString::new(&points).map_err(|e| {
+        let ls = super::LineString::from_points(points).map_err(|e| {
             GeoError::MalformedEwkb(format!(
                 "MultiLineString sub-linestring {li} failed validation: {e}"
             ))
@@ -599,6 +599,9 @@ pub(crate) fn decode_multipolygon(bytes: &[u8]) -> Result<super::MultiPolygon, G
 
 #[cfg(test)]
 mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
     use super::*;
     use crate::geo::{GeoPoint, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon};
 
@@ -1192,5 +1195,163 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ── allocation reuse ─────────────────────────────────────────────────────
+    //
+    // A decoder reserves storage for the elements it is about to read, and the
+    // geometry it returns must keep that same storage: copying the elements into a
+    // second vector would allocate the same amount again, outside the fallible
+    // reservation. These tests count allocations of one exact size on the calling
+    // thread, so small inputs are enough and tests running on other threads cannot
+    // disturb the count.
+
+    thread_local! {
+        /// The allocation size being counted on this thread, if any.
+        static WATCHED_SIZE: Cell<Option<usize>> = const { Cell::new(None) };
+        /// Allocations of the watched size made on this thread since the watch began.
+        static WATCHED_HITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn note_allocation(size: usize) {
+        if WATCHED_SIZE.get() == Some(size) {
+            WATCHED_HITS.set(WATCHED_HITS.get() + 1);
+        }
+    }
+
+    /// The system allocator, plus a per-thread count of allocations of one size.
+    struct WatchingAllocator;
+
+    // SAFETY: every method forwards its arguments unchanged to `System`, which
+    // upholds the `GlobalAlloc` contract. The counters are `const`-initialised
+    // thread-locals without destructors, so touching them never allocates and
+    // cannot recurse into the allocator.
+    unsafe impl GlobalAlloc for WatchingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            note_allocation(layout.size());
+            // SAFETY: the caller upholds the contract of `GlobalAlloc::alloc`.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            note_allocation(layout.size());
+            // SAFETY: the caller upholds the contract of `GlobalAlloc::alloc_zeroed`.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            note_allocation(new_size);
+            // SAFETY: the caller upholds the contract of `GlobalAlloc::realloc`; `ptr`
+            // was allocated by `System` through this allocator with `layout`.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the caller upholds the contract of `GlobalAlloc::dealloc`; `ptr`
+            // was allocated by `System` through this allocator with `layout`.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: WatchingAllocator = WatchingAllocator;
+
+    /// Run `f`, returning its result and how many allocations of exactly `size` bytes
+    /// it made on the calling thread.
+    fn count_allocations_of<R>(size: usize, f: impl FnOnce() -> R) -> (R, usize) {
+        WATCHED_HITS.set(0);
+        WATCHED_SIZE.set(Some(size));
+        let result = f();
+        WATCHED_SIZE.set(None);
+        (result, WATCHED_HITS.get())
+    }
+
+    const POINT_BYTES: usize = std::mem::size_of::<GeoPoint>();
+
+    /// `count` distinct in-range points, shifted north by `shift` degrees.
+    fn spread(count: u32, shift: f64) -> Vec<GeoPoint> {
+        (0..count)
+            .map(|i| pt(shift + f64::from(i) * 0.5, f64::from(i)))
+            .collect()
+    }
+
+    /// A closed ring of `len` points: the last point repeats the first.
+    fn closed_ring(len: u32, shift: f64) -> Vec<GeoPoint> {
+        let mut ring = spread(len - 1, shift);
+        ring.push(ring[0]);
+        ring
+    }
+
+    #[test]
+    fn linestring_decode_keeps_the_storage_it_reserved() {
+        let points = spread(37, 0.0);
+        let bytes = LineString::new(&points).unwrap().to_ewkb_bytes();
+        let (decoded, allocations) =
+            count_allocations_of(points.len() * POINT_BYTES, || decode_linestring(&bytes));
+        assert_eq!(decoded.unwrap().points(), points.as_slice());
+        assert_eq!(
+            allocations, 1,
+            "decoding must not copy the points it reserved"
+        );
+    }
+
+    #[test]
+    fn multipoint_decode_keeps_the_storage_it_reserved() {
+        let points = spread(41, 0.0);
+        let bytes = MultiPoint::new(&points).unwrap().to_ewkb_bytes();
+        let (decoded, allocations) =
+            count_allocations_of(points.len() * POINT_BYTES, || decode_multipoint(&bytes));
+        assert_eq!(decoded.unwrap().points(), points.as_slice());
+        assert_eq!(
+            allocations, 1,
+            "decoding must not copy the points it reserved"
+        );
+    }
+
+    #[test]
+    fn multilinestring_decode_keeps_the_storage_each_line_reserved() {
+        let lines: Vec<LineString> = (0..3)
+            .map(|k| LineString::new(&spread(29, f64::from(k) * 10.0)).unwrap())
+            .collect();
+        let bytes = MultiLineString::new(lines.clone()).unwrap().to_ewkb_bytes();
+        let (decoded, allocations) =
+            count_allocations_of(29 * POINT_BYTES, || decode_multilinestring(&bytes));
+        assert_eq!(decoded.unwrap().lines(), lines.as_slice());
+        assert_eq!(
+            allocations, 3,
+            "each line must keep the storage reserved for its points"
+        );
+    }
+
+    #[test]
+    fn polygon_decode_keeps_the_storage_each_ring_reserved() {
+        let (outer, hole) = (closed_ring(23, 0.0), closed_ring(23, 40.0));
+        let bytes = Polygon::with_holes(outer.clone(), vec![hole.clone()])
+            .unwrap()
+            .to_ewkb_bytes();
+        let (decoded, allocations) =
+            count_allocations_of(23 * POINT_BYTES, || decode_polygon(&bytes));
+        assert_eq!(decoded.unwrap().rings(), [outer, hole].as_slice());
+        assert_eq!(
+            allocations, 2,
+            "each ring must keep the storage reserved for its points"
+        );
+    }
+
+    #[test]
+    fn multipolygon_decode_keeps_the_storage_each_ring_reserved() {
+        let polygon = |shift: f64| {
+            Polygon::with_holes(closed_ring(23, shift), vec![closed_ring(23, shift + 20.0)])
+                .unwrap()
+        };
+        let polygons = vec![polygon(0.0), polygon(40.0)];
+        let bytes = MultiPolygon::new(polygons.clone()).unwrap().to_ewkb_bytes();
+        let (decoded, allocations) =
+            count_allocations_of(23 * POINT_BYTES, || decode_multipolygon(&bytes));
+        assert_eq!(decoded.unwrap().polygons(), polygons.as_slice());
+        assert_eq!(
+            allocations, 4,
+            "each ring must keep the storage reserved for its points"
+        );
     }
 }

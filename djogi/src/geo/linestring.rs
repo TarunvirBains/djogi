@@ -42,15 +42,28 @@ impl LineString {
     /// supplied. Each `GeoPoint` is assumed to be valid (already constructed
     /// via `GeoPoint::new`).
     pub fn new(points: &[GeoPoint]) -> Result<Self, GeoError> {
-        if points.len() < 2 {
-            return Err(GeoError::InvalidLineString {
-                got: points.len(),
-                need: 2,
-            });
-        }
+        Self::check_point_count(points.len())?;
         Ok(Self {
             points: points.to_vec(),
         })
+    }
+
+    /// Build a `LineString` that takes ownership of `points` instead of copying a
+    /// slice. It applies exactly the validation [`LineString::new`] does, so the two
+    /// cannot disagree about what a valid `LineString` is. The EWKB decoder uses it
+    /// to keep the storage it reserved for the points rather than allocate a second
+    /// copy outside that fallible reservation.
+    pub(crate) fn from_points(points: Vec<GeoPoint>) -> Result<Self, GeoError> {
+        Self::check_point_count(points.len())?;
+        Ok(Self { points })
+    }
+
+    /// The minimum-point rule, shared by every constructor.
+    fn check_point_count(len: usize) -> Result<(), GeoError> {
+        if len < 2 {
+            return Err(GeoError::InvalidLineString { got: len, need: 2 });
+        }
+        Ok(())
     }
 
     /// Return a slice over the constituent points.
@@ -226,5 +239,34 @@ mod tests {
         // The `FromSql` codec shares the decoder, so values read from a `geography`
         // column get the same check.
         assert!(<LineString as FromSql>::from_sql(&Type::BYTEA, &bytes).is_err());
+    }
+
+    #[test]
+    fn from_points_takes_ownership_without_copying() {
+        let mut points = Vec::with_capacity(8);
+        points.extend([p(0.0, 0.0), p(1.0, 1.0), p(2.0, 2.0)]);
+        let address = points.as_ptr();
+
+        let ls = LineString::from_points(points).unwrap();
+
+        assert_eq!(ls.points.as_ptr(), address, "the vector must be moved");
+        assert_eq!(ls.points.capacity(), 8, "its capacity must be untouched");
+        assert_eq!(ls.points().len(), 3);
+    }
+
+    #[test]
+    fn from_points_applies_the_validation_of_new() {
+        for len in 0..4 {
+            let points: Vec<GeoPoint> = (0..len).map(|i| p(f64::from(i), 0.0)).collect();
+            match (LineString::new(&points), LineString::from_points(points)) {
+                (Ok(by_slice), Ok(by_vec)) => assert_eq!(by_slice, by_vec),
+                (Err(by_slice), Err(by_vec)) => {
+                    assert_eq!(by_slice.to_string(), by_vec.to_string());
+                }
+                (by_slice, by_vec) => {
+                    panic!("constructors disagree for {len} point(s): {by_slice:?} vs {by_vec:?}")
+                }
+            }
+        }
     }
 }
