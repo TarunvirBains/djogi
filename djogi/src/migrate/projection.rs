@@ -206,9 +206,9 @@ pub enum ProjectionError {
     /// can fix the whole registry in one round.
     RelationAccessorCollisions(crate::relation::registry::RelationRegistryError),
     /// The registered models disagree about storage identity: two non-proxy
-    /// models map one table of the same app, a proxy's parent is unknown or
-    /// its chain loops, or a proxy's table or declared columns do not match
-    /// its storage owner. Surfaced before any
+    /// models map one table (in any apps), a model maps an events model's
+    /// outbox table, a proxy's parent is unknown or its chain loops, or a
+    /// proxy's table or declared columns do not match its storage owner. Surfaced before any
     /// per-bucket projection so an encrypted column's identity is never
     /// projected from an inconsistent registry. See
     /// [`crate::storage_identity::validate_storage_registry`].
@@ -2861,34 +2861,42 @@ mod tests {
     }
 
     #[test]
-    fn same_table_name_in_different_buckets_is_fine() {
-        let billing = synth_app("billing", "main");
-        let users = synth_app("users", "main");
-        let m_billing = ModelDescriptor {
-            app: Some("billing"),
-            ..synth_model("settings", "BillingSettings")
-        };
-        let m_users = ModelDescriptor {
-            app: Some("users"),
-            ..synth_model("settings", "UserSettings")
-        };
-        let buckets = project_from_iters(
-            [&m_billing, &m_users],
-            [],
-            [&billing, &users],
-            "2026-04-25T00:00:00Z".to_string(),
-        )
-        .expect("ok — distinct buckets so `settings` is unique within each");
-        let bk_billing = BucketKey {
-            database: "main".to_string(),
-            app: "billing".to_string(),
-        };
-        let bk_users = BucketKey {
-            database: "main".to_string(),
-            app: "users".to_string(),
-        };
-        assert!(buckets[&bk_billing].models.contains_key("settings"));
-        assert!(buckets[&bk_users].models.contains_key("settings"));
+    fn same_table_name_in_different_buckets_is_refused() {
+        // Apps do not namespace tables: both buckets would create and query
+        // one unqualified `settings` table — whatever the apps' database
+        // targets, since a context reaches every model's table on the
+        // database its pool connects to.
+        for users_database in ["main", "crud_log"] {
+            let billing = synth_app("billing", "main");
+            let users = synth_app("users", users_database);
+            let m_billing = ModelDescriptor {
+                app: Some("billing"),
+                ..synth_model("settings", "BillingSettings")
+            };
+            let m_users = ModelDescriptor {
+                app: Some("users"),
+                ..synth_model("settings", "UserSettings")
+            };
+            let err = project_from_iters(
+                [&m_billing, &m_users],
+                [],
+                [&billing, &users],
+                "2026-04-25T00:00:00Z".to_string(),
+            )
+            .expect_err("two owners of one physical table");
+            assert!(
+                matches!(
+                    err,
+                    ProjectionError::StorageIdentity(
+                        crate::storage_identity::StorageIdentityError::SharedTable {
+                            table: "settings",
+                            ..
+                        }
+                    )
+                ),
+                "{users_database}: {err:?}"
+            );
+        }
     }
 
     #[test]

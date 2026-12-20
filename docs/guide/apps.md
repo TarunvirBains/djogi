@@ -60,6 +60,8 @@ pub struct Invoice { /* ... */ }
 - **`app`** — optional. Type path to a `djogi::apps!`-declared struct. `None` places the model in the synthetic global bucket.
 - **`moved_from_app`** — optional. Type path to a prior app. Enables Phase 7's differ to track model-across-app moves without forcing the old app to stay declared.
 
+An app groups models for migrations; it does not namespace their tables. Tables are created and queried by their unqualified name, and a context reaches every model's table on the database its pool connects to, whatever the model's app or that app's database target. A table name therefore has exactly one owning model across every app: building a `DjogiPool` or projecting migrations rejects two non-proxy models that map the same table — compared case-insensitively, as PostgreSQL folds unquoted names — even when they belong to different apps, and rejects a model that maps an events model's `<table>_outbox` table. Share a table between models with [proxies](./proxy.md).
+
 ---
 
 ## Retirement flow (tombstones)

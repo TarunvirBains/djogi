@@ -642,7 +642,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   share a table: when a `DjogiPool` is built (new
   `DjogiError::StorageIdentity`) and when migrations project the registered
   models. Proxy parents, chains, tables, and at-rest columns are validated at
-  the same points (#514).
+  the same points, and so is table ownership: two non-proxy models that map
+  one table are refused (`StorageIdentityError::SharedTable`) whatever their
+  apps and those apps' database targets — generated SQL names tables
+  unqualified and a context reaches every model's table on the database its
+  pool connects to, so apps never partitioned the physical table — and so is
+  a model that maps an events model's `<table>_outbox` table
+  (`StorageIdentityError::OutboxTableCollision`). A project that declared
+  one table name in two apps must rename one table or make one model a
+  proxy (#514).
 
 - Migration snapshots now record each encrypted column's storage identity
   (`ColumnSchema::codec_identity`: owning model and column), and the differ

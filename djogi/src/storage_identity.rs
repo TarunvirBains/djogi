@@ -24,12 +24,14 @@
 //!
 //! [`validate_storage_registry`] covers what one model's expansion cannot
 //! see: two distinct models registering the same type name (which would
-//! share an owner identity), two non-proxy models mapping one table (each
-//! would claim the table's storage, so one could read the other's
-//! encrypted column as plain bytes), proxies whose parent is not
-//! registered or whose chain loops, and proxies whose descriptors disagree
-//! with their root's at-rest columns. It runs when a [`crate::DjogiPool`] is built and
-//! when migrations project the registered models.
+//! share an owner identity), two non-proxy models mapping one table — in
+//! any apps, since generated SQL names tables unqualified — (each would
+//! claim the table's storage, so one could read the other's encrypted
+//! column as plain bytes), a model mapping an events model's outbox table,
+//! proxies whose parent is not registered or whose chain loops, and proxies
+//! whose descriptors disagree with their root's at-rest columns. It runs
+//! when a [`crate::DjogiPool`] is built and when migrations project the
+//! registered models.
 //!
 //! # Where
 //!
@@ -228,15 +230,18 @@ pub enum StorageIdentityError {
         /// Table of the second registration.
         second_table: &'static str,
     },
-    /// Two distinct non-proxy models map the same table of the same app.
-    /// Each would claim to own the table's storage, so their encrypted
-    /// columns would authenticate under different identities — and a model
-    /// declaring an encrypted column as a plain field would read and write
-    /// its ciphertext as ordinary bytes.
+    /// Two distinct non-proxy models map the same table — in the same app
+    /// or in different ones. Generated SQL names a table unqualified, on
+    /// whatever database the context's pool connects to, so both would
+    /// address one physical table: each would claim to own its storage,
+    /// their encrypted columns would authenticate under different
+    /// identities, and a model declaring an encrypted column as a plain
+    /// field would read and write its ciphertext as ordinary bytes.
     #[error(
         "`#[model]`s `{first}` and `{second}` both map table `{table}`; a table has \
-         exactly one storage owner — declare the other model with \
-         `#[model(proxy_for = ...)]` so it shares the owner's storage"
+         exactly one storage owner across every app, because generated SQL names tables \
+         unqualified — declare the other model with `#[model(proxy_for = ...)]` so it \
+         shares the owner's storage, or give it a table of its own"
     )]
     SharedTable {
         /// The table both models map.
@@ -245,6 +250,23 @@ pub enum StorageIdentityError {
         first: &'static str,
         /// The second model's type name.
         second: &'static str,
+    },
+    /// A model maps the `<table>_outbox` table the framework creates and
+    /// writes for an events model (`#[model(events)]`). The outbox table is
+    /// framework-owned: a model over it could read every queued payload and
+    /// insert rows the relay would publish.
+    #[error(
+        "`#[model]` `{model}` maps table `{table}`, which is the outbox table of the events \
+         model `{events_model}`; outbox tables are owned by the framework — give `{model}` \
+         a different table"
+    )]
+    OutboxTableCollision {
+        /// The table the model maps.
+        table: &'static str,
+        /// The model mapping the outbox table.
+        model: &'static str,
+        /// The events model the outbox table belongs to.
+        events_model: &'static str,
     },
     /// A proxy names a parent type that is not a registered model.
     #[error(
@@ -304,14 +326,25 @@ pub enum StorageIdentityError {
 ///
 /// Rejects two distinct descriptors with the same `type_name` (the same
 /// descriptor passed twice is accepted), two distinct non-proxy models that
-/// map the same table of the same app (a table has one storage owner; other
-/// models share it as proxies), a proxy whose parent is unknown or whose
-/// chain does not end at a non-proxy model, and a proxy whose table or
-/// declared columns disagree with its storage owner's: every proxy column
-/// must exist on the owner with the same codec, and an encrypted column
-/// must also agree on nullability. Table names compare as PostgreSQL
-/// compares the unquoted names generated SQL uses; models of different apps
-/// live in different schemas and may reuse a table name.
+/// map the same table (a table has one storage owner; other models share it
+/// as proxies), a model that maps an events model's framework-owned
+/// `<table>_outbox` table, a proxy whose parent is unknown or whose chain
+/// does not end at a non-proxy model, and a proxy whose table or declared
+/// columns disagree with its storage owner's: every proxy column must exist
+/// on the owner with the same codec, and an encrypted column must also
+/// agree on nullability.
+///
+/// # Physical table identity
+///
+/// Table names compare as PostgreSQL compares the unquoted names generated
+/// SQL uses: ASCII case-insensitively. Apps do not partition them. An app
+/// owns a migration directory, not a schema — its tables are created on
+/// the search path like every other — and its database target decides only
+/// where its migrations apply: nothing routes a model's queries to that
+/// database, so a context addresses every model's table on the one database
+/// its pool connects to. Two models in different apps, or in apps with
+/// different database targets, therefore still address one physical table
+/// and are refused like two models of one app.
 ///
 /// # Errors
 ///
@@ -337,14 +370,24 @@ where
         by_name.insert(m.type_name, m);
     }
 
-    let mut owners: BTreeMap<(Option<&'static str>, String), &'a ModelDescriptor> = BTreeMap::new();
+    // Keyed by the folded table name alone: see "Physical table identity".
+    let mut owners: BTreeMap<String, &'a ModelDescriptor> = BTreeMap::new();
     for owner in by_name.values().filter(|m| m.proxy_for.is_none()) {
-        let key = (owner.app, owner.table_name.to_ascii_lowercase());
-        if let Some(first) = owners.insert(key, owner) {
+        if let Some(first) = owners.insert(owner.table_name.to_ascii_lowercase(), owner) {
             return Err(StorageIdentityError::SharedTable {
                 table: owner.table_name,
                 first: first.type_name,
                 second: owner.type_name,
+            });
+        }
+    }
+    for events in by_name.values().filter(|m| m.has_outbox) {
+        let outbox = crate::migrate::naming::outbox_table_name(events.table_name);
+        if let Some(model) = owners.get(&outbox.to_ascii_lowercase()) {
+            return Err(StorageIdentityError::OutboxTableCollision {
+                table: model.table_name,
+                model: model.type_name,
+                events_model: events.type_name,
             });
         }
     }
@@ -542,17 +585,76 @@ mod tests {
                 }),
             );
         }
-        // Proxies share the owner's table by design, and another app's
-        // table of the same name lives in a different schema.
+        // Proxies share the owner's table by design.
         let view = model("SecretView", "secrets", Some("Secret"), &VIEW_FIELDS);
-        let elsewhere = ModelDescriptor {
-            app: Some("billing"),
-            ..model("BillingSecret", "secrets", None, &OWNER_FIELDS)
+        assert_eq!(validate_storage_registry([&owner, &view]), Ok(()));
+    }
+
+    /// Generated SQL names a table unqualified, on whatever database the
+    /// context's pool connects to: apps own migration directories, not
+    /// schemas, and nothing routes a model's queries to its app's database.
+    /// So a table name has one storage owner across every app.
+    #[test]
+    fn apps_do_not_partition_table_ownership() {
+        let in_app = |app: Option<&'static str>, type_name: &'static str| ModelDescriptor {
+            app,
+            ..model(type_name, "secrets", None, &RAW_VIEW_FIELDS)
         };
-        assert_eq!(
-            validate_storage_registry([&owner, &view, &elsewhere]),
-            Ok(())
-        );
+        // `billing` shares the owner's database target; `audit` names
+        // another one; the owner itself is in the synthetic global bucket
+        // or an explicitly assigned app.
+        for owner_app in [None, Some("vaults")] {
+            let owner = ModelDescriptor {
+                app: owner_app,
+                ..model("Secret", "secrets", None, &OWNER_FIELDS)
+            };
+            for other in [
+                in_app(Some("billing"), "BillingSecret"),
+                in_app(Some("audit"), "AuditSecret"),
+                in_app(None, "GlobalSecret"),
+            ] {
+                if other.app == owner.app {
+                    continue;
+                }
+                assert_eq!(
+                    validate_storage_registry([&owner, &other]),
+                    Err(StorageIdentityError::SharedTable {
+                        table: "secrets",
+                        first: other.type_name,
+                        second: "Secret",
+                    }),
+                    "{:?} vs {:?}",
+                    owner.app,
+                    other.app,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_cannot_map_an_events_models_outbox_table() {
+        let events = ModelDescriptor {
+            has_outbox: true,
+            ..model("Secret", "secrets", None, &OWNER_FIELDS)
+        };
+        for table in ["secrets_outbox", "SECRETS_Outbox"] {
+            let squatter = ModelDescriptor {
+                app: Some("billing"),
+                ..model("OutboxReader", table, None, &RAW_VIEW_FIELDS)
+            };
+            assert_eq!(
+                validate_storage_registry([&events, &squatter]),
+                Err(StorageIdentityError::OutboxTableCollision {
+                    table,
+                    model: "OutboxReader",
+                    events_model: "Secret",
+                }),
+            );
+        }
+        // Without events the table has no outbox to collide with.
+        let quiet = model("Secret", "secrets", None, &OWNER_FIELDS);
+        let other = model("SecretsOutbox", "secrets_outbox", None, &RAW_VIEW_FIELDS);
+        assert_eq!(validate_storage_registry([&quiet, &other]), Ok(()));
     }
 
     #[test]

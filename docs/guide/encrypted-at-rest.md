@@ -328,10 +328,15 @@ To inspect stored ciphertext in tests, use the read-only
 When the pool is built and when migrations project the registered models,
 Djogi also rejects two distinct models that register the same Rust type name
 (the type name is the owner half of the identity), and two models that both
-map one table of the same app without one being a proxy of the other: a
-table has exactly one storage owner, so a second, independent model over an
-encrypted table could otherwise read and write the ciphertext as plain
-bytes.
+map one table without one being a proxy of the other: a table has exactly
+one storage owner, so a second, independent model over an encrypted table
+could otherwise read and write the ciphertext as plain bytes. Apps do not
+change this. Generated SQL names tables unqualified, an app owns a migration
+directory rather than a schema, and nothing routes a model's queries to its
+app's database target — a context reaches every model's table on the
+database its pool connects to — so two models in different apps, or in apps
+with different database targets, still address one table. A model that maps
+an events model's `<table>_outbox` table is rejected the same way.
 
 ### Roles an encrypted column cannot play
 
@@ -633,6 +638,7 @@ Two more variants refuse an operation before it reaches the database:
   never a value. Fix the query; nothing was sent.
 - `StorageIdentity` — the registered models disagree about who owns a
   table's storage (a duplicate type name, two independent models over one
+  table — in any apps — a model mapping an events model's `<table>_outbox`
   table, or a proxy that does not match its owner). Raised when a pool is
   built and when migrations project the registry.
 
