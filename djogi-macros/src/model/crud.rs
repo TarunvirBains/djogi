@@ -2246,7 +2246,7 @@ pub fn expand(
             ) -> ::std::result::Result<u64, ::djogi::DjogiError>
             where
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
-                A: ::djogi::query::IntoAssignments,
+                A: ::djogi::query::IntoAssignments<Self>,
             {
                 if ids.is_empty() { return ::std::result::Result::Ok(0); }
                 <Self as ::djogi::model::Model>::objects()
@@ -2273,7 +2273,7 @@ pub fn expand(
             ) -> ::std::result::Result<u64, ::djogi::DjogiError>
             where
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
-                A: ::djogi::query::IntoAssignments,
+                A: ::djogi::query::IntoAssignments<Self>,
             {
                 if ids.is_empty() { return ::std::result::Result::Ok(0); }
                 <Self as ::djogi::model::Model>::objects()
@@ -3411,7 +3411,7 @@ pub fn expand(
                 where
                     F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A
                         + ::std::marker::Send + 'ctx,
-                    A: ::djogi::query::IntoAssignments,
+                    A: ::djogi::query::IntoAssignments<Self>,
                 {
                     let __caller = ::std::panic::Location::caller();
                     async move {

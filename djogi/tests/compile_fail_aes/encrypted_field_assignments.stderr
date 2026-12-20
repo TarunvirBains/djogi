@@ -43,7 +43,7 @@ note: required by a bound in `DjogiField::<M, V>::set_field`
      |
  945 | impl<M: Model, V: IntoFilterValue> DjogiField<M, V> {
 ...
- 964 |     pub fn set_field<T>(self, other: T) -> crate::query::update::UpdateAssignment
+ 964 |     pub fn set_field<T>(self, other: T) -> crate::query::update::UpdateAssignment<M>
  965 |     where
  966 |         T: IntoSqlField<M, V>,
      |            ^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiField::<M, V>::set_field`

@@ -84,14 +84,41 @@ use std::marker::PhantomData;
 /// The inner
 /// `ExprNode` is crate-private so downstream code cannot fabricate
 /// unsafe tree shapes. `column` is always a macro-baked `&'static str`.
-/// `Debug` + `Clone` are derived so callers can log pending assignments
-/// and retry an `UpdateStmt` without re-running the builder closure.
-#[derive(Debug, Clone)]
-pub struct UpdateAssignment {
+/// # Target model
+/// `M` is the model whose field produced the assignment. [`QuerySet::update`]
+/// accepts only assignments for its own model, so an assignment built from
+/// another model's field — even one with the same column name and value
+/// type — is a compile error rather than a write of that model's value
+/// shape into this model's column.
+/// `Clone` and `Debug` are implemented by hand (no `M: Clone` / `M: Debug`
+/// bound) so callers can log pending assignments and retry an
+/// `UpdateStmt` without re-running the builder closure.
+pub struct UpdateAssignment<M: Model> {
     /// SQL column name — macro-baked literal, never user input.
     pub(crate) column: &'static str,
     /// Assignment payload — either a projected literal or an IR tree.
     pub(crate) value: AssignmentValue,
+    /// Target-model tag; never owns or borrows an `M`.
+    pub(crate) _model: PhantomData<fn() -> M>,
+}
+
+impl<M: Model> Clone for UpdateAssignment<M> {
+    fn clone(&self) -> Self {
+        Self {
+            column: self.column,
+            value: self.value.clone(),
+            _model: PhantomData,
+        }
+    }
+}
+
+impl<M: Model> std::fmt::Debug for UpdateAssignment<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateAssignment")
+            .field("column", &self.column)
+            .field("value", &self.value)
+            .finish()
+    }
 }
 
 /// The right-hand side of an `UpdateAssignment`.
@@ -109,7 +136,7 @@ pub(crate) enum AssignmentValue {
     Expr(crate::expr::node::ExprNode),
 }
 
-impl UpdateAssignment {
+impl<M: Model> UpdateAssignment<M> {
     /// Internal constructor for literal assignments — called only by
     /// [`FieldRef::set`] and [`FieldRef::set_optional`]. Kept `pub(crate)` because the public-API path
     /// is the typed `FieldRef::set` surface; hand-building an assignment
@@ -119,6 +146,7 @@ impl UpdateAssignment {
         Self {
             column,
             value: AssignmentValue::Literal(value),
+            _model: PhantomData,
         }
     }
 
@@ -129,6 +157,7 @@ impl UpdateAssignment {
         Self {
             column,
             value: AssignmentValue::Expr(node),
+            _model: PhantomData,
         }
     }
 
@@ -164,7 +193,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     /// Build a typed `SET column = value` assignment for
     /// [`QuerySet::update`].
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set(self, value: V) -> UpdateAssignment {
+    pub fn set(self, value: V) -> UpdateAssignment<M> {
         UpdateAssignment::new(self.column(), value.into_filter_value())
     }
 }
@@ -174,7 +203,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, Option<V>> {
     /// A present value uses the same binding as a non-nullable field.
     /// An absent value emits SQL `NULL` without consuming a bind parameter.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_optional(self, value: Option<V>) -> UpdateAssignment {
+    pub fn set_optional(self, value: Option<V>) -> UpdateAssignment<M> {
         UpdateAssignment::new(
             self.column(),
             value.map_or(FilterValue::Null, IntoFilterValue::into_filter_value),
@@ -200,7 +229,7 @@ impl<M: Model, V: IntoFilterValue> DjogiField<M, Option<V>> {
     /// }
     /// ```
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_optional(self, value: Option<V>) -> crate::query::update::UpdateAssignment {
+    pub fn set_optional(self, value: Option<V>) -> crate::query::update::UpdateAssignment<M> {
         self.into_sql_field().set_optional(value)
     }
 }
@@ -229,7 +258,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     /// [`QuerySet::update`]. `<expr>` composes field references,
     /// arithmetic, and literals via the [`crate::expr::Expr<V>`] IR.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> UpdateAssignment {
+    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> UpdateAssignment<M> {
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
 
@@ -247,7 +276,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     ///     .execute(&mut ctx).await?;
     /// ```
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_field(self, other: FieldRef<M, V>) -> UpdateAssignment {
+    pub fn set_field(self, other: FieldRef<M, V>) -> UpdateAssignment<M> {
         UpdateAssignment::new_expr(self.column(), other.as_expr().node)
     }
 }
@@ -288,7 +317,7 @@ where
     /// Build `SET col = col + amount` — emits `col = col + $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: V) -> UpdateAssignment {
+    pub fn increment(self, amount: V) -> UpdateAssignment<M> {
         let expr = self.as_expr() + crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -296,7 +325,7 @@ where
     /// Build `SET col = col - amount` — emits `col = col - $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: V) -> UpdateAssignment {
+    pub fn decrement(self, amount: V) -> UpdateAssignment<M> {
         let expr = self.as_expr() - crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -306,7 +335,7 @@ impl<M: Model> FieldRef<M, crate::Interval> {
     /// Build `SET col = col + amount` — emits `col = col + $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: crate::Interval) -> UpdateAssignment {
+    pub fn increment(self, amount: crate::Interval) -> UpdateAssignment<M> {
         let expr = self.as_expr() + crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -314,7 +343,7 @@ impl<M: Model> FieldRef<M, crate::Interval> {
     /// Build `SET col = col - amount` — emits `col = col - $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: crate::Interval) -> UpdateAssignment {
+    pub fn decrement(self, amount: crate::Interval) -> UpdateAssignment<M> {
         let expr = self.as_expr() - crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -323,24 +352,31 @@ impl<M: Model> FieldRef<M, crate::Interval> {
 /// Closure-return shape for [`QuerySet::update`]. The closure can return
 /// a single [`UpdateAssignment`] or a `Vec<UpdateAssignment>` — this trait
 /// bridges both so the user writes the natural thing at the call site.
-/// Sealed-by-convention: only the two shipped impls (`UpdateAssignment`
-/// and `Vec<UpdateAssignment>`) exist, and there is no public trait method
-/// that a downstream impl would add value beyond. Users do not implement
-/// this trait by hand.
-pub trait IntoAssignments {
+/// Sealed-by-convention: only the two shipped impls (`UpdateAssignment<M>`
+/// and `Vec<UpdateAssignment<M>>`) exist, and there is no public trait
+/// method that a downstream impl would add value beyond. Users do not
+/// implement this trait by hand. `M` is the model being updated: an
+/// assignment for another model does not implement `IntoAssignments<M>`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a set of update assignments for `{M}`",
+    label = "expected assignments built from `{M}`'s own fields",
+    note = "an assignment carries the model whose field built it; build it from the \
+            `{M}` field handle the update closure receives"
+)]
+pub trait IntoAssignments<M: Model> {
     /// Flatten `self` into the ordered list of assignments the UPDATE
     /// emitter renders as `SET col = $n, col = $n, ...`.
-    fn into_assignments(self) -> Vec<UpdateAssignment>;
+    fn into_assignments(self) -> Vec<UpdateAssignment<M>>;
 }
 
-impl IntoAssignments for UpdateAssignment {
-    fn into_assignments(self) -> Vec<UpdateAssignment> {
+impl<M: Model> IntoAssignments<M> for UpdateAssignment<M> {
+    fn into_assignments(self) -> Vec<UpdateAssignment<M>> {
         vec![self]
     }
 }
 
-impl IntoAssignments for Vec<UpdateAssignment> {
-    fn into_assignments(self) -> Vec<UpdateAssignment> {
+impl<M: Model> IntoAssignments<M> for Vec<UpdateAssignment<M>> {
+    fn into_assignments(self) -> Vec<UpdateAssignment<M>> {
         self
     }
 }
@@ -362,7 +398,7 @@ pub struct UpdateStmt<T: Model> {
     pub(crate) qs: QuerySet<T>,
     /// The `SET col = $n, ...` payload built by the closure the user
     /// passed to [`QuerySet::update`].
-    pub(crate) assignments: Vec<UpdateAssignment>,
+    pub(crate) assignments: Vec<UpdateAssignment<T>>,
     /// Covariant `T` tag — matches [`QuerySet<T>`]'s variance so an
     /// `UpdateStmt<T>` composes with the same `Send + Sync` story.
     pub(crate) _m: PhantomData<fn() -> T>,
@@ -597,7 +633,7 @@ impl<T: Model> QuerySet<T> {
     pub fn update<F, A>(self, f: F) -> UpdateStmt<T>
     where
         F: FnOnce(T::Fields) -> A,
-        A: IntoAssignments,
+        A: IntoAssignments<T>,
     {
         let assignments = f(T::Fields::default()).into_assignments();
         UpdateStmt {

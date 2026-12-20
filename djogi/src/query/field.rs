@@ -945,13 +945,13 @@ impl<M: Model, V> DjogiField<M, V> {
 impl<M: Model, V: IntoFilterValue> DjogiField<M, V> {
     /// Build a typed `SET column = value` assignment.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set(self, value: V) -> crate::query::update::UpdateAssignment {
+    pub fn set(self, value: V) -> crate::query::update::UpdateAssignment<M> {
         self.sql.set(value)
     }
 
     /// Build an expression-backed `SET column = <expr>` assignment.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> crate::query::update::UpdateAssignment {
+    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> crate::query::update::UpdateAssignment<M> {
         self.sql.set_expr(expr)
     }
 
@@ -961,7 +961,7 @@ impl<M: Model, V: IntoFilterValue> DjogiField<M, V> {
     /// callers can pass any supported SQL-handle type (`FieldRef`
     /// or `DjogiField`) without manually extracting raw handles.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_field<T>(self, other: T) -> crate::query::update::UpdateAssignment
+    pub fn set_field<T>(self, other: T) -> crate::query::update::UpdateAssignment<M>
     where
         T: IntoSqlField<M, V>,
     {
@@ -976,14 +976,14 @@ where
     /// Forwarded arithmetic assignment: `SET col = col + amount`.
     /// See [`FieldRef::increment`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: V) -> crate::query::update::UpdateAssignment {
+    pub fn increment(self, amount: V) -> crate::query::update::UpdateAssignment<M> {
         self.sql.increment(amount)
     }
 
     /// Forwarded arithmetic assignment: `SET col = col - amount`.
     /// See [`FieldRef::decrement`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: V) -> crate::query::update::UpdateAssignment {
+    pub fn decrement(self, amount: V) -> crate::query::update::UpdateAssignment<M> {
         self.sql.decrement(amount)
     }
 }
@@ -1762,14 +1762,14 @@ impl<M: Model> DjogiField<M, crate::Interval> {
     /// Forwarded arithmetic assignment: `SET col = col + amount`.
     /// See [`FieldRef::increment`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment {
+    pub fn increment(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment<M> {
         self.sql.increment(amount)
     }
 
     /// Forwarded arithmetic assignment: `SET col = col - amount`.
     /// See [`FieldRef::decrement`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment {
+    pub fn decrement(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment<M> {
         self.sql.decrement(amount)
     }
 

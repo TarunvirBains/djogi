@@ -1030,7 +1030,7 @@ async fn bulk_update_empty_assignments_short_circuits(mut ctx: djogi::DjogiConte
     seed_posts(&mut ctx).await;
 
     let n = Post::objects()
-        .update(|_| Vec::<djogi::UpdateAssignment>::new())
+        .update(|_| Vec::<djogi::UpdateAssignment<Post>>::new())
         .execute(&mut ctx)
         .await
         .unwrap();
@@ -1068,7 +1068,7 @@ async fn bulk_update_empty_assignments_with_limit_is_rejected_with_validation_er
 
     let err = Post::objects()
         .limit(1)
-        .update(|_| Vec::<djogi::UpdateAssignment>::new())
+        .update(|_| Vec::<djogi::UpdateAssignment<Post>>::new())
         .execute(&mut ctx)
         .await
         .expect_err("limit + empty assignments on bulk update must be rejected");
@@ -1425,7 +1425,7 @@ async fn execute_returning_pairs_empty_assignments_returns_empty(mut ctx: djogi:
     seed_posts(&mut ctx).await;
 
     let pairs = Post::objects()
-        .update(|_| Vec::<djogi::UpdateAssignment>::new())
+        .update(|_| Vec::<djogi::UpdateAssignment<Post>>::new())
         .execute_returning_pairs(&mut ctx)
         .await
         .expect("empty assignments should return empty pairs");
@@ -1463,7 +1463,7 @@ async fn execute_returning_pairs_empty_assignments_with_limit_is_rejected_with_v
 
     let err = Post::objects()
         .limit(1)
-        .update(|_| Vec::<djogi::UpdateAssignment>::new())
+        .update(|_| Vec::<djogi::UpdateAssignment<Post>>::new())
         .execute_returning_pairs(&mut ctx)
         .await
         .expect_err("limit + empty assignments on execute_returning_pairs must be rejected");

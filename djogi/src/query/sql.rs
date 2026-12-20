@@ -2373,7 +2373,7 @@ pub(crate) fn build_exists<T: Model>(
 /// defensive-programming noise; the short-circuit is the real safety rail.
 pub(crate) fn build_update<T: Model>(
     qs: &QuerySet<T>,
-    assignments: &[crate::query::update::UpdateAssignment],
+    assignments: &[crate::query::update::UpdateAssignment<T>],
 ) -> Result<SqlAccumulator, PortablePredicateError> {
     let mut acc = SqlAccumulator::new("UPDATE ");
     acc.push_sql(T::table_name());
@@ -2631,7 +2631,7 @@ fn push_old_new_returning_projection<T: FromPgRow>(acc: &mut SqlAccumulator, inc
 /// `&'static str` literals.
 pub(crate) fn build_update_returning_pairs<T>(
     qs: &QuerySet<T>,
-    assignments: &[crate::query::update::UpdateAssignment],
+    assignments: &[crate::query::update::UpdateAssignment<T>],
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model + FromPgRow,
@@ -2653,7 +2653,7 @@ where
 /// sequence.
 pub(crate) fn build_update_returning_ids<T: Model>(
     qs: &QuerySet<T>,
-    assignments: &[crate::query::update::UpdateAssignment],
+    assignments: &[crate::query::update::UpdateAssignment<T>],
 ) -> Result<SqlAccumulator, PortablePredicateError> {
     let mut acc = build_update(qs, assignments)?;
     let pk_column = T::descriptor()
@@ -3103,7 +3103,7 @@ mod tests {
 
     fn build_update<T: Model>(
         qs: &QuerySet<T>,
-        assignments: &[crate::query::update::UpdateAssignment],
+        assignments: &[crate::query::update::UpdateAssignment<T>],
     ) -> SqlAccumulator {
         super::build_update(qs, assignments).expect("test predicate should lower to update SQL")
     }
@@ -3514,6 +3514,7 @@ mod tests {
         let a = UpdateAssignment {
             column: "view_count",
             value: AssignmentValue::Literal(FilterValue::I32(999)),
+            _model: std::marker::PhantomData,
         };
         let qs: QuerySet<Fake> = QuerySet::new();
         let acc = build_update(&qs, &[a]);
@@ -3533,10 +3534,12 @@ mod tests {
         let a = UpdateAssignment {
             column: "view_count",
             value: AssignmentValue::Literal(FilterValue::I32(1)),
+            _model: std::marker::PhantomData,
         };
         let b = UpdateAssignment {
             column: "published",
             value: AssignmentValue::Literal(FilterValue::Bool(true)),
+            _model: std::marker::PhantomData,
         };
         let qs: QuerySet<Fake> = QuerySet::new();
         let acc = build_update(&qs, &[a, b]);
@@ -3556,6 +3559,7 @@ mod tests {
         let a = UpdateAssignment {
             column: "view_count",
             value: AssignmentValue::Literal(FilterValue::I32(42)),
+            _model: std::marker::PhantomData,
         };
         let qs: QuerySet<Fake> = QuerySet::new()
             .filter(|_| Condition::Leaf(Leaf::eq_raw("published", FilterValue::Bool(true))));
@@ -4883,7 +4887,7 @@ mod tests {
 
     fn build_update_returning_pairs<T: Model + FromPgRow + crate::pg::decode::FromJoinedPgRow>(
         qs: &QuerySet<T>,
-        assignments: &[crate::query::update::UpdateAssignment],
+        assignments: &[crate::query::update::UpdateAssignment<T>],
     ) -> SqlAccumulator {
         super::build_update_returning_pairs(qs, assignments)
             .expect("update_returning_pairs should build successfully")
@@ -5023,7 +5027,7 @@ mod tests {
 
     fn build_update_returning_ids<T: Model + FromPgRow>(
         qs: &QuerySet<T>,
-        assignments: &[crate::query::update::UpdateAssignment],
+        assignments: &[crate::query::update::UpdateAssignment<T>],
     ) -> SqlAccumulator {
         super::build_update_returning_ids(qs, assignments)
             .expect("update_returning_ids should build successfully")

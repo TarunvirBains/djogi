@@ -123,6 +123,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
   report the encryption restriction instead of "is not an iterator".
 
+- **Update assignments carry their model.** `UpdateAssignment` is now
+  `UpdateAssignment<M>` and `IntoAssignments` is `IntoAssignments<M>`;
+  `QuerySet::update`, `bulk_update` and `bulk_update_insecurely` accept only
+  assignments built from the updated model's own fields. An assignment built
+  from another model's field with a matching column name and value type —
+  for example a plain `Vec<u8>` column writing raw bytes into an encrypted
+  `BYTEA` column — no longer compiles. Code naming the type spells the model:
+  `Vec::<UpdateAssignment<Post>>::new()`.
+
 - **CLI packaging:** the `cargo-djogi` crate is removed. `djogi-cli` now
   ships both the `djogi` and `cargo-djogi` executables, so `cargo install
   djogi-cli` provides both the canonical `djogi` command and the
