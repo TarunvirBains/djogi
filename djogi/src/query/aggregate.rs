@@ -105,6 +105,12 @@ where
         K: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self.qs)?;
+            crate::query::protected::check_expr(
+                &crate::query::protected::OperandScope::of::<T>(),
+                &self.agg.node,
+                crate::query::OperandUse::Aggregate,
+            )?;
             // Validate DISTINCT modifier combinations before building SQL
             // rejected combos (COUNT(*) + DISTINCT, STRING_AGG + DISTINCT)
             // surface as DjogiError::UnsupportedAggregate rather than a

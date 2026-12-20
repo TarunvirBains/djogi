@@ -148,6 +148,7 @@ impl<T: Model, V> Subquery<T, V> {
         Subquery {
             node: SubqueryNode {
                 table: T::table_name(),
+                storage: T::__djogi_table_storage(),
                 select_column: Some(column.into_sql_field().column()),
                 // Store the queryset's `Q<T>` behind an
                 // erased emitter handle so portable root-field predicates
@@ -229,6 +230,7 @@ impl Exists {
         Exists {
             node: SubqueryNode {
                 table: T::table_name(),
+                storage: T::__djogi_table_storage(),
                 select_column: None,
                 // Store the queryset's `Q<T>` behind
                 // an erased emitter handle. EXISTS still emits `SELECT
@@ -338,6 +340,7 @@ impl<M: Model, V> OuterRef<M, V> {
     pub fn as_expr(self) -> Expr<V> {
         Expr::from_node(ExprNode::OuterRef {
             column: self.column,
+            owner: M::__djogi_table_storage(),
         })
     }
 
@@ -379,6 +382,7 @@ impl<M: Model, V> OuterRef<M, V> {
             column: self.column,
             model_type: TypeId::of::<M>(),
             model_name: std::any::type_name::<M>(),
+            owner: M::__djogi_table_storage(),
         })
     }
 }

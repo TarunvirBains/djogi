@@ -1048,7 +1048,7 @@ pub(crate) fn emit_expr(
             // server clock, never user-supplied.
             acc.push_sql("EXTRACT(YEAR FROM CURRENT_DATE)::INTEGER");
         }
-        ExprNode::OuterRef { column } => {
+        ExprNode::OuterRef { column, .. } => {
             // Outer-scope column reference — emitted unqualified.
             // Postgres resolves the name against the enclosing query
             // scope when the inner `FROM` list has no matching column.
@@ -1091,6 +1091,7 @@ pub(crate) fn emit_expr(
             column,
             model_type,
             model_name,
+            ..
         } => {
             // Lateral-only outer ref. Enforce scope + model identity at
             // SQL-build time so escaped/wrong-model refs fail as

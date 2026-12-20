@@ -1055,3 +1055,54 @@ fn push_order_expr(window: &mut WindowSpec, order: OrderExpr) {
         }
     }
 }
+
+/// The column operands of a window-function annotation: its window and,
+/// for value functions, the column it reads. Operand validation checks
+/// them against columns encrypted at rest.
+pub(crate) trait WindowOperands {
+    /// The window's `PARTITION BY` / `ORDER BY` specification.
+    fn operand_window(&self) -> &WindowSpec;
+    /// The column a value window function reads, if any.
+    fn operand_column(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+macro_rules! impl_window_operands {
+    ($($ty:ty),+ $(,)?) => {
+        $(impl WindowOperands for $ty {
+            fn operand_window(&self) -> &WindowSpec {
+                &self.window
+            }
+        })+
+    };
+}
+
+macro_rules! impl_value_window_operands {
+    ($($ty:ident),+ $(,)?) => {
+        $(impl<V> WindowOperands for $ty<V> {
+            fn operand_window(&self) -> &WindowSpec {
+                &self.window
+            }
+            fn operand_column(&self) -> Option<&'static str> {
+                Some(self.target_column)
+            }
+        })+
+    };
+}
+
+impl_window_operands!(
+    RowNumber,
+    Rank,
+    DenseRank,
+    PercentRankWindow,
+    CumeDistWindow,
+    NtileWindow
+);
+impl_value_window_operands!(
+    FirstValueWindow,
+    LastValueWindow,
+    LeadWindow,
+    LagWindow,
+    NthValueWindow
+);

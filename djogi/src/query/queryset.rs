@@ -1830,6 +1830,7 @@ impl<T: Model> QuerySet<T> {
             r_table: R::table_name(),
             r_geo_col,
             r_pk_col,
+            r_storage: R::__djogi_table_storage(),
         };
 
         let keys = crate::query::spatial_grouping::RegionKey::<R> {

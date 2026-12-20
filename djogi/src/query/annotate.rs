@@ -148,6 +148,14 @@ pub trait AnnotationSlot: annotation_slot_sealed::Sealed {
     ) -> Result<Self::Decoded, tokio_postgres::Error>;
 
     /// Validate runtime invariants before SQL emission.
+    /// Validate the slot's column operands against columns encrypted at
+    /// rest, in `scope`.
+    #[doc(hidden)]
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError>;
+
     fn check_legality(&self) -> Result<(), crate::DjogiError> {
         Ok(())
     }
@@ -367,6 +375,14 @@ pub trait IntoAggregateTuple: sealed::Sealed {
     ) -> Result<Self::Decoded, tokio_postgres::Error>;
 
     /// Number of SELECT-list annotation slots this value contributes.
+    /// Validate every slot's column operands against columns encrypted at
+    /// rest, in `scope`.
+    #[doc(hidden)]
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError>;
+
     fn annotation_count(&self) -> usize;
 
     /// Validate all aggregate nodes in this tuple for unsupported
@@ -495,6 +511,13 @@ where
 {
     type Decoded = V;
 
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_expr(scope, &self.node, crate::query::OperandUse::Aggregate)
+    }
+
     fn push_column(&self, acc: &mut SqlAccumulator, slot: usize) {
         acc.push_sql(", ");
         // `emit_aggregate_*` is now fallible because
@@ -580,6 +603,17 @@ macro_rules! impl_window_annotation_slot {
 
         impl AnnotationSlot for $type_name {
             type Decoded = $decoded;
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                crate::query::protected::check_window_slot(
+                    scope,
+                    crate::expr::window_fn::WindowOperands::operand_window(self),
+                    crate::expr::window_fn::WindowOperands::operand_column(self),
+                )
+            }
 
             fn push_column(&self, acc: &mut SqlAccumulator, _slot: usize) {
                 acc.push_sql(", ");
@@ -693,6 +727,17 @@ macro_rules! impl_window_annotation_slot_generic_v {
             V: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static,
         {
             type Decoded = V;
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                crate::query::protected::check_window_slot(
+                    scope,
+                    crate::expr::window_fn::WindowOperands::operand_window(self),
+                    crate::expr::window_fn::WindowOperands::operand_column(self),
+                )
+            }
 
             fn push_column(&self, acc: &mut SqlAccumulator, _slot: usize) {
                 acc.push_sql(", ");
@@ -843,6 +888,13 @@ where
         self.decode_column(row, 0)
     }
 
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        AnnotationSlot::__check_operands(self, scope)
+    }
+
     fn annotation_count(&self) -> usize {
         1
     }
@@ -905,6 +957,13 @@ impl IntoAggregateTuple for () {
         Ok(())
     }
 
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        Ok(())
+    }
+
     fn annotation_count(&self) -> usize {
         0
     }
@@ -960,6 +1019,14 @@ macro_rules! impl_into_aggregate_tuple {
                         self.$slot.decode_column(row, $slot)?,
                     )+
                 ))
+            }
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                $( AnnotationSlot::__check_operands(&self.$slot, scope)?; )+
+                Ok(())
             }
 
             fn annotation_count(&self) -> usize {
@@ -1114,6 +1181,8 @@ where
                 qualify,
                 ..
             } = self;
+            crate::query::protected::check_queryset(&qs)?;
+            aggregates.__check_operands(&crate::query::protected::OperandScope::of::<T>())?;
             // Short-circuit: `QuerySet::none()` yields an empty result
             // with no SQL round trip — same contract as `fetch_all`.
             if qs.is_empty() {
@@ -2106,6 +2175,12 @@ mod tests {
         impl annotation_slot_sealed::Sealed for PairOnlySlot {}
         impl AnnotationSlot for PairOnlySlot {
             type Decoded = i64;
+            fn __check_operands(
+                &self,
+                _scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                Ok(())
+            }
             fn push_column(&self, _acc: &mut SqlAccumulator, _slot: usize) {
                 unreachable!("test slot — emitter never invoked")
             }

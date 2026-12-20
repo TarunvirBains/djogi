@@ -246,6 +246,22 @@ pub enum SpatialExpr {
 
 #[cfg(feature = "spatial")]
 impl SpatialExpr {
+    /// The model column this spatial expression reads, if it reads one;
+    /// operand validation checks it like any other column operand.
+    pub(crate) fn field_column(&self) -> Option<&'static str> {
+        match self {
+            SpatialExpr::Within { field_column, .. }
+            | SpatialExpr::Distance { field_column, .. }
+            | SpatialExpr::Contains { field_column, .. }
+            | SpatialExpr::Intersects { field_column, .. }
+            | SpatialExpr::Touches { field_column, .. }
+            | SpatialExpr::WithinShape { field_column, .. }
+            | SpatialExpr::BoundedBy { field_column, .. } => Some(field_column),
+            SpatialExpr::Area { .. }
+            | SpatialExpr::Intersection { .. }
+            | SpatialExpr::AreaOfIntersection { .. } => None,
+        }
+    }
     /// Emit the SQL fragment for this spatial expression onto `acc`.
     /// - The column name is pushed via `push_sql` (trusted static identifier).
     /// - Longitude, latitude, radius, and EWKB bytes are pushed via

@@ -176,6 +176,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none queryset, no SQL.
             if self.is_empty() {
                 return Ok(Vec::new());
@@ -230,6 +231,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none treats as "no row
             // matched" on purpose: the caller asked for exactly-one and
             // got zero, which is precisely what `NotFound` means.
@@ -330,6 +332,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none queryset returns
             // `Vec::new()` without touching the DB. Mirrors the
             // `fetch_all` short-circuit.
@@ -417,6 +420,7 @@ where
         T::Pk: Clone + Send + Sync + 'static,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none queryset returns
             // `Vec::new()` without touching the DB. Mirrors every other
             // terminal.
@@ -471,6 +475,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none returns `None` without
             // a round trip.
             if self.is_empty() {
@@ -636,6 +641,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none skips SQL.
             if self.is_empty() || ids.is_empty() {
                 return Ok(HashMap::new());
@@ -702,6 +708,7 @@ impl<T: Model> QuerySet<T> {
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none returns 0 without SQL.
             if self.is_empty() {
                 return Ok(0);
@@ -729,6 +736,7 @@ impl<T: Model> QuerySet<T> {
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none returns false without SQL.
             if self.is_empty() {
                 return Ok(false);
@@ -824,6 +832,7 @@ where
                 "stream fetch_size must be at least 1".to_owned(),
             ));
         }
+        crate::query::protected::check_queryset(&self)?;
         auto_set_tenant::<T>(ctx).await?;
 
         // Short-circuit on structural-none: an empty QuerySet has no rows to

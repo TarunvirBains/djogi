@@ -1189,6 +1189,13 @@ pub(crate) fn push_where_with_ctx<T: Model>(
     if q_is_vacuously_true(&qs.condition) {
         return Ok(());
     }
+    // Terminals validate the whole operation before they build SQL; this
+    // re-check keeps every statement that renders a model filter — from any
+    // builder — from binding a value against an encrypted column.
+    crate::query::protected::check_q(
+        &crate::query::protected::OperandScope::of::<T>(),
+        &qs.condition,
+    )?;
     acc.push_sql(" WHERE ");
     emit_q::<T>(acc, &qs.condition, ctx)
 }
@@ -4583,6 +4590,7 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);
@@ -4607,6 +4615,7 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);
@@ -4627,6 +4636,7 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);
@@ -4649,6 +4659,7 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);

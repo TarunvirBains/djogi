@@ -415,6 +415,25 @@ impl<L: Model, R: Model> Clone for JoinedQuerySet<L, R> {
 }
 
 impl<L: Model, R: Model> JoinedQuerySet<L, R> {
+    /// Validate both sides' filters, orderings and distinct keys, and the
+    /// pair ordering, against columns encrypted at rest.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::OperandUse;
+        use crate::query::protected::{OperandScope, check_order, check_queryset};
+        check_queryset(&self.left)?;
+        check_queryset(&self.right)?;
+        for pair_order in &self.ordering {
+            let scope = match pair_order.side {
+                PairSide::Left => OperandScope::of::<L>(),
+                PairSide::Right => OperandScope::of::<R>(),
+            };
+            check_order(&scope, &pair_order.order, OperandUse::Ordering)?;
+        }
+        Ok(())
+    }
+}
+
+impl<L: Model, R: Model> JoinedQuerySet<L, R> {
     /// Replace the left side's QuerySet, AND-ing whatever filter the
     /// caller supplied onto the existing left-side condition.
     /// The closure receives `L::Fields::default()` and returns any
@@ -628,6 +647,7 @@ where
         R: 'ctx,
     {
         async move {
+            self.check_operands()?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(Vec::new());
             }
@@ -685,6 +705,7 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
         R: 'ctx,
     {
         async move {
+            self.check_operands()?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(0);
             }
@@ -924,6 +945,10 @@ where
         A::Decoded: Send + 'ctx,
     {
         async move {
+            self.inner.check_operands()?;
+            self.aggregates.__check_operands(
+                &crate::query::protected::OperandScope::pair::<L, R>(LEFT_ALIAS, RIGHT_ALIAS),
+            )?;
             if self.inner.left.is_empty() || self.inner.right.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1813,6 +1838,15 @@ impl<C: ClosureModel> PairClosureKinshipSum<C> {
 impl<C: ClosureModel> crate::query::annotate::AnnotationSlot for PairClosureKinshipSum<C> {
     type Decoded = f64;
 
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        // Reads only the closure table's structural depth / path-count
+        // columns, never a model column.
+        Ok(())
+    }
+
     fn push_column(&self, acc: &mut SqlAccumulator, slot: usize) {
         acc.push_sql(", ");
         Self::emit_inline(acc);
@@ -2223,6 +2257,22 @@ impl<L: Model, R: Model> PairAreaOverlapRatio<L, R> {
 #[cfg(feature = "spatial")]
 impl<L: Model, R: Model> crate::query::annotate::AnnotationSlot for PairAreaOverlapRatio<L, R> {
     type Decoded = f64;
+
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        // Each column belongs to a known side; check it against that
+        // side's table.
+        crate::query::protected::check_model_column::<L>(
+            self.left_column,
+            crate::query::OperandUse::Aggregate,
+        )?;
+        crate::query::protected::check_model_column::<R>(
+            self.right_column,
+            crate::query::OperandUse::Aggregate,
+        )
+    }
 
     fn push_column(&self, acc: &mut SqlAccumulator, slot: usize) {
         acc.push_sql(", ");

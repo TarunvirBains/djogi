@@ -245,6 +245,16 @@ impl StorageFields {
                 quote! { #own }
             }
         };
+        // A proxy's table holds every column its storage owner declares,
+        // including ones the proxy does not map; queries classify column
+        // references against that full set.
+        let table_columns = match &model_attrs.proxy_for {
+            Some(parent) => quote! {
+                const TABLE_COLUMNS: &'static [::djogi::__private::StorageColumn] =
+                    <#parent as ::djogi::__private::StorageModel>::TABLE_COLUMNS;
+            },
+            None => TokenStream::new(),
+        };
         let parity = match &model_attrs.proxy_for {
             Some(parent) => self.emit_proxy_parity(name, parent, table),
             None => TokenStream::new(),
@@ -256,6 +266,7 @@ impl StorageFields {
                 const STORAGE_COLUMNS: &'static [::djogi::__private::StorageColumn] = &[
                     #(#columns,)*
                 ];
+                #table_columns
             }
             #parity
         }

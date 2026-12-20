@@ -154,7 +154,7 @@ pub mod __private {
     /// const helpers a proxy's expansion uses to check mapping parity with
     /// its parent.
     pub use crate::storage_identity::{
-        StorageColumn, StorageModel, codec_eq as storage_codec_eq,
+        StorageColumn, StorageModel, TableStorage, codec_eq as storage_codec_eq,
         find_column as storage_find_column, str_eq as storage_str_eq,
     };
 

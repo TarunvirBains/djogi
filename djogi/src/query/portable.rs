@@ -131,6 +131,12 @@ pub enum PortablePredicateError {
         kind: &'static str,
     },
 
+    /// A column encrypted at rest reached the SQL emitter as a value
+    /// operand. Converts to
+    /// [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand).
+    #[error(transparent)]
+    ProtectedOperand(#[from] crate::query::protected::ProtectedOperandError),
+
     /// A future Sassi `BasicPredicate<T>` variant reached the portable SQL
     /// walker. Sassi marks the enum `#[non_exhaustive]`, so PR2b's
     /// `emit_portable_predicate` includes a wildcard arm that produces this

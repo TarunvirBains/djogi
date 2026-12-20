@@ -34,6 +34,14 @@ pub trait IntoGroupKeyTuple: sealed::Sealed {
     type Decoded;
 
     /// Emit the column list for the `GROUP BY` clause onto `acc`.
+    /// Validate the grouping key columns against columns encrypted at
+    /// rest, in `scope`.
+    #[doc(hidden)]
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError>;
+
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator);
 
     /// Emit the same column list as the SELECT-list leading columns.
@@ -52,6 +60,17 @@ where
     V: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static,
 {
     type Decoded = V;
+
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_column(
+            scope,
+            self.column(),
+            crate::query::OperandUse::Grouping,
+        )
+    }
 
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
         acc.push_sql(self.column());
@@ -80,6 +99,20 @@ macro_rules! impl_into_group_key_tuple {
             $( $ty: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static, )+
         {
             type Decoded = ( $($ty,)+ );
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                $(
+                    crate::query::protected::check_column(
+                        scope,
+                        self.$slot.column(),
+                        crate::query::OperandUse::Grouping,
+                    )?;
+                )+
+                Ok(())
+            }
 
             fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
                 let mut first = true;
@@ -133,6 +166,17 @@ where
 {
     type Decoded = V;
 
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_column(
+            scope,
+            self.column(),
+            crate::query::OperandUse::Grouping,
+        )
+    }
+
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
         acc.push_sql(self.column());
     }
@@ -163,6 +207,20 @@ macro_rules! impl_into_group_key_tuple_djogi {
             $( $ty: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static, )+
         {
             type Decoded = ( $($ty,)+ );
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                $(
+                    crate::query::protected::check_column(
+                        scope,
+                        self.$slot.column(),
+                        crate::query::OperandUse::Grouping,
+                    )?;
+                )+
+                Ok(())
+            }
 
             fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
                 let mut first = true;
@@ -224,6 +282,31 @@ pub(crate) enum SpatialGroupSource {
     Geohash(crate::query::spatial_grouping::GeohashSpec),
 }
 
+#[cfg(feature = "spatial")]
+impl SpatialGroupSource {
+    /// Validate the grouped model's geography column and, for a region
+    /// join, the region model's columns.
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::OperandUse;
+        use crate::query::protected::check_column;
+        match self {
+            SpatialGroupSource::Join(spec) => {
+                check_column(scope, spec.t_geo_col, OperandUse::Grouping)?;
+                spec.check_region_operands()
+            }
+            SpatialGroupSource::Cluster(spec) => {
+                check_column(scope, spec.t_geo_col, OperandUse::Grouping)
+            }
+            SpatialGroupSource::Geohash(spec) => {
+                check_column(scope, spec.t_geo_col, OperandUse::Grouping)
+            }
+        }
+    }
+}
+
 // `IntoGroupKeyTuple` impls for the spatial key types (`RegionKey<R>`,
 // `ClusterId`, `GeohashKey`) live alongside their definitions in
 // `spatial_grouping.rs`. The seal module above is `pub(crate)` so spatial
@@ -238,6 +321,13 @@ pub(crate) enum SpatialGroupSource {
 impl sealed::Sealed for () {}
 
 impl IntoGroupKeyTuple for () {
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        Ok(())
+    }
+
     type Decoded = ();
 
     fn push_group_by_columns(&self, _acc: &mut SqlAccumulator) {
@@ -426,6 +516,36 @@ impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTup
 
 // ── GroupedAnnotatedQuerySet::fetch_all terminal ─────────────────────────
 
+impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTuple>
+    GroupedAnnotatedQuerySet<T, K, A>
+{
+    /// Validate the grouped query's filter, grouping keys and sets,
+    /// aggregates, `HAVING`, ordering and spatial source column against
+    /// columns encrypted at rest.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::OperandUse;
+        use crate::query::protected::{OperandScope, check_column, check_expr, check_orderings};
+        crate::query::protected::check_queryset(&self.qs)?;
+        let scope = OperandScope::of::<T>();
+        self.keys.__check_operands(&scope)?;
+        if let GroupingMode::Sets(sets) = &self.grouping {
+            for column in sets.iter().flatten() {
+                check_column(&scope, column, OperandUse::Grouping)?;
+            }
+        }
+        self.aggregates.__check_operands(&scope)?;
+        if let Some(having) = &self.having {
+            check_expr(&scope, having, OperandUse::Predicate)?;
+        }
+        check_orderings(&scope, &self.order)?;
+        #[cfg(feature = "spatial")]
+        if let Some(source) = &self.spatial_source {
+            source.check_operands(&scope)?;
+        }
+        Ok(())
+    }
+}
+
 impl<T: Model, K: IntoGroupKeyTuple + Send, A: crate::query::annotate::IntoAggregateTuple + Send>
     GroupedAnnotatedQuerySet<T, K, A>
 where
@@ -454,6 +574,7 @@ where
         A::Decoded: 'ctx,
     {
         async move {
+            self.check_operands()?;
             // Validate DISTINCT modifier combinations before building SQL
             // rejected combos surface as DjogiError::UnsupportedAggregate.
             self.aggregates.check_legality()?;

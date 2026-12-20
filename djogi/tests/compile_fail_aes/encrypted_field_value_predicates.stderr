@@ -7,13 +7,13 @@ error[E0277]: `EncryptedField<Vault, std::string::String>` is a column encrypted
     = help: the trait `EncryptedValueOperand` is not implemented for `EncryptedField<Vault, std::string::String>`
     = note: read and write the value through the model; filter on presence with `is_null()` / `is_not_null()` on a nullable field
 note: required by a bound in `EncryptedField::<M, V>::eq`
-   --> djogi/src/query/encrypted.rs:149:15
+   --> djogi/src/query/encrypted.rs:152:15
     |
-144 | impl<M: Model, V> EncryptedField<M, V> {
+147 | impl<M: Model, V> EncryptedField<M, V> {
 ...
-147 |     pub fn eq<P>(self, value: P) -> Condition
-148 |     where
-149 |         Self: EncryptedValueOperand,
+150 |     pub fn eq<P>(self, value: P) -> Condition
+151 |     where
+152 |         Self: EncryptedValueOperand,
     |               ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `EncryptedField::<M, V>::eq`
 
 error[E0599]: no method named `in_` found for struct `EncryptedField<M, V>` in the current scope

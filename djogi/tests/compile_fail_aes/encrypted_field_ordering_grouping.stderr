@@ -67,13 +67,13 @@ error[E0277]: `EncryptedField<Vault, Option<std::string::String>>` is a column e
     = help: the trait `EncryptedValueOperand` is not implemented for `EncryptedField<Vault, Option<std::string::String>>`
     = note: read and write the value through the model; filter on presence with `is_null()` / `is_not_null()` on a nullable field
 note: required by a bound in `EncryptedField::<M, V>::count`
-   --> djogi/src/query/encrypted.rs:179:15
+   --> djogi/src/query/encrypted.rs:182:15
     |
-144 | impl<M: Model, V> EncryptedField<M, V> {
+147 | impl<M: Model, V> EncryptedField<M, V> {
 ...
-177 |     pub fn count(self) -> crate::expr::AggregateExpr<i64>
-178 |     where
-179 |         Self: EncryptedValueOperand,
+180 |     pub fn count(self) -> crate::expr::AggregateExpr<i64>
+181 |     where
+182 |         Self: EncryptedValueOperand,
     |               ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `EncryptedField::<M, V>::count`
 
 error: aborting due to 4 previous errors

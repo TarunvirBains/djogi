@@ -128,6 +128,19 @@ Read the value through a model read, and change it with `save` or the other
 model write paths, which encrypt. Plain columns of the same model keep their
 full query surface, including queryset `update`.
 
+Query values built outside these handles are checked when the query runs: an
+erased `FilterClause`, a condition or expression built from another model's
+field with the same column name, a hidden handle constructor, or a column
+named by string in a grouping set, join key, or `DISTINCT ON` list. Every query
+terminal validates its whole operation — filter, ordering, distinct keys,
+assignments, grouping, aggregates, windows, join keys and subqueries — before
+it builds SQL, sets the tenant, or returns early for empty input or a
+`none()` queryset. A refusal is `DjogiError::ProtectedOperand`, which names the
+model, table, column and use, never a value; nothing reaches the database.
+Column references resolve the way PostgreSQL resolves them (a subquery's own
+columns shadow the enclosing query's), and a qualified reference to a table
+outside the query is refused rather than trusted.
+
 ### Proxies share their parent's storage identity
 
 A proxy (`#[model(proxy_for = Parent)]`) reads and writes its parent's table,

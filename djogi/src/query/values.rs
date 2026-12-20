@@ -1022,6 +1022,7 @@ impl<T: Model> QuerySet<T> {
 // ── Left-queryset state validation ───────────────────────────────────────────
 
 fn validate_left_qs<T: Model>(qs: &QuerySet<T>, site: &str) -> Result<(), DjogiError> {
+    crate::query::protected::check_queryset(qs)?;
     if !qs.prefetch_paths.is_empty() {
         return Err(DjogiError::Validation(format!(
             "{site}: left queryset has prefetch paths, which change the row shape. \
@@ -1090,6 +1091,11 @@ fn validate_values_on_kind<T: Model>(on: &ValuesOnKind<T>, site: &str) -> Result
                      relation-path field `{model_col}` is not supported in `.eq_values(...)`."
                 )));
             }
+            crate::query::protected::check_column(
+                &crate::query::protected::OperandScope::of::<T>(),
+                model_col,
+                crate::query::OperandUse::JoinKey,
+            )?;
             Ok(())
         }
         ValuesOnKind::And(l, r) => {

@@ -86,6 +86,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added `migrate::select_migration_records` for read-only comparison of both checksums and lifecycle state in each app stream (#548).
 - Added `migrate::fetch_seed_record` to check the status and checksum of a seed without running it or bootstrapping the ledger (#546).
+- **Encrypted-column operand validation.** Every query terminal — model
+  reads, counts, streams, updates and deletes, aggregates, annotations,
+  grouped queries, CTEs, recursive walks, pair joins and `VALUES` joins —
+  now validates its whole operation against columns encrypted at rest
+  before building SQL, setting the tenant, or returning early for empty
+  input or a `none()` queryset, and the `WHERE` emitter re-checks every
+  rendered filter. An encrypted column used as anything but the operand of
+  `IS NULL` / `IS NOT NULL` — through an erased `FilterClause`, a condition,
+  expression, ordering or assignment built from another model's fields, a
+  hidden handle constructor, a grouping-set or join-key string, a subquery,
+  or a correlated outer reference — fails with the new
+  `DjogiError::ProtectedOperand(ProtectedOperandError)`, which names the
+  model, table, column and use and never a value. References resolve as
+  PostgreSQL resolves them; a qualified reference to a table outside the
+  query fails closed.
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
   in typed bulk updates. A clear operation leaves subsequent bind positions intact.

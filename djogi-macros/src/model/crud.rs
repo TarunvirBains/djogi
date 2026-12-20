@@ -592,11 +592,24 @@ pub fn expand(
     // protection metadata. The function-local static gives the descriptor a
     // single address for the life of the process.
     // -------------------------------------------------------------------------
+    // `__djogi_table_storage()` hands query validation the at-rest
+    // classification of every column of the model's table — for a proxy,
+    // its storage owner's full column set — so a query value naming an
+    // encrypted column is refused before SQL is built.
+    let type_name_lit = name.to_string();
     let descriptor_impl = quote! {
         fn descriptor() -> &'static ::djogi::ModelDescriptor {
             static __DJOGI_DESCRIPTOR: ::djogi::ModelDescriptor =
                 <#name>::__DJOGI_MODEL_DESCRIPTOR;
             &__DJOGI_DESCRIPTOR
+        }
+
+        fn __djogi_table_storage() -> ::djogi::__private::TableStorage {
+            ::djogi::__private::TableStorage::new(
+                #type_name_lit,
+                <Self as ::djogi::__private::StorageModel>::STORAGE_TABLE,
+                <Self as ::djogi::__private::StorageModel>::TABLE_COLUMNS,
+            )
         }
     };
 

@@ -191,6 +191,7 @@ impl VisageExists {
         Ok(Self {
             node: crate::expr::node::SubqueryNode {
                 table: qs.table,
+                storage: <V::Model as crate::model::Model>::__djogi_table_storage(),
                 select_column: None,
                 where_clause: crate::expr::subquery::__q_to_subquery_opt::<V::Model>(qs.condition),
             },
@@ -214,6 +215,7 @@ impl<V: DjogiVisage, U> VisageSubquery<V, U> {
     pub(crate) fn __into_subquery_node(self) -> crate::expr::node::SubqueryNode {
         crate::expr::node::SubqueryNode {
             table: self.table,
+            storage: <V::Model as crate::model::Model>::__djogi_table_storage(),
             select_column: Some(self.select_column),
             where_clause: crate::expr::subquery::__q_to_subquery_opt::<V::Model>(self.condition),
         }

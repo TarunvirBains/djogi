@@ -256,6 +256,25 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// Static model descriptor — used by the migration differ .
     fn descriptor() -> &'static ModelDescriptor;
 
+    /// Framework-internal: the at-rest classification of every column of
+    /// this model's table, used to refuse query values that name an
+    /// encrypted column.
+    ///
+    /// `#[model]` overrides this with the model's
+    /// [`StorageModel`](crate::storage_identity::StorageModel) table
+    /// columns. The default — reached only by hand-written `Model` impls,
+    /// which the seal confines to Djogi's own test fixtures — declares no
+    /// columns: such a model has no generated codec, so none of its columns
+    /// can hold ciphertext.
+    #[doc(hidden)]
+    fn __djogi_table_storage() -> crate::storage_identity::TableStorage {
+        crate::storage_identity::TableStorage::new(
+            ::core::any::type_name::<Self>(),
+            Self::table_name(),
+            &[],
+        )
+    }
+
     /// Fetch by primary key. Returns `DjogiError::NotFound` if absent.
     fn get(
         ctx: &mut DjogiContext,

@@ -238,6 +238,11 @@ pub trait IntoCteBody<M: Model>: sealed::Sealed {
     fn into_cte_body_recipe(
         self,
     ) -> Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync>;
+
+    /// Validate the body's column operands against columns encrypted at
+    /// rest; the CTE constructors call this before accepting the body.
+    #[doc(hidden)]
+    fn __check_operands(&self) -> Result<(), crate::query::ProtectedOperandError>;
 }
 
 impl<M: Model + FromPgRow> IntoCteBody<M> for QuerySet<M> {
@@ -246,6 +251,10 @@ impl<M: Model + FromPgRow> IntoCteBody<M> for QuerySet<M> {
     ) -> Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync> {
         Box::new(move || build_cte_queryset_body(&self))
     }
+
+    fn __check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset(self)
+    }
 }
 
 impl<M: Model + FromPgRow> IntoCteBody<M> for SetOpQuerySet<M> {
@@ -253,6 +262,10 @@ impl<M: Model + FromPgRow> IntoCteBody<M> for SetOpQuerySet<M> {
         self,
     ) -> Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync> {
         Box::new(move || build_set_op_select(&self))
+    }
+
+    fn __check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        self.check_operands()
     }
 }
 
@@ -372,6 +385,7 @@ impl<M: Model> CteQuerySet<M> {
         ensure_cte_name_not_model_table(name, M::table_name())?;
         ensure_unique_term_name(&[], name)?;
         validate_cte_consumer(&consumer, "QuerySet::with(...)")?;
+        body.__check_operands()?;
         let recipe = body.into_cte_body_recipe();
         recipe()?;
         Ok(Self {
@@ -422,6 +436,7 @@ impl<M: Model> CteQuerySet<M> {
         validate_cte_name(name)?;
         ensure_cte_name_not_model_table(name, M::table_name())?;
         ensure_unique_term_name(&self.terms, name)?;
+        body.__check_operands()?;
         let recipe = body.into_cte_body_recipe();
         recipe()?;
         self.terms.push(CteTerm {
@@ -477,6 +492,17 @@ impl<M: Model> CteQuerySet<M> {
         let (table_col, cte_col) = arm.join.expect("checked above");
         validate_recursive_join_columns::<M>(table_col, cte_col)?;
         validate_recursive_anchor(&anchor)?;
+        {
+            use crate::query::OperandUse;
+            use crate::query::protected::{OperandScope, check_column, check_queryset};
+            check_queryset(&anchor)?;
+            check_queryset(&arm.arm_filter)?;
+            // The CTE projects the model's own columns, so both join
+            // columns classify against the model's table.
+            let scope = OperandScope::of::<M>();
+            check_column(&scope, table_col, OperandUse::JoinKey)?;
+            check_column(&scope, cte_col, OperandUse::JoinKey)?;
+        }
         let recipe = Box::new(move || build_recursive_cte_body(&anchor, &arm, name));
         recipe()?;
         self.terms.push(CteTerm {
@@ -890,6 +916,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
+            crate::query::protected::check_queryset(&self.consumer)?;
             if self.consumer.is_empty() {
                 return Ok(vec![]);
             }
@@ -914,6 +941,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
+            crate::query::protected::check_queryset(&self.consumer)?;
             if self.consumer.is_empty() {
                 return Ok(None);
             }
@@ -943,6 +971,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
+            crate::query::protected::check_queryset(&self.consumer)?;
             if self.consumer.is_empty() {
                 return Ok(0_i64);
             }
@@ -966,6 +995,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
+            crate::query::protected::check_queryset(&self.consumer)?;
             if self.consumer.is_empty() {
                 return Ok(false);
             }

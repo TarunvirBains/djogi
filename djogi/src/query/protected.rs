@@ -1,0 +1,1146 @@
+//! Validation of column operands against columns encrypted at rest.
+//!
+//! # What
+//!
+//! An encrypted column stores randomized ciphertext, so a query can use it
+//! only as the operand of `IS NULL` / `IS NOT NULL`: any comparison,
+//! ordering, grouping, aggregate, join key or assignment would run against
+//! ciphertext, and a literal bound against the column would send its
+//! plaintext to the database. The generated restricted handles
+//! ([`crate::query::encrypted`]) make such operations compile errors for
+//! code that uses them. This module is the second layer, for query values
+//! built any other way: erased `{Model}Filter` clauses and
+//! [`FilterClause`](crate::query::FilterClause)s, hidden handle
+//! constructors, conditions, expressions or orderings built from another
+//! model's fields, and string column lists.
+//!
+//! Every query terminal validates its complete operation — filter,
+//! ordering, distinct keys, assignments, grouping keys, aggregates, join
+//! keys and subqueries — before it builds SQL, sets the tenant, or returns
+//! early for an empty input or a [`QuerySet::none`](crate::query::QuerySet::none)
+//! queryset, and the `WHERE` emitter checks the filter again as it renders
+//! it. A rejected operation fails with
+//! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
+//! sends nothing to the database.
+//!
+//! # Resolving a reference
+//!
+//! Column references are resolved the way PostgreSQL resolves the SQL they
+//! are emitted into, against the query's scope: the model the query runs on
+//! and, inside a subquery, the subquery's model nested within it.
+//!
+//! - A bare name resolves innermost-first: the first table in scope that
+//!   declares the column decides its classification. A name no table in
+//!   scope declares is not a stored column (an annotation or result alias)
+//!   and needs no check.
+//! - A qualified name (`table.column`, or `alias.column`) resolves through
+//!   the table or alias it names. A qualifier naming nothing in scope fails
+//!   closed with [`ProtectedOperandError::UnresolvedColumn`]: the reference
+//!   cannot be classified, so it is not trusted.
+//! - An outer reference carries the model it was built for and is
+//!   classified against that model's table as well.
+//!
+//! A table's classification comes from its `#[model]` storage record —
+//! for a proxy, its storage owner's full column set — so a column the
+//! queried model does not itself map is still known to be encrypted.
+//!
+//! Raw SQL fragments (`#[computed]` / `#[derived]` SQL and the lowered
+//! proxy `default_filter`, whose references `#[model]` checks at compile
+//! time) are outside this validation, like any raw SQL.
+
+use crate::expr::node::{AggOp, ExprNode, SubqueryNode};
+use crate::expr::window::{WindowSpec, WindowTerm};
+use crate::model::Model;
+use crate::query::condition::{Condition, LookupOp};
+use crate::query::order::OrderExpr;
+use crate::query::q::{ArrayPredicate, Q};
+use crate::query::queryset::{DistinctMode, QuerySet};
+use crate::storage_identity::{StorageColumn, TableStorage};
+
+/// How a query used the column a [`ProtectedOperandError`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OperandUse {
+    /// A filter predicate operand.
+    Predicate,
+    /// An expression operand (arithmetic, a function argument, a
+    /// comparison side, the value of an assignment).
+    Expression,
+    /// The target column of an update assignment.
+    Assignment,
+    /// An `ORDER BY` key.
+    Ordering,
+    /// A `GROUP BY` key or grouping-set member.
+    Grouping,
+    /// A `DISTINCT ON` key.
+    DistinctKey,
+    /// An aggregate argument or aggregate ordering key.
+    Aggregate,
+    /// A window `PARTITION BY` / `ORDER BY` term.
+    Window,
+    /// A join key.
+    JoinKey,
+    /// The column a scalar or membership subquery projects.
+    Projection,
+    /// An `ON CONFLICT` target column.
+    ConflictTarget,
+}
+
+impl std::fmt::Display for OperandUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            OperandUse::Predicate => "a predicate operand",
+            OperandUse::Expression => "an expression operand",
+            OperandUse::Assignment => "an update assignment target",
+            OperandUse::Ordering => "an ordering key",
+            OperandUse::Grouping => "a grouping key",
+            OperandUse::DistinctKey => "a DISTINCT ON key",
+            OperandUse::Aggregate => "an aggregate argument",
+            OperandUse::Window => "a window partition or ordering term",
+            OperandUse::JoinKey => "a join key",
+            OperandUse::Projection => "a subquery projection",
+            OperandUse::ConflictTarget => "an ON CONFLICT target",
+        })
+    }
+}
+
+/// A query used a column encrypted at rest as a value operand, or named a
+/// column whose classification cannot be established.
+///
+/// Raised before any SQL is built; it names the model, table and column
+/// and how the query used it, never a bound value. Surfaced as
+/// [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ProtectedOperandError {
+    /// The column is encrypted at rest; only `IS NULL` / `IS NOT NULL` may
+    /// use it.
+    #[error(
+        "column `{column}` of `{model}` (table `{table}`) is encrypted at rest and cannot be \
+         used as {usage}: its stored ciphertext cannot be compared, ordered, grouped, \
+         copied or assigned"
+    )]
+    #[non_exhaustive]
+    EncryptedColumn {
+        /// Rust type name of the model whose table holds the column.
+        model: &'static str,
+        /// The table holding the column.
+        table: &'static str,
+        /// The encrypted column.
+        column: &'static str,
+        /// How the query used it.
+        usage: OperandUse,
+    },
+    /// A qualified column reference names a table or alias outside the
+    /// query, so whether it is encrypted cannot be established.
+    #[error(
+        "column reference `{reference}` used as {usage} in a query on `{model}` (table \
+         `{table}`) names a table outside the query, so its at-rest classification \
+         cannot be checked"
+    )]
+    #[non_exhaustive]
+    UnresolvedColumn {
+        /// Rust type name of the model the query runs on.
+        model: &'static str,
+        /// That model's table.
+        table: &'static str,
+        /// The unresolved reference as written.
+        reference: &'static str,
+        /// How the query used it.
+        usage: OperandUse,
+    },
+}
+
+/// One table in a query's scope.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    storage: TableStorage,
+    /// An alias the SQL names the table by, besides its table name.
+    alias: Option<&'static str>,
+}
+
+/// The tables a query's column references can resolve to, outermost first.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct OperandScope {
+    frames: Vec<Frame>,
+    /// A pair query renders each side's columns qualified by its alias,
+    /// but an expression built from either side's fields carries only bare
+    /// names; such a name is checked against every side rather than
+    /// resolved to one.
+    every_side: bool,
+}
+
+impl OperandScope {
+    /// The scope of a query on `T`.
+    pub(crate) fn of<T: Model>() -> Self {
+        Self::root(T::__djogi_table_storage())
+    }
+
+    /// The scope of a query on the table `storage` describes.
+    pub(crate) fn root(storage: TableStorage) -> Self {
+        Self {
+            frames: vec![Frame {
+                storage,
+                alias: None,
+            }],
+            every_side: false,
+        }
+    }
+
+    /// The scope of a pair query joining `L` (alias `left_alias`) with `R`
+    /// (alias `right_alias`).
+    pub(crate) fn pair<L: Model, R: Model>(
+        left_alias: &'static str,
+        right_alias: &'static str,
+    ) -> Self {
+        Self {
+            frames: vec![
+                Frame {
+                    storage: L::__djogi_table_storage(),
+                    alias: Some(left_alias),
+                },
+                Frame {
+                    storage: R::__djogi_table_storage(),
+                    alias: Some(right_alias),
+                },
+            ],
+            every_side: true,
+        }
+    }
+
+    /// The scope inside a subquery on `storage`.
+    fn nested(&self, storage: TableStorage) -> Self {
+        let mut frames = self.frames.clone();
+        frames.push(Frame {
+            storage,
+            alias: None,
+        });
+        Self {
+            frames,
+            every_side: false,
+        }
+    }
+
+    fn root_storage(&self) -> TableStorage {
+        self.frames[0].storage
+    }
+
+    /// Resolve `reference` as PostgreSQL would resolve it in this scope.
+    fn resolve(&self, reference: &'static str) -> Resolution {
+        if let Some((qualifier, column)) = reference.rsplit_once('.') {
+            let Some(frame) =
+                self.frames.iter().rev().find(|frame| {
+                    frame.storage.table == qualifier || frame.alias == Some(qualifier)
+                })
+            else {
+                return Resolution::Unresolved;
+            };
+            return frame
+                .storage
+                .column(column)
+                .map_or(Resolution::NotStored, |c| {
+                    Resolution::Column(frame.storage, c)
+                });
+        }
+        let mut declaring = self
+            .frames
+            .iter()
+            .rev()
+            .filter_map(|frame| frame.storage.column(reference).map(|c| (frame.storage, c)));
+        if self.every_side {
+            // Prefer a side that declares the name encrypted.
+            let all: Vec<_> = declaring.collect();
+            return all
+                .iter()
+                .find(|(_, c)| c.codec.is_some())
+                .or(all.first())
+                .map_or(Resolution::NotStored, |(storage, c)| {
+                    Resolution::Column(*storage, c)
+                });
+        }
+        declaring
+            .next()
+            .map_or(Resolution::NotStored, |(storage, c)| {
+                Resolution::Column(storage, c)
+            })
+    }
+}
+
+enum Resolution {
+    Column(TableStorage, &'static StorageColumn),
+    /// No table in scope declares the name: an alias, not a stored column.
+    NotStored,
+    /// The qualifier names nothing in scope.
+    Unresolved,
+}
+
+/// Whether a reference is the direct operand of a null test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NullTest {
+    Yes,
+    No,
+}
+
+fn encrypted(
+    storage: TableStorage,
+    column: &StorageColumn,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    if column.codec.is_some() && null_test == NullTest::No {
+        return Err(ProtectedOperandError::EncryptedColumn {
+            model: storage.model,
+            table: storage.table,
+            column: column.name,
+            usage,
+        });
+    }
+    Ok(())
+}
+
+fn check_reference(
+    scope: &OperandScope,
+    reference: &'static str,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    match scope.resolve(reference) {
+        Resolution::Column(storage, column) => encrypted(storage, column, usage, null_test),
+        Resolution::NotStored => Ok(()),
+        Resolution::Unresolved => {
+            let root = scope.root_storage();
+            Err(ProtectedOperandError::UnresolvedColumn {
+                model: root.model,
+                table: root.table,
+                reference,
+                usage,
+            })
+        }
+    }
+}
+
+/// Check `column` against the table of the model a reference was built
+/// for.
+fn check_owner_column(
+    owner: TableStorage,
+    column: &'static str,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    owner.column(column).map_or(Ok(()), |declared| {
+        encrypted(owner, declared, usage, null_test)
+    })
+}
+
+/// An unqualified outer reference: PostgreSQL resolves the bare name
+/// innermost-first, so check it in scope as well as against the model it
+/// was built for.
+fn check_outer_reference(
+    scope: &OperandScope,
+    owner: TableStorage,
+    column: &'static str,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    check_owner_column(owner, column, usage, null_test)?;
+    check_reference(scope, column, usage, null_test)
+}
+
+/// Validate a queryset's filter, ordering and distinct keys against `T`.
+pub(crate) fn check_queryset<T: Model>(qs: &QuerySet<T>) -> Result<(), ProtectedOperandError> {
+    let scope = OperandScope::of::<T>();
+    check_q(&scope, &qs.condition)?;
+    check_orderings(&scope, &qs.ordering)?;
+    if let DistinctMode::On(columns) = &qs.distinct {
+        for column in columns {
+            check_reference(&scope, column, OperandUse::DistinctKey, NullTest::No)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate a filter tree.
+pub(crate) fn check_q<T: Model>(
+    scope: &OperandScope,
+    q: &Q<T>,
+) -> Result<(), ProtectedOperandError> {
+    let usage = OperandUse::Predicate;
+    match q {
+        Q::Portable(predicate) => check_portable(scope, predicate.inner_ref()),
+        Q::Ilike(field, _) => check_reference(scope, field.column(), usage, NullTest::No),
+        Q::Regex(field, _, _) => check_reference(scope, field.column(), usage, NullTest::No),
+        Q::JsonbPath(leaf) => check_reference(scope, leaf.column, usage, NullTest::No),
+        Q::Expression(expr) => check_expr(scope, &expr.node, usage),
+        Q::Array(ArrayPredicate::Contains(leaf, _)) => {
+            check_reference(scope, leaf.column, usage, NullTest::No)
+        }
+        Q::Array(ArrayPredicate::ContainedBy(leaf, _)) => {
+            check_reference(scope, leaf.column, usage, NullTest::No)
+        }
+        Q::Array(ArrayPredicate::Overlap(leaf, _)) => {
+            check_reference(scope, leaf.column, usage, NullTest::No)
+        }
+        Q::Condition(condition) => check_condition(scope, condition),
+        Q::Compound { parts, .. } => parts.iter().try_for_each(|part| check_q(scope, part)),
+        Q::Xor(a, b) => {
+            check_q(scope, a)?;
+            check_q(scope, b)
+        }
+        Q::Negated(inner) => check_q(scope, inner),
+    }
+}
+
+fn check_portable<T>(
+    scope: &OperandScope,
+    predicate: &sassi::BasicPredicate<T>,
+) -> Result<(), ProtectedOperandError> {
+    use sassi::BasicPredicate as B;
+    match predicate {
+        B::True | B::False => Ok(()),
+        B::Field(field) => {
+            let null_test = match field.op() {
+                crate::types::LookupOp::IsNull | crate::types::LookupOp::IsNotNull => NullTest::Yes,
+                _ => NullTest::No,
+            };
+            check_reference(scope, field.field_name(), OperandUse::Predicate, null_test)
+        }
+        B::And(parts) | B::Or(parts) => parts
+            .iter()
+            .try_for_each(|part| check_portable(scope, part)),
+        B::Not(inner) => check_portable(scope, inner),
+        B::Xor(a, b) => {
+            check_portable(scope, a)?;
+            check_portable(scope, b)
+        }
+        // A predicate kind newer than this walker has no field to inspect
+        // here; SQL lowering refuses unknown kinds with
+        // `UnsupportedPredicateKind`, so nothing reaches the database.
+        _ => Ok(()),
+    }
+}
+
+/// Validate a legacy condition tree.
+fn check_condition(
+    scope: &OperandScope,
+    condition: &Condition,
+) -> Result<(), ProtectedOperandError> {
+    let usage = OperandUse::Predicate;
+    match condition {
+        Condition::True | Condition::RawSql(_) => Ok(()),
+        Condition::Leaf(leaf) => {
+            let null_test = if matches!(leaf.op, LookupOp::IsNull | LookupOp::IsNotNull) {
+                NullTest::Yes
+            } else {
+                NullTest::No
+            };
+            check_reference(scope, leaf.column, usage, null_test)
+        }
+        Condition::And(parts) | Condition::Or(parts) => parts
+            .iter()
+            .try_for_each(|part| check_condition(scope, part)),
+        Condition::Not(inner) => check_condition(scope, inner),
+        Condition::Expr(expr) => check_expr(scope, &expr.node, usage),
+        Condition::ArrayContains(leaf) => check_reference(scope, leaf.column, usage, NullTest::No),
+        Condition::ArrayContainedBy(leaf) => {
+            check_reference(scope, leaf.column, usage, NullTest::No)
+        }
+        Condition::ArrayOverlap(leaf) => check_reference(scope, leaf.column, usage, NullTest::No),
+        Condition::RangePredicate(leaf) => {
+            check_reference(scope, leaf.column(), usage, NullTest::No)
+        }
+        Condition::JsonbPath(leaf) => check_reference(scope, leaf.column, usage, NullTest::No),
+    }
+}
+
+/// Validate an expression tree; `usage` describes how a bare column
+/// operand at this position is used.
+pub(crate) fn check_expr(
+    scope: &OperandScope,
+    node: &ExprNode,
+    usage: OperandUse,
+) -> Result<(), ProtectedOperandError> {
+    match node {
+        ExprNode::Field { column } | ExprNode::ArrayLength { column } => {
+            check_reference(scope, column, usage, NullTest::No)
+        }
+        ExprNode::RawSql(_)
+        | ExprNode::Literal(_)
+        | ExprNode::IntervalLiteral { .. }
+        | ExprNode::CurrentYear => Ok(()),
+        ExprNode::Add(a, b)
+        | ExprNode::Sub(a, b)
+        | ExprNode::Mul(a, b)
+        | ExprNode::Div(a, b)
+        | ExprNode::And(a, b)
+        | ExprNode::Or(a, b) => {
+            check_expr(scope, a, usage)?;
+            check_expr(scope, b, usage)
+        }
+        ExprNode::Not(inner) => check_expr(scope, inner, usage),
+        ExprNode::IsNull(inner) | ExprNode::IsNotNull(inner) => {
+            check_null_operand(scope, inner, usage)
+        }
+        ExprNode::Coalesce(items) => items
+            .iter()
+            .try_for_each(|item| check_expr(scope, item, usage)),
+        ExprNode::Cmp { lhs, rhs, .. } => {
+            check_expr(scope, lhs, usage)?;
+            check_expr(scope, rhs, usage)
+        }
+        ExprNode::GroupingVariadic { args } => args
+            .iter()
+            .try_for_each(|arg| check_expr(scope, arg, OperandUse::Grouping)),
+        ExprNode::Aggregate {
+            op,
+            arg,
+            arg2,
+            filter,
+            window,
+            order_by,
+            within_group_order_by,
+            ..
+        } => {
+            // `COUNT(*)` carries a placeholder argument it never renders:
+            // counting rows reads no column.
+            if !matches!(op, AggOp::CountStar) {
+                check_expr(scope, arg, OperandUse::Aggregate)?;
+            }
+            if let Some(arg2) = arg2 {
+                check_expr(scope, arg2, OperandUse::Aggregate)?;
+            }
+            if let Some(filter) = filter {
+                check_expr(scope, filter, OperandUse::Predicate)?;
+            }
+            if let Some(window) = window {
+                check_window(scope, window)?;
+            }
+            for order in order_by.iter().chain(within_group_order_by) {
+                check_order(scope, order, OperandUse::Aggregate)?;
+            }
+            Ok(())
+        }
+        ExprNode::Case { arms, otherwise } => {
+            for (condition, value) in arms {
+                check_expr(scope, condition, OperandUse::Predicate)?;
+                check_expr(scope, value, usage)?;
+            }
+            check_expr(scope, otherwise, usage)
+        }
+        ExprNode::Exists(subquery) | ExprNode::Subquery(subquery) => {
+            check_subquery(scope, subquery)
+        }
+        ExprNode::InSubquery { lhs, subquery, .. }
+        | ExprNode::QuantifiedSubquery { lhs, subquery, .. } => {
+            check_expr(scope, lhs, OperandUse::Predicate)?;
+            check_subquery(scope, subquery)
+        }
+        ExprNode::OuterRef { column, owner } => {
+            check_outer_reference(scope, *owner, column, usage, NullTest::No)
+        }
+        // Emitted qualified by the lateral outer alias, so it resolves to
+        // the model it was built for and nothing else.
+        ExprNode::OuterRefAlias { column, owner, .. } => {
+            check_owner_column(*owner, column, usage, NullTest::No)
+        }
+        ExprNode::OuterRefColumn { table, column } => {
+            check_qualified(scope, table, column, usage, NullTest::No)
+        }
+        // `EXCLUDED.column` names the row proposed for the statement's
+        // target table, the outermost table in scope.
+        ExprNode::Excluded { column } => {
+            let target = scope.root_storage();
+            target.column(column).map_or(Ok(()), |declared| {
+                encrypted(target, declared, usage, NullTest::No)
+            })
+        }
+        ExprNode::TsMatch { column, .. }
+        | ExprNode::TsRank { column, .. }
+        | ExprNode::TsRankCd { column, .. } => check_reference(scope, column, usage, NullTest::No),
+        #[cfg(feature = "trgm")]
+        ExprNode::TrgmSimilarTo { column, .. } | ExprNode::TrgmSimilarityScore { column, .. } => {
+            check_reference(scope, column, usage, NullTest::No)
+        }
+        #[cfg(feature = "spatial")]
+        ExprNode::Spatial(spatial) => spatial.field_column().map_or(Ok(()), |column| {
+            check_reference(scope, column, usage, NullTest::No)
+        }),
+        // A row aggregate takes the whole derived row, not a column operand.
+        #[cfg(feature = "spatial")]
+        ExprNode::RowAggregate { .. } => Ok(()),
+    }
+}
+
+/// The operand of `IS NULL` / `IS NOT NULL`: a direct column reference is
+/// a null test, which an encrypted column permits; anything else is
+/// checked as an ordinary expression.
+fn check_null_operand(
+    scope: &OperandScope,
+    operand: &ExprNode,
+    usage: OperandUse,
+) -> Result<(), ProtectedOperandError> {
+    match operand {
+        ExprNode::Field { column } => check_reference(scope, column, usage, NullTest::Yes),
+        ExprNode::OuterRef { column, owner } => {
+            check_outer_reference(scope, *owner, column, usage, NullTest::Yes)
+        }
+        ExprNode::OuterRefAlias { column, owner, .. } => {
+            check_owner_column(*owner, column, usage, NullTest::Yes)
+        }
+        ExprNode::OuterRefColumn { table, column } => {
+            check_qualified(scope, table, column, usage, NullTest::Yes)
+        }
+        other => check_expr(scope, other, usage),
+    }
+}
+
+/// Resolve `table.column` without composing a string.
+fn check_qualified(
+    scope: &OperandScope,
+    table: &'static str,
+    column: &'static str,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    let Some(frame) = scope
+        .frames
+        .iter()
+        .rev()
+        .find(|frame| frame.storage.table == table || frame.alias == Some(table))
+    else {
+        let root = scope.root_storage();
+        return Err(ProtectedOperandError::UnresolvedColumn {
+            model: root.model,
+            table: root.table,
+            reference: column,
+            usage,
+        });
+    };
+    frame.storage.column(column).map_or(Ok(()), |declared| {
+        encrypted(frame.storage, declared, usage, null_test)
+    })
+}
+
+fn check_subquery(scope: &OperandScope, node: &SubqueryNode) -> Result<(), ProtectedOperandError> {
+    let inner = scope.nested(node.storage);
+    if let Some(column) = node.select_column {
+        check_reference(&inner, column, OperandUse::Projection, NullTest::No)?;
+    }
+    if let Some(predicate) = &node.where_clause {
+        predicate.check_operands(&inner)?;
+    }
+    Ok(())
+}
+
+/// Validate one ordering key.
+pub(crate) fn check_order(
+    scope: &OperandScope,
+    order: &OrderExpr,
+    usage: OperandUse,
+) -> Result<(), ProtectedOperandError> {
+    match order {
+        OrderExpr::Column { column, .. } => check_reference(scope, column, usage, NullTest::No),
+        #[cfg(feature = "spatial")]
+        OrderExpr::SpatialDistance {
+            field_column,
+            pk_column,
+            ..
+        } => {
+            check_reference(scope, field_column, usage, NullTest::No)?;
+            check_reference(scope, pk_column, usage, NullTest::No)
+        }
+    }
+}
+
+/// Validate a list of ordering keys.
+pub(crate) fn check_orderings(
+    scope: &OperandScope,
+    orderings: &[OrderExpr],
+) -> Result<(), ProtectedOperandError> {
+    orderings
+        .iter()
+        .try_for_each(|order| check_order(scope, order, OperandUse::Ordering))
+}
+
+fn check_window(scope: &OperandScope, window: &WindowSpec) -> Result<(), ProtectedOperandError> {
+    for term in window
+        .partition_by
+        .iter()
+        .chain(window.order_by.iter().map(|(term, _)| term))
+    {
+        match term {
+            WindowTerm::Column(column) => {
+                check_reference(scope, column, OperandUse::Window, NullTest::No)?
+            }
+            WindowTerm::Expr { node, .. } => check_expr(scope, node, OperandUse::Window)?,
+        }
+    }
+    Ok(())
+}
+
+/// Validate a window-function annotation: its window terms and the column
+/// a value window function reads.
+pub(crate) fn check_window_slot(
+    scope: &OperandScope,
+    window: &WindowSpec,
+    column: Option<&'static str>,
+) -> Result<(), ProtectedOperandError> {
+    check_window(scope, window)?;
+    match column {
+        Some(column) => check_reference(scope, column, OperandUse::Window, NullTest::No),
+        None => Ok(()),
+    }
+}
+
+/// Validate `column` of model `M` directly against `M`'s table, for
+/// operands bound to a known model regardless of scope (the spatial pair
+/// annotations name one column per side).
+#[cfg(feature = "spatial")]
+pub(crate) fn check_model_column<M: Model>(
+    column: &'static str,
+    usage: OperandUse,
+) -> Result<(), ProtectedOperandError> {
+    check_owner_column(M::__djogi_table_storage(), column, usage, NullTest::No)
+}
+
+/// Validate a column a caller names by string (grouping sets, join keys,
+/// conflict targets).
+pub(crate) fn check_column(
+    scope: &OperandScope,
+    column: &'static str,
+    usage: OperandUse,
+) -> Result<(), ProtectedOperandError> {
+    check_reference(scope, column, usage, NullTest::No)
+}
+
+/// Validate update assignments: an encrypted target column is refused for
+/// every assignment form, and an expression value is checked as an
+/// expression.
+pub(crate) fn check_assignments<T: Model>(
+    scope: &OperandScope,
+    assignments: &[crate::query::update::UpdateAssignment<T>],
+) -> Result<(), ProtectedOperandError> {
+    use crate::query::update::AssignmentValue;
+    for assignment in assignments {
+        check_reference(
+            scope,
+            assignment.column,
+            OperandUse::Assignment,
+            NullTest::No,
+        )?;
+        if let AssignmentValue::Expr(node) = &assignment.value {
+            check_expr(scope, node, OperandUse::Expression)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::Expr;
+    use crate::query::condition::{FilterValue, Leaf};
+    use crate::query::field::FieldRef;
+    use crate::query::filter::{FilterClause, Lookup};
+    use crate::query::grouped::IntoGroupKeyTuple;
+    use crate::query::update::UpdateAssignment;
+    use crate::storage_identity::StorageColumn;
+
+    static VAULT_COLUMNS: [StorageColumn; 4] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("label", None, false),
+        StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+        StorageColumn::new("secret", Some("aes256_gcm_v1"), false),
+    ];
+    static ENTRY_COLUMNS: [StorageColumn; 3] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("vault_id", None, false),
+        StorageColumn::new("note", None, false),
+    ];
+
+    macro_rules! fake_model {
+        ($name:ident, $table:literal, $columns:expr) => {
+            struct $name;
+            impl crate::model::__sealed::Sealed for $name {}
+            #[allow(clippy::manual_async_fn)]
+            impl Model for $name {
+                type Pk = i64;
+                type Fields = ();
+                fn table_name() -> &'static str {
+                    $table
+                }
+                fn pk_value(&self) -> &i64 {
+                    unreachable!()
+                }
+                fn descriptor() -> &'static crate::descriptor::ModelDescriptor {
+                    unreachable!()
+                }
+                fn __djogi_table_storage() -> TableStorage {
+                    TableStorage::new(stringify!($name), $table, &$columns)
+                }
+                fn get(
+                    _ctx: &mut crate::context::DjogiContext,
+                    _id: i64,
+                ) -> impl std::future::Future<Output = Result<Self, crate::DjogiError>> + Send
+                {
+                    async { unreachable!() }
+                }
+                fn create(
+                    _ctx: &mut crate::context::DjogiContext,
+                    _v: Self,
+                ) -> impl std::future::Future<Output = Result<Self, crate::DjogiError>> + Send
+                {
+                    async { unreachable!() }
+                }
+                fn save<'ctx>(
+                    &'ctx mut self,
+                    _ctx: &'ctx mut crate::context::DjogiContext,
+                ) -> impl std::future::Future<Output = Result<(), crate::DjogiError>> + Send + 'ctx
+                {
+                    async { unreachable!() }
+                }
+                fn delete(
+                    self,
+                    _ctx: &mut crate::context::DjogiContext,
+                ) -> impl std::future::Future<Output = Result<(), crate::DjogiError>> + Send {
+                    async { unreachable!() }
+                }
+                fn refresh_from_db<'ctx>(
+                    &'ctx self,
+                    _ctx: &'ctx mut crate::context::DjogiContext,
+                ) -> impl std::future::Future<Output = Result<Self, crate::DjogiError>> + Send + 'ctx
+                {
+                    async { unreachable!() }
+                }
+            }
+        };
+    }
+
+    fake_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_model!(Entry, "entries", ENTRY_COLUMNS);
+    // A proxy-shaped model: same table, maps only `label`, but the table's
+    // storage (its owner's columns) still classifies `token`.
+    fake_model!(VaultLabel, "vaults", VAULT_COLUMNS);
+
+    fn field<M: Model, V>(column: &'static str) -> FieldRef<M, V> {
+        FieldRef::new(column)
+    }
+
+    fn vault_qs(condition: Condition) -> QuerySet<Vault> {
+        QuerySet::new().filter(move |_| condition)
+    }
+
+    fn assert_encrypted(
+        result: Result<(), ProtectedOperandError>,
+        column: &str,
+        usage: OperandUse,
+    ) {
+        match result {
+            Err(ProtectedOperandError::EncryptedColumn {
+                column: c,
+                usage: u,
+                table,
+                model,
+            }) => {
+                assert_eq!((c, u), (column, usage), "{model}.{table}");
+            }
+            other => panic!("expected an encrypted-column refusal for `{column}`, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn value_predicates_on_encrypted_columns_are_refused() {
+        let eq = field::<Vault, String>("token").eq("plain".to_string());
+        assert_encrypted(
+            check_queryset(&vault_qs(eq)),
+            "token",
+            OperandUse::Predicate,
+        );
+        let contains = field::<Vault, String>("secret").contains("x");
+        assert_encrypted(
+            check_queryset(&vault_qs(contains)),
+            "secret",
+            OperandUse::Predicate,
+        );
+        let in_list = field::<Vault, String>("token").in_list(["a".to_string()]);
+        assert_encrypted(
+            check_queryset(&vault_qs(in_list)),
+            "token",
+            OperandUse::Predicate,
+        );
+        // Plain columns and null tests on encrypted ones pass.
+        let fine = field::<Vault, String>("label").eq("x".to_string())
+            & field::<Vault, Option<String>>("token").is_null()
+            & !field::<Vault, Option<String>>("token").is_not_null();
+        assert_eq!(check_queryset(&vault_qs(fine)), Ok(()));
+    }
+
+    #[test]
+    fn erased_filter_clauses_are_checked_against_the_queried_model() {
+        let forged =
+            FilterClause::from_lookup("token", Lookup::Eq(vec![1u8, 2, 3])).into_condition();
+        assert_encrypted(
+            check_queryset(&vault_qs(forged)),
+            "token",
+            OperandUse::Predicate,
+        );
+        let null = FilterClause::from_lookup("token", Lookup::<Vec<u8>>::IsNull).into_condition();
+        assert_eq!(check_queryset(&vault_qs(null)), Ok(()));
+        // A condition built from another model's field is judged by the
+        // table the query runs on.
+        let foreign = field::<Entry, String>("token").eq("x".to_string());
+        assert_encrypted(
+            check_queryset(&vault_qs(foreign)),
+            "token",
+            OperandUse::Predicate,
+        );
+    }
+
+    #[test]
+    fn portable_predicates_are_checked() {
+        let forged = crate::query::field::djogi_field_macro_support::__make_djogi_field::<
+            Vault,
+            String,
+        >("token", |_| unreachable!());
+        let qs: QuerySet<Vault> = QuerySet::new().filter(|_| forged.eq("plain".to_string()));
+        assert_encrypted(check_queryset(&qs), "token", OperandUse::Predicate);
+    }
+
+    #[test]
+    fn proxies_classify_against_their_tables_full_storage() {
+        let forged = field::<VaultLabel, String>("token").eq("plain".to_string());
+        let qs: QuerySet<VaultLabel> = QuerySet::new().filter(move |_| forged);
+        assert_encrypted(check_queryset(&qs), "token", OperandUse::Predicate);
+    }
+
+    #[test]
+    fn nested_expressions_and_both_comparison_sides_are_checked() {
+        let token: Expr<String> = field::<Vault, String>("token").as_expr();
+        let label: Expr<String> = field::<Vault, String>("label").as_expr();
+        let rhs = Condition::Expr(label.clone().eq(token.clone()));
+        assert_encrypted(
+            check_queryset(&vault_qs(rhs)),
+            "token",
+            OperandUse::Predicate,
+        );
+        let deep = Condition::not(Condition::or(
+            field::<Vault, String>("label").eq("x".to_string()),
+            Condition::Expr(Expr::literal("a".to_string()).eq(token)),
+        ));
+        assert_encrypted(
+            check_queryset(&vault_qs(deep)),
+            "token",
+            OperandUse::Predicate,
+        );
+        let null_test = Condition::Expr(Expr::from_node(ExprNode::IsNull(Box::new(
+            ExprNode::Field { column: "token" },
+        ))));
+        assert_eq!(check_queryset(&vault_qs(null_test)), Ok(()));
+        // A null test over a computed value still checks the value.
+        let computed = Condition::Expr(Expr::from_node(ExprNode::IsNull(Box::new(
+            ExprNode::Coalesce(vec![
+                ExprNode::Field { column: "token" },
+                ExprNode::Literal(FilterValue::String("x".into())),
+            ]),
+        ))));
+        assert_encrypted(
+            check_queryset(&vault_qs(computed)),
+            "token",
+            OperandUse::Predicate,
+        );
+    }
+
+    #[test]
+    fn subqueries_resolve_names_innermost_first_and_check_outer_references() {
+        use crate::expr::subquery::Exists;
+        // Inside a subquery on `entries`, `token` is not an `entries`
+        // column, so it resolves to the enclosing `vaults` scope.
+        let inner: QuerySet<Entry> = QuerySet::new().filter(|_| {
+            Condition::Leaf(Leaf::new(
+                "token",
+                LookupOp::Eq,
+                FilterValue::String("x".into()),
+            ))
+        });
+        let exists = Condition::Expr(Exists::new(inner).as_expr());
+        assert_encrypted(
+            check_queryset(&vault_qs(exists)),
+            "token",
+            OperandUse::Predicate,
+        );
+        // An inner column shadows an outer one of the same name.
+        let shadowing: QuerySet<Entry> =
+            QuerySet::new().filter(|_| field::<Entry, String>("note").eq("x".to_string()));
+        let fine = Condition::Expr(Exists::new(shadowing).as_expr());
+        assert_eq!(check_queryset(&vault_qs(fine)), Ok(()));
+        // A correlated outer reference to an encrypted column is refused.
+        let correlated: QuerySet<Entry> = QuerySet::new().filter_expr(|_| {
+            crate::expr::subquery::__macro_support::__make_outer_ref::<Vault, String>("token")
+                .as_expr()
+                .eq(field::<Entry, String>("note").as_expr())
+        });
+        let outer = Condition::Expr(Exists::new(correlated).as_expr());
+        assert_encrypted(
+            check_queryset(&vault_qs(outer)),
+            "token",
+            OperandUse::Predicate,
+        );
+    }
+
+    #[test]
+    fn qualified_references_resolve_through_their_table() {
+        let own = Condition::Leaf(Leaf::new(
+            "vaults.token",
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ));
+        assert_encrypted(
+            check_queryset(&vault_qs(own)),
+            "token",
+            OperandUse::Predicate,
+        );
+        let plain = Condition::Leaf(Leaf::new(
+            "vaults.label",
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ));
+        assert_eq!(check_queryset(&vault_qs(plain)), Ok(()));
+        let elsewhere = Condition::Leaf(Leaf::new(
+            "department.name",
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ));
+        assert!(matches!(
+            check_queryset(&vault_qs(elsewhere)),
+            Err(ProtectedOperandError::UnresolvedColumn {
+                reference: "department.name",
+                ..
+            })
+        ));
+        // A bare name no table declares is an alias, not a stored column.
+        let alias = Condition::Leaf(Leaf::new("total_spend", LookupOp::Gt, FilterValue::I64(1)));
+        assert_eq!(check_queryset(&vault_qs(alias)), Ok(()));
+    }
+
+    #[test]
+    fn ordering_and_distinct_keys_are_checked() {
+        let ordered: QuerySet<Vault> =
+            QuerySet::new().order_by(|_| field::<Vault, String>("token").asc());
+        assert_encrypted(check_queryset(&ordered), "token", OperandUse::Ordering);
+        let distinct: QuerySet<Vault> =
+            QuerySet::new().distinct_on(|_| field::<Vault, String>("secret"));
+        assert_encrypted(check_queryset(&distinct), "secret", OperandUse::DistinctKey);
+    }
+
+    #[test]
+    fn assignments_refuse_encrypted_targets_and_sources() {
+        let scope = OperandScope::of::<Vault>();
+        let literal: UpdateAssignment<Vault> = field::<Vault, Vec<u8>>("token").set(vec![1, 2, 3]);
+        assert_encrypted(
+            check_assignments(&scope, &[literal]),
+            "token",
+            OperandUse::Assignment,
+        );
+        let cleared: UpdateAssignment<Vault> =
+            field::<Vault, Option<String>>("token").set_optional(None);
+        assert_encrypted(
+            check_assignments(&scope, &[cleared]),
+            "token",
+            OperandUse::Assignment,
+        );
+        let copy: UpdateAssignment<Vault> =
+            field::<Vault, String>("label").set_field(field::<Vault, String>("secret"));
+        assert_encrypted(
+            check_assignments(&scope, &[copy]),
+            "secret",
+            OperandUse::Expression,
+        );
+        let plain: UpdateAssignment<Vault> = field::<Vault, String>("label").set("x".to_string());
+        assert_eq!(check_assignments(&scope, &[plain]), Ok(()));
+    }
+
+    #[test]
+    fn grouping_aggregates_and_windows_are_checked() {
+        let scope = OperandScope::of::<Vault>();
+        assert_encrypted(
+            field::<Vault, String>("token").__check_operands(&scope),
+            "token",
+            OperandUse::Grouping,
+        );
+        assert_encrypted(
+            (
+                field::<Vault, String>("label"),
+                field::<Vault, String>("secret"),
+            )
+                .__check_operands(&scope),
+            "secret",
+            OperandUse::Grouping,
+        );
+        let counted = field::<Vault, String>("token").count();
+        assert_encrypted(
+            check_expr(&scope, &counted.node, OperandUse::Aggregate),
+            "token",
+            OperandUse::Aggregate,
+        );
+        // Counting rows reads no column, even with the token as the
+        // placeholder argument.
+        let rows = field::<Vault, String>("token").count_star();
+        assert_eq!(
+            check_expr(&scope, &rows.node, OperandUse::Aggregate),
+            Ok(())
+        );
+        let windowed = field::<Vault, String>("label")
+            .count()
+            .over(|w| w.partition_by(field::<Vault, String>("token")));
+        assert_encrypted(
+            check_expr(&scope, &windowed.node, OperandUse::Aggregate),
+            "token",
+            OperandUse::Window,
+        );
+        assert_encrypted(
+            check_column(&scope, "secret", OperandUse::JoinKey),
+            "secret",
+            OperandUse::JoinKey,
+        );
+    }
+
+    #[test]
+    fn pair_scopes_check_a_bare_name_against_both_sides() {
+        let scope = OperandScope::pair::<Entry, Vault>("l", "r");
+        assert_encrypted(
+            check_column(&scope, "token", OperandUse::Aggregate),
+            "token",
+            OperandUse::Aggregate,
+        );
+        let reversed = OperandScope::pair::<Vault, Entry>("l", "r");
+        assert_encrypted(
+            check_column(&reversed, "token", OperandUse::Aggregate),
+            "token",
+            OperandUse::Aggregate,
+        );
+        assert_eq!(check_column(&scope, "note", OperandUse::Aggregate), Ok(()));
+        assert_encrypted(
+            check_column(&scope, "r.token", OperandUse::Aggregate),
+            "token",
+            OperandUse::Aggregate,
+        );
+        assert_eq!(
+            check_column(&scope, "l.note", OperandUse::Aggregate),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn errors_name_structure_and_never_a_value() {
+        let err = check_queryset(&vault_qs(
+            field::<Vault, String>("token").eq("canary-plaintext".to_string()),
+        ))
+        .expect_err("refused");
+        let text = format!("{err} {err:?}");
+        assert!(
+            text.contains("`token`") && text.contains("`vaults`"),
+            "{text}"
+        );
+        assert!(!text.contains("canary-plaintext"), "{text}");
+    }
+}

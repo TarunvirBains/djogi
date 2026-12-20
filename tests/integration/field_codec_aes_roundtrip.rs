@@ -1371,3 +1371,96 @@ async fn encrypted_null_tests_and_plain_updates(mut ctx: djogi::DjogiContext) {
     assert_eq!(reloaded.note, None);
     assert_stored::<SecretRequest>(&mut ctx, &without_note.id, "token", Some("tok-2")).await;
 }
+
+/// A plain model with a `Vec<u8>` column named like `SecretBox`'s encrypted
+/// one: the same column name and SQL type (`BYTEA`), so a condition built
+/// from its field would be valid SQL against `secret_box_371`.
+#[model(table = "raw_token_probes", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct RawTokenProbe {
+    pub token: Vec<u8>,
+}
+
+fn assert_refused<T: std::fmt::Debug>(result: Result<T, DjogiError>, column: &str) {
+    match result {
+        Err(DjogiError::ProtectedOperand(err)) => {
+            let text = err.to_string();
+            assert!(text.contains(&format!("`{column}`")), "{text}");
+        }
+        other => panic!("expected a protected-operand refusal for `{column}`, got {other:?}"),
+    }
+}
+
+/// Query values built outside the restricted handles — erased filter
+/// clauses, hidden handle constructors, another model's fields — are
+/// refused before any SQL runs, including on a `none()` queryset that would
+/// otherwise return early, and an update leaves the stored value untouched.
+#[djogi::djogi_test(sync_models = [SecretBox])]
+async fn forged_operands_on_encrypted_columns_are_refused_before_sql(mut ctx: djogi::DjogiContext) {
+    use djogi::query::field::__macro_support::__make_field_ref;
+
+    let stored = SecretBox::create(&mut ctx, secret_box("tok-forged", None))
+        .await
+        .expect("create");
+
+    let erased = djogi::FilterClause::from_lookup("token", Lookup::Eq(vec![1u8, 2, 3]));
+    assert_refused(
+        SecretBox::objects()
+            .filter_struct(erased.clone().into_condition())
+            .fetch_all(&mut ctx)
+            .await,
+        "token",
+    );
+    assert_refused(
+        SecretBox::objects()
+            .none()
+            .filter_struct(erased.into_condition())
+            .fetch_all(&mut ctx)
+            .await,
+        "token",
+    );
+
+    let foreign = RawTokenProbeFields
+        .token()
+        .explicit_pg_predicate()
+        .eq(b"plain".to_vec());
+    assert_refused(
+        SecretBox::objects()
+            .filter(|_| foreign)
+            .count(&mut ctx)
+            .await,
+        "token",
+    );
+
+    let forged_order = __make_field_ref::<SecretBox, String>(None, "token");
+    assert_refused(
+        SecretBox::objects()
+            .order_by(|_| forged_order.asc())
+            .fetch_all(&mut ctx)
+            .await,
+        "token",
+    );
+
+    let forged_target = __make_field_ref::<SecretBox, Vec<u8>>(None, "token");
+    assert_refused(
+        SecretBox::objects()
+            .update(|_| forged_target.set(b"raw bytes".to_vec()))
+            .execute(&mut ctx)
+            .await,
+        "token",
+    );
+    assert_refused(
+        SecretBox::objects()
+            .none()
+            .update(|_| forged_target.set(b"raw bytes".to_vec()))
+            .execute(&mut ctx)
+            .await,
+        "token",
+    );
+
+    // Nothing reached the table: the stored value still authenticates and
+    // decodes to the plaintext written.
+    assert_stored::<SecretBox>(&mut ctx, &stored.id, "token", Some("tok-forged")).await;
+    let reloaded = SecretBox::get(&mut ctx, stored.id).await.expect("reload");
+    assert_eq!(reloaded.token, "tok-forged");
+}

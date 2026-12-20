@@ -701,7 +701,17 @@ pub enum DjogiError {
     /// Retrying the same closure cannot turn an unknown field into a
     /// known one.
     #[error("predicate cannot be lowered to SQL: {0}")]
-    Predicate(#[from] crate::query::PortablePredicateError),
+    Predicate(crate::query::PortablePredicateError),
+
+    /// A query used a column encrypted at rest as a value operand, or named
+    /// a column whose at-rest classification could not be established.
+    /// Raised before any SQL is built, tenant set, or row touched; the
+    /// error names the model, table, column and how the query used it,
+    /// never a bound value. See [`crate::query::protected`].
+    /// Classified as **terminal** by [`DjogiError::is_transient`] — the
+    /// query itself must change.
+    #[error("{0}")]
+    ProtectedOperand(#[from] crate::query::ProtectedOperandError),
 
     /// A [`SetOpQuerySet`](crate::query::SetOpQuerySet) arm carried
     /// state that cannot ride through a Postgres set-operation
@@ -1250,6 +1260,20 @@ pub enum DjogiError {
         /// Offending SQL statement (truncated for log safety).
         statement: String,
     },
+}
+
+/// Bridge: a lowering failure caused by an encrypted operand surfaces as
+/// [`DjogiError::ProtectedOperand`]; every other lowering failure as
+/// [`DjogiError::Predicate`].
+impl From<crate::query::PortablePredicateError> for DjogiError {
+    fn from(e: crate::query::PortablePredicateError) -> Self {
+        match e {
+            crate::query::PortablePredicateError::ProtectedOperand(inner) => {
+                DjogiError::ProtectedOperand(inner)
+            }
+            other => DjogiError::Predicate(other),
+        }
+    }
 }
 
 /// Bridge: convert `tokio_postgres::Error` into `DjogiError`.

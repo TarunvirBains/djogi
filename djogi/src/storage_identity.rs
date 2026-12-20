@@ -53,6 +53,50 @@ pub trait StorageModel {
     const STORAGE_TABLE: &'static str;
     /// Every column the model declares, framework columns first.
     const STORAGE_COLUMNS: &'static [StorageColumn];
+    /// Every column of the model's table as its storage owner declares
+    /// them. The model's own [`StorageModel::STORAGE_COLUMNS`] for a
+    /// storage owner; a proxy inherits its parent's (transitively its
+    /// owner's), which can include columns the proxy does not map.
+    const TABLE_COLUMNS: &'static [StorageColumn] = Self::STORAGE_COLUMNS;
+}
+
+/// The storage a query on one model addresses: the model's Rust type name,
+/// its table, and the at-rest classification of every column of that
+/// table ([`StorageModel::TABLE_COLUMNS`]).
+///
+/// Produced by `Model::__djogi_table_storage`, which `#[model]` overrides;
+/// query validation resolves column references against it so a query value
+/// naming an encrypted column is refused before any SQL is built.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableStorage {
+    /// Rust type name of the model the query runs on.
+    pub model: &'static str,
+    /// SQL table the model reads and writes.
+    pub table: &'static str,
+    /// Every column of the table, with its at-rest classification.
+    pub columns: &'static [StorageColumn],
+}
+
+impl TableStorage {
+    /// Construct a table storage record.
+    #[doc(hidden)]
+    pub const fn new(
+        model: &'static str,
+        table: &'static str,
+        columns: &'static [StorageColumn],
+    ) -> Self {
+        Self {
+            model,
+            table,
+            columns,
+        }
+    }
+
+    /// The declared column named `name`.
+    pub(crate) fn column(&self, name: &str) -> Option<&'static StorageColumn> {
+        self.columns.iter().find(|column| column.name == name)
+    }
 }
 
 /// At-rest classification of one declared column.

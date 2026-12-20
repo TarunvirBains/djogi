@@ -284,6 +284,17 @@ impl<T: Model> std::fmt::Debug for RecursiveQuerySet<T> {
 }
 
 impl<T: Model> RecursiveQuerySet<T> {
+    /// Validate the walk's filter and ordering against columns encrypted
+    /// at rest. The edges are foreign keys, which an encrypted column can
+    /// never be.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        let scope = crate::query::protected::OperandScope::of::<T>();
+        crate::query::protected::check_q(&scope, &self.condition)?;
+        crate::query::protected::check_orderings(&scope, &self.ordering)
+    }
+}
+
+impl<T: Model> RecursiveQuerySet<T> {
     /// Construct from a typed [`RelationPath<T, T>`] and a root id
     /// the work-horse constructor that
     /// [`QuerySet::tree_descendants`](crate::query::QuerySet::tree_descendants) /
@@ -885,6 +896,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_select(self)?;
@@ -931,6 +943,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_select_with_paths(self)?;
@@ -969,6 +982,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let mut acc = build_recursive_select(self)?;
@@ -997,6 +1011,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_count(self)?;
@@ -1018,6 +1033,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_exists(self)?;

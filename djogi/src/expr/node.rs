@@ -411,6 +411,9 @@ pub(crate) enum ExprNode {
         /// construction time via
         /// [`crate::ident::assert_plain_ident`]; safe to push directly.
         column: &'static str,
+        /// Storage of the model the reference was built for; operand
+        /// validation classifies the column against it.
+        owner: crate::storage_identity::TableStorage,
     },
 
     /// Table-qualified outer-scope column reference inside a correlated
@@ -452,6 +455,9 @@ pub(crate) enum ExprNode {
         /// Source model diagnostic name (`type_name::<M>()`) for error
         /// messages when lateral scoping validation fails.
         model_name: &'static str,
+        /// Storage of the source model; operand validation classifies the
+        /// column against it.
+        owner: crate::storage_identity::TableStorage,
     },
 
     /// `<col> @@ to_tsquery('<dictionary>', $n)` — full-text search match.
@@ -674,6 +680,9 @@ pub(crate) struct SubqueryNode {
     /// Subquery's `FROM` table — `<T as Model>::table_name()` from the
     /// typed [`super::subquery::Subquery<T, V>`] surface.
     pub(crate) table: &'static str,
+    /// Storage of the subquery's model, the inner scope operand
+    /// validation resolves the subquery's column references in.
+    pub(crate) storage: crate::storage_identity::TableStorage,
     /// Scalar subqueries store `Some(col)`; the EXISTS path stores
     /// `None` and the emitter renders `SELECT 1`.
     pub(crate) select_column: Option<&'static str>,
@@ -722,6 +731,12 @@ pub(crate) trait SubqueryPredicateEmitter: Send + Sync + 'static {
     /// `T: Debug`. Delegates to `Q<T>`'s manual `Debug` impl, which
     /// itself never reaches into model-parameter clone/debug bounds.
     fn fmt_debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result;
+    /// Validate the wrapped `Q<T>`'s column operands in `scope` (the
+    /// subquery's own scope, nested in the enclosing query's).
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError>;
 }
 
 /// Concrete implementer of [`SubqueryPredicateEmitter`]. Wraps a
@@ -745,6 +760,13 @@ impl<T: crate::model::Model> SubqueryPredicateEmitter for TypedSubqueryPredicate
             .field(&self.q)
             .finish()
     }
+
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError> {
+        crate::query::protected::check_q::<T>(scope, &self.q)
+    }
 }
 
 impl ErasedSubqueryPredicate {
@@ -754,6 +776,14 @@ impl ErasedSubqueryPredicate {
     /// times without re-allocating the predicate.
     pub(crate) fn from_q<T: crate::model::Model>(q: crate::query::q::Q<T>) -> Self {
         Self(std::sync::Arc::new(TypedSubqueryPredicate::<T> { q }))
+    }
+
+    /// Validate this subquery predicate's column operands in `scope`.
+    pub(crate) fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError> {
+        self.0.check_operands(scope)
     }
 
     /// Emit this subquery predicate into the outer accumulator.
@@ -1291,6 +1321,7 @@ mod tests {
     fn in_subquery_node_round_trips_through_clone_and_debug() {
         let inner = SubqueryNode {
             table: "authors",
+            storage: crate::storage_identity::TableStorage::new("Author", "authors", &[]),
             select_column: Some("id"),
             where_clause: None,
         };
@@ -1310,6 +1341,7 @@ mod tests {
     fn quantified_subquery_node_round_trips() {
         let inner = SubqueryNode {
             table: "authors",
+            storage: crate::storage_identity::TableStorage::new("Author", "authors", &[]),
             select_column: Some("follower_count"),
             where_clause: None,
         };

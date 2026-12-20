@@ -508,6 +508,13 @@ impl crate::query::annotate::sealed::Sealed for EmptyAnnotation {}
 impl IntoAggregateTuple for EmptyAnnotation {
     type Decoded = ();
 
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        Ok(())
+    }
+
     fn push_columns(&self, _acc: &mut SqlAccumulator) {
         // No-op — the empty annotation contributes no columns. The
         // outer row aggregate folds the entire row regardless of

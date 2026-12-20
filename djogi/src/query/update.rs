@@ -425,9 +425,22 @@ impl<T: Model> std::fmt::Debug for UpdateStmt<T> {
 }
 
 impl<T: Model> UpdateStmt<T> {
+    /// Validate the statement's filter and assignments against columns
+    /// encrypted at rest: an encrypted column is refused as an assignment
+    /// target in every form (literal, expression, copy), and as an
+    /// operand of an assignment expression.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset(&self.qs)?;
+        crate::query::protected::check_assignments(
+            &crate::query::protected::OperandScope::of::<T>(),
+            &self.assignments,
+        )
+    }
+
     // Validate once before tenant setup, the cache-aware path and either
     // SQL emitter. Only macro-provided column names belong in diagnostics.
     fn validate(&self, terminal: &str) -> Result<(), DjogiError> {
+        self.check_operands()?;
         self.qs.validate_mutation_read_tail(terminal)?;
         let mut targets = std::collections::HashSet::new();
         for assignment in &self.assignments {
@@ -671,6 +684,7 @@ impl<T: Model> QuerySet<T> {
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             self.validate_mutation_read_tail("delete")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
@@ -720,6 +734,7 @@ impl<T: Model> QuerySet<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             self.validate_mutation_read_tail("delete_returning")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):

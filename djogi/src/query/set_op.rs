@@ -183,6 +183,28 @@ pub enum SetOpArm<T: Model> {
     Nested(Box<SetOpQuerySet<T>>),
 }
 
+impl<T: Model> SetOpArm<T> {
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        match self {
+            SetOpArm::QuerySet(qs) => crate::query::protected::check_queryset(qs),
+            SetOpArm::Nested(nested) => nested.check_operands(),
+        }
+    }
+}
+
+impl<T: Model> SetOpQuerySet<T> {
+    /// Validate every arm's column operands and the outer ordering against
+    /// columns encrypted at rest.
+    pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        self.left.check_operands()?;
+        self.right.check_operands()?;
+        crate::query::protected::check_orderings(
+            &crate::query::protected::OperandScope::of::<T>(),
+            &self.ordering,
+        )
+    }
+}
+
 impl<T: Model> std::fmt::Debug for SetOpArm<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

@@ -25,7 +25,10 @@
 //! as SQL `NULL`. Everything else — `eq`, `set`, `set_field`, `as_expr`,
 //! `asc`, aggregates, grouping, `DISTINCT ON`, correlated outer-reference
 //! operands — is absent, so misuse is a compile error naming the
-//! restricted type.
+//! restricted type. Query values built some other way (erased filter
+//! clauses, hidden constructors, conditions built from another model's
+//! fields) are refused when the query runs; see
+//! [`crate::query::protected`].
 //!
 //! # How
 //!
