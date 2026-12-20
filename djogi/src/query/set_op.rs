@@ -69,6 +69,15 @@
 //!   is a plain `SELECT t.* FROM t`. Silently dropping them would be a
 //!   correctness bug. The rejection happens at SQL-build time so the
 //!   call site reports the error before any database round trip.
+//! ## Columns encrypted at rest
+//! Every terminal checks each arm's filter and ordering and the outer
+//! ordering against columns encrypted at rest, and refuses `UNION`,
+//! `INTERSECT` or `EXCEPT` — at any nesting level — over a model that
+//! projects an encrypted column: those operators compare whole rows, and
+//! randomized ciphertext cannot be compared meaningfully. `UNION ALL`
+//! compares nothing and decodes each row under the model's own identity,
+//! so it remains available. A refusal is
+//! [`DjogiError::ProtectedOperand`], before any SQL or tenant statement.
 //! ## Outer ordering expressions
 //! [`SetOpOuterOrderingInvalid`](DjogiError::SetOpOuterOrderingInvalid)
 //! surfaces when the outer
@@ -202,6 +211,37 @@ impl<T: Model> SetOpQuerySet<T> {
             &crate::query::protected::OperandScope::of::<T>(),
             &self.ordering,
         )
+    }
+
+    /// Whether this operation or a nested one deduplicates rows.
+    fn deduplicates(&self) -> bool {
+        let nested = |arm: &SetOpArm<T>| match arm {
+            SetOpArm::QuerySet(_) => false,
+            SetOpArm::Nested(nested) => nested.deduplicates(),
+        };
+        self.op != SetOpKind::UnionAll || nested(&self.left) || nested(&self.right)
+    }
+
+    /// The validation every terminal runs before building SQL or setting
+    /// the tenant: [`Self::check_operands`], plus a refusal of a
+    /// deduplicating operator (`UNION`, `INTERSECT`, `EXCEPT`, at any
+    /// nesting level) when `T` projects a column encrypted at rest — the
+    /// operator compares whole rows, and randomized ciphertext makes the
+    /// comparison meaningless. `UNION ALL` compares nothing and decodes
+    /// every row as `T`, so it stays available.
+    pub(crate) fn check_terminal(&self) -> Result<(), crate::query::ProtectedOperandError>
+    where
+        T: FromPgRow,
+    {
+        self.check_operands()?;
+        if self.deduplicates() {
+            crate::query::protected::check_projection(
+                T::__djogi_table_storage(),
+                <T as FromPgRow>::COLUMNS,
+                crate::query::protected::OperandUse::SetOperation,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -953,6 +993,7 @@ where
             // `SET LOCAL` statement that `auto_set_tenant` may run.
             // Tenant setup is reserved for queries that will actually
             // execute against the database.
+            self.check_terminal()?;
             let acc = build_set_op_select(&self)?;
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let (sql, binds) = acc.into_parts();
@@ -994,6 +1035,7 @@ where
             sop.limit = Some(1);
             // Build + validate first; only then propagate tenant GUC
             // (see `fetch_all` for the rationale).
+            sop.check_terminal()?;
             let acc = build_set_op_select(&sop)?;
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let (sql, binds) = acc.into_parts();
@@ -1037,6 +1079,7 @@ where
         async move {
             // Build + validate first; only then propagate tenant GUC
             // (see `fetch_all` for the rationale).
+            self.check_terminal()?;
             let acc = build_set_op_count(&self)?;
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let (sql, binds) = acc.into_parts();
@@ -1182,5 +1225,71 @@ mod tests {
         let _ = QuerySet::<Fake>::new()
             .union(QuerySet::<Fake>::new())
             .offset(u64::MAX);
+    }
+
+    mod encrypted {
+        //! Set operations over models with columns encrypted at rest.
+        use super::super::*;
+        use crate::query::ProtectedOperandError;
+        use crate::query::field::FieldRef;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        fn vaults() -> QuerySet<Vault> {
+            QuerySet::new()
+        }
+
+        fn refused(sop: SetOpQuerySet<Vault>, column: &str, usage: OperandUse) {
+            match sop.check_terminal() {
+                Err(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                }) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn deduplicating_operators_refuse_encrypted_projections() {
+            refused(vaults().union(vaults()), "token", OperandUse::SetOperation);
+            refused(
+                vaults().intersect(vaults()),
+                "token",
+                OperandUse::SetOperation,
+            );
+            refused(vaults().except(vaults()), "token", OperandUse::SetOperation);
+            // A deduplicating operator nested under `UNION ALL` compares
+            // rows too.
+            refused(
+                vaults().union_all(vaults().union(vaults())),
+                "token",
+                OperandUse::SetOperation,
+            );
+            // `UNION ALL` compares nothing; a plain model deduplicates.
+            assert_eq!(vaults().union_all(vaults()).check_terminal(), Ok(()));
+            let entries: QuerySet<Entry> = QuerySet::new();
+            assert_eq!(entries.clone().union(entries).check_terminal(), Ok(()));
+        }
+
+        #[test]
+        fn arms_and_outer_ordering_are_checked() {
+            let filtered =
+                vaults().filter(|_| FieldRef::<Vault, String>::new("secret").eq("x".to_string()));
+            refused(
+                vaults().union_all(filtered),
+                "secret",
+                OperandUse::Predicate,
+            );
+            let ordered = vaults()
+                .union_all(vaults())
+                .order_by(|_| FieldRef::<Vault, String>::new("TOKEN").asc());
+            refused(ordered, "token", OperandUse::Ordering);
+        }
     }
 }

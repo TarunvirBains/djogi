@@ -94,6 +94,10 @@ pub enum OperandUse {
     /// A column whose stored value a statement copies into another column
     /// (an `INSERT ... SELECT` projection, a `MERGE` source value).
     CopySource,
+    /// A projected column of a set operation: compared to deduplicate rows
+    /// (`UNION`, `INTERSECT`, `EXCEPT`), or carried into the row type of
+    /// a cross-model set operation.
+    SetOperation,
 }
 
 impl std::fmt::Display for OperandUse {
@@ -112,6 +116,7 @@ impl std::fmt::Display for OperandUse {
             OperandUse::ConflictTarget => "an ON CONFLICT target",
             OperandUse::InsertTarget => "an INSERT target column",
             OperandUse::CopySource => "a value copied into another column",
+            OperandUse::SetOperation => "a set-operation column",
         })
     }
 }
@@ -286,6 +291,26 @@ impl OperandScope {
         }
     }
 
+    /// The scope inside a `LATERAL` subquery on `R` joined to an outer
+    /// relation over `L` (alias `outer_alias`): a bare name resolves to
+    /// `R` first and then to the outer relation, which a lateral subquery
+    /// can reference.
+    pub(crate) fn lateral<L: Model, R: Model>(outer_alias: &'static str) -> Self {
+        Self {
+            frames: vec![
+                Frame {
+                    storage: L::__djogi_table_storage(),
+                    alias: Some(outer_alias),
+                },
+                Frame {
+                    storage: R::__djogi_table_storage(),
+                    alias: None,
+                },
+            ],
+            bare: Bare::InnermostFirst,
+        }
+    }
+
     /// The scope inside a subquery on `storage`.
     fn nested(&self, storage: TableStorage) -> Self {
         let mut frames = self.frames.clone();
@@ -430,12 +455,39 @@ fn check_outer_reference(
 
 /// Validate a queryset's filter, ordering and distinct keys against `T`.
 pub(crate) fn check_queryset<T: Model>(qs: &QuerySet<T>) -> Result<(), ProtectedOperandError> {
-    let scope = OperandScope::of::<T>();
-    check_q(&scope, &qs.condition)?;
-    check_orderings(&scope, &qs.ordering)?;
+    check_queryset_in(&OperandScope::of::<T>(), qs)
+}
+
+/// Validate a queryset's filter, ordering and distinct keys in `scope` —
+/// for a queryset rendered inside another statement, such as the subquery
+/// of a `LATERAL` join.
+pub(crate) fn check_queryset_in<T: Model>(
+    scope: &OperandScope,
+    qs: &QuerySet<T>,
+) -> Result<(), ProtectedOperandError> {
+    check_q(scope, &qs.condition)?;
+    check_orderings(scope, &qs.ordering)?;
     if let DistinctMode::On(columns) = &qs.distinct {
         for column in columns {
-            check_reference(&scope, column, OperandUse::DistinctKey, NullTest::No)?;
+            check_reference(scope, column, OperandUse::DistinctKey, NullTest::No)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuse the first encrypted column among `projected` — the columns a
+/// statement selects from the table `storage` describes — when the
+/// statement uses its projection as `usage` (compares or exports whole
+/// rows). A projected name the table does not declare (an alias) is not a
+/// stored column.
+pub(crate) fn check_projection(
+    storage: TableStorage,
+    projected: &[&'static str],
+    usage: OperandUse,
+) -> Result<(), ProtectedOperandError> {
+    for name in projected {
+        if let Some(column) = storage.column(name) {
+            encrypted(storage, column, usage, NullTest::No)?;
         }
     }
     Ok(())
@@ -974,34 +1026,34 @@ pub(crate) mod test_models {
                 fn get(
                     _ctx: &mut crate::context::DjogiContext,
                     _id: i64,
-                ) -> impl std::future::Future<Output = Result<Self, crate::DjogiError>> + Send
+                ) -> impl std::future::Future<Output = ::core::result::Result<Self, crate::DjogiError>> + Send
                 {
                     async { unreachable!() }
                 }
                 fn create(
                     _ctx: &mut crate::context::DjogiContext,
                     _v: Self,
-                ) -> impl std::future::Future<Output = Result<Self, crate::DjogiError>> + Send
+                ) -> impl std::future::Future<Output = ::core::result::Result<Self, crate::DjogiError>> + Send
                 {
                     async { unreachable!() }
                 }
                 fn save<'ctx>(
                     &'ctx mut self,
                     _ctx: &'ctx mut crate::context::DjogiContext,
-                ) -> impl std::future::Future<Output = Result<(), crate::DjogiError>> + Send + 'ctx
+                ) -> impl std::future::Future<Output = ::core::result::Result<(), crate::DjogiError>> + Send + 'ctx
                 {
                     async { unreachable!() }
                 }
                 fn delete(
                     self,
                     _ctx: &mut crate::context::DjogiContext,
-                ) -> impl std::future::Future<Output = Result<(), crate::DjogiError>> + Send {
+                ) -> impl std::future::Future<Output = ::core::result::Result<(), crate::DjogiError>> + Send {
                     async { unreachable!() }
                 }
                 fn refresh_from_db<'ctx>(
                     &'ctx self,
                     _ctx: &'ctx mut crate::context::DjogiContext,
-                ) -> impl std::future::Future<Output = Result<Self, crate::DjogiError>> + Send + 'ctx
+                ) -> impl std::future::Future<Output = ::core::result::Result<Self, crate::DjogiError>> + Send + 'ctx
                 {
                     async { unreachable!() }
                 }
@@ -1017,7 +1069,7 @@ pub(crate) mod test_models {
                     names
                 };
                 const COLUMN_LIST: &'static str = "*";
-                fn from_pg_row(_row: &tokio_postgres::Row) -> Result<Self, crate::DjogiError> {
+                fn from_pg_row(_row: &tokio_postgres::Row) -> ::core::result::Result<Self, crate::DjogiError> {
                     unreachable!()
                 }
             }

@@ -53,6 +53,25 @@ pub struct TransferVault {
     pub memo: Option<String>,
 }
 
+/// A proxy over `transfer_vaults`, reading the encrypted column under its
+/// parent's storage identity.
+#[model(
+    table = "transfer_vaults",
+    pk = HeerId,
+    no_default,
+    proxy_for = TransferVault
+)]
+#[derive(Debug, Clone)]
+pub struct TransferVaultView {
+    pub label: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "proxy view of the encrypted transfer token",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub token: String,
+}
+
 /// A plain model whose text columns could receive a copy.
 #[model(table = "transfer_notes", pk = HeerId, no_default)]
 #[derive(Debug, Clone)]
@@ -242,4 +261,74 @@ async fn merge_refuses_every_encrypted_match_copy_and_write(mut ctx: djogi::Djog
         .expect("reload");
     assert_eq!(reloaded.label, "v-a-merged");
     assert_eq!(reloaded.token, "tok-a");
+}
+
+/// `UNION ALL` compares nothing and decodes every row under the model's
+/// identity, so it works — through a proxy too. The deduplicating
+/// operators compare ciphertext and are refused before SQL. A lateral
+/// join decodes the proxy side under the owner's identity.
+#[djogi::djogi_test(sync_models = [TransferVault, TransferNote])]
+async fn set_operations_and_lateral_joins_decode_through_proxies(mut ctx: djogi::DjogiContext) {
+    for (label, token) in [("v-a", "tok-a"), ("v-b", "tok-b")] {
+        TransferVault::create(&mut ctx, vault(label, token))
+            .await
+            .expect("create vault");
+    }
+    TransferNote::create(&mut ctx, note("n-a", "body-a"))
+        .await
+        .expect("create note");
+
+    let by_label = |label: &'static str| {
+        TransferVaultView::objects().filter(move |f| f.label().eq(label.to_string()))
+    };
+    let mut rows = by_label("v-a")
+        .union_all(by_label("v-b"))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("UNION ALL through a proxy");
+    rows.sort_by(|a, b| a.label.cmp(&b.label));
+    let tokens: Vec<&str> = rows.iter().map(|r| r.token.as_str()).collect();
+    assert_eq!(tokens, ["tok-a", "tok-b"]);
+
+    assert_refused(
+        by_label("v-a")
+            .union(by_label("v-b"))
+            .fetch_all(&mut ctx)
+            .await,
+        "token",
+    );
+    assert_refused(
+        by_label("v-a")
+            .intersect(by_label("v-b"))
+            .count(&mut ctx)
+            .await,
+        "token",
+    );
+    assert_refused(
+        by_label("v-a")
+            .except(by_label("v-b"))
+            .first(&mut ctx)
+            .await,
+        "token",
+    );
+
+    let pairs = TransferNote::objects()
+        .join_lateral(by_label("v-b"))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("lateral join onto a proxy");
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].0.body, "body-a");
+    assert_eq!(pairs[0].1.token, "tok-b");
+
+    let token = __make_field_ref::<TransferVaultView, String>(None, "token");
+    assert_refused(
+        TransferNote::objects()
+            .join_lateral(
+                TransferVaultView::objects().filter(move |_| token.eq("tok-b".to_string())),
+            )
+            .fetch_all(&mut ctx)
+            .await,
+        "token",
+    );
 }

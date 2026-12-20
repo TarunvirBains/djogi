@@ -132,7 +132,8 @@ Query values built outside these handles are checked when the query runs: an
 erased `FilterClause`, a condition or expression built from another model's
 field with the same column name, a hidden handle constructor, or a column
 named by string in a grouping set, join key, or `DISTINCT ON` list. Every query
-terminal validates its whole operation — filter, ordering, distinct keys,
+terminal — including set operations and both sides of a lateral join —
+validates its whole operation — filter, ordering, distinct keys,
 assignments, grouping, aggregates, windows, join keys and subqueries — before
 it builds SQL, sets the tenant, or returns early for empty input or a
 `none()` queryset. A refusal is `DjogiError::ProtectedOperand`, which names the
@@ -168,6 +169,12 @@ encrypted column cannot take part in them:
   write and join on the closure model's four key columns in SQL; a key
   column that is encrypted — on the closure model, or on a registered model
   of the table an overridden `ClosureModel::table` names — is refused.
+
+- **Set operations** (`QuerySet::union`, `intersect`, `except`) compare whole
+  rows to deduplicate them, so they are refused for a model that projects an
+  encrypted column. `union_all` compares nothing and decodes every row under
+  the model's own identity; use it, and deduplicate on a plain key if
+  needed.
 
 The terminals refuse before any SQL, tenant statement or `none()`
 short-circuit. To copy rows of an encrypted model, read them and write them

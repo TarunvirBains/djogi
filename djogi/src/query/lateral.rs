@@ -30,7 +30,16 @@ pub struct LateralQuerySet<L: Model, R: Model, M = InnerLateral> {
 }
 
 impl<L: Model + FromPgRow, R: Model + FromPgRow, M> LateralQuerySet<L, R, M> {
+    /// Validate both querysets, then their compatibility with a lateral
+    /// join. Column operands are checked against columns encrypted at rest
+    /// first: the outer queryset against `L`, the lateral subquery in its
+    /// own scope, where a bare name resolves to `R` before the outer
+    /// relation. Every terminal runs this before its empty-input return
+    /// and before any tenant statement.
     fn validate(&self) -> Result<()> {
+        use crate::query::protected::{OperandScope, check_queryset, check_queryset_in};
+        check_queryset(&self.outer)?;
+        check_queryset_in(&OperandScope::lateral::<L, R>(LEFT_ALIAS), &self.inner)?;
         if !self.outer.prefetch_paths.is_empty() || !self.inner.prefetch_paths.is_empty() {
             return Err(DjogiError::Validation(
                 "Lateral queries do not support prefetch paths".into(),
@@ -465,5 +474,79 @@ mod tests {
             matches!(err, crate::DjogiError::Predicate(_)),
             "expected predicate error, got {err:?}"
         );
+    }
+
+    mod encrypted {
+        //! Lateral joins check both querysets against encrypted columns.
+        use super::super::*;
+        use crate::DjogiError;
+        use crate::query::ProtectedOperandError;
+        use crate::query::condition::{Condition, FilterValue, Leaf, LookupOp};
+        use crate::query::field::FieldRef;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        fn refused<M>(lateral: LateralQuerySet<Vault, Entry, M>, column: &str, usage: OperandUse) {
+            match lateral.validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                })) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        fn lateral(
+            outer: QuerySet<Vault>,
+            inner: QuerySet<Entry>,
+        ) -> LateralQuerySet<Vault, Entry> {
+            LateralQuerySet {
+                outer,
+                inner,
+                _mode: PhantomData,
+            }
+        }
+
+        #[test]
+        fn both_querysets_are_checked_in_their_scopes() {
+            let outer = QuerySet::<Vault>::new()
+                .filter(|_| FieldRef::<Vault, String>::new("token").eq("x".to_string()));
+            refused(
+                lateral(outer, QuerySet::new()),
+                "token",
+                OperandUse::Predicate,
+            );
+            // `secret` is not an `entries` column, so inside the lateral
+            // subquery it resolves to the outer relation's encrypted column.
+            let inner = QuerySet::<Entry>::new().filter(|_| {
+                Condition::Leaf(Leaf::new(
+                    "secret",
+                    LookupOp::Eq,
+                    FilterValue::String("x".into()),
+                ))
+            });
+            refused(
+                lateral(QuerySet::new(), inner),
+                "secret",
+                OperandUse::Predicate,
+            );
+            let ordered = QuerySet::<Entry>::new()
+                .order_by(|_| FieldRef::<Entry, String>::new("token").asc());
+            refused(
+                lateral(QuerySet::new(), ordered),
+                "token",
+                OperandUse::Ordering,
+            );
+            // The inner table's own columns shadow the outer relation's.
+            let plain = QuerySet::<Entry>::new()
+                .filter(|_| FieldRef::<Entry, String>::new("note").eq("x".to_string()));
+            assert!(lateral(QuerySet::new(), plain).validate().is_ok());
+        }
     }
 }

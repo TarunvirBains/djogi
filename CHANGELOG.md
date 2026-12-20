@@ -211,6 +211,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as a copied source value, or inside an action expression — in every
   branch, including ones no source row reaches.
 
+- **Set operations and lateral joins validate encrypted columns.** The
+  `SetOpQuerySet` terminals check every arm and the outer ordering, and
+  refuse `UNION`, `INTERSECT` and `EXCEPT` (at any nesting level) over a
+  model that projects a column encrypted at rest — they compare whole rows,
+  and ciphertext cannot be compared; `UNION ALL` stays available. The
+  lateral-join terminals check the outer queryset and the lateral subquery,
+  where a bare name resolves to the inner model before the outer relation.
+  Both run before any SQL, tenant statement or empty-input return.
+  `OperandUse` gains `SetOperation`.
+
 - **Closure tables validate their key columns.** `materialize_closure` and
   closure-pair joins refuse a closure key column encrypted at rest — on the
   closure model or on a registered model of the table an overridden
