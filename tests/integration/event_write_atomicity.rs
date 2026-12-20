@@ -10,11 +10,15 @@
 //! Failures are injected through typed facilities only: the model's label
 //! serializer fails the event payload for one marker and produces a payload
 //! the database rejects (`JSONB` cannot hold `U+0000`) for another, and its
-//! hooks refuse for further markers. Each test runs on its own database.
+//! hooks refuse, panic or park for further markers. Each test runs on its
+//! own database.
 
 use djogi::prelude::*;
+use futures::FutureExt;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Mutex;
+use tokio::sync::oneshot;
 
 /// The event payload fails to build (the serializer errors).
 const FAIL_PROJECTION: &str = "fail-projection";
@@ -26,6 +30,10 @@ const FAIL_AFTER_CREATE: &str = "fail-after-create";
 const FAIL_AFTER_SAVE: &str = "fail-after-save";
 /// `after_delete` refuses the write.
 const FAIL_AFTER_DELETE: &str = "fail-after-delete";
+/// `after_create` panics.
+const PANIC_AFTER_CREATE: &str = "panic-after-create";
+/// `after_create` signals the write is under way, then never completes.
+const STALL_AFTER_CREATE: &str = "stall-after-create";
 
 fn probe_label<S: serde::Serializer>(label: &str, serializer: S) -> Result<S::Ok, S::Error> {
     if label.starts_with(FAIL_PROJECTION) {
@@ -75,11 +83,41 @@ fn refuse(hook: &str) -> DjogiError {
     DjogiError::Validation(format!("{hook} refused the write"))
 }
 
+/// Signals, by label, that a stalled write reached its `after_create` hook
+/// — its row and outbox row already written — and is parked there.
+static STALLED: Mutex<Option<HashMap<String, oneshot::Sender<()>>>> = Mutex::new(None);
+
+fn stall_signal(label: &str) -> oneshot::Receiver<()> {
+    let (signal, parked) = oneshot::channel();
+    STALLED
+        .lock()
+        .expect("stall ledger")
+        .get_or_insert_with(HashMap::new)
+        .insert(label.to_owned(), signal);
+    parked
+}
+
 impl djogi::hooks::ModelHooks for AtomicEvent {
     async fn after_create(&self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
         register_commit_callback(ctx, &self.label);
         if self.label.starts_with(FAIL_AFTER_CREATE) {
             return Err(refuse("after_create"));
+        }
+        if self.label.starts_with(PANIC_AFTER_CREATE) {
+            panic!("after_create panicked");
+        }
+        if self.label.starts_with(STALL_AFTER_CREATE) {
+            let signal = STALLED
+                .lock()
+                .expect("stall ledger")
+                .as_mut()
+                .and_then(|signals| signals.remove(&self.label));
+            if let Some(signal) = signal {
+                // A test that stopped waiting dropped the receiver; the
+                // write parks either way.
+                signal.send(()).ok();
+            }
+            std::future::pending::<()>().await;
         }
         Ok(())
     }
@@ -426,4 +464,164 @@ async fn queryset_update_with_a_failing_payload_changes_nothing(mut ctx: DjogiCo
         outbox_events(&mut ctx).await,
         vec![pair("create", "queryset-original")]
     );
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn panicking_pool_write_writes_nothing(mut ctx: DjogiContext) {
+    let label = format!("{PANIC_AFTER_CREATE}:pool");
+    let outcome = AssertUnwindSafe(AtomicEvent::create(&mut ctx, event(&label)))
+        .catch_unwind()
+        .await;
+    assert!(outcome.is_err(), "the hook's panic reaches the caller");
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+    assert_eq!(committed(&label), 0, "a rolled-back write runs no callback");
+
+    AtomicEvent::create(&mut ctx, event("after-pool-panic"))
+        .await
+        .expect("the context stays usable after the panic");
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![pair("create", "after-pool-panic")]
+    );
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn panicking_write_inside_a_transaction_rolls_back_to_its_savepoint(mut ctx: DjogiContext) {
+    let label = format!("{PANIC_AFTER_CREATE}:tx");
+    let panicking = label.clone();
+    djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            AtomicEvent::create(tx, event("panic-before")).await?;
+            let outcome = AssertUnwindSafe(AtomicEvent::create(tx, event(&panicking)))
+                .catch_unwind()
+                .await;
+            assert!(outcome.is_err(), "the hook's panic reaches the caller");
+            AtomicEvent::create(tx, event("panic-after")).await?;
+            Ok::<_, DjogiError>(())
+        })
+    })
+    .await
+    .expect("the transaction commits the writes around the caught panic");
+
+    assert_eq!(
+        stored_labels(&mut ctx).await,
+        vec!["panic-after".to_owned(), "panic-before".to_owned()]
+    );
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![
+            pair("create", "panic-before"),
+            pair("create", "panic-after")
+        ]
+    );
+    assert_eq!(
+        committed(&label),
+        0,
+        "the panicked write's callback is discarded"
+    );
+}
+
+/// Runs `test` on a fresh database through a pool of one connection, so it
+/// can tell whether a cancelled write's connection was detached
+/// (`pool.status().size` drops to `0`) rather than returned to the pool.
+async fn with_single_connection_pool<F, Fut>(test: F)
+where
+    F: FnOnce(djogi::pg::pool::DjogiPool, DjogiContext) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let (cleanup, mut setup_ctx) = djogi::testing::setup_test_db()
+        .await
+        .expect("provision a test database");
+    djogi::testing::sync_models(
+        &mut setup_ctx,
+        &[<AtomicEvent as djogi::model::Model>::descriptor()],
+    )
+    .await
+    .expect("sync models");
+    let url = cleanup.test_url().expect("the test database URL");
+    drop(setup_ctx);
+    let pool = djogi::pg::pool::DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("single-connection pool");
+    let ctx = DjogiContext::from_pool(pool.clone());
+    let outcome = AssertUnwindSafe(test(pool, ctx)).catch_unwind().await;
+    djogi::testing::teardown_test_db(cleanup).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+async fn cancelled_pool_write_detaches_its_connection() {
+    with_single_connection_pool(|pool, mut ctx| async move {
+        let label = format!("{STALL_AFTER_CREATE}:pool");
+        let parked = stall_signal(&label);
+        {
+            let write = AtomicEvent::create(&mut ctx, event(&label));
+            tokio::pin!(write);
+            tokio::select! {
+                result = &mut write => panic!("the stalled write completed: {result:?}"),
+                signal = parked => signal.expect("the write parks in its hook"),
+            }
+            // Dropping `write` here cancels it mid-transaction.
+        }
+        let status = pool.status();
+        assert_eq!(
+            status.size, 0,
+            "the cancelled write's connection is detached, not pooled: {status:?}"
+        );
+        assert!(stored_labels(&mut ctx).await.is_empty());
+        assert!(outbox_events(&mut ctx).await.is_empty());
+        assert_eq!(committed(&label), 0, "a cancelled write runs no callback");
+
+        AtomicEvent::create(&mut ctx, event("after-pool-cancel"))
+            .await
+            .expect("the context stays usable after the cancellation");
+        assert_eq!(
+            stored_labels(&mut ctx).await,
+            vec!["after-pool-cancel".to_owned()]
+        );
+        assert_eq!(
+            outbox_events(&mut ctx).await,
+            vec![pair("create", "after-pool-cancel")]
+        );
+    })
+    .await;
+}
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn cancelled_write_inside_a_transaction_poisons_it(mut ctx: DjogiContext) {
+    let label = format!("{STALL_AFTER_CREATE}:tx");
+    let parked = stall_signal(&label);
+    let stalled = label.clone();
+    let result = djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            AtomicEvent::create(tx, event("stall-before")).await?;
+            {
+                let write = AtomicEvent::create(tx, event(&stalled));
+                tokio::pin!(write);
+                tokio::select! {
+                    result = &mut write => panic!("the stalled write completed: {result:?}"),
+                    signal = parked => signal.expect("the write parks in its hook"),
+                }
+            }
+            let after = AtomicEvent::create(tx, event("stall-after")).await;
+            assert!(
+                matches!(after, Err(DjogiError::TransactionPoisoned { .. })),
+                "work after a cancelled write fails: {after:?}"
+            );
+            Ok::<_, DjogiError>(())
+        })
+    })
+    .await;
+    assert!(
+        matches!(result, Err(DjogiError::TransactionPoisoned { .. })),
+        "a transaction with a cancelled write does not commit: {result:?}"
+    );
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+    assert_eq!(committed(&label), 0);
 }
