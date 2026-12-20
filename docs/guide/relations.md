@@ -12,7 +12,7 @@ For generated CRUD, model attributes,
 and field types, see the [models guide](./models.md); for the `QuerySet`
 builder consumed below, see the [queries guide](./queries.md); for roadmap
 features (`GenericForeignKey`, typed `IN` on FK PK sets, multi-hop prefetch),
-see [the relations roadmap](../roadmap/relations.md).
+see the relations roadmap (`docs/roadmap/relations.md`, TBD).
 
 ---
 
@@ -525,5 +525,5 @@ the relation graph without parsing struct sources.
 
 - [Models](./models.md) — model attributes, field attributes, descriptor basics
 - [Queries](./queries.md) — `QuerySet`, filters, `FieldRef` accessors
-- [Relations roadmap](../roadmap/relations.md) — multi-hop prefetch, generic FKs, typed `IN` on FK sets
+- Relations roadmap (`docs/roadmap/relations.md`, TBD) — multi-hop prefetch, generic FKs, typed `IN` on FK sets
 - [Relations spec](../spec/relations.md) — design rationale, invariants, rejected alternatives
