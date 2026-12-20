@@ -265,7 +265,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
 
     Ok(quote! {
         /// Typed JSONB path tree for
-        #[doc = concat!("[`", stringify!(#name), "`].")]
+        #[doc = ::core::concat!("[`", ::core::stringify!(#name), "`].")]
         /// Each method descends one level into the JSONB structure. Scalar
         /// fields return a
         /// [`JsonbPathRef`](::djogi::jsonb::JsonbPathRef) for comparisons;

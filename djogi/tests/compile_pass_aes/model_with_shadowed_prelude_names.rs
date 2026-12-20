@@ -43,4 +43,132 @@ pub struct ShadowedPreludeRow {
     pub ids: Option<::std::vec::Vec<::djogi::types::HeerId>>,
 }
 
+// A module may also bring names into scope that collide with the `Option`
+// and `Result` variants — as a glob import of an enum with a `None` or `Ok`
+// variant does — with `Result` and `Option`, with the auto-trait and
+// conversion traits, and with macros named like the standard ones. An events
+// model with hooks, tenant bypasses, an idempotency key, a boolean and an
+// enum column still compiles there: its write scopes, event emission,
+// filters, descriptor and enum decoding name every such item by full path.
+#[allow(unused_macros)]
+mod shadowed_variants {
+    use djogi::prelude::*;
+
+    struct Result;
+    struct Option;
+    struct Ok;
+    struct Err;
+    struct Some;
+    struct None;
+    trait Send {}
+    trait Sync {}
+    trait Default {}
+    trait Into {}
+    trait From {}
+    trait Iterator {}
+    trait IntoIterator {}
+
+    macro_rules! matches {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `matches!` was used")
+        };
+    }
+    macro_rules! assert {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `assert!` was used")
+        };
+    }
+    macro_rules! format {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `format!` was used")
+        };
+    }
+    macro_rules! vec {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `vec!` was used")
+        };
+    }
+    macro_rules! panic {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `panic!` was used")
+        };
+    }
+    macro_rules! unreachable {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `unreachable!` was used")
+        };
+    }
+    macro_rules! concat {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `concat!` was used")
+        };
+    }
+    macro_rules! stringify {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `stringify!` was used")
+        };
+    }
+    macro_rules! write {
+        ($($tokens:tt)*) => {
+            ::core::compile_error!("the shadowed `write!` was used")
+        };
+    }
+
+    #[derive(DjogiEnum, Debug, Clone, Copy, PartialEq, Eq)]
+    #[djogi_enum(name = "shadowed_prelude_mood", rename_all = "snake_case")]
+    pub enum Mood {
+        Calm,
+        Busy,
+    }
+
+    #[model(
+        table = "shadowed_prelude_events",
+        no_default,
+        events,
+        hooks,
+        tenant_key = "org",
+        idempotency_key = "request_key"
+    )]
+    #[derive(Clone)]
+    pub struct ShadowedPreludeEvent {
+        pub org: String,
+        pub request_key: String,
+        pub active: bool,
+        #[field(outbox = "ignore", rationale = "the enum is not published")]
+        pub mood: Mood,
+        pub note: Tracked<String>,
+        #[field(protected(
+            sensitivity = "secret",
+            rationale = "encrypted token",
+            codec = "aes256_gcm_v1"
+        ))]
+        pub token: String,
+    }
+
+    impl djogi::hooks::ModelHooks for ShadowedPreludeEvent {}
+}
+
+// A local `Box` leaves the same kind of model compiling. (An enum or
+// primary-key type deriving `ToSql` through the driver's
+// `to_sql_checked!` macro needs the standard `Box` in scope, so none is
+// declared here.)
+mod shadowed_box {
+    use djogi::prelude::*;
+
+    struct Box;
+
+    #[model(table = "shadowed_box_events", no_default, events, tenant_key = "org")]
+    #[derive(Clone)]
+    pub struct ShadowedBoxEvent {
+        pub org: String,
+        pub active: bool,
+        #[field(protected(
+            sensitivity = "secret",
+            rationale = "encrypted token",
+            codec = "aes256_gcm_v1"
+        ))]
+        pub token: String,
+    }
+}
+
 fn main() {}

@@ -237,7 +237,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 ::djogi::testing::teardown_test_db(cleanup).await;
 
                 // Propagate any panic from the test body now that cleanup is done.
-                if let Err(panic_payload) = result {
+                if let ::std::result::Result::Err(panic_payload) = result {
                     ::std::panic::resume_unwind(panic_payload);
                 }
             });

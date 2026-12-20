@@ -81,7 +81,7 @@ pub fn expand(struct_item: &ItemStruct, storage: &StorageFields) -> TokenStream 
                         #idx,
                         #col_name,
                     );
-                    assert!(
+                    ::core::assert!(
                         __djogi_joined_columns.iter().any(|__column| __column.name() == __expected_alias),
                         "FromJoinedPgRow alias drift: prefix {:?} missing alias {:?} for field {:?} at position {}",
                         prefix,

@@ -65,15 +65,15 @@ fn framework_field_descriptor(
             // `<table>_id_idx` on every model. Always `false` here;
             // `unique: #pk` is the correct uniqueness signal for the snapshot.
             indexed: false,
-            max_length: None,
-            renamed_from: None,
-            rationale: None,
+            max_length: ::std::option::Option::None,
+            renamed_from: ::std::option::Option::None,
+            rationale: ::std::option::Option::None,
             outbox_exclude: false,
-            sequence_within: None,
-            index_type: None,
-            relation_kind: None,
-            on_delete: None,
-            target_type_name: None,
+            sequence_within: ::std::option::Option::None,
+            index_type: ::std::option::Option::None,
+            relation_kind: ::std::option::Option::None,
+            on_delete: ::std::option::Option::None,
+            target_type_name: ::std::option::Option::None,
             // Framework-injected columns (`id`, `created_at`,
             // `updated_at`) are never relation fields, so the
             // self-FK flag is always `false`.
@@ -456,12 +456,12 @@ fn try_expand(
             let unique = fa.inline_unique(model_attrs, &name);
             let indexed = fa.index || fa.index_method.is_some();
             let max_length = match fa.max_length {
-                Some(n) => quote! { Some(#n) },
-                None => quote! { None },
+                Some(n) => quote! { ::std::option::Option::Some(#n) },
+                None => quote! { ::std::option::Option::None },
             };
             let renamed_from = match &fa.renamed_from {
-                Some(s) => quote! { Some(#s) },
-                None => quote! { None },
+                Some(s) => quote! { ::std::option::Option::Some(#s) },
+                None => quote! { ::std::option::Option::None },
             };
 
             // `#[field(index)]` or `#[field(index = "method")]`.
@@ -510,18 +510,18 @@ fn try_expand(
                     Some(info) => {
                         let kind_tokens = match info.kind {
                             MacroRelationKind::ForeignKey => {
-                                quote! { Some(::djogi::descriptor::RelationKind::ForeignKey) }
+                                quote! { ::std::option::Option::Some(::djogi::descriptor::RelationKind::ForeignKey) }
                             }
                             MacroRelationKind::OneToOne => {
-                                quote! { Some(::djogi::descriptor::RelationKind::OneToOne) }
+                                quote! { ::std::option::Option::Some(::djogi::descriptor::RelationKind::OneToOne) }
                             }
                         };
                         let on_delete = match &fa.on_delete {
                             Some(s) => {
                                 let variant = on_delete_str_to_tokens(s);
-                                quote! { Some(#variant) }
+                                quote! { ::std::option::Option::Some(#variant) }
                             }
-                            None => quote! { None },
+                            None => quote! { ::std::option::Option::None },
                         };
                         let target_lit = info.target_name.as_str();
                         // Name-based self-FK
@@ -535,11 +535,11 @@ fn try_expand(
                         (
                             kind_tokens,
                             on_delete,
-                            quote! { Some(#target_lit) },
+                            quote! { ::std::option::Option::Some(#target_lit) },
                             is_self_fk,
                         )
                     }
-                    None => (quote! { None }, quote! { None }, quote! { None }, false),
+                    None => (quote! { ::std::option::Option::None }, quote! { ::std::option::Option::None }, quote! { ::std::option::Option::None }, false),
                 };
 
             // `#[field(protected(...))]` lowers to
@@ -711,7 +711,7 @@ fn try_expand(
                     indexed: #indexed,
                     max_length: #max_length,
                     renamed_from: #renamed_from,
-                    rationale: None,
+                    rationale: ::std::option::Option::None,
                     // `#[field(outbox = "ignore")]` toggles
                     // per-column outbox exclusion. The outbox helper walks
                     // `descriptor.fields` at emit time and strips any key
@@ -1037,7 +1037,7 @@ fn try_expand(
             },
             quote! {
                 const _: () = {
-                    assert!(
+                    ::core::assert!(
                         !<#path as ::djogi::apps::App>::TOMBSTONE,
                         "cannot declare an active model on a tombstoned \
                          app; use `#[model(app = NewApp, moved_from_app = \
@@ -1184,8 +1184,8 @@ fn try_expand(
                 fields: &[
                     #(#all_field_descriptors,)*
                 ],
-                // Defaults — populated by later phases' attr parsers.
-                partition_by: None,
+                // No `#[model]` attribute sets this.
+                partition_by: ::std::option::Option::None,
                 // `#[model(table = "...", events)]` toggles
                 // transactional outbox emission on every ctx-scoped
                 // create/save/delete. `djogi::outbox::emit_event` keys off
@@ -1194,8 +1194,8 @@ fn try_expand(
                 idempotency_key: #idempotency_key_tokens,
                 // RLS tenant discriminator column.
                 tenant_key: #tenant_key_tokens,
-                cache_ttl: None,
-                rationale: None,
+                cache_ttl: ::std::option::Option::None,
+                rationale: ::std::option::Option::None,
                 // implicit GiST IndexSpec for every GeoPoint
                 // field. Non-spatial models keep the empty slice default.
                 indexes: #indexes_tokens,

@@ -495,7 +495,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::In,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::Bool(_)
                     )) => {
@@ -520,7 +520,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::NotIn,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::Bool(_)
                     )) => {
@@ -569,7 +569,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::In,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::String(_)
                     )) => {
@@ -594,7 +594,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::NotIn,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::String(_)
                     )) => {

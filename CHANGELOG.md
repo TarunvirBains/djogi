@@ -496,6 +496,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as an unknown subcommand. Supported direct invocations of `cargo-djogi`
   remain unchanged (#551).
 
+- **Generated code names standard items by full path.** Model descriptors
+  emitted bare `None` / `Some`, `#[derive(DjogiEnum)]` bare `Ok` / `Err`,
+  `#[djogi_test]` a bare `Err`, `#[djogi::main]` a relative `std::` path,
+  and generated filters, joined-row checks, app checks and JSONB schema
+  docs the `matches!`, `assert!`, `concat!` and `stringify!` macros by
+  their bare names. A module that declared or imported an item of the same
+  name — for example by glob-importing an enum with a `None` variant —
+  failed to compile `#[model]`. All of them are now fully qualified. An
+  enum or primary-key type still needs the standard `Box` in scope, since
+  its `ToSql` impl comes from the driver's `to_sql_checked!` macro (#514).
+
 - **Writes of `#[model(events)]` models commit with their events.** A write
   ran the mutation, the outbox insert, the notification and its hooks'
   statements as separate commits on a pool-backed context, and inside a
