@@ -74,7 +74,9 @@ pub enum NullsOrder {
 /// `OrderExpr` was `Copy` before . The `SpatialDistance` variant stores a
 /// `GeoPoint`, which is `Clone` but not `Copy`. `Copy` is therefore not derived
 /// on the enum — callers that need a second handle should `.clone()` explicitly.
-#[derive(Debug, Clone)]
+/// `Debug` omits the distance reference point: a location is a query
+/// value.
+#[derive(Clone)]
 pub enum OrderExpr {
     /// Standard column ordering: `<column> [ASC|DESC] [NULLS FIRST|LAST]`.
     /// Produced by [`FieldRef::asc`] / [`FieldRef::desc`] and the fluent
@@ -114,6 +116,33 @@ pub enum OrderExpr {
         /// Captured at construction time from `Model::pk_column()`.
         pk_column: &'static str,
     },
+}
+
+impl std::fmt::Debug for OrderExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OrderExpr::Column {
+                column,
+                direction,
+                nulls,
+            } => f
+                .debug_struct("Column")
+                .field("column", column)
+                .field("direction", direction)
+                .field("nulls", nulls)
+                .finish(),
+            #[cfg(feature = "spatial")]
+            OrderExpr::SpatialDistance {
+                field_column,
+                pk_column,
+                ..
+            } => f
+                .debug_struct("SpatialDistance")
+                .field("field_column", field_column)
+                .field("pk_column", pk_column)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl OrderExpr {

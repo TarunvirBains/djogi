@@ -36,7 +36,8 @@ pub struct QualifyCondition {
 /// `CUME_DIST`) store [`QualifyValue::Float`]. The correct variant is chosen
 /// by the window type's comparison helpers — adopters never construct this
 /// directly.
-#[derive(Debug, Clone, Copy)]
+/// `Debug` redacts the threshold, a query value.
+#[derive(Clone, Copy)]
 pub(crate) enum QualifyValue {
     /// Integer threshold for `BIGINT`-returning window functions.
     Int(i64),
@@ -44,6 +45,15 @@ pub(crate) enum QualifyValue {
     /// (`PERCENT_RANK`, `CUME_DIST`). The value is bound as a Postgres
     /// `FLOAT8` parameter and compared against the window alias column.
     Float(f64),
+}
+
+impl std::fmt::Debug for QualifyValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            QualifyValue::Int(_) => "Int(..)",
+            QualifyValue::Float(_) => "Float(..)",
+        })
+    }
 }
 
 /// Comparison operator family supported on window-output aliases.

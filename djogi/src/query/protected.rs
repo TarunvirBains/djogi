@@ -1185,4 +1185,84 @@ mod tests {
         );
         assert!(!text.contains("canary-plaintext"), "{text}");
     }
+
+    // ── Debug output carries no query value ─────────────────────────────
+
+    const CANARY: &str = "canary-7f3a-secret";
+    const CANARY_INT: i64 = 424_242_424;
+
+    fn assert_redacted(label: &str, debug: String) {
+        assert!(
+            !debug.contains(CANARY),
+            "{label} leaked the canary: {debug}"
+        );
+        assert!(
+            !debug.contains(&CANARY_INT.to_string()),
+            "{label} leaked the numeric canary: {debug}"
+        );
+    }
+
+    fn both(value: &impl std::fmt::Debug) -> String {
+        format!("{value:?}\n{value:#?}")
+    }
+
+    #[test]
+    fn debug_output_of_filters_carries_no_values() {
+        use crate::expr::node::ExprNode;
+        let token = field::<Vault, String>("label");
+        let qs: QuerySet<Vault> = QuerySet::new()
+            .filter(|_| token.eq(CANARY.to_string()))
+            .filter(|_| token.in_list([CANARY.to_string()]))
+            .filter(|_| token.contains(CANARY))
+            .filter(|_| token.regex(CANARY))
+            .filter(|_| field::<Vault, i64>("id").between(CANARY_INT, CANARY_INT))
+            .filter(|_| {
+                FilterClause::from_lookup("label", Lookup::Eq(CANARY.to_string())).into_condition()
+            })
+            .filter(|_| Condition::Expr(Expr::literal(CANARY.to_string()).eq(token.as_expr())))
+            .filter(|_| {
+                Condition::Expr(Expr::from_node(ExprNode::TsMatch {
+                    column: "search",
+                    dictionary: "english",
+                    query_text: CANARY.to_string(),
+                }))
+            })
+            .filter(|_| field::<Vault, Vec<String>>("tags").contains(&[CANARY.to_string()]))
+            .filter_struct(Q::<Vault>::Ilike(token, CANARY.to_string()))
+            .filter_struct(Q::<Vault>::Regex(token, CANARY.to_string(), true));
+        assert_redacted("QuerySet", both(&qs));
+        assert_redacted(
+            "Lookup",
+            both(&Lookup::Between(CANARY.to_string(), CANARY.to_string())),
+        );
+        assert_redacted(
+            "RawSqlFragment",
+            both(&Condition::__from_raw_sql_fragment(
+                "label = 'canary-7f3a-secret'",
+            )),
+        );
+        assert_redacted(
+            "FilterValue list",
+            both(&FilterValue::List(vec![FilterValue::I64(CANARY_INT)])),
+        );
+    }
+
+    #[test]
+    fn debug_output_of_mutations_and_aggregates_carries_no_values() {
+        let label = field::<Vault, String>("label");
+        let stmt = QuerySet::<Vault>::new()
+            .filter(|_| label.eq(CANARY.to_string()))
+            .update(|_| {
+                vec![
+                    label.set(CANARY.to_string()),
+                    label.set_expr(Expr::literal(CANARY.to_string())),
+                    field::<Vault, i64>("id").increment(CANARY_INT),
+                ]
+            });
+        assert_redacted("UpdateStmt", both(&stmt));
+        let joined = label.string_agg(CANARY);
+        assert_redacted("AggregateExpr", both(&joined));
+        let interval = Expr::<time::Duration>::literal(time::Duration::microseconds(CANARY_INT));
+        assert_redacted("interval literal", both(&interval));
+    }
 }

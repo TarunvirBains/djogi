@@ -283,16 +283,17 @@ impl<T: Model> std::fmt::Debug for Q<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Portable(predicate) => f.debug_tuple("Portable").field(predicate).finish(),
-            Self::Ilike(field, value) => f
+            // Patterns are query values; print only their place.
+            Self::Ilike(field, _) => f
                 .debug_tuple("Ilike")
                 .field(&field.column())
-                .field(value)
+                .field(&format_args!(".."))
                 .finish(),
             Self::JsonbPath(leaf) => f.debug_tuple("JsonbPath").field(leaf).finish(),
-            Self::Regex(field, value, case_sensitive) => f
+            Self::Regex(field, _, case_sensitive) => f
                 .debug_tuple("Regex")
                 .field(&field.column())
-                .field(value)
+                .field(&format_args!(".."))
                 .field(case_sensitive)
                 .finish(),
             Self::Expression(_) => f.debug_struct("Expression").finish_non_exhaustive(),

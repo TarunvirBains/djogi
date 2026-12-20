@@ -47,7 +47,7 @@ use std::any::TypeId;
 /// future releases without forcing a downstream semver bump. `Condition::Expr`
 /// carries `Expr<bool>`, not `ExprNode`, so the typed seal stays intact at the
 /// public boundary.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub(crate) enum ExprNode {
     /// Bare column reference. The `column` string is a `&'static str`
@@ -654,6 +654,184 @@ pub(crate) enum ExprNode {
         #[allow(dead_code)]
         columns: Vec<&'static str>,
     },
+}
+
+/// Structural `Debug`: variant names, column references and the shape of
+/// nested nodes, never a literal or bound value. Query values can carry
+/// application secrets, and debug output reaches logs and panic messages,
+/// so every payload that holds a value (literals, search text, patterns,
+/// interval lengths, spatial geometry, aggregate arguments such as a
+/// separator) prints as `..`.
+impl std::fmt::Debug for ExprNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const REDACTED: &str = "..";
+        struct Redacted;
+        impl std::fmt::Debug for Redacted {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(REDACTED)
+            }
+        }
+        match self {
+            ExprNode::Field { column } => f.debug_struct("Field").field("column", column).finish(),
+            ExprNode::RawSql(_) => f.debug_tuple("RawSql").field(&Redacted).finish(),
+            ExprNode::Literal(value) => f.debug_tuple("Literal").field(value).finish(),
+            ExprNode::Add(a, b) => f.debug_tuple("Add").field(a).field(b).finish(),
+            ExprNode::Sub(a, b) => f.debug_tuple("Sub").field(a).field(b).finish(),
+            ExprNode::Mul(a, b) => f.debug_tuple("Mul").field(a).field(b).finish(),
+            ExprNode::Div(a, b) => f.debug_tuple("Div").field(a).field(b).finish(),
+            ExprNode::And(a, b) => f.debug_tuple("And").field(a).field(b).finish(),
+            ExprNode::Or(a, b) => f.debug_tuple("Or").field(a).field(b).finish(),
+            ExprNode::Not(a) => f.debug_tuple("Not").field(a).finish(),
+            ExprNode::IsNull(a) => f.debug_tuple("IsNull").field(a).finish(),
+            ExprNode::IsNotNull(a) => f.debug_tuple("IsNotNull").field(a).finish(),
+            ExprNode::Coalesce(items) => f.debug_tuple("Coalesce").field(items).finish(),
+            ExprNode::Cmp { op, lhs, rhs } => f
+                .debug_struct("Cmp")
+                .field("op", op)
+                .field("lhs", lhs)
+                .field("rhs", rhs)
+                .finish(),
+            ExprNode::GroupingVariadic { args } => f
+                .debug_struct("GroupingVariadic")
+                .field("args", args)
+                .finish(),
+            ExprNode::Aggregate {
+                op,
+                arg,
+                arg2,
+                filter,
+                distinct,
+                window,
+                order_by,
+                within_group_order_by,
+                ..
+            } => {
+                let op_name: &dyn std::fmt::Debug = match op {
+                    AggOp::StringAgg(_) => &"StringAgg",
+                    #[cfg(feature = "spatial")]
+                    AggOp::SpatialClusterWithin(_) => &"SpatialClusterWithin",
+                    other => other,
+                };
+                f.debug_struct("Aggregate")
+                    .field("op", op_name)
+                    .field("arg", arg)
+                    .field("arg2", arg2)
+                    .field("filter", filter)
+                    .field("distinct", distinct)
+                    .field("window", window)
+                    .field("order_by", order_by)
+                    .field("within_group_order_by", within_group_order_by)
+                    .finish_non_exhaustive()
+            }
+            ExprNode::Case { arms, otherwise } => f
+                .debug_struct("Case")
+                .field("arms", arms)
+                .field("otherwise", otherwise)
+                .finish(),
+            ExprNode::Exists(sub) => f.debug_tuple("Exists").field(sub).finish(),
+            ExprNode::Subquery(sub) => f.debug_tuple("Subquery").field(sub).finish(),
+            ExprNode::InSubquery {
+                lhs,
+                negated,
+                subquery,
+            } => f
+                .debug_struct("InSubquery")
+                .field("lhs", lhs)
+                .field("negated", negated)
+                .field("subquery", subquery)
+                .finish(),
+            ExprNode::QuantifiedSubquery {
+                lhs,
+                op,
+                quantifier,
+                subquery,
+            } => f
+                .debug_struct("QuantifiedSubquery")
+                .field("lhs", lhs)
+                .field("op", op)
+                .field("quantifier", quantifier)
+                .field("subquery", subquery)
+                .finish(),
+            ExprNode::ArrayLength { column } => f
+                .debug_struct("ArrayLength")
+                .field("column", column)
+                .finish(),
+            ExprNode::CurrentYear => f.write_str("CurrentYear"),
+            ExprNode::OuterRef { column, .. } => f
+                .debug_struct("OuterRef")
+                .field("column", column)
+                .finish_non_exhaustive(),
+            ExprNode::OuterRefColumn { table, column } => f
+                .debug_struct("OuterRefColumn")
+                .field("table", table)
+                .field("column", column)
+                .finish(),
+            ExprNode::Excluded { column } => {
+                f.debug_struct("Excluded").field("column", column).finish()
+            }
+            ExprNode::OuterRefAlias {
+                alias,
+                column,
+                model_name,
+                ..
+            } => f
+                .debug_struct("OuterRefAlias")
+                .field("alias", alias)
+                .field("column", column)
+                .field("model_name", model_name)
+                .finish_non_exhaustive(),
+            ExprNode::TsMatch {
+                column, dictionary, ..
+            } => f
+                .debug_struct("TsMatch")
+                .field("column", column)
+                .field("dictionary", dictionary)
+                .field("query_text", &Redacted)
+                .finish(),
+            ExprNode::TsRank {
+                column, dictionary, ..
+            } => f
+                .debug_struct("TsRank")
+                .field("column", column)
+                .field("dictionary", dictionary)
+                .field("query_text", &Redacted)
+                .finish(),
+            ExprNode::TsRankCd {
+                column, dictionary, ..
+            } => f
+                .debug_struct("TsRankCd")
+                .field("column", column)
+                .field("dictionary", dictionary)
+                .field("query_text", &Redacted)
+                .finish(),
+            #[cfg(feature = "trgm")]
+            ExprNode::TrgmSimilarTo { column, .. } => f
+                .debug_struct("TrgmSimilarTo")
+                .field("column", column)
+                .field("pattern", &Redacted)
+                .finish(),
+            #[cfg(feature = "trgm")]
+            ExprNode::TrgmSimilarityScore { column, .. } => f
+                .debug_struct("TrgmSimilarityScore")
+                .field("column", column)
+                .field("pattern", &Redacted)
+                .finish(),
+            ExprNode::IntervalLiteral { .. } => f
+                .debug_struct("IntervalLiteral")
+                .field("microseconds", &Redacted)
+                .finish(),
+            #[cfg(feature = "spatial")]
+            ExprNode::Spatial(spatial) => f
+                .debug_struct("Spatial")
+                .field("column", &spatial.field_column())
+                .finish_non_exhaustive(),
+            #[cfg(feature = "spatial")]
+            ExprNode::RowAggregate { columns, .. } => f
+                .debug_struct("RowAggregate")
+                .field("columns", columns)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Internal subquery payload — the untyped counterpart to the typed

@@ -138,6 +138,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
   report the encryption restriction instead of "is not an iterator".
 
+- **Query `Debug` output carries no values.** `FilterValue`, `Lookup`, the
+  expression IR (literals, full-text and trigram search text, interval
+  lengths, spatial geometry, aggregate separators), `Q::Ilike` / `Q::Regex`
+  patterns, raw SQL fragments, spatial ordering reference points and
+  `qualify` thresholds now format structurally — variant names, columns and
+  shape, with values shown as `..` and lists by length. Every query,
+  update, aggregate and annotation wrapper that formats them is therefore
+  safe to log under both `{:?}` and `{:#?}`.
+
 - **Bulk writes validate before any early return.** Every generated bulk
   upsert (`bulk_upsert`, `bulk_upsert_insecurely`, and
   `bulk_upsert_by_descriptor`) runs one shared conflict-target preflight —

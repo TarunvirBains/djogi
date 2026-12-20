@@ -124,8 +124,15 @@ pub enum Condition {
 /// [`crate::query::condition::Leaf`] / [`crate::jsonb::path::JsonbPathLeaf`]
 /// apply for their own constructor paths — Djogi's standard pattern for
 /// "public type, sealed interior" surfaces.
-#[derive(Debug, Clone)]
+/// `Debug` redacts the fragment: lowered SQL can embed literals.
+#[derive(Clone)]
 pub struct RawSqlFragment(pub(crate) &'static str);
+
+impl std::fmt::Debug for RawSqlFragment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RawSqlFragment(..)")
+    }
+}
 
 impl RawSqlFragment {
     /// Read-only access to the wrapped fragment — for emitter consumers
@@ -573,7 +580,11 @@ impl LookupOp {
 /// variants) are added in later phases. Adding a
 /// variant must not break downstream code that pattern-matches on this
 /// enum, so external matches must include a `_ => …` arm.
-#[derive(Debug, Clone)]
+///
+/// `Debug` names the variant and redacts the value (`String(..)`), and a
+/// list shows only its length: a bound value can be an application
+/// secret, and query `Debug` output reaches logs and panic messages.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum FilterValue {
     String(String),
@@ -698,6 +709,65 @@ pub enum FilterValue {
     /// `Vec<RanjIdDesc>` array parameter (UUID[]). `RanjIdDesc` /
     /// `RanjIdRecencyBiased` encodes as UUID, newest-first sort order.
     ArrayRanjIdDesc(Vec<crate::types::RanjIdDesc>),
+}
+
+impl std::fmt::Debug for FilterValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            FilterValue::Null => return f.write_str("Null"),
+            FilterValue::List(items) => {
+                return write!(f, "List(<{} redacted values>)", items.len());
+            }
+            FilterValue::Pair(_, _) => return f.write_str("Pair(.., ..)"),
+            FilterValue::String(_) => "String",
+            FilterValue::PgEnum { .. } => "PgEnum",
+            FilterValue::I16(_) => "I16",
+            FilterValue::I32(_) => "I32",
+            FilterValue::I64(_) => "I64",
+            FilterValue::F32(_) => "F32",
+            FilterValue::F64(_) => "F64",
+            FilterValue::Bool(_) => "Bool",
+            FilterValue::Timestamp(_) => "Timestamp",
+            FilterValue::DateTime(_) => "DateTime",
+            FilterValue::Date(_) => "Date",
+            FilterValue::Uuid(_) => "Uuid",
+            FilterValue::HeerId(_) => "HeerId",
+            FilterValue::RanjId(_) => "RanjId",
+            FilterValue::HeerIdDesc(_) => "HeerIdDesc",
+            FilterValue::RanjIdDesc(_) => "RanjIdDesc",
+            FilterValue::Decimal(_) => "Decimal",
+            FilterValue::Interval(_) => "Interval",
+            FilterValue::Bytea(_) => "Bytea",
+            #[cfg(feature = "network")]
+            FilterValue::Inet(_) => "Inet",
+            #[cfg(feature = "network")]
+            FilterValue::Cidr(_) => "Cidr",
+            #[cfg(feature = "network")]
+            FilterValue::Macaddr(_) => "Macaddr",
+            FilterValue::RangeI32(_) => "RangeI32",
+            FilterValue::RangeI64(_) => "RangeI64",
+            FilterValue::RangeDecimal(_) => "RangeDecimal",
+            FilterValue::RangeTimestamp(_) => "RangeTimestamp",
+            FilterValue::RangeDateTime(_) => "RangeDateTime",
+            FilterValue::RangeDate(_) => "RangeDate",
+            FilterValue::ArrayString(_) => "ArrayString",
+            FilterValue::ArrayI32(_) => "ArrayI32",
+            FilterValue::ArrayI64(_) => "ArrayI64",
+            FilterValue::ArrayBool(_) => "ArrayBool",
+            FilterValue::ArrayI16(_) => "ArrayI16",
+            FilterValue::ArrayF32(_) => "ArrayF32",
+            FilterValue::ArrayF64(_) => "ArrayF64",
+            FilterValue::ArrayDateTime(_) => "ArrayDateTime",
+            FilterValue::ArrayDate(_) => "ArrayDate",
+            FilterValue::ArrayUuid(_) => "ArrayUuid",
+            FilterValue::ArrayDecimal(_) => "ArrayDecimal",
+            FilterValue::ArrayHeerId(_) => "ArrayHeerId",
+            FilterValue::ArrayRanjId(_) => "ArrayRanjId",
+            FilterValue::ArrayHeerIdDesc(_) => "ArrayHeerIdDesc",
+            FilterValue::ArrayRanjIdDesc(_) => "ArrayRanjIdDesc",
+        };
+        write!(f, "{variant}(..)")
+    }
 }
 
 #[cfg(test)]

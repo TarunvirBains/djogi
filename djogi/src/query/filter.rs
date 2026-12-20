@@ -70,7 +70,8 @@ use crate::query::q::{CompoundOp, Q};
 /// trigram search) extend this set, and downstream exhaustive matches
 /// would break on every such addition.
 /// [`FieldRef`]: crate::query::FieldRef
-#[derive(Debug, Clone)]
+/// `Debug` names the operator and redacts every operand value.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum Lookup<V> {
     /// `column = value`.
@@ -120,6 +121,29 @@ pub enum Lookup<V> {
     /// predicate (which would require a Rust regex engine); it stays on
     /// the djogi side as a `Q::Condition` leaf.
     IRegex(String),
+}
+
+impl<V> std::fmt::Debug for Lookup<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Lookup::Eq(_) => "Eq(..)",
+            Lookup::Neq(_) => "Neq(..)",
+            Lookup::Gt(_) => "Gt(..)",
+            Lookup::Gte(_) => "Gte(..)",
+            Lookup::Lt(_) => "Lt(..)",
+            Lookup::Lte(_) => "Lte(..)",
+            Lookup::In(_) => "In(..)",
+            Lookup::NotIn(_) => "NotIn(..)",
+            Lookup::IsNull => "IsNull",
+            Lookup::IsNotNull => "IsNotNull",
+            Lookup::Contains(_) => "Contains(..)",
+            Lookup::StartsWith(_) => "StartsWith(..)",
+            Lookup::EndsWith(_) => "EndsWith(..)",
+            Lookup::Between(_, _) => "Between(.., ..)",
+            Lookup::Regex(_) => "Regex(..)",
+            Lookup::IRegex(_) => "IRegex(..)",
+        })
+    }
 }
 
 impl<V: IntoFilterValue> Lookup<V> {
