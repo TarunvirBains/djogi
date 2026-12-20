@@ -244,6 +244,11 @@ pub trait GeographyValue: sealed_value::Sealed {
     /// use stays proportional to the input size. Returns
     /// [`GeoError::UnexpectedSrid`] when the SRID is not 4326.
     ///
+    /// Only two-dimensional values are accepted: a geometry with Z or M ordinates
+    /// is not supported and is rejected as `MalformedEwkb`. An empty collection
+    /// fails the same validation as the type's constructor, so an empty geography
+    /// is an error rather than an empty value.
+    ///
     /// `GeoPoint` reports an out-of-range coordinate as
     /// [`GeoError::InvalidLatitude`] or [`GeoError::InvalidLongitude`]; the other
     /// types wrap it in `MalformedEwkb`.

@@ -26,6 +26,11 @@
 //! header is therefore reported as [`GeoError::MalformedEwkb`] instead of
 //! panicking or aborting the process, and memory use stays proportional to the
 //! size of the input rather than to the counts it claims.
+//!
+//! Only little-endian, two-dimensional EWKB with SRID 4326 is accepted. A type
+//! word carrying a Z or M flag is a different geometry type, and a count of zero
+//! reaches the geometry's own non-empty validation instead of producing an
+//! empty value.
 
 use bytes::BufMut;
 
