@@ -1,6 +1,6 @@
 # Djogi
 
-*A Postgres-native distributed data engine for Rust, built around model declarations. Define your models as structs, and Djogi derives the ORM, migrations, audit trail, and more from a single model definition.*
+*A Postgres-native distributed data engine for Rust, built around model declarations. Define your models as structs, and Djogi derives the ORM, migrations, typed queries, and more from a single model definition.*
 
 ---
 
@@ -12,7 +12,7 @@ Djogi targets PostgreSQL exclusively — permanently, not as a temporary limitat
 
 ## Design Principles
 
-- **Define once, derive everything** — `#[derive(Model)]` produces typed CRUD, migration diffs, audit hooks, and transport projections from a single struct declaration.
+- **Define once, derive everything** — `#[model(...)]` produces typed CRUD, migration diffs, lifecycle hooks, and transport projections from a single struct declaration.
 - **Explicit over implicit** — No hidden middleware chains or convention-as-code. Behavior is visible in typed APIs and generated descriptors.
 - **Postgres-first, not portable abstraction** — Djogi maps core features directly to native Postgres capabilities instead of lowest-common-denominator SQL.
 - **Your app stack, your handlers** — Djogi works alongside Axum, Warp, Actix, Rocket, and any other Rust web framework. Routing, middleware, and rendering remain yours.
@@ -22,7 +22,7 @@ Djogi targets PostgreSQL exclusively — permanently, not as a temporary limitat
 
 | Capability | Guide |
 |---|---|
-| Models & schema derivation via `#[derive(Model)]` | [Models guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/models.md) |
+| Models & schema derivation via `#[model(...)]` | [Models guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/models.md) |
 | Lazy typed queries with relations and eager loading | [Queries guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/queries.md), [Relations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/relations.md) |
 | Typed `WITH` / `WITH RECURSIVE` queries with cycle filtering | [Queries guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/queries.md) |
 | Build-time migrations with advisory-locked runner | [Migrations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/migrations.md) |
@@ -146,7 +146,7 @@ my-app/
     apps/
       vehicles/
         mod.rs              # djogi::apps! { ... }
-        models.rs           # #[derive(Model)] structs + relations
+        models.rs           # #[model(...)] structs + relations
         routes.rs           # handlers for your application stack
   build.rs                  # drift detection + migration generation
   Djogi.toml                # configuration
@@ -204,7 +204,7 @@ The full specification lives in [`docs/spec/`](https://github.com/TarunvirBains/
 
 | Doc | Covers |
 |---|---|
-| [Models](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/models.md) | `#[derive(Model)]`, field types, annotations |
+| [Models](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/models.md) | `#[model(...)]`, field types, annotations |
 | [Query API](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/queries.md) | QuerySet, conditions, filters |
 | [Relations](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/relations.md) | ForeignKey, ManyToMany, through models |
 | [JSONB Schema Fields](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/jsonb.md) | `Jsonb<T>`, unknown field preservation, subfield queries |
