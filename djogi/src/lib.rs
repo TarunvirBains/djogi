@@ -1,6 +1,9 @@
 //! Djogi — a Model-first, Postgres-native data engine for Rust.
 //! Define your data schema as Rust structs, and Djogi derives the ORM,
-//! migrations, audit trail, and JSONB schema handling from them.
+//! migrations, and JSONB schema handling from them. `#[model(auditable)]`
+//! fills `created_by` from the context's authenticated user and
+//! [`ModelHooks`] run lifecycle callbacks around each write; automatic CRUD
+//! history is planned but not available yet.
 //! Djogi's core is web-framework-agnostic — it owns the data layer and
 //! leaves HTTP routing, middleware, and rendering to whichever Rust web
 //! framework you choose. There are no per-framework Cargo features: keep a
