@@ -15,7 +15,7 @@
 //! ```
 //! # Payload provenance
 //! Every row a framework writer inserts carries
-//! [`PAYLOAD_VERSION`](crate::outbox::PAYLOAD_VERSION) in `payload_version`.
+//! [`PAYLOAD_VERSION`] in `payload_version`.
 //! A row with a lower version — written before the column existed (the
 //! migration that adds it gives existing rows `0`), or by an older writer
 //! still running against the upgraded table — has a payload of unknown

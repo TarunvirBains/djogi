@@ -2,11 +2,10 @@
 
 # Transactions
 
-Phase 4's transaction substrate plus Phase 8.5's transaction-control
-helpers: `DjogiContext`, `atomic()` / `atomic_with()`, savepoint
-nesting, on-commit callbacks, row locks, isolation levels, deferred
-constraints, concurrent-reads cloning, `retry_on_conflict`, and
-`retry_on_conflict_with_backoff`.
+The transaction substrate and its control helpers: `DjogiContext`,
+`atomic()` / `atomic_with()`, savepoint nesting, on-commit callbacks,
+row locks, isolation levels, deferred constraints, concurrent-reads
+cloning, `retry_on_conflict`, and `retry_on_conflict_with_backoff`.
 
 ## Contract
 
@@ -26,6 +25,12 @@ on `atomic()`'s success return, or roll back on `Err` / panic).
 - Nested `atomic(&mut ctx, ...)` — uses Postgres savepoints
   (`SAVEPOINT sp_N`). Panics or `Err` return rolls back the savepoint
   only; the outer scope continues.
+- A write of a `#[model(events)]` model runs in a scope of its own, so
+  the row change and its events commit or roll back together: its own
+  transaction on a pool-backed context, a savepoint
+  (`SAVEPOINT djogi_write_N`) inside `atomic()`. The cancellation
+  guarantee below applies to it as to `atomic()`. See
+  [Outbox](./outbox.md#every-write-commits-with-its-events).
 
 ## Golden path
 

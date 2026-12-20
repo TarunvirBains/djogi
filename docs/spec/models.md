@@ -140,7 +140,7 @@ Hook order: `before_delete → DELETE RETURNING → outbox(deleted) → after_de
 
 **PG18 only.** No fallback or polyfill for older PostgreSQL versions.
 
-**Protected fields.** Both sides expose full model values including `#[field(protected(...))]` fields. Field-level redaction is not presently implemented.
+**Protected fields.** Both sides are full model values, so they hold every field decoded — including the plaintext of fields encrypted at rest. Their `Debug` output prints encrypted fields as `<redacted>` (the model's generated `Debug`), and a derived `Serialize` must skip them; what the application does with the decrypted values is its own responsibility.
 
 **Outbox.** The outbox `Save` payload is `pair.new` (the DB post-image). No diff-shaped payload is emitted — outbox consumers receive the same single-payload schema as `save()`.
 

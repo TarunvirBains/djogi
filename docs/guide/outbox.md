@@ -2,11 +2,14 @@
 
 # Transactional Outbox
 
-Phase 4's `#[model(events)]` attribute opts a model into the
-transactional outbox pattern. Every `create` / `save` / `delete`
-issued through a `DjogiContext` writes a companion outbox row inside
-the same transaction — so downstream publishers can read the outbox
-table and guarantee "event emitted iff DB change committed".
+The `#[model(events)]` attribute opts a model into the transactional
+outbox pattern. Every write of the model through its methods and
+querysets — `create`, `save`, `delete`, the bulk methods, queryset
+updates and deletes — writes one companion outbox row per changed row in
+the same transaction, so downstream publishers can read the outbox table
+and guarantee "event emitted iff DB change committed". The set-based
+writes that cannot return a row to build an event from refuse a model
+that publishes events (see [Semantics](#semantics)).
 
 ## Opt in
 
@@ -102,11 +105,14 @@ primary-key SQL type.
   — before any SQL, also for an empty source. Write those rows through
   the model's own methods (`bulk_create`, `bulk_upsert`, queryset
   `update`).
-- Raw writes that bypass `DjogiContext` (e.g. running a statement
-  directly against an underlying `tokio_postgres::Client`) skip the
-  outbox path entirely. The outbox is tied to `DjogiContext`, not to
-  the transaction. `ctx.raw_execute(...)` does NOT bypass — it routes
-  through the same context plumbing.
+- Raw SQL never publishes events: a statement run through `raw_execute`
+  or another escape hatch, or directly on an underlying
+  `tokio_postgres::Client`, changes rows without writing an outbox row.
+  Inside `atomic()` such a statement commits or rolls back with the
+  transaction, but publishes nothing.
+- Live-migration backfill chunks (`djogi live run`) rewrite rows with a
+  SQL `UPDATE` and publish no events either: a schema change is not a
+  domain event, and a backfill must not replay every row to subscribers.
 
 ### Every write commits with its events
 
@@ -173,8 +179,10 @@ terminally), whose `reason` is a `&'static str`, or `Provider(error)`
 (retried) wrapping a provider's own error. `mark_failed` records only the
 class and static reason in `failed_reason`, and a `Provider` error formats
 as `provider error` — a provider's text, which can quote the payload it
-was handed, never reaches the table or a log line through them. Outbox tables are framework-owned, not models: read and
-change them through these primitives rather than a hand-declared model.
+was handed, never reaches the table or a log line through them.
+
+Outbox tables are framework-owned, not models: read and change them
+through these primitives rather than a hand-declared model.
 
 ### Built-in publisher
 

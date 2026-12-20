@@ -692,9 +692,12 @@ short-circuit evaluation.
 - **INSERT** — `create()` already returns the DB post-image; the `OLD` side
   is normally NULL for a simple INSERT. No pair type is needed or provided.
 - **MERGE** — MERGE result hydration is not supported.
-- **Protected fields.** Both sides of `ReturningPair<T>` expose full model
-  values including `#[field(protected(...))]` fields. Field-level redaction
-  is not implemented — log or persist pairs with care.
+- **Protected fields.** Both sides of `ReturningPair<T>` are full model
+  values, so they hold the plaintext of fields encrypted at rest. `Debug`
+  output prints those fields as `<redacted>` (see
+  [Encrypted at Rest](./encrypted-at-rest.md#formatting-and-serialization-redact-encrypted-fields));
+  the values themselves are application data — persist or export them
+  deliberately.
 - **Outbox.** The `Save` outbox payload for `update_returning_pair` is the
   DB post-image (`pair.new`) — the same single-payload schema as `save()`.
   No diff-shaped outbox envelope is emitted.

@@ -86,16 +86,29 @@ assert_eq!(loaded.api_token, "tok_live_abc123");
 A `None` value on a nullable encrypted field stores SQL `NULL` (encryption is
 skipped) and decodes back to `None`.
 
-### Every write path encrypts
+### The model write paths encrypt
 
-The codec runs wherever Djogi binds the field's value: `Model::create`,
-`create_with_id`, `create_or_find`, `save` (and `update_returning_pair`),
-`bulk_create`, `bulk_upsert`, and their `_insecurely` variants. The queryset
-helpers `get_or_create` and `update_or_create` write through `create` / `save`
-and inherit it. Every write path binds the same `(model, column)` AAD pair that
-the read path supplies, so a value written by any of them decrypts on read.
-`Tracked<String>` and `Option<Tracked<String>>` fields encrypt the same way, and
-`save` re-encrypts a dirty field under a fresh nonce.
+The codec runs wherever a model write binds the field's value:
+`Model::create`, `create_with_id`, `create_or_find`, `save` (and
+`update_returning_pair`), `bulk_create`, `bulk_upsert`, and their
+`_insecurely` variants. The queryset helpers `get_or_create` and
+`update_or_create` write through `create` / `save` and inherit it. Every
+one binds the same identity — the storage owner's type name and the
+column — that the read path supplies, so a value written by any of them
+decrypts on read. `Tracked<String>`, `Option<Tracked<String>>` and
+`Tracked<Option<String>>` fields encrypt the same way, and `save`
+re-encrypts a dirty field under a fresh nonce.
+
+These are the only paths that write an encrypted value. The other ways
+of changing rows never carry one: queryset `update` setters on an
+encrypted field are compile errors and any forged assignment is refused
+(see [Querying an encrypted field](#querying-an-encrypted-field)), and
+`INSERT ... SELECT`, `MERGE` and closure-table materialization refuse
+encrypted columns (see
+[SQL transfers](#sql-transfers-never-carry-an-encrypted-column)). Raw SQL
+(`raw_execute` and the other escape hatches) never runs the codec: it
+stores whatever bytes it writes as they are, so a plaintext value written
+that way fails authentication on read.
 
 ### Querying an encrypted field
 
@@ -370,6 +383,32 @@ Queryset filters cannot compare an encrypted column with a plaintext value
 either (see [Querying an encrypted field](#querying-an-encrypted-field) and
 [Non-goals](#non-goals)).
 
+## Upgrading from an earlier release
+
+Releases that predate the protections described above could copy an
+encrypted field's decrypted value out of the database: into outbox
+payloads (a model's payload was its serialized row), into a Sassi cache
+and whatever that cache wrote to an L2 backend or export (encrypted models
+were cacheable), and into logs through the derived `Debug` of a model, a
+query value or a driver parameter. The protections stop new copies, but
+cannot reach copies already made:
+
+- **Outbox rows.** Rows such a release wrote (`payload_version` `0`) are
+  quarantined, never published, until you remediate them — follow the
+  outbox guide's
+  [upgrade procedure](./outbox.md#upgrading-an-existing-outbox), which
+  also covers `failed_reason`, backups and downstream subscribers.
+- **Caches.** Clear every L2 backend, export and restore file that may hold
+  rows of a model with an encrypted field; such models are no longer
+  cached, so nothing refills them.
+- **Logs and error reports** recorded with the earlier release may contain
+  decrypted values; treat them as you would the database.
+- **Migration snapshots** written before encrypted-column identities were
+  recorded need a one-time adoption step; see
+  [Renaming a model or an encrypted column](#renaming-a-model-or-an-encrypted-column).
+
+Rotate any credential an exposed copy could have carried.
+
 ## Key management
 
 ### Environment variables (the key ring)
@@ -573,8 +612,9 @@ Codec failures surface through `DjogiError`:
 
 - `FieldCodecStartup` — startup validation failed (missing / malformed key).
   Terminal; the operator must fix the environment variable.
-- `FieldCodecEncode` — encryption failed on a write. Terminal; the transaction
-  rolls back.
+- `FieldCodecEncode` — encryption failed on a write. Terminal; values are
+  encoded while the write's statement is built, so that statement is never
+  sent (an events model's write scope rolls back with it).
 - `FieldCodecDecode` — decryption failed on a read (wrong key, tampered data,
   schema drift). Terminal.
 
