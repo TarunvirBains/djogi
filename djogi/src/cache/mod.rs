@@ -25,6 +25,14 @@
 //! The emitted impls write `::djogi::types::Cacheable for …` instead.
 //! This module is the adopter-facing surface; `crate::types` is the
 //! macro-emission target. Both paths resolve to the same sassi types.
+//! # Models encrypted at rest are never cached
+//! A cached row is a decoded model, so a model with a field encrypted at
+//! rest would hold that field's plaintext in the cache, and an L2 backend,
+//! an export or a restore would write it outside the process. Djogi
+//! therefore manages a Sassi cache only for models that implement
+//! [`CacheEligible`], which `#[model]` implements exactly for models that
+//! store no encrypted column. See [`CacheEligible`] for the entry points it
+//! gates.
 
 // `Cacheable` (the TRAIT) is imported from `sassi::cacheable::Cacheable`,
 // not `sassi::Cacheable` — the latter glob-resolves to BOTH the trait
@@ -59,6 +67,73 @@ pub use sassi::{
 pub mod boot;
 #[doc(hidden)]
 pub use boot::SassiBootHook;
+
+/// A model whose decoded rows Djogi may hold in a Sassi cache.
+///
+/// # What
+/// `#[model]` implements `CacheEligible` for every model with a primary key
+/// that declares no field encrypted at rest, alongside the [`Cacheable`],
+/// [`DeltaSyncCacheable`] and [`DjogiDeltaSyncMeta`] impls and the boot
+/// hook that registers a `Punnu<T>` on every top-level
+/// [`DjogiContext`](crate::DjogiContext). Every Djogi cache entry point
+/// requires it:
+///
+/// - [`DjogiContext::punnu`](crate::DjogiContext::punnu) and
+///   [`DjogiContext::use_punnu`](crate::DjogiContext::use_punnu) (lookup);
+/// - [`QuerySet::cache`](crate::QuerySet::cache) and
+///   [`PortableQuerySet::cache`](crate::PortableQuerySet::cache)
+///   (attachment, and the row population behind them);
+/// - [`QuerySet::refresh_into`](crate::QuerySet::refresh_into) and
+///   [`PortableQuerySet::refresh_into`](crate::PortableQuerySet::refresh_into)
+///   (delta refresh);
+///
+/// and the generated `save` / `delete` invalidation runs only for models
+/// that implement it.
+///
+/// # Why models encrypted at rest are excluded
+/// A cache holds decoded rows. For a model with a
+/// `#[field(protected(codec = "..."))]` field — or a proxy that maps such a
+/// column — every cached row would carry the decrypted value, and Sassi can
+/// serialize entries to an L2 backend, export them and restore them, which
+/// would write the plaintext outside the process. Such a model therefore
+/// gets none of the cache impls, no `Punnu` is registered for it, and,
+/// because the entry points require `CacheEligible` rather than
+/// [`Cacheable`] alone, a hand-written `Cacheable` impl does not re-enable
+/// Djogi-managed caching for it. Its ordinary queries, CRUD and field
+/// handles are unaffected; `#[model]` gives it an inherent `fields()`
+/// constructor in place of `Cacheable::fields()`.
+///
+/// A proxy that maps only plain columns of a table with encrypted columns
+/// decodes no encrypted value and stays eligible.
+///
+/// # Implementing
+/// Only `#[model]` implements this trait; the sealed supertrait keeps a
+/// hand-written impl from compiling by accident. Use it as a bound for
+/// generic code that caches models:
+///
+/// ```ignore
+/// use djogi::cache::CacheEligible;
+///
+/// fn warm<T: CacheEligible + Clone>(ctx: &djogi::DjogiContext) -> bool {
+///     ctx.punnu::<T>().is_some()
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not cached by Djogi",
+    label = "`{Self}` does not implement `CacheEligible`",
+    note = "`#[model]` makes a model cache-eligible only when it has a primary key and stores \
+            no field encrypted at rest: a cached row would hold the decrypted value"
+)]
+pub trait CacheEligible: crate::model::Model + Cacheable + private::Sealed {}
+
+/// Seal for [`CacheEligible`]. `#[model]`-emitted code reaches it through
+/// `::djogi::__private::CacheEligibleSealed`; downstream code that names it
+/// is outside the public contract.
+#[doc(hidden)]
+pub mod private {
+    /// Implemented by `#[model]` alongside [`super::CacheEligible`].
+    pub trait Sealed {}
+}
 
 /// SQL column name that carries the delta-sync watermark for a
 /// `#[model]`-annotated struct.

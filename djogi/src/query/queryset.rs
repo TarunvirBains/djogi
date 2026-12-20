@@ -128,18 +128,18 @@ pub(crate) trait CacheTarget<T>: Send + Sync {
 /// from `Punnu::insert` get logged-and-swallowed — see the impl below
 /// for why "do not propagate cache-side errors out of a fetch
 /// terminal" is the load-bearing contract.
-pub(crate) struct PunnuCacheTarget<T: crate::types::Cacheable> {
+pub(crate) struct PunnuCacheTarget<T: crate::cache::CacheEligible> {
     punnu: sassi::Punnu<T>,
 }
 
-impl<T: crate::types::Cacheable> PunnuCacheTarget<T> {
+impl<T: crate::cache::CacheEligible> PunnuCacheTarget<T> {
     /// Wrap a `sassi::Punnu<T>` for use as a [`CacheTarget`].
     pub(crate) fn new(punnu: sassi::Punnu<T>) -> Self {
         Self { punnu }
     }
 }
 
-impl<T: crate::types::Cacheable + Clone> CacheTarget<T> for PunnuCacheTarget<T> {
+impl<T: crate::cache::CacheEligible + Clone> CacheTarget<T> for PunnuCacheTarget<T> {
     fn insert<'a>(
         &'a self,
         value: &'a T,
@@ -313,7 +313,7 @@ pub struct PortableQuerySet<T: Model> {
 /// The wrapper owns the database queryset and borrows the target Punnu only
 /// long enough to clone Sassi's cheap handle before delegating to the existing
 /// QuerySet terminal implementations.
-pub struct CachedPortableQuerySet<'p, T: Model + crate::types::Cacheable + Clone> {
+pub struct CachedPortableQuerySet<'p, T: crate::cache::CacheEligible + Clone> {
     inner: PortableQuerySet<T>,
     punnu: &'p sassi::Punnu<T>,
 }
@@ -416,7 +416,7 @@ impl<T: Model> PortableQuerySet<T> {
     }
 }
 
-impl<T: Model + crate::types::Cacheable + Clone> PortableQuerySet<T> {
+impl<T: crate::cache::CacheEligible + Clone> PortableQuerySet<T> {
     /// Bind a [`sassi::Punnu`] to the queryset so that rows returned by the
     /// next terminal call are mirrored into the Punnu's identity map.
     /// The returned [`CachedPortableQuerySet`] borrows `punnu` only long
@@ -430,7 +430,7 @@ impl<T: Model + crate::types::Cacheable + Clone> PortableQuerySet<T> {
     }
 }
 
-impl<T: Model + crate::types::Cacheable + Clone> CachedPortableQuerySet<'_, T> {
+impl<T: crate::cache::CacheEligible + Clone> CachedPortableQuerySet<'_, T> {
     /// Run the queryset, return every matching row, and mirror the rows
     /// into the bound Punnu's identity map.
     /// Cache binding happens at the moment of the terminal call: the
@@ -496,7 +496,7 @@ impl<T: Model + crate::types::Cacheable + Clone> CachedPortableQuerySet<'_, T> {
 #[cfg(any(test, feature = "testing"))]
 impl<T> CachedPortableQuerySet<'_, T>
 where
-    T: Model + crate::types::Cacheable + Clone + crate::pg::decode::FromPgRow,
+    T: crate::cache::CacheEligible + Clone + crate::pg::decode::FromPgRow,
 {
     /// Render the plain `SELECT` SQL for test assertions.
     /// Mirrors [`QuerySet::render_select_sql_for_testing`] without forcing
@@ -506,7 +506,7 @@ where
     }
 }
 
-impl<T: Model + crate::types::Cacheable + Clone> std::fmt::Debug for CachedPortableQuerySet<'_, T> {
+impl<T: crate::cache::CacheEligible + Clone> std::fmt::Debug for CachedPortableQuerySet<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.inner.as_query_set().fmt(f)
     }
@@ -2091,23 +2091,16 @@ impl<M: crate::SoftDeletable + 'static> QuerySet<M> {
 }
 
 // ── `.cache(&punnu)` opt-in modifier ─────────────────────
-// Bound `T: Model + sassi::Cacheable` is split into a dedicated impl
-// block for the same reason `not_deleted` lives in its own block: the
-// extra trait bound is opt-in. Models that don't go through
-// `#[model(...)]` (and therefore don't pick up the auto-emitted
-// `Cacheable` impl) keep the existing `impl<T: Model> QuerySet<T>`
-// surface unchanged — `.cache(...)` simply doesn't compile for them,
-// matching the spec contract that the cache modifier is opt-in.
-// Why `crate::types::Cacheable` (not `sassi::Cacheable`) for the
-// bound: per `feedback_macro_path_routing.md`, code that names
-// trait paths routes through `crate::types` so a future sassi
-// reshuffle (e.g., moving `Cacheable` to a sub-module) only has to
-// update one re-export instead of every `use sassi::Cacheable;`
-// site in the framework. The trait identity is the same — the
-// re-export at `djogi/src/types.rs` is `pub use sassi::cacheable::Cacheable;`
-// so the bound resolves byte-identically.
+// The `CacheEligible` bound is split into a dedicated impl block for the
+// same reason `not_deleted` lives in its own block: the extra trait bound
+// is opt-in. Models without it — `pk = None` models and models that store
+// a field encrypted at rest — keep the existing `impl<T: Model>
+// QuerySet<T>` surface unchanged, and `.cache(...)` simply doesn't compile
+// for them. `CacheEligible` (rather than `Cacheable` alone) is the bound
+// because only `#[model]` implements it, so a hand-written `Cacheable`
+// impl on an encrypted model cannot attach its decrypted rows to a Punnu.
 // Spec anchors: §664 (`.cache(&punnu)` modifier; opt-in).
-impl<T: Model + crate::types::Cacheable + Clone> QuerySet<T> {
+impl<T: crate::cache::CacheEligible + Clone> QuerySet<T> {
     /// Internal helper: stamp this QuerySet with a type-erased Punnu cache
     /// target so the next terminal method sends each materialised row
     /// through [`sassi::Punnu::insert`] before returning to the caller.
@@ -2181,6 +2174,10 @@ impl<T: Model + crate::types::Cacheable + Clone> QuerySet<T> {
     /// passes the gate even though its `is_empty` short-circuit means no
     /// row will ever be inserted.
     /// # Bounds
+    /// `T:` [`CacheEligible`](crate::cache::CacheEligible) admits only
+    /// models `#[model]` marked cacheable: a model that stores a field
+    /// encrypted at rest would put that field's plaintext in the cache, so
+    /// calling `cache` on its queryset does not compile.
     /// `T: Clone` is required because the post-fetch hook runs after the
     /// terminal has materialised the `Vec<T>` for the caller — the cache
     /// target needs its own copy of each row to feed into `Punnu::insert`,
@@ -2575,11 +2572,14 @@ impl<T: crate::model::Model> QuerySet<T> {
 
 // ── 3 — delta-sync refresh subscription ────────────────────────
 // `refresh_into` lives in its own impl block (separate from the base
-// `impl<T: Model>` block and the `impl<T: Model + Cacheable + Clone>` cache
+// `impl<T: Model>` block and the `impl<T: CacheEligible + Clone>` cache
 // block) because it requires the stricter combined bound
-// `T: Model + DeltaSyncCacheable + Send + Sync + 'static`. Widening any
-// existing block's bound would cascade to methods that have no need of
-// `DeltaSyncCacheable`, breaking the clean opt-in layering.
+// `T: CacheEligible + DeltaSyncCacheable + Send + Sync + 'static`. Widening
+// any existing block's bound would cascade to methods that have no need of
+// `DeltaSyncCacheable`, breaking the clean opt-in layering. `CacheEligible`
+// keeps a refresh from pulling decoded rows of a model that stores a field
+// encrypted at rest into a Punnu, even through hand-written
+// `DeltaSyncCacheable` / `DjogiDeltaSyncMeta` impls.
 // `into_basic_predicate` was previously stubbed here but has been
 // moved to `impl<T: Model> QuerySet<T>` — extraction is purely
 // structural (no DeltaSyncCacheable behaviour needed).
@@ -2590,7 +2590,7 @@ impl<T: crate::model::Model> QuerySet<T> {
 // `crate::pg::pool::DjogiPool`, and `sassi::BasicPredicate` directly.
 impl<T> QuerySet<T>
 where
-    T: crate::model::Model
+    T: crate::cache::CacheEligible
         + sassi::DeltaSyncCacheable
         + crate::pg::decode::FromPgRow
         + crate::cache::DjogiDeltaSyncMeta
@@ -2667,7 +2667,7 @@ where
 
 impl<T> PortableQuerySet<T>
 where
-    T: crate::model::Model
+    T: crate::cache::CacheEligible
         + sassi::DeltaSyncCacheable
         + crate::pg::decode::FromPgRow
         + crate::cache::DjogiDeltaSyncMeta
@@ -3088,6 +3088,9 @@ mod tests {
 
         fn fields() -> Self::Fields {}
     }
+
+    impl crate::cache::private::Sealed for FakeProxy {}
+    impl crate::cache::CacheEligible for FakeProxy {}
 
     impl FromPgRow for FakeProxy {
         const COLUMNS: &'static [&'static str] = &[];

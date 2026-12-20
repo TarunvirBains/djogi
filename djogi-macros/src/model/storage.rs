@@ -223,6 +223,14 @@ impl StorageFields {
         self.user().iter().find(|field| field.column == column)
     }
 
+    /// `true` when any field this model maps is encrypted at rest. Such a
+    /// model's decoded rows hold plaintext of the encrypted columns, so it
+    /// is not cacheable, formats those fields redacted and builds its outbox
+    /// payload from its plain columns only.
+    pub fn has_encrypted(&self) -> bool {
+        self.fields.iter().any(|field| field.codec().is_some())
+    }
+
     /// Emit `impl ::djogi::__private::StorageModel` for the model, plus — for
     /// a proxy — the compile-time checks that it maps its parent's storage
     /// exactly.

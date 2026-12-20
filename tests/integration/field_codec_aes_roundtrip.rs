@@ -26,6 +26,9 @@
 // 5. **Encrypted fields never reach the outbox.** Payloads of an `events`
 //    model omit encrypted columns on every action, and a model whose
 //    `Serialize` renames keys is refused rather than risking a plaintext copy.
+// 6. **Encrypted models are never cached.** No boot-time `Punnu` is
+//    registered for a model that maps an encrypted column, while plain models
+//    in the same binary stay cached.
 //
 // # Environment requirement
 //
@@ -1242,6 +1245,58 @@ async fn the_inspector_reads_only_encrypted_columns(mut ctx: djogi::DjogiContext
         matches!(missing, DjogiError::NotFound { .. }),
         "{missing:?}"
     );
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Cache exclusion
+// ───────────────────────────────────────────────────────────────────────────
+
+/// `true` when the model maps a column encrypted at rest.
+fn maps_encrypted_column(descriptor: &djogi::ModelDescriptor) -> bool {
+    descriptor
+        .fields
+        .iter()
+        .any(|field| field.protected.is_some_and(|p| p.codec.is_some()))
+}
+
+/// Djogi caches only models that map no encrypted column. Every
+/// cache-eligible model linked into this binary registers exactly one
+/// boot-time `Punnu`, the models that map an encrypted column — parents and
+/// proxies alike — register none, and a plain model in the same binary is
+/// still cached. The link-time registries are read through
+/// `djogi::__private::inventory`, the path the generated registrations use.
+#[djogi::djogi_test]
+async fn only_models_without_encrypted_columns_register_a_cache(ctx: djogi::DjogiContext) {
+    use djogi::__private::inventory;
+
+    let descriptors: Vec<&djogi::ModelDescriptor> = inventory::iter::<djogi::ModelDescriptor>
+        .into_iter()
+        .collect();
+    let encrypted = descriptors
+        .iter()
+        .filter(|d| maps_encrypted_column(d))
+        .count();
+    let cacheable = descriptors
+        .iter()
+        .filter(|d| !matches!(d.pk_type, djogi::PkType::None) && !maps_encrypted_column(d))
+        .count();
+    assert!(
+        encrypted >= 10,
+        "this binary links the encrypted models and proxies above, found {encrypted}"
+    );
+    let boot_hooks = inventory::iter::<djogi::SassiBootHook>.into_iter().count();
+    assert_eq!(
+        boot_hooks, cacheable,
+        "one boot-time Punnu per cache-eligible model and none for the {encrypted} models \
+         that map an encrypted column"
+    );
+
+    assert!(
+        ctx.punnu::<SecretBoxNote>().is_some(),
+        "a plain model in the same binary stays cached"
+    );
+    // `Model::fields()` of an encrypted model is an inherent constructor.
+    let _: SecretBoxFields = SecretBox::fields();
 }
 
 // ───────────────────────────────────────────────────────────────────────────

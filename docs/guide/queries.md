@@ -1236,6 +1236,12 @@ Surface contract:
   `Model::save`, or `Model::delete` runs through djogi's hook
   machinery. Adopters do not maintain a manual
   write-through.
+- Only models that implement `djogi::cache::CacheEligible` can be cached:
+  `.cache(...)`, `ctx.punnu::<T>()`, `ctx.use_punnu(...)` and
+  `refresh_into(...)` all require it. `#[model]` implements it for every
+  model with a primary key **except** one that stores a field encrypted at
+  rest, whose cached rows would hold the decrypted value — see
+  [Encrypted at Rest](./encrypted-at-rest.md#models-with-encrypted-fields-are-never-cached).
 
 For adopters who need to inspect whether a queryset is
 cache-eligible ahead of binding, `QuerySet::try_portable()` returns

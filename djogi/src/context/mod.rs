@@ -434,12 +434,11 @@ impl DjogiContext {
     }
 
     /// Return the registered [`Punnu<T>`](sassi::Punnu) for `T`.
-    /// Returns `None` if:
-    /// - `T` is a `pk = None` model (no `Cacheable` impl is auto-emitted,
-    ///   so no boot hook ran for it), or
-    /// - no `#[model]`-derived boot hook registered a pool for `T` (hand-
-    ///   rolled `Cacheable` impls without an accompanying boot hook do not
-    ///   appear in the registry).
+    /// `T` must be [`CacheEligible`](crate::cache::CacheEligible): a model
+    /// that stores a field encrypted at rest (`pk = None` models, too) is
+    /// never registered, and asking for its pool does not compile.
+    /// Returns `None` if no `#[model]`-derived boot hook registered a pool
+    /// for `T` in this context's registry.
     ///   The same `Arc<Punnu<T>>` is returned on every call for the same `T`
     ///   within one top-level `DjogiContext`. Contexts opened via `begin()` or
     ///   `atomic(&mut pool_ctx, ...)` share the parent's `Arc<Sassi>`, so they
@@ -455,7 +454,7 @@ impl DjogiContext {
     /// [`DjogiContext::use_punnu`].
     pub fn punnu<T>(&self) -> Option<Arc<sassi::Punnu<T>>>
     where
-        T: crate::types::Cacheable + 'static,
+        T: crate::cache::CacheEligible,
     {
         self.sassi.pool::<T>()
     }
@@ -515,7 +514,7 @@ impl DjogiContext {
     /// See `docs/spec/maahi/caching.md` — cross-context guard.
     pub fn use_punnu<T>(&self, p: &Arc<sassi::Punnu<T>>) -> Arc<sassi::Punnu<T>>
     where
-        T: crate::types::Cacheable + 'static,
+        T: crate::cache::CacheEligible,
     {
         let registered = self.sassi.pool::<T>();
         let same_context = registered
@@ -527,8 +526,8 @@ impl DjogiContext {
             if cfg!(debug_assertions) {
                 panic!(
                     "cross-context Punnu access: this Punnu<{}> was not registered \
-                     on this DjogiContext's Sassi. Each DjogiContext has its own \
-                     cache registry (Path X tenant boundary). \
+                     on this DjogiContext's Sassi. Each top-level DjogiContext has \
+                     its own cache registry and is its own tenant boundary. \
                      Acquire the Punnu via ctx.punnu::<T>() on this same context.",
                     std::any::type_name::<T>(),
                 );
@@ -539,11 +538,10 @@ impl DjogiContext {
                     "cross-context Punnu access — returning empty Punnu fallback. \
                      The passed Punnu<T> is not bound to this DjogiContext: \
                      either it was acquired from a different context, or T \
-                     was never registered on this context's boot inventory \
-                     (e.g. pk = None or no #[derive(Model)]). Reads return \
-                     None; writes go into the fallback's own L1 only. This \
-                     is a release-build fail-closed; the caller should use \
-                     ctx.punnu::<T>() on this context.",
+                     was never registered on this context's boot inventory. \
+                     Reads return None; writes go into the fallback's own L1 \
+                     only. This is a release-build fail-closed; the caller \
+                     should use ctx.punnu::<T>() on this context.",
                 );
                 return Arc::new(sassi::Punnu::<T>::builder().build());
             }

@@ -126,6 +126,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Models encrypted at rest are never cached.** A cached row is a decoded
+  model, so a model with a `#[field(protected(codec = "..."))]` field put
+  that field's plaintext into its `Punnu`, from where an L2 backend, export
+  or restore could write it outside the process. `#[model]` now emits
+  `Cacheable`, `DeltaSyncCacheable`, `DjogiDeltaSyncMeta`, the boot-time
+  `Punnu` registration and the new `djogi::cache::CacheEligible` marker only
+  for models that map no encrypted column (a proxy mapping only plain
+  columns stays cacheable). `DjogiContext::punnu` / `use_punnu`,
+  `QuerySet::cache`, `PortableQuerySet::cache` and both `refresh_into`
+  methods require `CacheEligible` instead of `Cacheable`, so a hand-written
+  `Cacheable` impl cannot re-enable caching for an encrypted model. Such a
+  model emits no cache invalidation on `save` / `delete`, gets an inherent
+  `fields()` constructor in place of `Cacheable::fields()`, and rejects
+  `#[model(watermark_field = "...")]` (#515).
+
 - **Encrypted-at-rest fields get restricted query handles.** For a
   `#[field(protected(codec = "..."))]` field, the generated `{Model}Fields` and
   `{Model}SqlFields` accessors return `EncryptedField<M, V>` and

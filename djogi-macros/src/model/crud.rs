@@ -87,6 +87,45 @@ use super::portable_field_emit::{PortableFieldEmitInfo, PortableFieldKind};
 use super::sql_bind::WrapperShape;
 use super::storage::{StorageField, StorageFields};
 
+/// The statement that enqueues an `on_commit` invalidation of the cached
+/// row whose primary key `id` borrows, with `reason` and the `failure`
+/// warning logged when the L2 backend rejects it.
+///
+/// Empty for a model that is not `cacheable`: a model that stores a field
+/// encrypted at rest is never cached, so it has no `Punnu` to invalidate
+/// (and `ctx.punnu::<Self>()` would not compile for it). Otherwise the
+/// `if let` skips a context with no registered `Punnu`, and L2 failures
+/// are logged at `warn!` by type only — L1 is still invalidated.
+fn cache_invalidation(
+    cacheable: bool,
+    id: &TokenStream,
+    reason: &TokenStream,
+    failure: &str,
+) -> TokenStream {
+    if !cacheable {
+        return TokenStream::new();
+    }
+    quote! {
+        if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
+            let __id_for_cache = ::core::clone::Clone::clone(#id);
+            ctx.on_commit(move || async move {
+                if let ::std::result::Result::Err(__e) = __punnu
+                    .invalidate(&__id_for_cache, #reason)
+                    .await
+                {
+                    ::djogi::__private::tracing::warn!(
+                        target: "djogi::cache",
+                        error_type = ::std::any::type_name_of_val(&__e),
+                        model = ::std::any::type_name::<Self>(),
+                        #failure,
+                    );
+                }
+                ::std::result::Result::Ok(())
+            });
+        }
+    }
+}
+
 fn old_new_returning_alias(prefix: &str, idx: usize, col: &str) -> String {
     match prefix {
         "__djogi_old__" => format!("o{idx}"),
@@ -237,78 +276,115 @@ pub fn expand(
         quote! {}
     };
 
-    let emit_on_save_cache_invalidation_override = quote! {
-        fn __djogi_enqueue_on_save_cache_invalidation<'ctx>(
-            ctx: &'ctx mut ::djogi::context::DjogiContext,
-            row: &'ctx Self,
-        ) -> ::std::result::Result<(), ::djogi::DjogiError> {
-            if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                let __id_for_cache = ::core::clone::Clone::clone(&row.id);
-                ctx.on_commit(move || async move {
-                    if let ::std::result::Result::Err(__e) = __punnu
-                        .invalidate(
-                            &__id_for_cache,
-                            ::djogi::cache::InvalidationReason::OnSave,
-                        )
-                        .await
-                    {
-                        ::djogi::__private::tracing::warn!(
-                            target: "djogi::cache",
-                            error_type = ::std::any::type_name_of_val(&__e),
-                            model = ::std::any::type_name::<Self>(),
-                            "Punnu::invalidate L2 backend failed during on_commit drain",
-                        );
-                    }
-                    ::std::result::Result::Ok(())
-                });
+    // A model that maps a field encrypted at rest is never cached (its
+    // decoded rows hold the plaintext), so it has no `Punnu` to invalidate:
+    // every invalidation below — and the hook overrides generic bulk
+    // writes call — is emitted only for cacheable models.
+    let cacheable = !storage.has_encrypted();
+    let on_save = quote! { ::djogi::cache::InvalidationReason::OnSave };
+    let on_delete = quote! { ::djogi::cache::InvalidationReason::OnDelete };
+
+    let emit_on_save_cache_invalidation_override = if cacheable {
+        let invalidate_row = cache_invalidation(
+            cacheable,
+            &quote! { &row.id },
+            &on_save,
+            "Punnu::invalidate L2 backend failed during on_commit drain",
+        );
+        quote! {
+            fn __djogi_enqueue_on_save_cache_invalidation<'ctx>(
+                ctx: &'ctx mut ::djogi::context::DjogiContext,
+                row: &'ctx Self,
+            ) -> ::std::result::Result<(), ::djogi::DjogiError> {
+                #invalidate_row
+                ::std::result::Result::Ok(())
             }
-            ::std::result::Result::Ok(())
         }
+    } else {
+        TokenStream::new()
     };
 
-    let emit_bulk_on_save_cache_invalidation_override = quote! {
-        fn __djogi_should_collect_bulk_update_ids(
-            ctx: &::djogi::context::DjogiContext,
-        ) -> bool {
-            <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__djogi_is_transaction_backed_for_macros(
-                ctx,
-            )
-                && ctx.punnu::<Self>().is_some()
-        }
-
-        fn __djogi_enqueue_bulk_on_save_cache_invalidation(
-            ctx: &mut ::djogi::context::DjogiContext,
-            ids: ::std::vec::Vec<Self::Pk>,
-        ) -> ::std::result::Result<(), ::djogi::DjogiError> {
-            if ids.is_empty() {
-                return ::std::result::Result::Ok(());
+    let emit_bulk_on_save_cache_invalidation_override = if cacheable {
+        quote! {
+            fn __djogi_should_collect_bulk_update_ids(
+                ctx: &::djogi::context::DjogiContext,
+            ) -> bool {
+                <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__djogi_is_transaction_backed_for_macros(
+                    ctx,
+                )
+                    && ctx.punnu::<Self>().is_some()
             }
 
-            if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                ctx.on_commit(move || async move {
-                    for __id_for_cache in ids {
-                        if let ::std::result::Result::Err(__e) = __punnu
-                            .invalidate(
-                                &__id_for_cache,
-                                ::djogi::cache::InvalidationReason::OnSave,
-                            )
-                            .await
-                        {
-                            ::djogi::__private::tracing::warn!(
-                                target: "djogi::cache",
-                                error_type = ::std::any::type_name_of_val(&__e),
-                                model = ::std::any::type_name::<Self>(),
-                                "Punnu::invalidate L2 backend failed during on_commit drain",
-                            );
+            fn __djogi_enqueue_bulk_on_save_cache_invalidation(
+                ctx: &mut ::djogi::context::DjogiContext,
+                ids: ::std::vec::Vec<Self::Pk>,
+            ) -> ::std::result::Result<(), ::djogi::DjogiError> {
+                if ids.is_empty() {
+                    return ::std::result::Result::Ok(());
+                }
+
+                if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
+                    ctx.on_commit(move || async move {
+                        for __id_for_cache in ids {
+                            if let ::std::result::Result::Err(__e) = __punnu
+                                .invalidate(
+                                    &__id_for_cache,
+                                    #on_save,
+                                )
+                                .await
+                            {
+                                ::djogi::__private::tracing::warn!(
+                                    target: "djogi::cache",
+                                    error_type = ::std::any::type_name_of_val(&__e),
+                                    model = ::std::any::type_name::<Self>(),
+                                    "Punnu::invalidate L2 backend failed during on_commit drain",
+                                );
+                            }
                         }
-                    }
-                    ::std::result::Result::Ok(())
-                });
-            }
+                        ::std::result::Result::Ok(())
+                    });
+                }
 
-            ::std::result::Result::Ok(())
+                ::std::result::Result::Ok(())
+            }
         }
+    } else {
+        TokenStream::new()
     };
+
+    // Per-write invalidations: the saved row (`save`), the deleted row
+    // (`delete`), a returning pair's new image and a `delete_returning`
+    // snapshot. Empty token streams for a model Djogi does not cache.
+    let invalidate_saved = cache_invalidation(
+        cacheable,
+        &quote! { &self.id },
+        &on_save,
+        "Punnu::invalidate L2 backend failed during on_commit drain",
+    );
+    let invalidate_deleted = cache_invalidation(
+        cacheable,
+        &quote! { &self.id },
+        &on_delete,
+        "Punnu::invalidate L2 backend failed during on_commit drain",
+    );
+    let invalidate_pair_new = cache_invalidation(
+        cacheable,
+        &quote! { &__pair.new.id },
+        &on_save,
+        "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair)",
+    );
+    let invalidate_pair_new_versioned = cache_invalidation(
+        cacheable,
+        &quote! { &__pair.new.id },
+        &on_save,
+        "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair versioned)",
+    );
+    let invalidate_deleted_snapshot = cache_invalidation(
+        cacheable,
+        &quote! { &__deleted.id },
+        &on_delete,
+        "Punnu::invalidate L2 backend failed during on_commit drain (delete_returning)",
+    );
 
     let name = &struct_item.ident;
     let fields_name = format_ident!("{}Fields", name);
@@ -1336,12 +1412,13 @@ pub fn expand(
                         // value"). MUST stay inside the success arm — the
                         // None branch (LockConflict) skips after_save.
                         #after_save_call
-                        // 5 — enqueue on_commit cache
-                        // invalidation. The callback is captured by value
-                        // so it does not need to borrow ctx after the SQL
-                        // completes. The `if let Some(...)` gate skips
-                        // models without a registered Punnu (pk=None or
-                        // no-cache context). Pool-backed contexts log a
+                        // Enqueue on_commit cache invalidation. The
+                        // callback is captured by value so it does not
+                        // need to borrow ctx after the SQL completes. A
+                        // model that stores a field encrypted at rest is
+                        // never cached and emits nothing here; otherwise
+                        // the `if let Some(...)` gate skips a context with
+                        // no registered Punnu. Pool-backed contexts log a
                         // warn and drop the callback — no special-case
                         // needed here.
                         // L2 backend errors are logged explicitly at
@@ -1350,29 +1427,7 @@ pub fn expand(
                         // failed. Returning Ok(()) keeps the substrate
                         // from treating this as a transaction-level
                         // failure.
-                        if let ::std::option::Option::Some(__punnu) =
-                            ctx.punnu::<Self>()
-                        {
-                            let __id_for_cache =
-                                ::core::clone::Clone::clone(&self.id);
-                            ctx.on_commit(move || async move {
-                                if let ::std::result::Result::Err(__e) = __punnu
-                                    .invalidate(
-                                        &__id_for_cache,
-                                        ::djogi::cache::InvalidationReason::OnSave,
-                                    )
-                                    .await
-                                {
-                                    ::djogi::__private::tracing::warn!(
-                                        target: "djogi::cache",
-                                        error_type = ::std::any::type_name_of_val(&__e),
-                                        model = ::std::any::type_name::<Self>(),
-                                        "Punnu::invalidate L2 backend failed during on_commit drain",
-                                    );
-                                }
-                                ::std::result::Result::Ok(())
-                            });
-                        }
+                        #invalidate_saved
                         ::std::result::Result::Ok(())
                     }
                     ::std::option::Option::None => {
@@ -1456,26 +1511,7 @@ pub fn expand(
                 // L2 backend errors are logged at `warn!` level — L1 is
                 // still correctly invalidated; only L2 distribution
                 // failed.
-                if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                    let __id_for_cache = ::core::clone::Clone::clone(&self.id);
-                    ctx.on_commit(move || async move {
-                        if let ::std::result::Result::Err(__e) = __punnu
-                            .invalidate(
-                                &__id_for_cache,
-                                ::djogi::cache::InvalidationReason::OnSave,
-                            )
-                            .await
-                        {
-                            ::djogi::__private::tracing::warn!(
-                                target: "djogi::cache",
-                                error_type = ::std::any::type_name_of_val(&__e),
-                                model = ::std::any::type_name::<Self>(),
-                                "Punnu::invalidate L2 backend failed during on_commit drain",
-                            );
-                        }
-                        ::std::result::Result::Ok(())
-                    });
-                }
+                #invalidate_saved
                 ::std::result::Result::Ok(())
             }
         }
@@ -1589,26 +1625,7 @@ pub fn expand(
             // L2 backend errors are logged at `warn!` level — L1 is
             // still correctly invalidated; only L2 distribution
             // failed.
-            if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                let __id_for_cache = ::core::clone::Clone::clone(&self.id);
-                ctx.on_commit(move || async move {
-                    if let ::std::result::Result::Err(__e) = __punnu
-                        .invalidate(
-                            &__id_for_cache,
-                            ::djogi::cache::InvalidationReason::OnDelete,
-                        )
-                        .await
-                    {
-                        ::djogi::__private::tracing::warn!(
-                            target: "djogi::cache",
-                            error_type = ::std::any::type_name_of_val(&__e),
-                            model = ::std::any::type_name::<Self>(),
-                            "Punnu::invalidate L2 backend failed during on_commit drain",
-                        );
-                    }
-                    ::std::result::Result::Ok(())
-                });
-            }
+            #invalidate_deleted
             ::std::result::Result::Ok(())
         }
     };
@@ -1798,26 +1815,7 @@ pub fn expand(
                     // Hooks: after_save receives pair.new (DB truth, not stale self).
                     #after_urp_call
                     // Cache invalidation: invalidate pair.new.id (same as save()).
-                    if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                        let __id_for_cache = ::core::clone::Clone::clone(&__pair.new.id);
-                        ctx.on_commit(move || async move {
-                            if let ::std::result::Result::Err(__e) = __punnu
-                                .invalidate(
-                                    &__id_for_cache,
-                                    ::djogi::cache::InvalidationReason::OnSave,
-                                )
-                                .await
-                            {
-                                ::djogi::__private::tracing::warn!(
-                                    target: "djogi::cache",
-                                    error_type = ::std::any::type_name_of_val(&__e),
-                                    model = ::std::any::type_name::<Self>(),
-                                    "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair)",
-                                );
-                            }
-                            ::std::result::Result::Ok(())
-                        });
-                    }
+                    #invalidate_pair_new
                     ::std::result::Result::Ok(__pair)
                 }
                 ::std::option::Option::None => {
@@ -1871,26 +1869,7 @@ pub fn expand(
                         let __pair = ::djogi::query::ReturningPair { old: __old, new: __new };
                         #emit_outbox_returning_save?;
                         #after_urp_call
-                        if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                            let __id_for_cache = ::core::clone::Clone::clone(&__pair.new.id);
-                            ctx.on_commit(move || async move {
-                                if let ::std::result::Result::Err(__e) = __punnu
-                                    .invalidate(
-                                        &__id_for_cache,
-                                        ::djogi::cache::InvalidationReason::OnSave,
-                                    )
-                                    .await
-                                {
-                                    ::djogi::__private::tracing::warn!(
-                                        target: "djogi::cache",
-                                        error_type = ::std::any::type_name_of_val(&__e),
-                                        model = ::std::any::type_name::<Self>(),
-                                        "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair versioned)",
-                                    );
-                                }
-                                ::std::result::Result::Ok(())
-                            });
-                        }
+                        #invalidate_pair_new_versioned
                         ::std::result::Result::Ok(__pair)
                     }
                     ::std::option::Option::None => {
@@ -1944,26 +1923,7 @@ pub fn expand(
                     // Hooks: after_delete receives `self` (after outbox emission).
                     #after_drp_call
                     // Cache invalidation: invalidate the deleted row's id.
-                    if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                        let __id_for_cache = ::core::clone::Clone::clone(&__deleted.id);
-                        ctx.on_commit(move || async move {
-                            if let ::std::result::Result::Err(__e) = __punnu
-                                .invalidate(
-                                    &__id_for_cache,
-                                    ::djogi::cache::InvalidationReason::OnDelete,
-                                )
-                                .await
-                            {
-                                ::djogi::__private::tracing::warn!(
-                                    target: "djogi::cache",
-                                    error_type = ::std::any::type_name_of_val(&__e),
-                                    model = ::std::any::type_name::<Self>(),
-                                    "Punnu::invalidate L2 backend failed during on_commit drain (delete_returning)",
-                                );
-                            }
-                            ::std::result::Result::Ok(())
-                        });
-                    }
+                    #invalidate_deleted_snapshot
                     ::std::result::Result::Ok(__deleted)
                 }
                 ::std::option::Option::None => {

@@ -6,6 +6,10 @@
 //! `BasicPredicate<T>` filter (optional). Each tick of
 //! `Punnu::start_delta_refresh(...)` calls `DeltaPunnuFetcher::fetch_delta`
 //! on this struct.
+//! # Eligible models only
+//! The fetcher decodes rows into the Punnu, so it is implemented only for
+//! [`CacheEligible`](crate::cache::CacheEligible) models: a model that
+//! stores a field encrypted at rest is never refreshed into a cache.
 //! # Why owned substrate
 //! Sassi's `DeltaPunnuFetcher<T>` is `Send + Sync + 'static`. The fetcher
 //! lives across ticks, threads, and beyond any single `DjogiContext`'s
@@ -196,7 +200,7 @@ impl<T> DeltaPunnuFetcher<T> for DjogiDeltaFetcher<T>
 where
     T: sassi::DeltaSyncCacheable
         + FromPgRow
-        + crate::model::Model
+        + crate::cache::CacheEligible
         + DjogiDeltaSyncMeta
         + Send
         + Sync

@@ -1,37 +1,34 @@
 // `DjogiContext::use_punnu` compile-pass fixture.
 //
-// Witnesses that `ctx.use_punnu(&p)` resolves to the expected signature:
+// Witnesses that `ctx.use_punnu(&p)` resolves to the expected signature for
+// a cache-eligible model:
 //
 //   fn(&DjogiContext, &Arc<Punnu<T>>) -> Arc<Punnu<T>>
 //
-// This is a non-emitted, non-macro method on `DjogiContext`; the fixture
-// lives here (alongside other T7 compile_pass checks) rather than in
-// `djogi/tests/` because the lihaaf harness owns this bucket and the
-// type-witness pattern is the same as T7.4/T7.5.
+// `use_punnu` is a method on `DjogiContext`, not a macro expansion; the
+// fixture lives with the other cache compile-pass checks because the lihaaf
+// harness owns this bucket and the type-witness pattern is the same. The
+// method spells `sassi::Punnu` directly in `djogi/src/context/mod.rs`;
+// adopters reach it through the re-exported `djogi::cache::Punnu` path, which
+// is what this fixture uses.
 //
-// T7.6 is non-emitted code — `use_punnu` is a method on `DjogiContext`,
-// not a macro expansion. The path-routing rule (`feedback_macro_path_routing.md`)
-// therefore does NOT apply here (path routing governs macro-emitted code only).
-// The method spells `sassi::Punnu` directly in `djogi/src/context.rs`; adopters
-// reach it through the re-exported `djogi::cache::Punnu` path, which is what
-// this fixture uses.
-//
-// Every lihaaf compile-fixture must have
-// `fn main` so the stored binary can link.
+// Every lihaaf compile-fixture must have `fn main` so the stored binary can
+// link.
 //
 // See also: `punnu_boot_hook_emitted.rs` for the boot-hook compile-pass check.
 
 use djogi::prelude::*;
 
-// Minimal fixture model — must derive Cacheable (i.e. have a pk).
-#[model(table = "phase8_t7_6_compile_pass_rows")]
+// Minimal fixture model — must be cache-eligible (a pk and no field encrypted
+// at rest).
+#[model(table = "use_punnu_compile_pass_rows")]
 #[derive(Debug, Clone)]
-pub struct Phase8T76CompilePassRow {
+pub struct UsePunnuRow {
     pub value: String,
 }
 
-fn _accept_use_punnu<T: ::djogi::types::Cacheable + 'static>() {
-    fn _signature_check<U: ::djogi::types::Cacheable + 'static>(
+fn _accept_use_punnu<T: ::djogi::cache::CacheEligible>() {
+    fn _signature_check<U: ::djogi::cache::CacheEligible>(
         ctx: &::djogi::DjogiContext,
         p: &::std::sync::Arc<::djogi::cache::Punnu<U>>,
     ) -> ::std::sync::Arc<::djogi::cache::Punnu<U>> {
@@ -44,5 +41,5 @@ fn _accept_use_punnu<T: ::djogi::types::Cacheable + 'static>() {
 }
 
 fn main() {
-    _accept_use_punnu::<Phase8T76CompilePassRow>();
+    _accept_use_punnu::<UsePunnuRow>();
 }

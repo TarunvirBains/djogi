@@ -1,0 +1,86 @@
+error[E0277]: `Vault` is not cached by Djogi
+   --> $DIR/encrypted_model_manual_cache_impls.rs:48:25
+    |
+ 48 |     let _ = ctx.punnu::<Vault>();
+    |                 -----   ^^^^^ `Vault` does not implement `CacheEligible`
+    |                 |
+    |                 required by a bound introduced by this call
+    |
+help: the trait `CacheEligible` is not implemented for `Vault`
+   --> $DIR/encrypted_model_manual_cache_impls.rs:11:1
+    |
+ 11 | pub struct Vault {
+    | ^^^^^^^^^^^^^^^^
+    = note: `#[model]` makes a model cache-eligible only when it has a primary key and stores no field encrypted at rest: a cached row would hold the decrypted value
+note: required by a bound in `djogi::DjogiContext::punnu`
+   --> djogi/src/context/mod.rs:457:12
+    |
+206 | impl DjogiContext {
+...
+455 |     pub fn punnu<T>(&self) -> Option<Arc<sassi::Punnu<T>>>
+456 |     where
+457 |         T: crate::cache::CacheEligible,
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiContext::punnu`
+
+error[E0277]: `Vault` is not cached by Djogi
+   --> $DIR/encrypted_model_manual_cache_impls.rs:49:27
+    |
+ 49 |     let _ = ctx.use_punnu(&std::sync::Arc::new(punnu.clone()));
+    |                 --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Vault` does not implement `CacheEligible`
+    |                 |
+    |                 required by a bound introduced by this call
+    |
+help: the trait `CacheEligible` is not implemented for `Vault`
+   --> $DIR/encrypted_model_manual_cache_impls.rs:11:1
+    |
+ 11 | pub struct Vault {
+    | ^^^^^^^^^^^^^^^^
+    = note: `#[model]` makes a model cache-eligible only when it has a primary key and stores no field encrypted at rest: a cached row would hold the decrypted value
+note: required by a bound in `djogi::DjogiContext::use_punnu`
+   --> djogi/src/context/mod.rs:517:12
+    |
+206 | impl DjogiContext {
+...
+515 |     pub fn use_punnu<T>(&self, p: &Arc<sassi::Punnu<T>>) -> Arc<sassi::Punnu<T>>
+516 |     where
+517 |         T: crate::cache::CacheEligible,
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiContext::use_punnu`
+
+error[E0599]: the method `cache` exists for struct `QuerySet<Vault>`, but its trait bounds were not satisfied
+   --> $DIR/encrypted_model_manual_cache_impls.rs:50:30
+    |
+ 11 | pub struct Vault {
+    | ---------------- doesn't satisfy `Vault: CacheEligible`
+...
+ 50 |     let _ = Vault::objects().cache(&punnu);
+    |                              ^^^^^ method cannot be called on `QuerySet<Vault>` due to unsatisfied trait bounds
+    |
+    = note: the following trait bounds were not satisfied:
+            `Vault: CacheEligible`
+note: the trait `CacheEligible` must be implemented
+   --> djogi/src/cache/mod.rs:127:1
+    |
+127 | pub trait CacheEligible: crate::model::Model + Cacheable + private::Sealed {}
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: the method `refresh_into` exists for struct `QuerySet<Vault>`, but its trait bounds were not satisfied
+   --> $DIR/encrypted_model_manual_cache_impls.rs:51:30
+    |
+ 11 | pub struct Vault {
+    | ---------------- doesn't satisfy `Vault: CacheEligible`
+...
+ 51 |     let _ = Vault::objects().refresh_into(&punnu, pool, auth);
+    |                              ^^^^^^^^^^^^
+    |
+    = note: the following trait bounds were not satisfied:
+            `Vault: CacheEligible`
+note: the trait `CacheEligible` must be implemented
+   --> djogi/src/cache/mod.rs:127:1
+    |
+127 | pub trait CacheEligible: crate::model::Model + Cacheable + private::Sealed {}
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors
+
+Some errors have detailed explanations: E0277, E0599.
+For more information about an error, try `rustc --explain E0277`.

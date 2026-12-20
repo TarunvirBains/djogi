@@ -228,6 +228,30 @@ the visage. Embed one of its visages (`expose(scope -> AccountPublic)`), which
 presents each encrypted field explicitly; the full embed is a compile error
 on the relation field.
 
+### Models with encrypted fields are never cached
+
+A cached row is a decoded model, so it would hold the plaintext of every
+encrypted field — and a Sassi `Punnu` can write its entries to an L2 backend,
+export them and restore them. Djogi therefore never caches a model that maps
+an encrypted column:
+
+- `#[model]` emits no `Cacheable`, `DeltaSyncCacheable` or
+  [`CacheEligible`](https://docs.rs/djogi/latest/djogi/cache/trait.CacheEligible.html)
+  impl for it, and no `Punnu` is registered for it when a context is built.
+- Every cache entry point requires `CacheEligible`, so `ctx.punnu::<Account>()`,
+  `ctx.use_punnu(...)`, `Account::objects().cache(&punnu)` and
+  `refresh_into(...)` are compile errors — even if you write a `Cacheable`
+  impl by hand.
+- `save` and `delete` enqueue no cache invalidation for it.
+- `#[model(watermark_field = "...")]`, which only configures cache refresh,
+  is a compile error on it.
+
+Its queries, CRUD and field handles are unchanged. Because it does not
+implement `Cacheable`, `Account::fields()` is an inherent constructor
+returning the same `AccountFields` handles. A proxy that maps only plain
+columns of the table decodes no encrypted value and stays cacheable; a
+proxy that maps an encrypted column is excluded like its parent.
+
 ### Proxies share their parent's storage identity
 
 A proxy (`#[model(proxy_for = Parent)]`) reads and writes its parent's table,

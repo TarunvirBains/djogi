@@ -442,10 +442,11 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // `model::stubs::expand` already owns the `{Model}Fields` name with
     // a different (`DjogiField<Self, V>`) accessor shape. Skipped
     // entirely for `pk = None` models — the cache surface cannot ride
-    // the `QuerySet`-driven path without a `Model` impl. See
-    // `model::cacheable` for the full rationale + the macro-path-
-    // routing contract.
-    let cacheable = cacheable::expand(&struct_item, &model_attrs, &field_attrs);
+    // the `QuerySet`-driven path without a `Model` impl — and for models
+    // that map a field encrypted at rest, whose cached rows would hold the
+    // decrypted value. See `model::cacheable` for the full rationale + the
+    // macro-path-routing contract.
+    let cacheable = cacheable::expand(&struct_item, &model_attrs, &storage_fields);
 
     // 5. {Model}Fields — root ZST with one `DjogiField<Self, V>`
     // accessor per column, plus `{Model}SqlFields` — the SQL-only
