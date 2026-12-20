@@ -598,6 +598,9 @@ pub(crate) fn decode_multipolygon(bytes: &[u8]) -> Result<super::MultiPolygon, G
 // ── tests ──────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+mod postgis_fixtures;
+
+#[cfg(test)]
 mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
@@ -1132,7 +1135,8 @@ mod tests {
         }
     }
 
-    /// One valid encoding per decodable kind, built through the public constructors.
+    /// One valid encoding per decodable kind, built through the public constructors,
+    /// followed by the same kinds as captured from PostGIS.
     fn samples() -> Vec<(Kind, Vec<u8>)> {
         let polygon = Polygon::with_holes(ring(0.0), vec![ring(2.0)]).unwrap();
         vec![
@@ -1156,6 +1160,14 @@ mod tests {
                     .unwrap()
                     .to_ewkb_bytes(),
             ),
+            (Kind::LineString, hex(postgis_fixtures::LINESTRING)),
+            (Kind::Polygon, hex(postgis_fixtures::POLYGON)),
+            (Kind::MultiPoint, hex(postgis_fixtures::MULTIPOINT)),
+            (
+                Kind::MultiLineString,
+                hex(postgis_fixtures::MULTILINESTRING),
+            ),
+            (Kind::MultiPolygon, hex(postgis_fixtures::MULTIPOLYGON)),
         ]
     }
 
@@ -1352,6 +1364,235 @@ mod tests {
         assert_eq!(
             allocations, 4,
             "each ring must keep the storage reserved for its points"
+        );
+    }
+
+    // ── bytes captured from PostGIS ──────────────────────────────────────────
+    //
+    // The constants in `postgis_fixtures` are what a real server sends for
+    // `geography` values. They pin the layout the decoders must accept without
+    // relying on this module's own encoders, and the subset they must refuse.
+
+    /// Decode a hex string into bytes; the PostGIS fixtures are written as hex.
+    fn hex(digits: &str) -> Vec<u8> {
+        assert!(digits.len().is_multiple_of(2), "odd number of hex digits");
+        (0..digits.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).expect("a pair of hex digits"))
+            .collect()
+    }
+
+    /// Points from `(longitude, latitude)` pairs, the order EWKT and EWKB use.
+    fn lon_lat(pairs: &[(f64, f64)]) -> Vec<GeoPoint> {
+        pairs.iter().map(|&(lon, lat)| pt(lat, lon)).collect()
+    }
+
+    #[test]
+    fn postgis_point_decodes_to_the_expected_coordinates() {
+        let bytes = hex(postgis_fixtures::POINT);
+        assert_eq!(decode_point(&bytes).unwrap(), (-122.4194, 37.7749));
+
+        let point = pt(37.7749, -122.4194);
+        assert_eq!(GeoPoint::from_ewkb_bytes(&bytes).unwrap(), point);
+        assert_eq!(
+            point.to_ewkb_bytes(),
+            bytes,
+            "the encoder must produce the bytes PostGIS sends"
+        );
+    }
+
+    #[test]
+    fn postgis_linestring_decodes_to_the_expected_coordinates() {
+        let bytes = hex(postgis_fixtures::LINESTRING);
+        let decoded = decode_linestring(&bytes).unwrap();
+        let expected = lon_lat(&[(-122.4194, 37.7749), (-74.006, 40.7128), (2.3522, 48.8566)]);
+        assert_eq!(decoded.points(), expected.as_slice());
+        assert_eq!(
+            decoded.to_ewkb_bytes(),
+            bytes,
+            "the encoder must produce the bytes PostGIS sends"
+        );
+    }
+
+    #[test]
+    fn postgis_polygon_decodes_to_the_expected_coordinates() {
+        let bytes = hex(postgis_fixtures::POLYGON);
+        let decoded = decode_polygon(&bytes).unwrap();
+        let outer = lon_lat(&[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 0.0),
+        ]);
+        let hole = lon_lat(&[(2.0, 2.0), (2.0, 4.0), (4.0, 4.0), (4.0, 2.0), (2.0, 2.0)]);
+        assert_eq!(decoded.rings(), [outer, hole].as_slice());
+        assert_eq!(
+            decoded.to_ewkb_bytes(),
+            bytes,
+            "the encoder must produce the bytes PostGIS sends"
+        );
+    }
+
+    #[test]
+    fn postgis_multipoint_decodes_to_the_expected_coordinates() {
+        let bytes = hex(postgis_fixtures::MULTIPOINT);
+        let decoded = decode_multipoint(&bytes).unwrap();
+        let expected = lon_lat(&[(-122.4194, 37.7749), (-74.006, 40.7128)]);
+        assert_eq!(decoded.points(), expected.as_slice());
+        assert_eq!(
+            decoded.to_ewkb_bytes(),
+            bytes,
+            "the encoder must produce the bytes PostGIS sends"
+        );
+    }
+
+    #[test]
+    fn postgis_multilinestring_decodes_to_the_expected_coordinates() {
+        let bytes = hex(postgis_fixtures::MULTILINESTRING);
+        let decoded = decode_multilinestring(&bytes).unwrap();
+        let expected = [
+            LineString::new(&lon_lat(&[(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)])).unwrap(),
+            LineString::new(&lon_lat(&[(10.0, 10.0), (11.0, 11.0)])).unwrap(),
+        ];
+        assert_eq!(decoded.lines(), expected.as_slice());
+        assert_eq!(
+            decoded.to_ewkb_bytes(),
+            bytes,
+            "the encoder must produce the bytes PostGIS sends"
+        );
+    }
+
+    #[test]
+    fn postgis_multipolygon_decodes_to_the_expected_coordinates() {
+        let bytes = hex(postgis_fixtures::MULTIPOLYGON);
+        let decoded = decode_multipolygon(&bytes).unwrap();
+        let square = lon_lat(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (0.0, 0.0)]);
+        let outer = lon_lat(&[
+            (10.0, 10.0),
+            (14.0, 10.0),
+            (14.0, 14.0),
+            (10.0, 14.0),
+            (10.0, 10.0),
+        ]);
+        let hole = lon_lat(&[
+            (11.0, 11.0),
+            (11.0, 12.0),
+            (12.0, 12.0),
+            (12.0, 11.0),
+            (11.0, 11.0),
+        ]);
+        let expected = [
+            Polygon::with_ring(square).unwrap(),
+            Polygon::with_holes(outer, vec![hole]).unwrap(),
+        ];
+        assert_eq!(decoded.polygons(), expected.as_slice());
+        assert_eq!(
+            decoded.to_ewkb_bytes(),
+            bytes,
+            "the encoder must produce the bytes PostGIS sends"
+        );
+    }
+
+    #[test]
+    fn postgis_empty_geographies_are_rejected_by_the_non_empty_rules() {
+        // An empty collection declares a count of zero, which passes the count bound
+        // and is then refused by the same rule the type's constructor enforces.
+        let cases = [
+            (
+                Kind::LineString,
+                postgis_fixtures::LINESTRING_EMPTY,
+                "got 0 point(s), need at least 2",
+            ),
+            (
+                Kind::Polygon,
+                postgis_fixtures::POLYGON_EMPTY,
+                "Polygon needs at least one ring",
+            ),
+            (
+                Kind::MultiPoint,
+                postgis_fixtures::MULTIPOINT_EMPTY,
+                "need at least 1 point",
+            ),
+            (
+                Kind::MultiLineString,
+                postgis_fixtures::MULTILINESTRING_EMPTY,
+                "need at least 1 linestring",
+            ),
+            (
+                Kind::MultiPolygon,
+                postgis_fixtures::MULTIPOLYGON_EMPTY,
+                "need at least 1 polygon",
+            ),
+        ];
+        for (kind, digits, rule) in cases {
+            let msg = malformed_message(decode_any(kind, &hex(digits)));
+            assert!(
+                msg.contains("failed validation:"),
+                "{kind:?}: expected a validation failure, got {msg:?}"
+            );
+            assert!(
+                msg.contains(rule),
+                "{kind:?}: expected {rule:?}, got {msg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn postgis_z_and_m_geographies_are_rejected_as_a_different_geometry_type() {
+        // Z and M flags change the type word, so these never reach the element reads.
+        let cases = [
+            (
+                "LineString Z",
+                Kind::LineString,
+                postgis_fixtures::LINESTRING_Z,
+            ),
+            (
+                "LineString M",
+                Kind::LineString,
+                postgis_fixtures::LINESTRING_M,
+            ),
+            (
+                "LineString ZM",
+                Kind::LineString,
+                postgis_fixtures::LINESTRING_ZM,
+            ),
+            ("Polygon Z", Kind::Polygon, postgis_fixtures::POLYGON_Z),
+            ("Polygon ZM", Kind::Polygon, postgis_fixtures::POLYGON_ZM),
+            (
+                "MultiPoint Z",
+                Kind::MultiPoint,
+                postgis_fixtures::MULTIPOINT_Z,
+            ),
+            (
+                "MultiPoint M",
+                Kind::MultiPoint,
+                postgis_fixtures::MULTIPOINT_M,
+            ),
+            (
+                "MultiLineString Z",
+                Kind::MultiLineString,
+                postgis_fixtures::MULTILINESTRING_Z,
+            ),
+            (
+                "MultiPolygon Z",
+                Kind::MultiPolygon,
+                postgis_fixtures::MULTIPOLYGON_Z,
+            ),
+        ];
+        for (label, kind, digits) in cases {
+            let msg = malformed_message(decode_any(kind, &hex(digits)));
+            assert!(
+                msg.contains("unexpected geometry type bytes"),
+                "{label}: expected a type-word rejection, got {msg:?}"
+            );
+        }
+
+        // A point with a Z ordinate is also longer than the fixed 25 bytes.
+        let msg = malformed_message(decode_point(&hex(postgis_fixtures::POINT_Z)));
+        assert!(
+            msg.contains("expected 25 bytes, got 33"),
+            "unexpected message: {msg:?}"
         );
     }
 }
