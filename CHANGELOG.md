@@ -327,6 +327,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Sync` trait (or `Vec` type) no longer breaks the generated parameter
   slices and error types.
 
+- A byte or array field declared through the standard vector's full path
+  (`std::vec::Vec<u8>`, `::std::vec::Vec<String>`, `alloc::vec::Vec<i64>`,
+  with or without a leading `::` on the element path) now maps to the same
+  column type as `Vec<T>`. A module that shadows `Vec` previously could not
+  declare such fields: the type fell through to the `DjogiSqlType` bound and
+  failed to compile.
+
 - Fields declared with a Rust raw identifier (`r#type`, `r#ref`, …) now use
   the unprefixed SQL column (`type`, `ref`) on every generated path. The
   `INSERT` column lists of `create`, `create_with_id`, `create_or_find`,

@@ -2,10 +2,13 @@
 // names standard-library items and Djogi re-exports by full path, so a
 // local `Vec` type or `Sync` trait in scope cannot change what it refers
 // to. The model covers plain, widened and encrypted fields in every wrapper
-// shape; the crate depends on `djogi` alone, with no direct AES or Postgres
-// dependency.
+// shape, and byte and array columns declared through the standard vector's
+// full path (the spelling a module shadowing `Vec` must use); the crate
+// depends on `djogi` alone, with no direct AES or Postgres dependency.
 
 #![allow(dead_code)]
+
+extern crate alloc;
 
 use djogi::prelude::*;
 
@@ -34,6 +37,10 @@ pub struct ShadowedPreludeRow {
         codec = "aes256_gcm_v1"
     ))]
     pub recovery: Tracked<Option<String>>,
+    pub blob: std::vec::Vec<u8>,
+    pub tags: ::std::vec::Vec<String>,
+    pub scores: alloc::vec::Vec<i64>,
+    pub ids: Option<::std::vec::Vec<::djogi::types::HeerId>>,
 }
 
 fn main() {}

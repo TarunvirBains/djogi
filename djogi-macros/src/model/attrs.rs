@@ -3731,6 +3731,26 @@ fn find_named_int_lit_span(field: &syn::Field, key: &str) -> Option<proc_macro2:
     None
 }
 
+/// Rewrite the standard vector spelled through its full path
+/// (`std::vec::Vec<T>` / `alloc::vec::Vec<T>`, any leading `::` already
+/// stripped) to the bare `Vec<T>` spelling the [`rust_type_to_sql`] arms
+/// match, and drop a leading `::` from the element path so
+/// `Vec<::uuid::Uuid>` matches the `Vec<uuid::Uuid>` arm. A module that
+/// shadows `Vec` names the standard vector through its full path, so both
+/// spellings must lower identically. Any other type is returned unchanged.
+fn normalize_vec_spelling(s: &str) -> std::borrow::Cow<'_, str> {
+    let element = ["std::vec::Vec<", "alloc::vec::Vec<", "Vec<"]
+        .iter()
+        .find_map(|prefix| s.strip_prefix(prefix));
+    match element {
+        Some(element) => {
+            let element = element.strip_prefix("::").unwrap_or(element);
+            std::borrow::Cow::Owned(format!("Vec<{element}"))
+        }
+        None => std::borrow::Cow::Borrowed(s),
+    }
+}
+
 /// The SQL column type for a Rust type string.
 /// Returns `None` for `Option<T>` (handled by the caller via `unwrap_option`) and
 /// for unrecognized types (the caller should emit a compile error).
@@ -3829,7 +3849,8 @@ pub fn rust_type_to_sql(ty: &syn::Type) -> Option<&'static str> {
     // relative counterparts (`djogi::types::HeerId`).
     let s = quote::quote!(#ty).to_string().replace(' ', "");
     let s = s.strip_prefix("::").unwrap_or(&s);
-    match s {
+    let s = normalize_vec_spelling(s);
+    match s.as_ref() {
         "String" => Some("TEXT"),
         // Narrow / unsigned integer widening (+ ).
         // Postgres has no native unsigned integer types, and its `i8`
@@ -4976,6 +4997,37 @@ mod tests {
     fn vec_u8_lowers_to_bytea() {
         let ty: syn::Type = parse_quote!(Vec<u8>);
         assert_eq!(rust_type_to_sql(&ty), Some("BYTEA"));
+    }
+
+    /// A module that shadows `Vec` can still declare byte and array fields
+    /// by naming the standard vector through its full path — the same
+    /// spelling generated code uses. Every qualified form lowers exactly as
+    /// the bare `Vec<T>` does, including an absolute element path.
+    #[test]
+    fn qualified_vec_paths_lower_like_bare_vec() {
+        let cases: [(syn::Type, &str); 7] = [
+            (parse_quote!(std::vec::Vec<u8>), "BYTEA"),
+            (parse_quote!(::std::vec::Vec<u8>), "BYTEA"),
+            (parse_quote!(alloc::vec::Vec<String>), "TEXT[]"),
+            (parse_quote!(::alloc::vec::Vec<i64>), "BIGINT[]"),
+            (parse_quote!(::std::vec::Vec<djogi::HeerId>), "BIGINT[]"),
+            (
+                parse_quote!(::std::vec::Vec<::djogi::types::RanjId>),
+                "UUID[]",
+            ),
+            (parse_quote!(Vec<::uuid::Uuid>), "UUID[]"),
+        ];
+        for (ty, expected) in cases {
+            assert_eq!(
+                rust_type_to_sql(&ty),
+                Some(expected),
+                "{}",
+                quote::quote!(#ty)
+            );
+        }
+        // Lookalike containers are not the standard vector.
+        let lookalike: syn::Type = parse_quote!(my_crate::vec::Vec<u8>);
+        assert_eq!(rust_type_to_sql(&lookalike), None);
     }
 
     /// the byte-vector vs scalar-byte distinction must hold:
