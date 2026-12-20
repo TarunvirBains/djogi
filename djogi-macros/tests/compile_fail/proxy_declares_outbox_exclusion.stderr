@@ -1,0 +1,7 @@
+error: `outbox` cannot be declared on a proxy's field: a proxy never builds an outbox event — the table's storage owner decides what its events carry — so declare the exclusion on the owner's field
+  --> $DIR/proxy_declares_outbox_exclusion.rs:20:22
+   |
+20 |     #[field(outbox = "ignore", rationale = "the owner publishes it")]
+   |                      ^^^^^^^^
+
+error: aborting due to 1 previous error

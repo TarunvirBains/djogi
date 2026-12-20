@@ -154,6 +154,24 @@ fn event_scoped(events: bool, body: TokenStream) -> TokenStream {
     }
 }
 
+/// The refusal every write method of a proxy runs first.
+///
+/// Event policy belongs to the table's storage owner, and a proxy cannot
+/// build the owner's event from its own columns, so a proxy of an owner
+/// that publishes events refuses every write with
+/// `DjogiError::ProxyEventWrite` — before any SQL, hook, tenant statement
+/// or empty-input short-circuit. Whether the owner publishes is the
+/// `StorageModel::STORAGE_EVENTS` constant the proxy inherits. Empty for a
+/// model that owns its table.
+fn proxy_write_guard(model_attrs: &ModelAttrs, operation: &str) -> TokenStream {
+    if model_attrs.proxy_for.is_none() {
+        return TokenStream::new();
+    }
+    quote! {
+        ::djogi::__private::outbox::refuse_proxy_write::<Self>(#operation)?;
+    }
+}
+
 fn old_new_returning_alias(prefix: &str, idx: usize, col: &str) -> String {
     match prefix {
         "__djogi_old__" => format!("o{idx}"),
@@ -737,7 +755,10 @@ pub fn expand(
                 <Self as ::djogi::__private::StorageModel>::STORAGE_TABLE,
                 <Self as ::djogi::__private::StorageModel>::TABLE_COLUMNS,
             )
-            .owned_by(<Self as ::djogi::__private::StorageModel>::STORAGE_OWNER)
+            .owned_by(
+                <Self as ::djogi::__private::StorageModel>::STORAGE_OWNER,
+                <Self as ::djogi::__private::StorageModel>::STORAGE_EVENTS,
+            )
         }
     };
 
@@ -1317,8 +1338,10 @@ pub fn expand(
             ::std::result::Result::Ok(row)
     };
     let create_scoped = event_scoped(model_attrs.events, create_body_statements);
+    let create_guard = proxy_write_guard(model_attrs, "create");
     let create_body = quote! {
         async move {
+            #create_guard
             #create_scoped
         }
     };
@@ -1550,8 +1573,10 @@ pub fn expand(
     // (and, for an events model, its scope committed). A failed save leaves
     // the caller's value as it was, dirty flags included, so a retry sends
     // the same changes again.
+    let save_guard = proxy_write_guard(model_attrs, "save");
     let save_body = quote! {
         async move {
+            #save_guard
             let __djogi_saved: ::std::result::Result<Self, ::djogi::DjogiError> = {
                 #save_scoped
             };
@@ -1694,8 +1719,10 @@ pub fn expand(
             ::std::result::Result::Ok(())
     };
     let delete_scoped = event_scoped(model_attrs.events, delete_body_statements);
+    let delete_guard = proxy_write_guard(model_attrs, "delete");
     let delete_body = quote! {
         async move {
+            #delete_guard
             #delete_scoped
         }
     };
@@ -1970,8 +1997,10 @@ pub fn expand(
     };
     let update_returning_pair_scoped =
         event_scoped(model_attrs.events, update_returning_pair_body_statements);
+    let update_returning_pair_guard = proxy_write_guard(model_attrs, "update_returning_pair");
     let update_returning_pair_body = quote! {
         async move {
+            #update_returning_pair_guard
             #update_returning_pair_scoped
         }
     };
@@ -2009,8 +2038,10 @@ pub fn expand(
     };
     let delete_returning_scoped =
         event_scoped(model_attrs.events, delete_returning_body_statements);
+    let delete_returning_guard = proxy_write_guard(model_attrs, "delete_returning");
     let delete_returning_body = quote! {
         async move {
+            #delete_returning_guard
             #delete_returning_scoped
         }
     };
@@ -2110,6 +2141,7 @@ pub fn expand(
             }
         };
         let create_with_id_scoped = event_scoped(model_attrs.events, create_with_id_statements);
+        let create_with_id_guard = proxy_write_guard(model_attrs, "create_with_id");
 
         quote! {
             impl #impl_generics #name #ty_generics #where_clause {
@@ -2140,6 +2172,7 @@ pub fn expand(
                     id: ::djogi::types::HeerId,
                     value: Self,
                 ) -> ::std::result::Result<Self, ::djogi::DjogiError> {
+                    #create_with_id_guard
                     #create_with_id_scoped
                 }
             }
@@ -2252,6 +2285,9 @@ pub fn expand(
     // `Self::Pk` is already the right type at macro expansion time
     // (see `pk_type_tokens` above), so we can forward `ids` verbatim
     // into `.in_(ids)`.
+    let bulk_update_guard = proxy_write_guard(model_attrs, "bulk_update");
+    let bulk_create_guard = proxy_write_guard(model_attrs, "bulk_create");
+    let bulk_upsert_guard = proxy_write_guard(model_attrs, "bulk_upsert");
     let bulk_update_impl = if n_user == 0 {
         // Pathological case: no user fields to update + `updated_at`
         // bumped via the existing `.update` emitter's implicit
@@ -2274,6 +2310,7 @@ pub fn expand(
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
                 A: ::djogi::query::IntoAssignments<Self>,
             {
+                #bulk_update_guard
                 // Build and validate the statement before the empty-input
                 // return, so a refused assignment fails for every input.
                 let __empty = ids.is_empty();
@@ -2304,6 +2341,7 @@ pub fn expand(
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
                 A: ::djogi::query::IntoAssignments<Self>,
             {
+                #bulk_update_guard
                 // Build and validate the statement before the empty-input
                 // return, so a refused assignment fails for every input.
                 let __empty = ids.is_empty();
@@ -2453,6 +2491,7 @@ pub fn expand(
                 ctx: &mut ::djogi::context::DjogiContext,
                 rows: ::std::vec::Vec<Self>,
             ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                #bulk_create_guard
                 if rows.is_empty() {
                     return ::std::result::Result::Ok(::std::vec::Vec::new());
                 }
@@ -2556,6 +2595,7 @@ pub fn expand(
                 ctx: &mut ::djogi::context::DjogiContext,
                 mut rows: ::std::vec::Vec<Self>,
             ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                #bulk_create_guard
                 if rows.is_empty() {
                     return ::std::result::Result::Ok(::std::vec::Vec::new());
                 }
@@ -2663,6 +2703,7 @@ pub fn expand(
                 // columns. Runs before the empty-input return and the
                 // tenant statement, and closes the arbitrary-string
                 // SQL-injection path for `conflict_cols`.
+                #bulk_upsert_guard
                 ::djogi::__private::query::__bulk_upsert_preflight::<Self>(
                     "bulk_upsert",
                     conflict_cols,
@@ -2809,6 +2850,7 @@ pub fn expand(
                     }
             };
             let create_or_find_scoped = event_scoped(model_attrs.events, create_or_find_statements);
+            let create_or_find_guard = proxy_write_guard(model_attrs, "create_or_find");
 
             quote! {
                 /// Idempotent create — insert a row keyed off the
@@ -2837,6 +2879,7 @@ pub fn expand(
                     ctx: &mut ::djogi::context::DjogiContext,
                     row: Self,
                 ) -> ::std::result::Result<(Self, bool), ::djogi::DjogiError> {
+                    #create_or_find_guard
                     #create_or_find_scoped
                 }
 
@@ -2951,6 +2994,16 @@ pub fn expand(
     // call site can see why the two methods diverge.
     // -------------------------------------------------------------------------
     let model_name_str = name.to_string();
+    let bulk_create_insecurely_guard = proxy_write_guard(model_attrs, "bulk_create_insecurely");
+    let bulk_upsert_insecurely_guard = proxy_write_guard(model_attrs, "bulk_upsert_insecurely");
+    let create_insecurely_guard = proxy_write_guard(model_attrs, "create_insecurely");
+    let save_insecurely_guard = proxy_write_guard(model_attrs, "save_insecurely");
+    let delete_insecurely_guard = proxy_write_guard(model_attrs, "delete_insecurely");
+    let delete_returning_insecurely_guard =
+        proxy_write_guard(model_attrs, "delete_returning_insecurely");
+    let update_returning_pair_insecurely_guard =
+        proxy_write_guard(model_attrs, "update_returning_pair_insecurely");
+    let bulk_update_insecurely_guard = proxy_write_guard(model_attrs, "bulk_update_insecurely");
     let insecurely_impl = if model_attrs.tenant_key.is_some() {
         // Bulk insert prefix / returning suffix reuse the values already computed.
         let insecure_bulk_insert_prefix =
@@ -3012,6 +3065,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_create_insecurely_guard
                         ::std::result::Result::Err(::djogi::DjogiError::Validation(
                             "bulk_create_insecurely requires at least one non-framework column".to_string()
                         ))
@@ -3048,6 +3102,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_create_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         if rows.is_empty() {
                             return ::std::result::Result::Ok(::std::vec::Vec::new());
@@ -3084,6 +3139,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_upsert_insecurely_guard
                         ::std::result::Result::Err(::djogi::DjogiError::Validation(
                             "bulk_upsert_insecurely requires at least one non-framework column".to_string()
                         ))
@@ -3192,6 +3248,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_upsert_insecurely_guard
                         // Validate the conflict target before row security
                         // is lifted or any row is considered.
                         ::djogi::__private::query::__bulk_upsert_preflight::<Self>(
@@ -3266,6 +3323,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #create_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         <Self as ::djogi::model::Model>::create(ctx, value).await
                     }
@@ -3296,6 +3354,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #save_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         <Self as ::djogi::model::Model>::save(self, ctx).await
                     }
@@ -3325,6 +3384,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #delete_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         <Self as ::djogi::model::Model>::delete(self, ctx).await
                     }
@@ -3355,6 +3415,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #delete_returning_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(
                             ctx,
                             "SET LOCAL row_security = off",
@@ -3394,6 +3455,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #update_returning_pair_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(
                             ctx,
                             "SET LOCAL row_security = off",
@@ -3467,6 +3529,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_update_insecurely_guard
                         // Validate the statement before row security is
                         // lifted or the empty-input return.
                         let __empty = ids.is_empty();
@@ -4670,6 +4733,74 @@ mod tests {
             check < update.find(lift).expect("row-security lift"),
             "{update}"
         );
+    }
+
+    /// Every write method of a proxy refuses first — before any SQL, the
+    /// row-security lift, a preflight or the empty-input return — when the
+    /// table's storage owner publishes events; a model that owns its table
+    /// carries no such refusal.
+    #[test]
+    fn every_write_of_a_proxy_refuses_first_when_its_owner_publishes_events() {
+        let item = quote! {
+            #[derive(Clone)]
+            pub struct TenantView {
+                pub org_id: String,
+                pub label: String,
+            }
+        };
+        let proxy = expand_model(
+            quote! {
+                table = "tenant_rows", pk = HeerId, tenant_key = "org_id",
+                proxy_for = TenantRow
+            },
+            item.clone(),
+        );
+        for method in [
+            "create",
+            "save",
+            "delete",
+            "update_returning_pair",
+            "delete_returning",
+            "create_with_id",
+            "bulk_create",
+            "bulk_upsert",
+            "bulk_update",
+            "create_insecurely",
+            "save_insecurely",
+            "delete_insecurely",
+            "delete_returning_insecurely",
+            "update_returning_pair_insecurely",
+            "bulk_create_insecurely",
+            "bulk_upsert_insecurely",
+            "bulk_update_insecurely",
+        ] {
+            let body = method_body(&proxy, method);
+            let guard =
+                format!("::djogi::__private::outbox::refuse_proxy_write::<Self>(\"{method}\")?;");
+            let at = body
+                .find(&guard)
+                .unwrap_or_else(|| panic!("`{method}` must refuse first: {body}"));
+            for later in [
+                "SETLOCALrow_security=off",
+                "__bulk_upsert_preflight",
+                "is_empty()",
+                "auto_set_tenant",
+                "EventWriteScope",
+            ] {
+                if let Some(other) = body.find(later) {
+                    assert!(
+                        at < other,
+                        "`{method}` runs `{later}` before refusing: {body}"
+                    );
+                }
+            }
+        }
+        let owner = expand_model(
+            quote! { table = "tenant_rows", pk = HeerId, tenant_key = "org_id" },
+            item,
+        );
+        let text = owner.to_token_stream().to_string();
+        assert!(!text.contains("refuse_proxy_write"), "{text}");
     }
 
     /// Every string literal in `tokens`, in emission order.

@@ -498,7 +498,10 @@ impl<T: Model> UpdateStmt<T> {
     /// and publishes one `Save` event per row, built from its returned
     /// image — it runs as [`execute_returning_pairs`](Self::execute_returning_pairs)
     /// and returns the number of rows — so a count-only update never
-    /// changes rows without their events.
+    /// changes rows without their events. On a proxy whose table's storage
+    /// owner publishes events it fails with
+    /// [`DjogiError::ProxyEventWrite`] before any SQL, also for an empty
+    /// statement: the proxy cannot build the owner's events.
     pub fn execute<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -507,6 +510,9 @@ impl<T: Model> UpdateStmt<T> {
         T: 'ctx,
     {
         async move {
+            // Event policy first: a proxy of an events owner is refused
+            // before validation, SQL or the empty-input return.
+            let publishes = crate::outbox::write_publishes_events::<T>("queryset update")?;
             self.__validate("update")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
@@ -524,7 +530,7 @@ impl<T: Model> UpdateStmt<T> {
             // An events model publishes a `Save` event per changed row, so
             // its update returns every changed row (see
             // `execute_returning_pairs`) instead of only counting them.
-            if T::descriptor().has_outbox {
+            if publishes {
                 return T::__djogi_update_emitting_events(self, ctx).await;
             }
             auto_set_tenant::<T>(ctx).await?;
@@ -597,7 +603,9 @@ impl<T: Model> UpdateStmt<T> {
     /// per returned `pair.new` payload using a batched insert path, and the
     /// update, its outbox rows and its notifications run in one
     /// framework-owned transaction (pool-backed context) or savepoint
-    /// (inside a transaction), so they commit together or not at all.
+    /// (inside a transaction), so they commit together or not at all. On a
+    /// proxy whose table's storage owner publishes events it fails with
+    /// [`DjogiError::ProxyEventWrite`] before any SQL.
     /// Cache invalidation is enqueued once per bulk statement with
     /// `InvalidationReason::OnSave` via `ctx.on_commit`, invalidating every
     /// returned `pair.new` primary key after commit and preserving warmed entries
@@ -610,6 +618,7 @@ impl<T: Model> UpdateStmt<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
+            let publishes = crate::outbox::write_publishes_events::<T>("execute_returning_pairs")?;
             self.__validate("execute_returning_pairs")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
@@ -618,7 +627,7 @@ impl<T: Model> UpdateStmt<T> {
             if self.qs.is_empty() || self.assignments.is_empty() {
                 return Ok(Vec::new());
             }
-            if T::descriptor().has_outbox {
+            if publishes {
                 // The update, its events and its notifications commit
                 // together or not at all.
                 let mut scope = EventWriteScope::open(ctx).await?;
@@ -722,7 +731,9 @@ impl<T: Model> QuerySet<T> {
     /// For a `#[model(events)]` model the delete returns every deleted row
     /// and publishes one `Delete` event per row, built from its snapshot —
     /// it runs as [`delete_returning`](Self::delete_returning) and returns
-    /// the number of rows.
+    /// the number of rows. On a proxy whose table's storage owner publishes
+    /// events it fails with [`DjogiError::ProxyEventWrite`] before any SQL,
+    /// also for a `none()` queryset.
     /// ```ignore
     /// Post::objects()
     ///     .filter(|f| f.published().eq(false))
@@ -737,6 +748,7 @@ impl<T: Model> QuerySet<T> {
         T: 'ctx,
     {
         async move {
+            let publishes = crate::outbox::write_publishes_events::<T>("queryset delete")?;
             crate::query::protected::check_queryset(&self)?;
             self.validate_mutation_read_tail("delete")?;
             // TASK6:empty_contract — runs AFTER validation (see
@@ -748,7 +760,7 @@ impl<T: Model> QuerySet<T> {
             // An events model publishes a `Delete` event per deleted row,
             // so its delete returns every deleted row (see
             // `delete_returning`) instead of only counting them.
-            if T::descriptor().has_outbox {
+            if publishes {
                 return T::__djogi_delete_emitting_events(self, ctx).await;
             }
             auto_set_tenant::<T>(ctx).await?;
@@ -787,7 +799,9 @@ impl<T: Model> QuerySet<T> {
     /// For a `#[model(events)]` model, publishes one `Delete` event per
     /// returned snapshot; the delete, its outbox rows and its notifications
     /// run in one framework-owned transaction or savepoint, so they commit
-    /// together or not at all.
+    /// together or not at all. On a proxy whose table's storage owner
+    /// publishes events it fails with [`DjogiError::ProxyEventWrite`]
+    /// before any SQL.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -799,6 +813,7 @@ impl<T: Model> QuerySet<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
+            let publishes = crate::outbox::write_publishes_events::<T>("delete_returning")?;
             crate::query::protected::check_queryset(&self)?;
             self.validate_mutation_read_tail("delete_returning")?;
             // TASK6:empty_contract — runs AFTER validation (see
@@ -807,7 +822,7 @@ impl<T: Model> QuerySet<T> {
             if self.is_empty() {
                 return Ok(Vec::new());
             }
-            if T::descriptor().has_outbox {
+            if publishes {
                 // The delete, its events and its notifications commit
                 // together or not at all.
                 let mut scope = EventWriteScope::open(ctx).await?;

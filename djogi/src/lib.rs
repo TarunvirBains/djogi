@@ -145,10 +145,14 @@ pub mod __private {
     pub use tokio_postgres;
 
     /// Payload helpers for the `EventPayload` impl `#[model(events)]`
-    /// emits: the column-by-column builder of a model with fields
-    /// encrypted at rest and the serialized-row payload of any other model.
+    /// emits — the column-by-column builder of a model with fields
+    /// encrypted at rest and the serialized-row payload of any other
+    /// model — and the refusal every write method of a proxy calls first
+    /// when its table's storage owner publishes events.
     pub mod outbox {
-        pub use crate::outbox::__macro_support::{EventColumns, serialized_row};
+        pub use crate::outbox::__macro_support::{
+            EventColumns, refuse_proxy_write, serialized_row,
+        };
     }
 
     /// The framework-owned transaction or savepoint every write of a

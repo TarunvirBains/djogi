@@ -55,8 +55,10 @@
 //!   watermark per spec §415.
 //! - **Pattern 2 (outbox-derived):** per-tick poll of
 //!   `<table>_outbox` for `action='delete'` rows whose `created_at`
-//!   advances past a per-fetcher watermark; gated on
-//!   `T::descriptor().has_outbox && t_id_decodes_from_outbox_bigint::<T::Id>()`
+//!   advances past a per-fetcher watermark; gated on the table having an
+//!   outbox — its storage owner publishes events, so a proxy of an events
+//!   owner polls the owner's outbox too — and on
+//!   `t_id_decodes_from_outbox_bigint::<T::Id>()`
 //!   (`HeerId` and `HeerIdDesc` both round-trip through the outbox's
 //!   BIGINT `row_id` column; other PK types would already have failed
 //!   at `emit_event`'s INSERT). The poll runs inside the same
@@ -277,12 +279,15 @@ where
         let table_name = <T as crate::model::Model>::table_name();
         let column_list = <T as FromPgRow>::COLUMN_LIST;
 
-        // Pattern 2 gate: model emitted `<table>_outbox` AND `T::Id`
+        // Pattern 2 gate: the table has a `<table>_outbox` AND `T::Id`
         // decodes from the BIGINT `row_id` column. Default events models
         // use `pk = HeerIdDesc`, so the gate must accept that flavour
-        // alongside ascending `HeerId`.
-        let outbox_enabled =
-            T::descriptor().has_outbox && t_id_decodes_from_outbox_bigint::<T::Id>();
+        // alongside ascending `HeerId`. The outbox belongs to the table's
+        // storage owner, so a proxy of an events owner reads the owner's
+        // delete tombstones too.
+        let outbox_enabled = (T::descriptor().has_outbox
+            || <T as crate::model::Model>::__djogi_table_storage().owner_events)
+            && t_id_decodes_from_outbox_bigint::<T::Id>();
         let outbox_watermark_snapshot: Option<OffsetDateTime> = if outbox_enabled {
             *self
                 .outbox_watermark

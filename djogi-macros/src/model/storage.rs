@@ -278,6 +278,17 @@ impl StorageFields {
             },
             None => TokenStream::new(),
         };
+        // Event policy is the storage owner's: a proxy inherits it (it
+        // cannot declare `events` itself).
+        let events = match &model_attrs.proxy_for {
+            Some(parent) => {
+                quote! { <#parent as ::djogi::__private::StorageModel>::STORAGE_EVENTS }
+            }
+            None => {
+                let events = model_attrs.events;
+                quote! { #events }
+            }
+        };
         let parity = match &model_attrs.proxy_for {
             Some(parent) => self.emit_proxy_parity(name, parent, table),
             None => TokenStream::new(),
@@ -290,6 +301,7 @@ impl StorageFields {
                     #(#columns,)*
                 ];
                 #table_columns
+                const STORAGE_EVENTS: bool = #events;
             }
             #parity
         }
@@ -455,6 +467,34 @@ mod tests {
         assert!(
             !emitted.contains("const_:()"),
             "no parity checks: {emitted}"
+        );
+        assert!(
+            emitted.contains("constSTORAGE_EVENTS:bool=false;"),
+            "{emitted}"
+        );
+    }
+
+    #[test]
+    fn event_policy_is_the_storage_owners() {
+        let (fields, item, attrs) = build_with_item(
+            quote! { table = "orders", events },
+            quote! { pub struct Order { pub label: String } },
+        );
+        let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+        assert!(
+            emitted.contains("constSTORAGE_EVENTS:bool=true;"),
+            "{emitted}"
+        );
+        let (fields, item, attrs) = build_with_item(
+            quote! { table = "orders", proxy_for = Order },
+            quote! { pub struct OrderView { pub label: String } },
+        );
+        let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+        assert!(
+            emitted.contains(
+                "constSTORAGE_EVENTS:bool=<Orderas::djogi::__private::StorageModel>::STORAGE_EVENTS;"
+            ),
+            "a proxy inherits the owner's policy: {emitted}"
         );
     }
 

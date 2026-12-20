@@ -32,6 +32,14 @@ pub struct EventDescRow {
     pub label: String,
 }
 
+// Fixture 1c — a proxy of the events model. The outbox belongs to the
+// table's storage owner, so the proxy's cache reads the owner's tombstones.
+#[model(table = "evt_row", pk = HeerId, proxy_for = EventRow)]
+#[derive(Debug, Clone)]
+pub struct EventRowView {
+    pub label: String,
+}
+
 // ── Fixture model 2 — non-events, backward-compat sentinel ──────────────────
 #[model(table = "plain_row", pk = HeerId)]
 #[derive(Debug, Clone)]
@@ -184,6 +192,47 @@ async fn hard_delete_propagates_for_default_heerid_desc_pk(mut ctx: djogi::Djogi
         "default-PK (HeerIdDesc) events models must propagate outbox tombstones; \
          a remaining entry here means the gate excluded HeerIdDesc or the \
          row_id → HeerIdDesc cast dropped the value"
+    );
+}
+
+// Test 1c — a proxy's cache evicts a row its storage owner deleted: the
+// owner publishes the delete into the table's outbox, which the proxy's
+// fetcher polls although the proxy declares no events of its own.
+#[djogi::djogi_test(sync_models = [EventRow])]
+async fn a_proxy_cache_evicts_rows_its_owner_deleted(mut ctx: djogi::DjogiContext) {
+    let pool = ctx
+        .share_pool()
+        .expect("djogi_test context must have a pool");
+    let row = EventRow::create(
+        &mut ctx,
+        EventRow {
+            label: "deleted-through-the-owner".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create EventRow");
+    let row_id = row.id;
+
+    let punnu = ctx
+        .punnu::<EventRowView>()
+        .expect("punnu registered for the proxy via inventory boot hook");
+    let auth =
+        djogi::auth::AuthContext::new(djogi::HeerId::from_i64(1).expect("HeerId(1) is valid"));
+    let handle = EventRowView::objects()
+        .refresh_into(&punnu, pool.clone(), auth)
+        .expect("unfiltered queryset must satisfy portable refresh gate");
+    let tick_1 = handle.update().await.expect("first tick must succeed");
+    assert_eq!(tick_1.applied, 1);
+    assert!(punnu.get(&row_id).is_some());
+
+    row.delete(&mut ctx)
+        .await
+        .expect("delete through the owner");
+    let _tick_2 = handle.update().await.expect("second tick must succeed");
+    assert!(
+        punnu.get(&row_id).is_none(),
+        "the proxy's cache must evict the row its owner deleted"
     );
 }
 

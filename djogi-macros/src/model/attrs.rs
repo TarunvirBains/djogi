@@ -756,6 +756,8 @@ impl ModelAttrs {
         // `#[model(...)]` blob via `Span::call_site()`.
         let mut proxy_default_order_span: Option<proc_macro2::Span> = Option::None;
         let mut proxy_default_filter_span: Option<proc_macro2::Span> = Option::None;
+        // Span of the `events` flag, for the proxy event-policy guard.
+        let mut events_span: Option<proc_macro2::Span> = Option::None;
 
         for meta in &metas {
             match meta {
@@ -791,6 +793,7 @@ impl ModelAttrs {
                     }
                     seen_events = true;
                     events = true;
+                    events_span = Some(path.span());
                 }
                 // Flag-only attribute: `hooks` — 3.
                 // Standalone keyword only; the `hooks::expand` emitter
@@ -1398,6 +1401,20 @@ impl ModelAttrs {
                  parent and can override filtering, but a non-proxy model \
                  owns its own storage and uses explicit `.filter(...)` calls \
                  instead",
+            ));
+        }
+        // Event policy belongs to the table's storage owner: a proxy shares
+        // the owner's table and outbox, and cannot build the owner's event
+        // from its own columns, so it neither declares events of its own
+        // nor writes the table of an owner that publishes them.
+        if proxy_for.is_some() && events {
+            return Err(syn::Error::new(
+                events_span.unwrap_or_else(proc_macro2::Span::call_site),
+                "`events` cannot be declared on a proxy model: the outbox belongs to the \
+                 table, so its storage owner (the root `proxy_for` model) decides whether \
+                 writes publish events — declare `events` on the owner; a proxy of an \
+                 owner that publishes events refuses writes, which must go through the \
+                 owner",
             ));
         }
         // 2 — proxy models share the parent's table by
@@ -4939,6 +4956,24 @@ mod tests {
         let err = parse_attrs(r#"table = "vehicles", default_filter = |f| f.active.eq(true)"#)
             .expect_err("orphan default_filter rejected");
         assert!(err.to_string().contains("requires `proxy_for"));
+    }
+
+    /// Event policy belongs to the storage owner: a proxy cannot declare
+    /// `events`, in either order of the keys.
+    #[test]
+    fn events_rejected_on_a_proxy() {
+        for attrs in [
+            r#"table = "vehicles", proxy_for = Vehicle, events"#,
+            r#"table = "vehicles", events, proxy_for = Vehicle"#,
+        ] {
+            let err = parse_attrs(attrs).expect_err("events on a proxy rejected");
+            assert!(
+                err.to_string()
+                    .contains("`events` cannot be declared on a proxy model"),
+                "{attrs}: {err}"
+            );
+        }
+        assert!(parse_attrs(r#"table = "vehicles", events"#).is_ok());
     }
 
     /// Unknown-attribute diagnostic enumerates the proxy keys so adopters

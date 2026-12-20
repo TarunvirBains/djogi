@@ -545,6 +545,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DjogiError::EventWriteUnsupported` before any SQL or empty-source
   short-circuit (#514).
 
+- **Event policy is the table's storage owner's.** A proxy shares its
+  owner's table and outbox but decided events by its own attributes: a
+  proxy without `events` wrote an events owner's rows without publishing,
+  a proxy with its own `events` built payloads the owner's exclusions did
+  not shape, and set-based statements into a proxy target slipped past the
+  owner's refusal. A proxy can no longer declare `#[model(events)]` or
+  `#[field(outbox = "...")]` (compile errors), and when its storage owner
+  publishes events every write through it — `create`, `create_with_id`,
+  `create_or_find`, `save`, `delete`, `update_returning_pair`,
+  `delete_returning`, the bulk methods and every `_insecurely` variant,
+  queryset `update`, `execute_returning_pairs`, `delete` and
+  `delete_returning` — fails with the new `DjogiError::ProxyEventWrite`
+  before any SQL, hook, tenant statement or empty-input return, while
+  `INSERT ... SELECT`, `MERGE` and `materialize_closure` into it fail with
+  `DjogiError::EventWriteUnsupported` naming the owner. Reads through the
+  proxy are unaffected, and a proxy's cache refresh now reads the delete
+  tombstones its owner publishes into the table's outbox; write through
+  the owner (#514).
+
 - **The `_insecurely` bulk writes publish events.** `bulk_create_insecurely`
   and `bulk_upsert_insecurely` on an events model wrote no outbox rows at
   all. They now publish exactly what `bulk_create` and `bulk_upsert` do —

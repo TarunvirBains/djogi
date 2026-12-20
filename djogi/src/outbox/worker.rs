@@ -896,7 +896,7 @@ mod tests {
             // encrypted owner's.
             let storage =
                 TableStorage::new("EncryptedLabel", "encrypted_events", &ENCRYPTED_COLUMNS)
-                    .owned_by("EncryptedEvents");
+                    .owned_by("EncryptedEvents", true);
             let err = check_releasable(&PLAIN_PROXY, &storage).expect_err("proxy");
             assert!(
                 matches!(&err, DjogiError::Validation(msg)

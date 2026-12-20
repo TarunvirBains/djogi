@@ -394,3 +394,351 @@ async fn set_based_copies_into_an_events_model_are_refused(mut ctx: DjogiContext
     );
     assert!(outbox_events(&mut ctx).await.is_empty());
 }
+
+// ── Proxies of an events model ─────────────────────────────────────────────
+//
+// The outbox belongs to the table, so event policy is the storage owner's.
+// A proxy maps its own columns and cannot build the owner's event, so every
+// write through a proxy of `CoverageEvent` is refused before any SQL — also
+// for empty input — and neither a row nor an event changes.
+
+/// A proxy that maps every column of `CoverageEvent`.
+#[model(table = "coverage_events", pk = HeerId, proxy_for = CoverageEvent)]
+#[derive(Debug, Clone)]
+pub struct CoverageEventView {
+    pub label: String,
+}
+
+/// A proxy that maps none of `CoverageEvent`'s own columns.
+#[model(table = "coverage_events", pk = HeerId, proxy_for = CoverageEvent)]
+#[derive(Debug, Clone)]
+pub struct CoverageEventStub {}
+
+/// A proxy of a proxy: the policy is still the root owner's.
+#[model(table = "coverage_events", pk = HeerId, proxy_for = CoverageEventView)]
+#[derive(Debug, Clone)]
+pub struct CoverageEventNestedView {
+    pub label: String,
+}
+
+/// A tenant-keyed proxy, for the `_insecurely` writes.
+#[model(
+    table = "tenant_coverage_events",
+    pk = HeerId,
+    proxy_for = TenantCoverageEvent,
+    tenant_key = "org"
+)]
+#[derive(Debug, Clone)]
+pub struct TenantCoverageEventView {
+    pub org: String,
+    pub label: String,
+}
+
+#[track_caller]
+fn assert_proxy_write_refused<T: std::fmt::Debug>(
+    result: Result<T, DjogiError>,
+    proxy: &str,
+    owner: &str,
+    operation: &str,
+) {
+    match result {
+        Err(DjogiError::ProxyEventWrite {
+            proxy: refused_proxy,
+            owner: refused_owner,
+            operation: refused,
+            ..
+        }) => {
+            assert_eq!(
+                (refused_proxy, refused_owner, refused),
+                (proxy, owner, operation)
+            );
+        }
+        other => panic!("expected ProxyEventWrite for {proxy}::{operation}, got {other:?}"),
+    }
+}
+
+/// The rows and events of `coverage_events` are exactly as `seeded` left
+/// them.
+async fn assert_untouched(ctx: &mut DjogiContext, seeded: &CoverageEvent) {
+    let rows = CoverageEvent::objects()
+        .fetch_all(ctx)
+        .await
+        .expect("read the owner's rows");
+    assert_eq!(rows.len(), 1, "a refused write added or removed a row");
+    assert_eq!(rows[0].id, seeded.id);
+    assert_eq!(rows[0].label, seeded.label, "a refused write changed a row");
+    assert!(
+        outbox_events(ctx).await.is_empty(),
+        "a refused write published an event"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn single_row_writes_through_a_proxy_of_an_events_model_are_refused(mut ctx: DjogiContext) {
+    let seeded = seed(&mut ctx, &["owned"]).await.remove(0);
+    let view = CoverageEventView::get(&mut ctx, seeded.id)
+        .await
+        .expect("a proxy reads the owner's rows");
+    #[track_caller]
+    fn refused<T: std::fmt::Debug>(result: Result<T, DjogiError>, operation: &str) {
+        assert_proxy_write_refused(result, "CoverageEventView", "CoverageEvent", operation)
+    }
+
+    refused(
+        CoverageEventView::create(
+            &mut ctx,
+            CoverageEventView {
+                label: "via-proxy".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .map(drop),
+        "create",
+    );
+    refused(
+        CoverageEventView::create_with_id(
+            &mut ctx,
+            HeerId::from_i64(4_242).expect("id"),
+            CoverageEventView::default(),
+        )
+        .await
+        .map(drop),
+        "create_with_id",
+    );
+    let mut changed = view.clone();
+    changed.label = "renamed-via-proxy".to_owned();
+    refused(changed.save(&mut ctx).await, "save");
+    refused(view.clone().delete(&mut ctx).await, "delete");
+    refused(
+        view.clone().delete_returning(&mut ctx).await.map(drop),
+        "delete_returning",
+    );
+    refused(
+        changed.update_returning_pair(&mut ctx).await.map(drop),
+        "update_returning_pair",
+    );
+    // A partial proxy and a proxy of a proxy are refused the same way.
+    let stub = CoverageEventStub::get(&mut ctx, seeded.id)
+        .await
+        .expect("read through a partial proxy");
+    assert_proxy_write_refused(
+        stub.delete(&mut ctx).await,
+        "CoverageEventStub",
+        "CoverageEvent",
+        "delete",
+    );
+    assert_proxy_write_refused(
+        CoverageEventNestedView::create(&mut ctx, CoverageEventNestedView::default())
+            .await
+            .map(drop),
+        "CoverageEventNestedView",
+        "CoverageEvent",
+        "create",
+    );
+
+    assert_untouched(&mut ctx, &seeded).await;
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn bulk_writes_through_a_proxy_of_an_events_model_are_refused(mut ctx: DjogiContext) {
+    let seeded = seed(&mut ctx, &["owned"]).await.remove(0);
+    let view = CoverageEventView::get(&mut ctx, seeded.id)
+        .await
+        .expect("read through the proxy");
+    #[track_caller]
+    fn refused<T: std::fmt::Debug>(result: Result<T, DjogiError>, operation: &str) {
+        assert_proxy_write_refused(result, "CoverageEventView", "CoverageEvent", operation)
+    }
+
+    for rows in [vec![CoverageEventView::default()], Vec::new()] {
+        refused(
+            CoverageEventView::bulk_create(&mut ctx, rows.clone())
+                .await
+                .map(drop),
+            "bulk_create",
+        );
+    }
+    for rows in [vec![view.clone()], Vec::new()] {
+        refused(
+            CoverageEventView::bulk_upsert(&mut ctx, rows, &["id"])
+                .await
+                .map(drop),
+            "bulk_upsert",
+        );
+    }
+    for ids in [vec![seeded.id], Vec::new()] {
+        refused(
+            CoverageEventView::bulk_update(&mut ctx, ids, |f| {
+                f.label().set("bulk-via-proxy".to_owned())
+            })
+            .await,
+            "bulk_update",
+        );
+    }
+    assert_untouched(&mut ctx, &seeded).await;
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn queryset_writes_through_a_proxy_of_an_events_model_are_refused(mut ctx: DjogiContext) {
+    let seeded = seed(&mut ctx, &["owned"]).await.remove(0);
+    #[track_caller]
+    fn refused<T: std::fmt::Debug>(result: Result<T, DjogiError>, operation: &str) {
+        assert_proxy_write_refused(result, "CoverageEventView", "CoverageEvent", operation)
+    }
+    // Every terminal is refused for a matching queryset and for `none()`,
+    // so an empty statement cannot hide the refusal.
+    for qs in [
+        CoverageEventView::objects(),
+        CoverageEventView::objects().none(),
+    ] {
+        refused(
+            qs.clone()
+                .update(|f| f.label().set("via-proxy".to_owned()))
+                .execute(&mut ctx)
+                .await,
+            "queryset update",
+        );
+        refused(
+            qs.clone()
+                .update(|f| f.label().set("via-proxy".to_owned()))
+                .execute_returning_pairs(&mut ctx)
+                .await
+                .map(drop),
+            "execute_returning_pairs",
+        );
+        refused(qs.clone().delete(&mut ctx).await, "queryset delete");
+        refused(
+            qs.delete_returning(&mut ctx).await.map(drop),
+            "delete_returning",
+        );
+    }
+    assert_untouched(&mut ctx, &seeded).await;
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent, CoverageSource])]
+async fn set_based_copies_into_a_proxy_of_an_events_model_are_refused(mut ctx: DjogiContext) {
+    let seeded = seed(&mut ctx, &["owned"]).await.remove(0);
+    CoverageSource::create(
+        &mut ctx,
+        CoverageSource {
+            label: "copied".to_owned(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("seed the source");
+
+    // The statements write the owner's table, so the refusal names it.
+    let insert = CoverageSource::objects().insert_into::<CoverageEventView, _, _>(|t, s| {
+        vec![t.label().copy_from(s.label().as_insert_source())]
+    });
+    assert_event_write_refused(insert.clone().execute(&mut ctx).await, "INSERT ... SELECT");
+    assert_event_write_refused(
+        insert.execute_returning(&mut ctx).await,
+        "INSERT ... SELECT",
+    );
+    let merge = CoverageSource::objects()
+        .merge_into::<CoverageEventView, _, _>(|target, source| {
+            target.label().merge_on_eq(source.label())
+        })
+        .when_not_matched_then_insert(
+            None::<MergeWhenCondition<CoverageSource, CoverageEventView>>,
+            vec![
+                CoverageEventView::fields()
+                    .label()
+                    .merge_insert_from(CoverageSource::fields().label()),
+            ],
+        );
+    assert_event_write_refused(merge.execute(&mut ctx).await, "MERGE");
+    assert_untouched(&mut ctx, &seeded).await;
+}
+
+#[djogi::djogi_test(sync_models = [TenantCoverageEvent])]
+async fn insecure_writes_through_a_proxy_of_an_events_model_are_refused(mut ctx: DjogiContext) {
+    let seeded =
+        TenantCoverageEvent::bulk_create_insecurely(&mut ctx, vec![tenant_event("org_a", "owned")])
+            .await
+            .expect("seed")
+            .remove(0);
+    djogi::testing::clear_outbox_for_test(&mut ctx, "tenant_coverage_events_outbox")
+        .await
+        .expect("clear the seeding event");
+    let view = TenantCoverageEventView::get_insecurely(&mut ctx, seeded.id)
+        .await
+        .expect("read through the proxy");
+    #[track_caller]
+    fn refused<T: std::fmt::Debug>(result: Result<T, DjogiError>, operation: &str) {
+        assert_proxy_write_refused(
+            result,
+            "TenantCoverageEventView",
+            "TenantCoverageEvent",
+            operation,
+        )
+    }
+
+    refused(
+        TenantCoverageEventView::create_insecurely(&mut ctx, view.clone())
+            .await
+            .map(drop),
+        "create_insecurely",
+    );
+    let mut changed = view.clone();
+    changed.label = "renamed-via-proxy".to_owned();
+    refused(changed.save_insecurely(&mut ctx).await, "save_insecurely");
+    refused(
+        view.clone().delete_insecurely(&mut ctx).await,
+        "delete_insecurely",
+    );
+    refused(
+        view.clone()
+            .delete_returning_insecurely(&mut ctx)
+            .await
+            .map(drop),
+        "delete_returning_insecurely",
+    );
+    refused(
+        changed
+            .update_returning_pair_insecurely(&mut ctx)
+            .await
+            .map(drop),
+        "update_returning_pair_insecurely",
+    );
+    for rows in [vec![view.clone()], Vec::new()] {
+        refused(
+            TenantCoverageEventView::bulk_create_insecurely(&mut ctx, rows.clone())
+                .await
+                .map(drop),
+            "bulk_create_insecurely",
+        );
+        refused(
+            TenantCoverageEventView::bulk_upsert_insecurely(&mut ctx, rows, &["id"])
+                .await
+                .map(drop),
+            "bulk_upsert_insecurely",
+        );
+    }
+    for ids in [vec![seeded.id], Vec::new()] {
+        refused(
+            TenantCoverageEventView::bulk_update_insecurely(&mut ctx, ids, |f| {
+                f.label().set("bulk-via-proxy".to_owned())
+            })
+            .await,
+            "bulk_update_insecurely",
+        );
+    }
+
+    let rows = TenantCoverageEvent::objects_insecurely()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("read the owner's rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "owned");
+    assert!(
+        djogi::testing::outbox_rows_for_test(&mut ctx, "tenant_coverage_events_outbox")
+            .await
+            .expect("outbox")
+            .is_empty(),
+        "a refused write published an event"
+    );
+}

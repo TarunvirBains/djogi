@@ -14,13 +14,13 @@ help: the trait `IntoInsertColumns<TargetAsSourceSource, TargetAsSourceTarget>` 
      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      = help: for that trait implementation, expected `TargetAsSourceTarget`, found `TargetAsSourceSource`
 note: required by a bound in `insert_select::<impl QuerySet<S>>::insert_into`
-    --> djogi/src/query/insert_select.rs:2644:12
+    --> djogi/src/query/insert_select.rs:2645:12
      |
-2576 | impl<S: Model> QuerySet<S> {
+2577 | impl<S: Model> QuerySet<S> {
 ...
-2640 |     pub fn insert_into<T, F, I>(self, f: F) -> InsertSelectStmt<S, T>
+2641 |     pub fn insert_into<T, F, I>(self, f: F) -> InsertSelectStmt<S, T>
 ...
-2644 |         I: IntoInsertColumns<S, T>,
+2645 |         I: IntoInsertColumns<S, T>,
      |            ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `insert_select::<impl QuerySet<S>>::insert_into`
      = note: the full name for the type has been written to '$LONGTYPE_FILE'
      = note: consider using `--verbose` to print the full type name to the console

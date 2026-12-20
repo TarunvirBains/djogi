@@ -1397,6 +1397,35 @@ pub enum DjogiError {
         operation: &'static str,
     },
 
+    /// A write through a proxy model would change rows of a table whose
+    /// storage owner publishes outbox events (`#[model(events)]`).
+    ///
+    /// Event policy belongs to the table's storage owner — the root model
+    /// of the proxy chain — because the outbox belongs to the table. Every
+    /// write of the owner publishes an event built from the owner's whole
+    /// row; a proxy maps its own subset of the columns, so it cannot build
+    /// that event, and writing without one would leave the change
+    /// unpublished. Every write method of such a proxy and the queryset
+    /// `update` / `delete` terminals on it refuse — before any SQL, tenant
+    /// statement or empty-input short-circuit. Write the rows through the
+    /// storage owner.
+    ///
+    /// Classified as **terminal** — the call must change.
+    #[error(
+        "{operation} cannot write rows through proxy `{proxy}`: its table's storage owner \
+         `{owner}` publishes outbox events, which a proxy cannot build — write the rows \
+         through `{owner}`"
+    )]
+    #[non_exhaustive]
+    ProxyEventWrite {
+        /// Rust type name of the proxy the write was called on.
+        proxy: &'static str,
+        /// Rust type name of the table's storage owner.
+        owner: &'static str,
+        /// The refused operation, such as `save` or `queryset update`.
+        operation: &'static str,
+    },
+
     /// Field codec encode failed during CRUD write.
     /// Carries the model, field, and codec ID so operators can identify which
     /// protected field failed from log output. Terminal — not retryable.
@@ -1681,6 +1710,7 @@ impl DjogiError {
     /// | [`ConcurrentReadsRequirePoolContext`](Self::ConcurrentReadsRequirePoolContext) | terminal |
     /// | [`UnsupportedPostgresVersion`](Self::UnsupportedPostgresVersion) | terminal |
     /// | [`EventWriteUnsupported`](Self::EventWriteUnsupported) | terminal |
+    /// | [`ProxyEventWrite`](Self::ProxyEventWrite) | terminal |
     /// The Db row reflects the existing `is_lock_error`
     /// classifier: Postgres SQLSTATEs `40001` (serialization
     /// failure), `40P01` (deadlock detected), and `55P03`
@@ -1793,6 +1823,7 @@ impl DjogiError {
             DjogiError::FieldCodecStartup { .. } => "FieldCodecStartup",
             DjogiError::StorageIdentity { .. } => "StorageIdentity",
             DjogiError::EventWriteUnsupported { .. } => "EventWriteUnsupported",
+            DjogiError::ProxyEventWrite { .. } => "ProxyEventWrite",
             #[cfg(feature = "aes-codec")]
             DjogiError::FieldCodecEncode { .. } => "FieldCodecEncode",
             #[cfg(feature = "aes-codec")]

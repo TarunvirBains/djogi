@@ -33,6 +33,22 @@ method.
 outbox payload — useful for PII, internal scratch fields, or columns
 whose values would be noise to downstream consumers.
 
+### Proxies follow their table's owner
+
+The outbox belongs to the table, so its event policy belongs to the
+table's storage owner: the root model of a `proxy_for` chain. A
+[proxy](./proxy.md) cannot declare `events`, nor `outbox = "ignore"` on a
+field — both are compile errors, since the owner's declarations decide
+what every event of the table carries. A proxy maps its own subset of the
+columns and so cannot build the owner's event; when the owner publishes
+events, every write through the proxy — `create`, `save`, `delete`, the
+bulk methods and their `_insecurely` variants, queryset `update` /
+`delete` — fails with `DjogiError::ProxyEventWrite` before any SQL, hook
+or tenant statement, also for empty input, and `INSERT ... SELECT` /
+`MERGE` into the proxy fail with `DjogiError::EventWriteUnsupported` naming
+the owner. Reading through the proxy is unaffected. Write the rows through
+the owner. A proxy of an owner without events writes as before.
+
 ## Companion table
 
 Each events-model gets a framework-owned `<table>_outbox` companion table from

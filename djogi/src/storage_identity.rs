@@ -62,6 +62,12 @@ pub trait StorageModel {
     /// storage owner; a proxy inherits its parent's (transitively its
     /// owner's), which can include columns the proxy does not map.
     const TABLE_COLUMNS: &'static [StorageColumn] = Self::STORAGE_COLUMNS;
+    /// Whether the table's storage owner publishes outbox events
+    /// (`#[model(events)]`). The model's own declaration for a storage
+    /// owner; a proxy inherits its parent's (transitively its owner's). A
+    /// proxy cannot declare events itself, and refuses every write when
+    /// this is `true`: it could not build the owner's event.
+    const STORAGE_EVENTS: bool;
 }
 
 /// The storage a query on one model addresses: the model's Rust type name,
@@ -86,6 +92,9 @@ pub struct TableStorage {
     /// ([`StorageModel::STORAGE_OWNER`]): `model` itself for a model that
     /// owns its table, the root of the proxy chain for a proxy.
     pub owner: &'static str,
+    /// Whether the storage owner publishes outbox events
+    /// ([`StorageModel::STORAGE_EVENTS`]).
+    pub owner_events: bool,
 }
 
 impl TableStorage {
@@ -101,15 +110,21 @@ impl TableStorage {
             table,
             columns,
             owner: model,
+            owner_events: false,
         }
     }
 
-    /// The same record for a model whose table is owned by `owner` — the
-    /// root of a proxy's chain.
+    /// The same record with the table's storage owner — the model itself,
+    /// or the root of a proxy's chain — and whether that owner publishes
+    /// outbox events.
     #[doc(hidden)]
     #[must_use]
-    pub const fn owned_by(self, owner: &'static str) -> Self {
-        Self { owner, ..self }
+    pub const fn owned_by(self, owner: &'static str, owner_events: bool) -> Self {
+        Self {
+            owner,
+            owner_events,
+            ..self
+        }
     }
 
     /// The declared column `name` refers to. Generated SQL names columns

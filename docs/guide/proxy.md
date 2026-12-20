@@ -227,6 +227,18 @@ declares `pub price: i64` and the proxy declares `pub price: f64`, the
 resulting `FromPgRow` decoding fails at runtime. Keep the field types
 identical between proxy and parent.
 
+## Events
+
+A proxy shares its parent's table, and the table's outbox with it, so the
+event policy is the storage owner's — the root model of the chain. A proxy
+cannot declare `#[model(events)]` or `#[field(outbox = "...")]`; declare
+them on the owner. When the owner publishes events, the proxy cannot build
+the owner's event from its own columns, so every write through it is
+refused with `DjogiError::ProxyEventWrite` before any SQL (and
+`INSERT ... SELECT` / `MERGE` into it with `DjogiError::EventWriteUnsupported`);
+write those rows through the owner. Queries through the proxy are
+unaffected. See [Transactional Outbox](./outbox.md#proxies-follow-their-tables-owner).
+
 ## Composition with `#[model(soft_deletable)]` / `#[model(auditable)]`
 
 **`#[model(soft_deletable)]` — no automatic default-filter inheritance.**
@@ -270,6 +282,8 @@ fire alongside in the normal hook sequence.
   string / `null`); runtime-bound RHS requires hand-implementing
   `Model::default_filter_condition`.
 - `default_order` requires a non-empty array if present.
+- A proxy cannot declare `events` or `#[field(outbox = "...")]`, and refuses
+  every write when its storage owner publishes events.
 - Generic proxies (`#[model(proxy_for = Vehicle<T>)]`) are not yet
   supported — concrete-type proxies only in v0.1.0.
 

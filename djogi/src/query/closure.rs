@@ -328,6 +328,7 @@ where
         // The closure rows are computed and written in SQL, so no outbox
         // event can be built for them.
         if let Some(model) = closure_events_target(
+            crate::outbox::events_model_written_by::<C>(),
             C::descriptor(),
             C::table(),
             ::inventory::iter::<crate::descriptor::ModelDescriptor>(),
@@ -439,16 +440,24 @@ fn check_closure_columns<C: ClosureModel>(
 }
 
 /// The type name of a model that publishes outbox events and whose table
-/// closure materialization would write — the closure model itself, or,
-/// when [`ClosureModel::table`] names another relation, a registered model
-/// mapping it — or `None` when the write publishes nothing.
+/// closure materialization would write, or `None` when the write publishes
+/// nothing.
+///
+/// `own_events_model` is the events model the closure model's own table
+/// belongs to ([`crate::outbox::events_model_written_by`]): the closure
+/// model itself, or the storage owner of a closure model that is a proxy.
+/// It applies whatever [`ClosureModel::table`] returns, since the closure
+/// model's table is written whenever the two name the same relation; when
+/// they differ, a registered model mapping the named relation that
+/// publishes events is reported as well.
 fn closure_events_target<'a>(
+    own_events_model: Option<&'static str>,
     closure: &'static crate::descriptor::ModelDescriptor,
     table: &str,
     registered: impl IntoIterator<Item = &'a crate::descriptor::ModelDescriptor>,
 ) -> Option<&'static str> {
-    if closure.has_outbox {
-        return Some(closure.type_name);
+    if own_events_model.is_some() {
+        return own_events_model;
     }
     if closure.table_name.eq_ignore_ascii_case(table) {
         return None;
@@ -1435,22 +1444,33 @@ mod tests {
         fn closure_writes_refuse_tables_that_publish_events() {
             // The closure model itself publishes events.
             assert_eq!(
-                closure_events_target(&EVENT_ROWS, "event_rows", []),
+                closure_events_target(Some("EventRow"), &EVENT_ROWS, "event_rows", []),
                 Some("EventRow")
+            );
+            // A closure model whose own table belongs to an events owner —
+            // a proxy — is refused even though its table matches.
+            assert_eq!(
+                closure_events_target(Some("Owner"), &PLAIN_CLOSURE, "plain_closure", []),
+                Some("Owner")
             );
             // An overridden table mapped by a registered events model, in
             // any case spelling.
             assert_eq!(
-                closure_events_target(&PLAIN_CLOSURE, "EVENT_ROWS", [&SECRET_ROWS, &EVENT_ROWS]),
+                closure_events_target(
+                    None,
+                    &PLAIN_CLOSURE,
+                    "EVENT_ROWS",
+                    [&SECRET_ROWS, &EVENT_ROWS]
+                ),
                 Some("EventRow")
             );
             // Its own table, or a relation no events model maps.
             assert_eq!(
-                closure_events_target(&PLAIN_CLOSURE, "plain_closure", [&EVENT_ROWS]),
+                closure_events_target(None, &PLAIN_CLOSURE, "plain_closure", [&EVENT_ROWS]),
                 None
             );
             assert_eq!(
-                closure_events_target(&PLAIN_CLOSURE, "secret_rows", [&SECRET_ROWS]),
+                closure_events_target(None, &PLAIN_CLOSURE, "secret_rows", [&SECRET_ROWS]),
                 None
             );
         }

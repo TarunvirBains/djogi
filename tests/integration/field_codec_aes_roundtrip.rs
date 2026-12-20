@@ -2211,10 +2211,9 @@ async fn encrypted_models_never_release_quarantined_outbox_rows(mut ctx: djogi::
     table = "secret_event_box",
     pk = HeerId,
     no_default,
-    proxy_for = SecretEventBox,
-    events
+    proxy_for = SecretEventBox
 )]
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone)]
 pub struct SecretEventLabel {
     pub label: String,
 }

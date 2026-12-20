@@ -2058,11 +2058,12 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// listed on [`execute`](InsertSelectStmt::execute).
     fn validate_execute(&self) -> Result<(), DjogiError> {
         // The inserted rows are computed in SQL and never decoded, so no
-        // event can be built for them: refuse a target that publishes
-        // events rather than insert rows without them.
-        if T::descriptor().has_outbox {
+        // event can be built for them: refuse a target whose table's
+        // storage owner publishes events — the target itself, or the owner
+        // of a proxy target — rather than insert rows without them.
+        if let Some(model) = crate::outbox::events_model_written_by::<T>() {
             return Err(DjogiError::event_write_unsupported(
-                T::descriptor().type_name,
+                model,
                 "INSERT ... SELECT",
             ));
         }

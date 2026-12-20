@@ -603,6 +603,62 @@ pub fn validate_default_references(
     }
 }
 
+/// Reject `#[field(outbox = "...")]` on a proxy's fields.
+///
+/// A proxy never builds an outbox event: event policy, payload exclusions
+/// included, belongs to the table's storage owner, and a proxy of an owner
+/// that publishes events refuses writes altogether. An exclusion declared
+/// on a proxy would therefore never apply, and a reader would take it for
+/// the payload's shape; the owner's declaration is the only one.
+///
+/// # Errors
+///
+/// One error per offending field, spanned on its `outbox` value.
+pub fn validate_proxy_payload_attrs(
+    struct_item: &syn::ItemStruct,
+    model_attrs: &crate::model::attrs::ModelAttrs,
+) -> syn::Result<()> {
+    use syn::spanned::Spanned as _;
+    if model_attrs.proxy_for.is_none() {
+        return Ok(());
+    }
+    let mut errors: Option<syn::Error> = None;
+    for field in &struct_item.fields {
+        for attr in field
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("field"))
+        {
+            let Ok(metas) = attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                // `FieldAttrs::parse` already reported the malformed list.
+                continue;
+            };
+            for meta in metas.iter().filter(|meta| meta.path().is_ident("outbox")) {
+                let span = match meta {
+                    syn::Meta::NameValue(name_value) => name_value.value.span(),
+                    other => other.span(),
+                };
+                let error = syn::Error::new(
+                    span,
+                    "`outbox` cannot be declared on a proxy's field: a proxy never builds an \
+                     outbox event — the table's storage owner decides what its events carry — \
+                     so declare the exclusion on the owner's field",
+                );
+                match &mut errors {
+                    Some(all) => all.combine(error),
+                    None => errors = Some(error),
+                }
+            }
+        }
+    }
+    match errors {
+        Some(errors) => Err(errors),
+        None => Ok(()),
+    }
+}
+
 fn collect_value_comparisons(
     expr: &Expr,
     f_binding: &syn::Ident,

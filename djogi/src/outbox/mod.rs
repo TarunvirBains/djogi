@@ -430,11 +430,66 @@ pub trait EventPayload: Model {
     fn event_payload(&self) -> Result<serde_json::Value, DjogiError>;
 }
 
+/// Whether a write to `M`'s table publishes outbox events.
+///
+/// Event policy belongs to the table's storage owner: an owner that
+/// declares `#[model(events)]` publishes one event per changed row. A proxy
+/// shares its owner's table and outbox but cannot build the owner's event
+/// from its own columns, so a write through a proxy of an owner that
+/// publishes events is refused outright rather than run without its events.
+///
+/// # Errors
+/// [`DjogiError::ProxyEventWrite`] for such a proxy, naming `operation`.
+pub(crate) fn write_publishes_events<M: Model>(
+    operation: &'static str,
+) -> Result<bool, DjogiError> {
+    let descriptor = M::descriptor();
+    if descriptor.proxy_for.is_none() {
+        return Ok(descriptor.has_outbox);
+    }
+    let storage = M::__djogi_table_storage();
+    // `#[model]` refuses `events` on a proxy, so only the owner's policy can
+    // apply; a proxy descriptor that claims events is refused all the same.
+    if storage.owner_events || descriptor.has_outbox {
+        return Err(DjogiError::ProxyEventWrite {
+            proxy: descriptor.type_name,
+            owner: storage.owner,
+            operation,
+        });
+    }
+    Ok(false)
+}
+
+/// The events model whose table a set-based statement into `M` would write,
+/// if any: `M` itself when it publishes events, or its storage owner when
+/// `M` is a proxy of an owner that does. `INSERT ... SELECT`, `MERGE` and
+/// closure materialization compute their rows in SQL and return no row to
+/// build an event from, so they refuse such a target.
+pub(crate) fn events_model_written_by<M: Model>() -> Option<&'static str> {
+    let descriptor = M::descriptor();
+    if descriptor.has_outbox {
+        return Some(descriptor.type_name);
+    }
+    let storage = M::__djogi_table_storage();
+    (descriptor.proxy_for.is_some() && storage.owner_events).then_some(storage.owner)
+}
+
 /// Payload helpers `#[model(events)]`-generated [`EventPayload`] impls call.
 /// Reached through `::djogi::__private::outbox`; not adopter API.
 #[doc(hidden)]
 pub mod __macro_support {
     use super::{DjogiError, Model, Serialize};
+
+    /// Refuse a write through the proxy `M` when its table's storage owner
+    /// publishes outbox events. `#[model]` calls this first in every write
+    /// method of a proxy — before any SQL, hook, tenant statement or
+    /// empty-input short-circuit.
+    ///
+    /// # Errors
+    /// [`DjogiError::ProxyEventWrite`], naming `operation`.
+    pub fn refuse_proxy_write<M: Model>(operation: &'static str) -> Result<(), DjogiError> {
+        super::write_publishes_events::<M>(operation).map(|_| ())
+    }
 
     /// Builds the payload of a model with fields encrypted at rest one
     /// column at a time; the generated impl adds exactly the columns it
