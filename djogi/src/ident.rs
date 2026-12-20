@@ -29,6 +29,16 @@
 /// identity contracts aligned.
 pub(crate) const MAX_IDENT_LEN: usize = 63;
 
+/// Comparison key for unquoted SQL column targets. Macro-generated names
+/// are ASCII and length-checked. Keep the common snake_case path borrowed.
+pub(crate) fn unquoted_key(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
+}
+
 /// Framework-reserved identifier prefix.
 /// Djogi reserves identifiers beginning with `__djogi_` (two leading
 /// underscores + ASCII-case-insensitive `djogi` + underscore) for

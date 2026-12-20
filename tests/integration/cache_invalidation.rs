@@ -525,6 +525,46 @@ async fn bulk_execute_returning_pairs_invalidates_on_commit(ctx: djogi::DjogiCon
 // ---------------------------------------------------------------------------
 
 #[djogi::djogi_test(sync_models = [InvalRow])]
+async fn bulk_update_target_validation_keeps_the_transaction_and_warm_entry(
+    mut ctx: djogi::DjogiContext,
+) {
+    let row = InvalRow::create(
+        &mut ctx,
+        InvalRow {
+            note: "keep".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let id = row.id;
+    let pool = ctx.share_pool().unwrap();
+    let cache = atomic(&pool, |tx| {
+        Box::pin(async move {
+            let cache = tx.punnu::<InvalRow>().expect("registered cache");
+            cache.insert(row).await.unwrap();
+            let statement = InvalRow::objects()
+                .filter(|r| r.id().eq(id))
+                .update(|r| vec![r.note().set("discard".into()), r.note().set("retry".into())]);
+            assert!(matches!(
+                statement.clone().execute(tx).await,
+                Err(DjogiError::Validation(_))
+            ));
+            assert!(matches!(
+                statement.execute_returning_pairs(tx).await,
+                Err(DjogiError::Validation(_))
+            ));
+            assert_eq!(InvalRow::objects().count(tx).await?, 1);
+            Ok::<_, DjogiError>(cache)
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(cache.get(&id).expect("still warm").note, "keep");
+    assert_eq!(InvalRow::get(&mut ctx, id).await.unwrap().note, "keep");
+}
+
+#[djogi::djogi_test(sync_models = [InvalRow])]
 async fn bulk_update_execute_invalidates_on_commit(ctx: djogi::DjogiContext) {
     let pool = ctx
         .share_pool()

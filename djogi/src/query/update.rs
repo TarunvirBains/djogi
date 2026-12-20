@@ -37,7 +37,9 @@
 //! `SqlAccumulator` escape hatch in [`crate::raw`] is still there.
 //! # `updated_at = now()` stamping
 //! The SQL emitter ([`build_update`]) always appends `updated_at = now()`
-//! to the SET list, even when the caller's closure omits it. Parity with
+//! to the SET list. Both update terminals reject manual assignments to this
+//! column and repeated targets before executing a query, including on
+//! `QuerySet::none()`. This preserves parity with
 //! the single-row [`crate::model::Model::save`] path, which also bumps
 //! `updated_at` on every write. Users who need to preserve `updated_at`
 //! across a bulk update reach for the raw escape hatch — same as any
@@ -387,9 +389,30 @@ impl<T: Model> std::fmt::Debug for UpdateStmt<T> {
 }
 
 impl<T: Model> UpdateStmt<T> {
+    // Validate once before tenant setup, the cache-aware path and either
+    // SQL emitter. Only macro-provided column names belong in diagnostics.
+    fn validate(&self, terminal: &str) -> Result<(), DjogiError> {
+        self.qs.validate_mutation_read_tail(terminal)?;
+        let mut targets = std::collections::HashSet::new();
+        for assignment in &self.assignments {
+            let column = assignment.column;
+            if column.eq_ignore_ascii_case("updated_at") {
+                return Err(DjogiError::Validation(format!(
+                    "{terminal} automatically sets `updated_at`. Remove the explicit assignment."
+                )));
+            }
+            if self.assignments.len() > 1 && !targets.insert(crate::ident::unquoted_key(column)) {
+                return Err(DjogiError::Validation(format!(
+                    "{terminal} assigns column `{column}` more than once"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Run the accumulated UPDATE and return the affected row count.
-    /// Validation for unsupported queryset read-tail state runs first, then
-    /// inert paths short-circuit.
+    /// Validation checks unsupported query modifiers, explicit `updated_at`
+    /// assignments and duplicate column targets before inert paths short-circuit.
     /// Short-circuits to `Ok(0)` when either:
     /// - The underlying queryset is `QuerySet::none()`-derived
     ///   (`is_empty()` is `true`), or
@@ -420,7 +443,7 @@ impl<T: Model> UpdateStmt<T> {
         T: 'ctx,
     {
         async move {
-            self.qs.validate_mutation_read_tail("update")?;
+            self.validate("update")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns
@@ -476,8 +499,8 @@ impl<T: Model> UpdateStmt<T> {
     /// rows are decoded using [`FromJoinedPgRow`] with the `"__djogi_old__"`
     /// and `"__djogi_new__"` prefixes.
     /// # Short-circuits
-    /// Validation for unsupported queryset read-tail state runs first, then
-    /// inert paths short-circuit.
+    /// Validation checks unsupported query modifiers, explicit `updated_at`
+    /// assignments and duplicate column targets before inert paths short-circuit.
     /// Returns `Ok(Vec::new())` without issuing any SQL when:
     /// - The underlying queryset is `QuerySet::none()`-derived.
     /// - The assignment list is empty (an UPDATE with an empty SET list is a
@@ -512,8 +535,7 @@ impl<T: Model> UpdateStmt<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
-            self.qs
-                .validate_mutation_read_tail("execute_returning_pairs")?;
+            self.validate("execute_returning_pairs")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns an
@@ -790,6 +812,27 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].column(), "view_count");
         assert_eq!(out[1].column(), "published");
+    }
+
+    #[test]
+    fn target_validation_folds_unquoted_fields_for_both_terminals() {
+        let column: FieldRef<Fake, i32> = FieldRef::new("view_count");
+        let alias: FieldRef<Fake, i32> = FieldRef::new("VIEW_COUNT");
+        let clock: FieldRef<Fake, crate::prelude::DateTime> = FieldRef::new("UPDATED_AT");
+        for qs in [QuerySet::<Fake>::new(), QuerySet::<Fake>::new().none()] {
+            let duplicate = qs
+                .clone()
+                .update(|_| vec![column.set(1), alias.set_field(column)]);
+            let timestamp = qs.update(|_| clock.set(crate::prelude::DateTime::now_utc()));
+            for terminal in ["update", "execute_returning_pairs"] {
+                for stmt in [&duplicate, &timestamp] {
+                    assert!(matches!(
+                        stmt.validate(terminal),
+                        Err(DjogiError::Validation(_))
+                    ));
+                }
+            }
+        }
     }
 
     #[test]
