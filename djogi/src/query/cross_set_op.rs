@@ -770,6 +770,7 @@ where
 
     /// Render the full cross-model set-op SQL for test assertions.
     /// **Internal-test plumbing — never call from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, DjogiError> {
         let acc = build_cross_set_op_select(self)?;
@@ -778,6 +779,7 @@ where
 
     /// Render the count SQL + post-strip bind count for test assertions.
     /// **Internal-test plumbing — never call from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __count_sql_for_test(&self) -> Result<(String, u32), DjogiError> {
         let acc = build_cross_set_op_count(self)?;

@@ -140,18 +140,16 @@ where
     /// portable predicate lowering, joined-select qualification) reach
     /// for this hook to assert the textual contract directly without
     /// needing `pg_stat_statements` server-side configuration. Mirrors
-    /// the pre-existing `VisageQuerySet::__sql_for_test` shape.
-    /// The double-underscore prefix is the framework's
-    /// `feedback_macro_path_routing` convention for "macro-internal
-    /// public-by-necessity surface, do not depend on" — same as
-    /// `__make_field_ref_with_path` and friends. The method stays
-    /// `pub` (cross-crate test access requires it) but `#[doc(hidden)]`
-    /// keeps it out of rustdoc.
-    /// Introduces this helper so the regression test
-    /// `phase8eta_queryset_filter_preservation` can verify SQL parity
-    /// through the post-flip root accessor surface. Returns the raw SQL
-    /// string only; callers needing both SQL and binds use the
-    /// underlying `build_select` (crate-private) instead.
+    /// the `VisageQuerySet::__sql_for_test` shape.
+    /// The double-underscore prefix marks public-by-necessity surface
+    /// nothing should depend on, like `__make_field_ref_with_path` and
+    /// friends. The method is `pub` because integration-test crates
+    /// call it, exists only with the `testing` feature (or under
+    /// `cfg(test)`) so a production build cannot reach it, and is
+    /// `#[doc(hidden)]`. Returns the raw SQL string only; callers
+    /// needing both SQL and binds use the underlying `build_select`
+    /// (crate-private) instead.
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, crate::DjogiError> {
         let acc = crate::query::sql::build_select(self).map_err(crate::DjogiError::from)?;

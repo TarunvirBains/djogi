@@ -180,6 +180,7 @@ impl<L: Model + FromJoinedPgRow + FromPgRow, R: Model + FromJoinedPgRow + FromPg
     /// Build the lateral SELECT SQL this queryset would execute, without
     /// touching a database. **Internal-test plumbing — never call
     /// this from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String> {
         let acc = self.build_sql(false, false, None)?;
@@ -190,6 +191,7 @@ impl<L: Model + FromJoinedPgRow + FromPgRow, R: Model + FromJoinedPgRow + FromPg
     /// Build the lateral COUNT SQL this queryset would execute, without
     /// touching a database. **Internal-test plumbing — never call
     /// this from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __count_sql_for_test(&self) -> Result<String> {
         let acc = self.build_sql(false, true, None)?;
@@ -264,6 +266,7 @@ impl<L: Model + FromJoinedPgRow + FromPgRow, R: Model + FromJoinedPgRow + FromPg
     /// Build the lateral SELECT SQL this queryset would execute, without
     /// touching a database. **Internal-test plumbing — never call
     /// this from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String> {
         let acc = self.build_sql(true, false, None)?;
@@ -274,6 +277,7 @@ impl<L: Model + FromJoinedPgRow + FromPgRow, R: Model + FromJoinedPgRow + FromPg
     /// Build the lateral COUNT SQL this queryset would execute, without
     /// touching a database. **Internal-test plumbing — never call
     /// this from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __count_sql_for_test(&self) -> Result<String> {
         let acc = self.build_sql(true, true, None)?;

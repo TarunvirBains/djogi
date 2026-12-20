@@ -491,6 +491,16 @@ jobs:
           --test event_write_atomicity
           --test event_write_coverage
 
+      - name: SQL-shape targets
+        # DB-free SQL-shape pins. They read rendered SQL through the
+        # queryset inspection helpers, which exist only with `testing` (the
+        # trigram target also needs `trgm`), so the targets declare
+        # `required-features` and the default-feature workspace sweep skips
+        # them.
+        run: |
+          cargo test -p djogi --features testing --test cross_set_op_sql_shape --test lateral_sql_shape --test visage_traversal_shape --test queryset_filter_preservation --test proxy_visage_default_filter --test cte_sql_shape --test placeholder_composition
+          cargo test -p djogi --features trgm,testing --test trgm_sql_shape
+
       - name: Outbox worker gate
         # The worker primitives compile only with `outbox`, and the target
         # seeds legacy outbox rows through `djogi::testing`.

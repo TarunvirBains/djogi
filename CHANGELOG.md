@@ -135,6 +135,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The SQL inspection helpers require `testing`.** The hidden
+  `__sql_for_test` / `__count_sql_for_test` methods of `QuerySet`,
+  `VisageQuerySet`, `SetOpQuerySet`, `CrossModelSetOpQuerySet`,
+  `CteQuerySet` and the lateral querysets now exist only with the `testing`
+  feature, like the other test-only hooks; `#[doc(hidden)]` alone left
+  them callable from production code (#514).
+
 - **Snapshots without recorded encrypted-column identities must adopt
   them explicitly.** A migration snapshot written before encrypted-column
   identities were recorded holds the codec but not the identity, and the

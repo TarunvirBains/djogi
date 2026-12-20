@@ -460,6 +460,7 @@ harness = true
 name = "visage_traversal_shape"
 path = "../tests/internal/visage_traversal_shape.rs"
 harness = true
+required-features = ["testing"]
 
 # PR3 — `QuerySet::filter` SQL parity through the post-flip
 # root accessor surface. Pins simple equality, AND composition,
@@ -472,6 +473,7 @@ harness = true
 name = "queryset_filter_preservation"
 path = "../tests/internal/queryset_filter_preservation.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "select_narrowing_live"
@@ -502,6 +504,7 @@ harness = true
 name = "proxy_visage_default_filter"
 path = "../tests/internal/proxy_visage_default_filter.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "ensure_enum_type_live"
@@ -928,6 +931,7 @@ required-features = ["testing"]
 name = "cte_sql_shape"
 path = "../tests/internal/cte_sql_shape.rs"
 harness = true
+required-features = ["testing"]
 
 # Composed queries renumber bind placeholders only. No live database: runs
 # against the SQL builders through the `__sql_for_test` hooks.
@@ -935,6 +939,7 @@ harness = true
 name = "placeholder_composition"
 path = "../tests/internal/placeholder_composition.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "lateral_sql_shape"
@@ -1313,7 +1318,7 @@ required-features = ["notify"]
 name = "trgm_sql_shape"
 path = "../tests/internal/trgm_sql_shape.rs"
 harness = true
-required-features = ["trgm"]
+required-features = ["trgm", "testing"]
 
 # Issue #83 — macro-path integration coverage for PK
 # no-id-index and field-level index synthesis.

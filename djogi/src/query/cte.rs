@@ -887,6 +887,7 @@ pub(crate) fn build_cte_exists<M: Model + FromPgRow>(
 }
 
 impl<M: Model + FromPgRow> CteQuerySet<M> {
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, DjogiError> {
         let acc = build_cte_select(self)?;

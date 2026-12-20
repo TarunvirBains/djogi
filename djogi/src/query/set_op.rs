@@ -916,6 +916,7 @@ impl<T: Model> SetOpQuerySet<T> {
     /// Mirrors [`QuerySet::__sql_for_test`] — returns just the SQL
     /// string. Tests that pin the textual SQL contract reach for this
     /// hook instead of `pg_stat_statements` server-side.
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, DjogiError>
     where
@@ -933,6 +934,7 @@ impl<T: Model> SetOpQuerySet<T> {
     /// Returns `(sql, bind_count)` so tests can assert both the SQL
     /// shape and the post-strip bind cardinality (outer `LIMIT` /
     /// `OFFSET` bind slots are removed from the count emission).
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __count_sql_for_test(&self) -> Result<(String, u32), DjogiError>
     where

@@ -366,16 +366,17 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
     /// Render the SQL string this queryset would send to Postgres.
     /// **This is internal-test plumbing — never call this from adopter
     /// code.** The emitted SQL is implementation-detail and has no
-    /// stability guarantee across phases. Tests that pin SELECT
+    /// stability guarantee across releases. Tests that pin SELECT
     /// narrowing use this hook to assert the textual shape directly
     /// without needing `pg_stat_statements` server-side configuration
     /// (which is unavailable on most Postgres test environments).
-    /// The double-underscore prefix is the framework's
-    /// `feedback_macro_path_routing` convention for "macro-internal
-    /// public-by-necessity surface, do not depend on" — same as
-    /// `__make_field_ref_with_path` and friends. The method stays
-    /// `pub` (cross-crate test access requires it) but `#[doc(hidden)]`
-    /// keeps it out of rustdoc.
+    /// The double-underscore prefix marks public-by-necessity surface
+    /// nothing should depend on, like `__make_field_ref_with_path` and
+    /// friends. The method is `pub` because integration-test crates
+    /// call it, exists only with the `testing` feature (or under
+    /// `cfg(test)`) so a production build cannot reach it, and is
+    /// `#[doc(hidden)]`.
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> String {
         let acc = build_visage_select(self).expect("visage select");
