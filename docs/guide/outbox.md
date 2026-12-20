@@ -117,29 +117,38 @@ your application.
 
 ## Payload policy
 
-The payload is the row serialized to JSON minus any
-`#[field(outbox = "ignore")]` columns. `serde::Serialize` must be
-derived on the model. The outbox emitter tolerates non-object serde
-shapes (tuple structs, enums) and leaves them unfiltered — only
+Both outbox emitters — the per-row writes and the batched `Save` rows of
+`execute_returning_pairs` — build each payload through the model's
+`djogi::outbox::EventPayload` impl, which `#[model(events)]` generates, so
+every action shares one shape.
+
+For a model with no field encrypted at rest, the payload is the row
+serialized to JSON minus any `#[field(outbox = "ignore")]` columns.
+`serde::Serialize` must be derived on the model, and serde attributes such as
+`rename_all` shape the keys. The emitter tolerates non-object serde shapes
+(tuple structs, enums) and leaves them unfiltered — only
 `serde_json::Value::Object` payloads have the exclude filter applied.
 
 ### Encrypted-at-rest fields are never published
 
 Fields that use an at-rest codec
 (`#[field(protected(codec = "aes256_gcm_v1"))]`, see
-[Encrypted at Rest](./encrypted-at-rest.md)) are always omitted from the
-payload — on `create`, `save`, `delete`, the bulk methods, and the
-`*_returning` variants — without an `outbox = "ignore"` annotation. The
-primary table stores those values as ciphertext; copying the decrypted
-value into the outbox would put the secret back at rest in plaintext and
-hand it to every downstream publisher. Consumers that need the value read
-the row through the typed API.
+[Encrypted at Rest](./encrypted-at-rest.md)) are never in the payload — on
+`create`, `save`, `delete`, the bulk methods, and the `*_returning` variants
+— without an `outbox = "ignore"` annotation. The primary table stores those
+values as ciphertext; copying the decrypted value into the outbox would put
+the secret back at rest in plaintext and hand it to every downstream
+publisher. Consumers that need the value read the row through the typed API.
 
-The omission is keyed by column name, so a model with encrypted fields
-must serialize every field under its column name. If its `Serialize`
-output carries a key that names none of the model's columns — a serde
-`rename` / `rename_all`, a `flatten`, or a hand-written impl that emits
-other keys — or is not a JSON object, the emitter cannot prove the
-encrypted value is absent and refuses the outbox write with
-`DjogiError::Validation`. The refusal surfaces from the CRUD call itself;
-inside `atomic()` the primary write rolls back with it.
+A model with an encrypted field never has its whole row serialized for the
+outbox. Its payload is a JSON object built column by column from the
+columns `#[model]` enumerated: every column that is neither encrypted nor
+`outbox = "ignore"` — `id`, `created_at` and `updated_at` included — is
+serialized on its own, through the field type's `Serialize` impl, under its
+column name. A relation field contributes its key. The model's own
+`Serialize` impl plays no part: serde renames do not change the payload
+keys, and a hand-written impl that writes the decrypted value under another
+key, nests it, emits it as a key, fails with it or panics is never called.
+The model does not need to implement `Serialize` at all. A column whose type
+has no `Serialize` impl is a compile error at its declaration — mark it
+`outbox = "ignore"` or give the type an impl.

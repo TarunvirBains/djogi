@@ -141,6 +141,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fields()` constructor in place of `Cacheable::fields()`, and rejects
   `#[model(watermark_field = "...")]` (#515).
 
+- **Outbox payloads come from `EventPayload`.** `#[model(events)]` now
+  implements the new `djogi::outbox::EventPayload` trait, and
+  `outbox::emit_event` / `emit_save_events_batch` take `T: EventPayload`
+  instead of `T: Model + Serialize`, so single-row and batched events build
+  each payload the same way. The payload of a model without encrypted
+  fields is unchanged.
+
 - **Models encrypted at rest format and serialize without plaintext.** A
   model value holds its encrypted fields decrypted, and the derived `Debug`
   printed them into logs, panic messages and the `Debug` of returning pairs,
@@ -423,13 +430,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row, so every `save`, `delete`, `*_returning`, and bulk write of a model
   with a `#[field(protected(codec = "..."))]` field wrote that field's
   plaintext into `<table>_outbox` even though the primary table stored
-  ciphertext. Encrypted columns are now always stripped from the payload,
-  with no `outbox = "ignore"` annotation needed. Because stripping is keyed
-  by column name, a model with encrypted fields whose `Serialize` output
-  carries keys that name none of its columns (serde `rename` /
-  `rename_all` / `flatten`, or a hand-written impl) — or that is not a JSON
-  object — now has its outbox write refused with `DjogiError::Validation`
-  instead of risking a plaintext copy (#514).
+  ciphertext. Such a model's payload is now projected column by column:
+  each column that is neither encrypted nor `outbox = "ignore"` is
+  serialized on its own under its canonical column name, encrypted columns
+  are never read, and the model's own `Serialize` impl is never called — so
+  serde renames, flattening, or a hand-written impl that aliases, nests,
+  keys, fails with or panics on the decrypted value cannot reach the
+  payload, and the model need not implement `Serialize`. Models without
+  encrypted fields keep their serialized-row payload (#514).
 
 - `Model::create`, `create_with_id`, and `create_or_find` now encrypt
   `#[field(protected(codec = "..."))]` fields. They bound the plaintext, so

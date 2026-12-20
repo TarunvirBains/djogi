@@ -138,8 +138,18 @@ pub mod __private {
     /// `::djogi::*` only; the macro never names upstream crates directly.
     pub use rust_decimal;
     pub use serde;
+    /// `serde_json` re-export: the `EventPayload` impl `#[model(events)]`
+    /// emits returns a `serde_json::Value`.
+    pub use serde_json;
     pub use tokio;
     pub use tokio_postgres;
+
+    /// Payload helpers for the `EventPayload` impl `#[model(events)]`
+    /// emits: the column-by-column builder of a model with fields
+    /// encrypted at rest and the serialized-row payload of any other model.
+    pub mod outbox {
+        pub use crate::outbox::__macro_support::{EventColumns, serialized_row};
+    }
 
     /// New SQL substrate re-exports for macro-emitted code.
     /// Macro emission routes through `::djogi::__private::pg::*` rather than

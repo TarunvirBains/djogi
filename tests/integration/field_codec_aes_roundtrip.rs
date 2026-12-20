@@ -23,9 +23,11 @@
 // 4. **Proxies share their parent's identity.** A proxy reads ciphertext
 //    its parent wrote and vice versa, including through joined and
 //    `RETURNING` old/new decoding.
-// 5. **Encrypted fields never reach the outbox.** Payloads of an `events`
-//    model omit encrypted columns on every action, and a model whose
-//    `Serialize` renames keys is refused rather than risking a plaintext copy.
+// 5. **Encrypted fields never reach the outbox.** The payload of an `events`
+//    model with encrypted fields is projected column by column on every
+//    action, single and batched: exactly its plain, non-ignored columns under
+//    canonical names, whatever its own `Serialize` impl does — renames,
+//    aliasing the token, failing or panicking.
 // 6. **Encrypted models are never cached.** No boot-time `Punnu` is
 //    registered for a model that maps an encrypted column, while plain models
 //    in the same binary stay cached.
@@ -434,13 +436,18 @@ fn secret_event(label: &str, token: &str, recovery: Option<&str>) -> SecretEvent
     }
 }
 
-/// `events` model whose `Serialize` renames keys, so the outbox cannot prove
-/// the encrypted column is absent from its payload.
+/// `events` model whose own `Serialize` renames keys. Its outbox payload is
+/// still keyed by canonical column name: the payload is projected column by
+/// column and never runs the model's serializer. It also carries a nullable
+/// encrypted field, an `outbox = "ignore"` column and a relation key.
 #[model(table = "renamed_secret_event_box", pk = HeerId, no_default, events)]
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenamedSecretEventBox {
     pub display_label: String,
+    #[field(outbox = "ignore", rationale = "operator-only note")]
+    pub operator_note: String,
+    pub member: Option<ForeignKey<SecretMember>>,
     #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
@@ -448,7 +455,83 @@ pub struct RenamedSecretEventBox {
         codec = "aes256_gcm_v1"
     ))]
     pub api_token: String,
+    #[serde(skip_serializing)]
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "nullable encrypted value under a renamed serde key",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub recovery: Option<String>,
 }
+
+/// Declares an `events` model with an encrypted field and a hostile,
+/// hand-written `Serialize` impl (`$body`, with the row bound to `$row`).
+/// The outbox payload is built column by column and must never run it.
+macro_rules! hostile_event_model {
+    ($(#[$doc:meta])* $name:ident, $table:tt, |$row:ident, $serializer:ident| $body:block) => {
+        $(#[$doc])*
+        #[model(table = $table, pk = HeerId, no_default, events)]
+        #[derive(Clone)]
+        pub struct $name {
+            pub label: String,
+            pub member: Option<ForeignKey<SecretMember>>,
+            #[field(protected(
+                sensitivity = "secret",
+                rationale = "token a hostile serializer tries to leak",
+                codec = "aes256_gcm_v1"
+            ))]
+            pub token: String,
+        }
+
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, $serializer: S) -> Result<S::Ok, S::Error> {
+                let $row = self;
+                $body
+            }
+        }
+    };
+}
+
+hostile_event_model!(
+    /// Writes the token under allowed keys, nested, and as a key.
+    AliasingSecretEvents,
+    "aliasing_secret_events",
+    |row, serializer| {
+        use serde::ser::SerializeMap as _;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("label", &row.token)?;
+        map.serialize_entry("id", &row.token)?;
+        map.serialize_entry("nested", &[("token", &row.token)])?;
+        map.serialize_entry(&row.token, "as-a-key")?;
+        map.end()
+    }
+);
+
+hostile_event_model!(
+    /// Serializes the whole row as the bare token string.
+    ScalarSecretEvents,
+    "scalar_secret_events",
+    |row, serializer| { serializer.serialize_str(&row.token) }
+);
+
+hostile_event_model!(
+    /// Fails with an error that quotes the token.
+    FailingSecretEvents,
+    "failing_secret_events",
+    |row, _serializer| {
+        Err(serde::ser::Error::custom(format!(
+            "cannot serialize {}",
+            row.token
+        )))
+    }
+);
+
+hostile_event_model!(
+    /// Panics: any call fails the write it happens in.
+    PanickingSecretEvents,
+    "panicking_secret_events",
+    |_row, _serializer| { panic!("the hostile serializer ran") }
+);
 
 fn global_key() -> BucketKey {
     BucketKey {
@@ -1474,6 +1557,60 @@ async fn derived_serialization_omits_encrypted_fields(mut ctx: djogi::DjogiConte
 // Outbox mirror
 // ───────────────────────────────────────────────────────────────────────────
 
+/// The keys of an outbox payload, which must be a JSON object, sorted.
+fn payload_keys(entry: &djogi::testing::OutboxRowForTest) -> Vec<&str> {
+    let mut keys: Vec<&str> = entry
+        .payload
+        .as_object()
+        .unwrap_or_else(|| panic!("`{}` outbox payload is a JSON object", entry.action))
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// Assert no outbox payload carries any of `plaintexts`. A failure names the
+/// action and the plaintext, never the payload that carried it.
+fn assert_payloads_omit(outbox: &[djogi::testing::OutboxRowForTest], plaintexts: &[&str]) {
+    for entry in outbox {
+        let text = entry.payload.to_string();
+        for plaintext in plaintexts {
+            assert!(
+                !text.contains(plaintext),
+                "`{}` outbox payload carries the decrypted value {plaintext:?}",
+                entry.action,
+            );
+        }
+    }
+}
+
+/// The payload's `id` is the row's primary key, the one in `row_id`.
+fn assert_payload_id_is_row_id(entry: &djogi::testing::OutboxRowForTest) {
+    assert_eq!(
+        entry.payload["id"].as_str(),
+        Some(entry.row_id.as_str()),
+        "`{}` payload id",
+        entry.action
+    );
+}
+
+async fn create_member(ctx: &mut djogi::DjogiContext, name: &str) -> SecretMember {
+    SecretMember::create(
+        ctx,
+        SecretMember {
+            id: sentinel_id(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            name: name.to_string(),
+        },
+    )
+    .await
+    .expect("create member")
+}
+
+/// Every action of an `events` model with encrypted fields — single-row and
+/// batched — publishes exactly its plain columns and never an encrypted one.
 #[djogi::djogi_test(sync_models = [SecretEventBox])]
 async fn outbox_payloads_never_carry_encrypted_fields(mut ctx: djogi::DjogiContext) {
     let plaintexts = [
@@ -1498,81 +1635,241 @@ async fn outbox_payloads_never_carry_encrypted_fields(mut ctx: djogi::DjogiConte
     )
     .await
     .expect("bulk_create");
-    row.delete(&mut ctx).await.expect("delete");
     assert_eq!(bulk.len(), 1);
+    let pairs = SecretEventBox::objects()
+        .filter(|f| f.label().eq("bulk"))
+        .update(|f| f.label().set("bulk-renamed".to_string()))
+        .execute_returning_pairs(&mut ctx)
+        .await
+        .expect("execute_returning_pairs");
+    assert_eq!(pairs.len(), 1);
+    row.delete(&mut ctx).await.expect("delete");
 
     let outbox = djogi::testing::outbox_rows_for_test(&mut ctx, "secret_event_box_outbox")
         .await
         .expect("read outbox rows");
     let actions: Vec<&str> = outbox.iter().map(|r| r.action.as_str()).collect();
-    assert_eq!(actions, ["create", "save", "create", "delete"]);
+    assert_eq!(actions, ["create", "save", "create", "save", "delete"]);
+    let labels: Vec<&str> = outbox
+        .iter()
+        .map(|r| r.payload["label"].as_str().expect("label"))
+        .collect();
+    assert_eq!(
+        labels,
+        ["created", "created", "bulk", "bulk-renamed", "created"]
+    );
     for entry in &outbox {
-        let payload = entry
-            .payload
-            .as_object()
-            .expect("outbox payload is a JSON object");
-        assert!(payload.contains_key("label"), "{payload:?}");
-        assert!(payload.contains_key("id"), "{payload:?}");
-        for encrypted in ["token", "recovery"] {
-            assert!(
-                !payload.contains_key(encrypted),
-                "`{}` outbox payload must omit encrypted `{encrypted}`: {payload:?}",
-                entry.action,
-            );
-        }
-        let text = entry.payload.to_string();
-        for plaintext in plaintexts {
-            assert!(
-                !text.contains(plaintext),
-                "`{}` outbox payload leaked {plaintext:?}: {text}",
-                entry.action,
-            );
-        }
+        assert_eq!(
+            payload_keys(entry),
+            ["created_at", "id", "label", "updated_at"],
+            "`{}` publishes exactly the plain columns",
+            entry.action
+        );
+        assert_payload_id_is_row_id(entry);
     }
+    assert_payloads_omit(&outbox, &plaintexts);
 }
 
-#[djogi::djogi_test(sync_models = [RenamedSecretEventBox])]
-async fn outbox_refuses_payload_keys_that_name_no_column(mut ctx: djogi::DjogiContext) {
-    let result = djogi::transaction::atomic(&mut ctx, |tx| {
-        Box::pin(async move {
-            RenamedSecretEventBox::create(
-                tx,
-                RenamedSecretEventBox {
-                    id: sentinel_id(),
-                    created_at: DateTime::UNIX_EPOCH,
-                    updated_at: DateTime::UNIX_EPOCH,
-                    display_label: "renamed".to_string(),
-                    api_token: "renamed-plaintext-token".to_string(),
-                },
-            )
-            .await
-        })
-    })
-    .await;
-    match result {
-        Err(DjogiError::Validation(msg)) => {
-            assert!(msg.contains("`RenamedSecretEventBox`"), "{msg}");
-            assert!(
-                !msg.contains("renamed-plaintext-token"),
-                "the refusal must not echo the plaintext: {msg}"
-            );
-        }
-        other => panic!("expected DjogiError::Validation, got {other:?}"),
-    }
+/// A model with encrypted fields publishes under canonical column names even
+/// when its own `Serialize` renames keys: the payload is projected column by
+/// column. Ignored columns and nullable encrypted values (present or absent)
+/// stay out; a relation contributes its key.
+#[djogi::djogi_test(sync_models = [SecretMember, RenamedSecretEventBox])]
+async fn outbox_payloads_use_canonical_column_names(mut ctx: djogi::DjogiContext) {
+    let member = create_member(&mut ctx, "renamed-member").await;
+    let renamed = |label: &str, recovery: Option<&str>| RenamedSecretEventBox {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        display_label: label.to_string(),
+        operator_note: "operator-only-note".to_string(),
+        member: Some(ForeignKey::new(member.id)),
+        api_token: "renamed-plaintext-token".to_string(),
+        recovery: recovery.map(str::to_string),
+    };
+    let row = RenamedSecretEventBox::create(&mut ctx, renamed("renamed", Some("renamed-recovery")))
+        .await
+        .expect("create");
+    // The model's own serialization renames its keys.
+    let own = serde_json::to_value(&row).expect("serialize");
+    assert!(own.get("displayLabel").is_some(), "{own}");
+    RenamedSecretEventBox::bulk_create(&mut ctx, vec![renamed("renamed-bulk", None)])
+        .await
+        .expect("bulk_create");
+    row.delete(&mut ctx).await.expect("delete");
 
-    // The refusal rolled the surrounding transaction back: no row, no outbox
-    // entry, and therefore no plaintext copy anywhere.
-    assert_eq!(
-        RenamedSecretEventBox::objects()
-            .count(&mut ctx)
-            .await
-            .expect("count"),
-        0,
-    );
     let outbox = djogi::testing::outbox_rows_for_test(&mut ctx, "renamed_secret_event_box_outbox")
         .await
         .expect("read outbox rows");
-    assert!(outbox.is_empty(), "{outbox:?}");
+    let actions: Vec<&str> = outbox.iter().map(|r| r.action.as_str()).collect();
+    assert_eq!(actions, ["create", "create", "delete"]);
+    let member_key = serde_json::to_value(member.id).expect("serialize key");
+    for entry in &outbox {
+        assert_eq!(
+            payload_keys(entry),
+            ["created_at", "display_label", "id", "member", "updated_at"],
+            "`{}` publishes canonical column names only",
+            entry.action
+        );
+        assert_eq!(entry.payload["member"], member_key, "relation key");
+        assert_payload_id_is_row_id(entry);
+    }
+    assert_payloads_omit(
+        &outbox,
+        &[
+            "renamed-plaintext-token",
+            "renamed-recovery",
+            "operator-only-note",
+        ],
+    );
+}
+
+/// Run every outbox-emitting action against one hostile-serializer model and
+/// check each payload is the canonical projection: exactly its plain
+/// columns, the relation key and the right label — never the token, which
+/// the model's `Serialize` impl would alias, nest, key, fail with or panic
+/// on.
+macro_rules! assert_hostile_events_publish_the_projection {
+    ($ctx:expr, $model:ident, $outbox:literal) => {{
+        let ctx: &mut djogi::DjogiContext = $ctx;
+        const TOKEN: &str = "hostile-canary-token";
+        let member = create_member(ctx, "hostile-member").await;
+        let mut row = $model::create(
+            ctx,
+            $model {
+                id: sentinel_id(),
+                created_at: DateTime::UNIX_EPOCH,
+                updated_at: DateTime::UNIX_EPOCH,
+                label: "hostile".to_string(),
+                member: Some(ForeignKey::new(member.id)),
+                token: TOKEN.to_string(),
+            },
+        )
+        .await
+        .expect("create");
+        row.label = "hostile-saved".to_string();
+        row.save(ctx).await.expect("save");
+        let pair = row
+            .update_returning_pair(ctx)
+            .await
+            .expect("update_returning_pair");
+        assert_eq!(pair.new.token, TOKEN);
+        let pairs = $model::objects()
+            .update(|f| f.label().set("hostile-bulk".to_string()))
+            .execute_returning_pairs(ctx)
+            .await
+            .expect("execute_returning_pairs");
+        let [bulk] = <[_; 1]>::try_from(pairs).expect("one updated row");
+        bulk.new.delete(ctx).await.expect("delete");
+
+        let outbox = djogi::testing::outbox_rows_for_test(ctx, $outbox)
+            .await
+            .expect("read outbox rows");
+        let actions: Vec<&str> = outbox.iter().map(|r| r.action.as_str()).collect();
+        assert_eq!(actions, ["create", "save", "save", "save", "delete"]);
+        let labels: Vec<&str> = outbox
+            .iter()
+            .map(|r| r.payload["label"].as_str().expect("label"))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "hostile",
+                "hostile-saved",
+                "hostile-saved",
+                "hostile-bulk",
+                "hostile-bulk"
+            ]
+        );
+        let member_key = serde_json::to_value(member.id).expect("serialize key");
+        for entry in &outbox {
+            assert_eq!(
+                payload_keys(entry),
+                ["created_at", "id", "label", "member", "updated_at"],
+                "`{}` publishes the canonical projection",
+                entry.action
+            );
+            assert_eq!(entry.payload["member"], member_key, "relation key");
+            assert_payload_id_is_row_id(entry);
+        }
+        assert_payloads_omit(&outbox, &[TOKEN]);
+    }};
+}
+
+/// The hostile serializers do what they claim when they run; the outbox
+/// never runs them.
+#[djogi::djogi_test(sync_models = [
+    SecretMember,
+    AliasingSecretEvents,
+    ScalarSecretEvents,
+    FailingSecretEvents,
+    PanickingSecretEvents,
+])]
+async fn outbox_payloads_ignore_hostile_model_serializers(mut ctx: djogi::DjogiContext) {
+    const PROBE: &str = "hostile-probe-token";
+    let probe_aliasing = AliasingSecretEvents {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: "probe".to_string(),
+        member: None,
+        token: PROBE.to_string(),
+    };
+    let aliased = serde_json::to_value(&probe_aliasing).expect("aliasing serializer");
+    assert_eq!(aliased["label"], PROBE, "aliases the token into `label`");
+    assert!(aliased.get(PROBE).is_some(), "writes the token as a key");
+    let scalar = serde_json::to_value(ScalarSecretEvents {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: "probe".to_string(),
+        member: None,
+        token: PROBE.to_string(),
+    })
+    .expect("scalar serializer");
+    assert_eq!(scalar, PROBE, "serializes as the bare token");
+    let failing = FailingSecretEvents {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: "probe".to_string(),
+        member: None,
+        token: PROBE.to_string(),
+    };
+    assert!(serde_json::to_value(&failing).is_err(), "fails");
+    let panicking = PanickingSecretEvents {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: "probe".to_string(),
+        member: None,
+        token: PROBE.to_string(),
+    };
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        serde_json::to_value(&panicking)
+    }));
+    assert!(ran.is_err(), "panics");
+
+    assert_hostile_events_publish_the_projection!(
+        &mut ctx,
+        AliasingSecretEvents,
+        "aliasing_secret_events_outbox"
+    );
+    assert_hostile_events_publish_the_projection!(
+        &mut ctx,
+        ScalarSecretEvents,
+        "scalar_secret_events_outbox"
+    );
+    assert_hostile_events_publish_the_projection!(
+        &mut ctx,
+        FailingSecretEvents,
+        "failing_secret_events_outbox"
+    );
+    assert_hostile_events_publish_the_projection!(
+        &mut ctx,
+        PanickingSecretEvents,
+        "panicking_secret_events_outbox"
+    );
 }
 
 /// The restricted handle of a nullable encrypted field filters on presence:

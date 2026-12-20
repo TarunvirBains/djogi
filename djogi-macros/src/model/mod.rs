@@ -10,6 +10,7 @@ pub mod computed;
 pub mod crud;
 pub mod derived;
 pub mod descriptor;
+pub mod events;
 pub mod exclusion;
 pub mod filter;
 pub mod formatting;
@@ -440,6 +441,12 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         &portable_field_info,
     );
 
+    // 3a. `EventPayload` for `#[model(events)]` — the payload every outbox
+    // emitter writes. A model with a field encrypted at rest gets a
+    // column-by-column projection of its publishable columns; any other
+    // model keeps its serialized row. See `model::events`.
+    let event_payload = events::expand(&struct_item, &model_attrs, &field_attrs, &storage_fields);
+
     // 4b. Cacheable + DeltaSyncCacheable auto-emission — 2.
     // Both arms route through `sassi-codegen` so the surface stays in
     // lock-step with sassi's own `#[derive(Cacheable)]`. The Cacheable
@@ -563,6 +570,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         #from_row
         #from_joined_row
         #model_impl
+        #event_payload
         #descriptor
         #cacheable
         #stubs

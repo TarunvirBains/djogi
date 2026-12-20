@@ -536,7 +536,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// Framework-internal outbox hook for `execute_returning_pairs`/bulk
     /// save-style mutations.
     /// The default implementation is a hidden no-op so non-events models
-    /// compile without `serde::Serialize`/outbox plumbing.
+    /// compile without `EventPayload`/outbox plumbing.
     /// #[model(events)]-annotated implementations override this hook to
     /// emit a single `Save` outbox row per returned `pair.new` payload.
     #[doc(hidden)]
@@ -551,7 +551,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// Framework-internal batched outbox hook for bulk
     /// `execute_returning_pairs` writes.
     /// Default is a hidden no-op so non-events models compile without
-    /// `serde::Serialize`/outbox plumbing.
+    /// `EventPayload`/outbox plumbing.
     #[doc(hidden)]
     fn __djogi_emit_save_outbox_batch<'ctx>(
         ctx: &'ctx mut DjogiContext,

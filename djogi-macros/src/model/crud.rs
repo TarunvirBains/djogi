@@ -200,7 +200,7 @@ pub fn expand(
     // `#[model(table = "...", events)]` opts the model
     // into transactional outbox emission. We inline the outbox call at
     // macro-expansion time (not via a runtime `if has_outbox` branch)
-    // so non-events models do not carry the `serde::Serialize` bound
+    // so non-events models do not carry the `EventPayload` bound
     // implied by `emit_event`. Non-events emits nothing here — the
     // `if` gate on `events` compiles away entirely for those models.
     let emit_outbox_create = if model_attrs.events {

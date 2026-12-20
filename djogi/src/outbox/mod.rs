@@ -57,24 +57,28 @@
 //! the primary row and its outbox companion — the "transactional" in
 //! *transactional outbox* is Postgres' own ACID guarantee, not a
 //! framework-level two-phase dance.
-//! # Payload filtering
-//! `emit_event` serializes the row via `serde_json::to_value` and then
-//! walks `T::descriptor().fields` to strip keys whose
-//! [`FieldDescriptor::outbox_exclude`] flag is set. The exclusion is
-//! key-based (not index-based) so that even if serde's field order
-//! drifts, the filter stays correct.
+//! # Payload construction
+//! Every payload comes from the row's [`EventPayload`] impl, which
+//! `#[model(events)]` generates; [`emit_event`] and
+//! [`emit_save_events_batch`] both call it, so single-row and batched
+//! events share one shape.
 //!
-//! Encrypted-at-rest fields (`#[field(protected(codec = "..."))]`) are
-//! always stripped as well, with no opt-in: the primary table stores
-//! their ciphertext, and an outbox copy of the decoded value would put the
-//! secret back at rest in plaintext and hand it to every downstream
-//! publisher. Because stripping is keyed by column name, a model with
-//! encrypted fields must serialize every field under its column name;
-//! when it does not (a serde `rename` / `rename_all`, a `flatten`, or a
-//! hand-written `Serialize` that emits other keys), the emitter cannot
-//! prove the encrypted value is absent and refuses to write the outbox
-//! row — the surrounding CRUD call fails with [`DjogiError::Validation`]
-//! and its transaction rolls back.
+//! - **A model with no field encrypted at rest** serializes the whole row
+//!   via `serde_json::to_value` and then walks `T::descriptor().fields` to
+//!   strip keys whose [`FieldDescriptor::outbox_exclude`] flag is set. The
+//!   exclusion is key-based (not index-based) so that even if serde's field
+//!   order drifts, the filter stays correct.
+//! - **A model with a field encrypted at rest**
+//!   (`#[field(protected(codec = "..."))]`) never serializes the whole row.
+//!   Its payload is built column by column from the fields the macro
+//!   enumerated: each column that is neither encrypted nor
+//!   `outbox = "ignore"` is serialized on its own, through the field type's
+//!   `Serialize` impl, under its canonical column name, and encrypted
+//!   columns are never read. The model's own `Serialize` impl — which could
+//!   alias the decrypted value under an allowed key, nest it, emit it as a
+//!   key or quote it in an error — plays no part, so the primary table's
+//!   ciphertext never reaches the outbox as plaintext, whatever serde
+//!   attributes or hand-written impls the model carries.
 //! # DDL side-channel (handoff — deferred)
 //! The eventual plan is for the macro to write a DDL stub to
 //! `target/djogi_outbox/{table}_outbox.sql` at build time so the Phase
@@ -161,32 +165,21 @@ impl OutboxAction {
 /// Emit a transactional outbox row for `row` through `ctx`.
 /// Called from macro-generated CRUD bodies exactly when
 /// `T::descriptor().has_outbox` is `true` — i.e. the model opted into
-/// `#[model(events)]`. The caller holds the responsibility of gating
-/// the call: `emit_event` itself always writes, so it must not be
-/// invoked for non-events models.
+/// `#[model(events)]`, which also implements [`EventPayload`] for it. The
+/// caller holds the responsibility of gating the call: `emit_event`
+/// itself always writes, so it must not be invoked for non-events models.
 /// # Error flow
-/// - `serde_json::to_value` failure → `DjogiError::Serde`.
-/// - Payload of a model with encrypted-at-rest fields that does not
-///   serialize as an object keyed by column names →
-///   `DjogiError::Validation` (see *Payload shape*).
+/// - Payload construction failure (a column's — or, for a model without
+///   encrypted fields, the row's — serializer failed) →
+///   `DjogiError::Serde`, carrying the failure category, never the value.
 /// - Database execute failure → `DjogiError::Pg`.
 ///   All are propagated verbatim so the calling CRUD method's `?`
 ///   rolls the transaction back on any failure.
 /// # Payload shape
-/// `serde_json::to_value(row)` produces a `Value::Object` keyed by
-/// the struct's field names (serde's default `rename_all`). The
-/// filter walks `T::descriptor().fields` and removes any key whose
-/// `outbox_exclude` flag is set, plus every encrypted-at-rest field,
-/// so the emitted JSONB carries only the columns the model author
-/// deemed safe to share and never the plaintext of an encrypted
-/// column. Non-object outputs (e.g. a user who derived `Serialize`
-/// for a tuple struct) pass through unfiltered for models without
-/// encrypted fields — `outbox_exclude` keys off column names, which
-/// only exist on record-shaped payloads. For a model with encrypted
-/// fields, a non-object payload or any key that does not name one of
-/// the model's columns is refused, because the omission of the
-/// encrypted value can no longer be verified.
-pub async fn emit_event<T: Model + Serialize>(
+/// The payload is `row.event_payload()` — see [`EventPayload`] for the
+/// shape of a model with and without fields encrypted at rest. A model
+/// with encrypted fields never has its whole row serialized.
+pub async fn emit_event<T: EventPayload>(
     ctx: &mut DjogiContext,
     row: &T,
     action: OutboxAction,
@@ -194,7 +187,7 @@ pub async fn emit_event<T: Model + Serialize>(
 where
     T::Pk: std::fmt::Display,
 {
-    let payload = build_payload(row, T::descriptor())?;
+    let payload = row.event_payload()?;
     // Validate the **derived** outbox table identifier (not the source
     // table alone). The 7-byte `_outbox` suffix can push an otherwise-
     // valid 57-63 byte table name past Postgres's 63-byte identifier
@@ -247,8 +240,10 @@ where
 /// Emit one `Save` outbox row per entry in `rows` using a single batched
 /// `INSERT ... VALUES (...), (...), ...` statement.
 /// This is used by bulk `execute_returning_pairs` to preserve per-row outbox
-/// semantics without issuing one INSERT round-trip per updated row.
-pub async fn emit_save_events_batch<T: Model + Serialize>(
+/// semantics without issuing one INSERT round-trip per updated row. Each
+/// payload is the row's [`EventPayload`], exactly as [`emit_event`] builds
+/// it, and every payload is built before any SQL runs.
+pub async fn emit_save_events_batch<T: EventPayload>(
     ctx: &mut DjogiContext,
     rows: &[&T],
 ) -> Result<(), DjogiError>
@@ -268,7 +263,7 @@ where
 
     let mut payloads = Vec::with_capacity(rows.len());
     for row in rows {
-        payloads.push(build_payload(row, T::descriptor())?);
+        payloads.push(row.event_payload()?);
     }
 
     let action = OutboxAction::Save.as_sql_str();
@@ -337,56 +332,120 @@ fn insert_sql(outbox_table: &str) -> String {
     format!("INSERT INTO {outbox_table} (row_id, action, payload) VALUES ($1, $2, $3)")
 }
 
-/// Serialize `row` into a JSON object, then strip every key the outbox
-/// must not carry: fields the descriptor marks `outbox_exclude` and every
-/// encrypted-at-rest field.
-/// Separated from `emit_event` so the filter semantics are unit-
-/// testable without a database. Accepts `&ModelDescriptor` rather
-/// than re-fetching via `T::descriptor()` so the test callers can
-/// pass a minimal fixture descriptor.
+/// The outbox payload of one row of an `#[model(events)]` model.
+///
+/// # What
+/// `#[model(events)]` implements this trait, and both outbox emitters —
+/// [`emit_event`] for single-row writes and [`emit_save_events_batch`] for
+/// bulk `execute_returning_pairs` — call it for every row they write, so
+/// single and batched events share one payload shape. Application code does
+/// not normally call it.
+///
+/// # Payload shape
+/// - **A model that stores no field encrypted at rest** serializes the
+///   whole row through its `serde::Serialize` impl and drops the columns
+///   marked `#[field(outbox = "ignore")]` — the shape the outbox has always
+///   written: serde renames apply, and a serialization that is not a JSON
+///   object passes through unfiltered.
+/// - **A model with a field encrypted at rest** never serializes the whole
+///   row. Its payload is a JSON object built column by column: every
+///   column that is neither encrypted nor `outbox = "ignore"` — the
+///   framework columns included — is serialized on its own, through the
+///   field type's `Serialize` impl, under its canonical column name. A
+///   relation field contributes its key. Encrypted columns are never read,
+///   and the model's own `Serialize` impl, if it has one, plays no part, so
+///   no serializer can alias, flatten, nest, key or echo an encrypted value
+///   into the payload. A column whose type does not implement `Serialize`
+///   is a compile error at its declaration; mark it `outbox = "ignore"` or
+///   give the type a `Serialize` impl.
+///
 /// # Errors
+/// [`DjogiError::Serde`] when a column's serializer (or, for a model
+/// without encrypted fields, the row's) fails. The error carries the
+/// failure category, never the value.
+pub trait EventPayload: Model {
+    /// Build this row's outbox payload.
+    fn event_payload(&self) -> Result<serde_json::Value, DjogiError>;
+}
+
+/// Payload helpers `#[model(events)]`-generated [`EventPayload`] impls call.
+/// Reached through `::djogi::__private::outbox`; not adopter API.
+#[doc(hidden)]
+pub mod __macro_support {
+    use super::{DjogiError, Model, Serialize};
+
+    /// Builds the payload of a model with fields encrypted at rest one
+    /// column at a time; the generated impl adds exactly the columns it
+    /// may publish.
+    #[derive(Default)]
+    pub struct EventColumns {
+        columns: serde_json::Map<String, serde_json::Value>,
+    }
+
+    impl EventColumns {
+        /// Serialize `value` on its own under `column`.
+        ///
+        /// # Errors
+        /// [`DjogiError::Serde`] when `value`'s serializer fails.
+        pub fn column<V: Serialize + ?Sized>(
+            &mut self,
+            column: &'static str,
+            value: &V,
+        ) -> Result<(), DjogiError> {
+            let value = serde_json::to_value(value)?;
+            self.columns.insert(column.to_owned(), value);
+            Ok(())
+        }
+
+        /// The finished payload: a JSON object of the added columns.
+        pub fn finish(self) -> serde_json::Value {
+            serde_json::Value::Object(self.columns)
+        }
+    }
+
+    /// The payload of a model with no field encrypted at rest: the
+    /// serialized row minus its `outbox = "ignore"` columns.
+    ///
+    /// # Errors
+    /// See [`super::serialized_row_payload`].
+    pub fn serialized_row<T: Model + Serialize>(row: &T) -> Result<serde_json::Value, DjogiError> {
+        super::serialized_row_payload(row, T::descriptor())
+    }
+}
+
+/// Serialize `row` into a JSON value, then strip every key the descriptor
+/// marks `outbox_exclude` — the payload of a model with no field encrypted
+/// at rest.
+/// Separated from the emitters so the filter semantics are unit-testable
+/// without a database. Accepts `&ModelDescriptor` rather than re-fetching
+/// via `T::descriptor()` so the test callers can pass a minimal fixture
+/// descriptor.
+/// # Errors
+/// - `DjogiError::Validation` when the descriptor has a field encrypted at
+///   rest. Such a model's payload is built column by column by its
+///   generated [`EventPayload`] impl; this function refuses before running
+///   any serializer, so the row's `Serialize` impl never sees the
+///   decrypted value and no key it would emit reaches an error message.
 /// - `DjogiError::Serde` when `row` fails to serialize.
-/// - `DjogiError::Validation` when the descriptor has an encrypted-at-rest
-///   field and the payload is not an object, or still holds a key that
-///   names none of the model's columns after stripping — the encrypted
-///   value could be hiding under a renamed or flattened key, so the row is
-///   refused rather than risk writing its plaintext.
-fn build_payload<T: Serialize>(
+fn serialized_row_payload<T: Serialize>(
     row: &T,
     descriptor: &ModelDescriptor,
 ) -> Result<serde_json::Value, DjogiError> {
+    if descriptor.fields.iter().any(is_encrypted_at_rest) {
+        return Err(DjogiError::Validation(format!(
+            "model `{}` stores fields encrypted at rest; its outbox payload is built \
+             column by column by its generated `EventPayload` impl, never by \
+             serializing the whole row",
+            descriptor.type_name,
+        )));
+    }
     let mut value = serde_json::to_value(row)?;
-    let has_encrypted = descriptor.fields.iter().any(is_encrypted_at_rest);
-    match &mut value {
-        serde_json::Value::Object(map) => {
-            for field in descriptor.fields {
-                if field.outbox_exclude || is_encrypted_at_rest(field) {
-                    map.remove(field.name);
-                }
-            }
-            if has_encrypted
-                && let Some(key) = map
-                    .keys()
-                    .find(|key| !descriptor.fields.iter().any(|f| f.name == key.as_str()))
-            {
-                return Err(DjogiError::Validation(format!(
-                    "outbox payload for model `{}` has key `{key}`, which names none of its \
-                     columns; a model with encrypted-at-rest fields must serialize every \
-                     field under its column name (no serde `rename` / `rename_all` / \
-                     `flatten`) so the outbox can prove the encrypted values are omitted",
-                    descriptor.type_name,
-                )));
+    if let serde_json::Value::Object(map) = &mut value {
+        for field in descriptor.fields {
+            if field.outbox_exclude {
+                map.remove(field.name);
             }
         }
-        _ if has_encrypted => {
-            return Err(DjogiError::Validation(format!(
-                "outbox payload for model `{}` did not serialize as a JSON object; a model \
-                 with encrypted-at-rest fields must serialize as an object keyed by column \
-                 name so the outbox can prove the encrypted values are omitted",
-                descriptor.type_name,
-            )));
-        }
-        _ => {}
     }
     Ok(value)
 }
@@ -460,13 +519,13 @@ mod tests {
     }
 
     #[test]
-    fn build_payload_strips_excluded_fields() {
+    fn serialized_row_strips_excluded_fields() {
         let row = TestRow {
             keep: "public",
             secret: "confidential",
         };
         let descriptor = minimal_descriptor_with_exclusions(&["secret"]);
-        let payload = build_payload(&row, &descriptor).unwrap();
+        let payload = serialized_row_payload(&row, &descriptor).unwrap();
 
         let obj = payload.as_object().expect("payload must be an object");
         assert!(obj.contains_key("keep"));
@@ -478,13 +537,13 @@ mod tests {
     }
 
     #[test]
-    fn build_payload_preserves_all_fields_when_no_exclusions() {
+    fn serialized_row_preserves_all_fields_when_no_exclusions() {
         let row = TestRow {
             keep: "a",
             secret: "b",
         };
         let descriptor = minimal_descriptor_with_exclusions(&[]);
-        let payload = build_payload(&row, &descriptor).unwrap();
+        let payload = serialized_row_payload(&row, &descriptor).unwrap();
 
         let obj = payload.as_object().expect("payload must be an object");
         assert!(obj.contains_key("keep"));
@@ -519,86 +578,29 @@ mod tests {
         }
     }
 
-    #[test]
-    fn build_payload_always_strips_encrypted_fields() {
-        let row = TestRow {
-            keep: "public",
-            secret: "plaintext-that-must-not-leak",
-        };
-        let payload = build_payload(&row, &descriptor_with_encrypted_secret()).unwrap();
+    /// A serializer that must never run: the payload of a model with
+    /// encrypted fields is never the serialized row.
+    struct PanickingRow;
 
-        let obj = payload.as_object().expect("payload must be an object");
-        assert_eq!(obj["keep"], serde_json::Value::String("public".into()));
-        assert!(
-            !obj.contains_key("secret"),
-            "encrypted field must be stripped without outbox = \"ignore\": {obj:?}"
-        );
-        assert!(
-            !payload.to_string().contains("plaintext-that-must-not-leak"),
-            "no plaintext anywhere in the payload: {payload}"
-        );
+    impl Serialize for PanickingRow {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            panic!("the row serializer of a model with encrypted fields must not run")
+        }
     }
 
     #[test]
-    fn build_payload_refuses_renamed_keys_when_model_has_encrypted_fields() {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct RenamedRow {
-            keep: &'static str,
-            secret: &'static str,
-        }
-        // `rename_all` leaves single-word keys alone, so rename one field
-        // explicitly to model the "encrypted value under a foreign key" shape.
-        #[derive(Serialize)]
-        struct AliasedRow {
-            keep: &'static str,
-            #[serde(rename = "secretValue")]
-            secret: &'static str,
-        }
-
-        let descriptor = descriptor_with_encrypted_secret();
-        // Unchanged keys still pass: `rename_all = "camelCase"` is a no-op on
-        // single-word field names.
-        build_payload(
-            &RenamedRow {
-                keep: "k",
-                secret: "s",
-            },
-            &descriptor,
-        )
-        .expect("keys that still name columns are accepted");
-
-        let err = build_payload(
-            &AliasedRow {
-                keep: "k",
-                secret: "plaintext-that-must-not-leak",
-            },
-            &descriptor,
-        )
-        .expect_err("a key naming no column must be refused");
+    fn serialized_row_refuses_models_with_encrypted_fields_without_serializing() {
+        let err = serialized_row_payload(&PanickingRow, &descriptor_with_encrypted_secret())
+            .expect_err("a model with encrypted fields has no serialized-row payload");
         let DjogiError::Validation(msg) = &err else {
             panic!("expected DjogiError::Validation, got {err:?}");
         };
         assert!(msg.contains("`TestRow`"), "{msg}");
-        assert!(msg.contains("`secretValue`"), "{msg}");
-        assert!(
-            !msg.contains("plaintext-that-must-not-leak"),
-            "the error must not echo the value: {msg}"
-        );
+        assert!(msg.contains("column by column"), "{msg}");
     }
 
     #[test]
-    fn build_payload_refuses_non_object_payload_when_model_has_encrypted_fields() {
-        #[derive(Serialize)]
-        struct TupleRow(&'static str, &'static str);
-
-        let err = build_payload(&TupleRow("k", "s"), &descriptor_with_encrypted_secret())
-            .expect_err("a non-object payload cannot be proven free of plaintext");
-        assert!(matches!(err, DjogiError::Validation(_)), "{err:?}");
-    }
-
-    #[test]
-    fn build_payload_keeps_permissive_shape_without_encrypted_fields() {
+    fn serialized_row_keeps_permissive_shape_without_encrypted_fields() {
         // Models without encrypted fields keep the historical behaviour:
         // renamed keys and non-object payloads pass through unfiltered.
         #[derive(Serialize)]
@@ -611,7 +613,7 @@ mod tests {
         struct TupleRow(&'static str, &'static str);
 
         let descriptor = minimal_descriptor_with_exclusions(&[]);
-        let payload = build_payload(
+        let payload = serialized_row_payload(
             &AliasedRow {
                 keep: "k",
                 secret: "s",
@@ -620,8 +622,46 @@ mod tests {
         )
         .unwrap();
         assert!(payload.as_object().unwrap().contains_key("keepValue"));
-        let tuple = build_payload(&TupleRow("k", "s"), &descriptor).unwrap();
+        let tuple = serialized_row_payload(&TupleRow("k", "s"), &descriptor).unwrap();
         assert!(tuple.is_array());
+    }
+
+    #[test]
+    fn event_columns_serialize_each_column_under_its_name() {
+        #[derive(Serialize)]
+        struct Nested {
+            depth: u8,
+        }
+        let mut columns = __macro_support::EventColumns::default();
+        columns.column("label", "public").unwrap();
+        columns.column("count", &3_i64).unwrap();
+        columns.column("absent", &Option::<String>::None).unwrap();
+        columns.column("nested", &Nested { depth: 2 }).unwrap();
+        assert_eq!(
+            columns.finish(),
+            serde_json::json!({
+                "label": "public",
+                "count": 3,
+                "absent": null,
+                "nested": { "depth": 2 },
+            })
+        );
+    }
+
+    #[test]
+    fn event_columns_report_a_failing_column_without_its_value() {
+        struct Failing;
+        impl Serialize for Failing {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("column-canary-value"))
+            }
+        }
+        let err = __macro_support::EventColumns::default()
+            .column("broken", &Failing)
+            .expect_err("a failing column fails the payload");
+        assert!(matches!(err, DjogiError::Serde(_)), "{err:?}");
+        let text = format!("{err} {err:?} {err:#?}");
+        assert!(!text.contains("column-canary-value"), "{text}");
     }
 
     #[test]

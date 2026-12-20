@@ -1,0 +1,32 @@
+error[E0277]: the trait bound `djogi::Interval: serde::Serialize` is not satisfied
+   --> $DIR/encrypted_events_unserializable_column.rs:12:9
+    |
+ 12 |     pub every: Interval,
+    |         ^^^^^^^--------
+    |         |      |
+    |         |      required by a bound introduced by this call
+    |         the trait `djogi::prelude::Serialize` is not implemented for `djogi::Interval`
+    |
+    = note: for local types consider adding `#[derive(serde::Serialize)]` to your `djogi::Interval` type
+    = note: for types from other crates check whether the crate offers a `serde` feature flag
+    = help: the following other types implement trait `djogi::prelude::Serialize`:
+              &'a T
+              &'a mut T
+              ()
+              (T,)
+              (T0, T1)
+              (T0, T1, T2)
+              (T0, T1, T2, T3)
+              (T0, T1, T2, T3, T4)
+            and 258 others
+note: required by a bound in `djogi::__private::outbox::EventColumns::column`
+   --> djogi/src/outbox/mod.rs:390:26
+    |
+385 |     impl EventColumns {
+...
+390 |         pub fn column<V: Serialize + ?Sized>(
+    |                          ^^^^^^^^^ required by this bound in `EventColumns::column`
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0277`.
