@@ -8889,6 +8889,51 @@ mod tests {
             .expect("new bucket gamma must skip the gate for a Missing baseline");
     }
 
+    /// Losing a column constraint must stop an upgrade before the next
+    /// migration is recorded or its statements are run.
+    #[allow(clippy::await_holding_lock)]
+    #[djogi_test]
+    async fn apply_refuses_missing_column_uniqueness(mut ctx: DjogiContext) {
+        let guard = acquire_test_workspace_guard();
+        let setup = single_table_plan("drift_handles");
+        let setup_ctx = runner_ctx_with_drift_baseline(
+            &setup,
+            "V20260613000052__drift_unique_setup",
+            DriftBaseline::Disabled,
+        );
+        apply_plan(&mut ctx, &setup, &setup_ctx, &guard)
+            .await
+            .unwrap();
+        let mut baseline =
+            crate::migrate::verify::live_schema_for_repair(&mut ctx, &setup.bucket, None)
+                .await
+                .unwrap();
+        baseline.models.get_mut("drift_handles").unwrap().columns[0].unique = true;
+        let next = single_table_plan("drift_after_handles");
+        let next_ctx = runner_ctx_with_drift_baseline(
+            &next,
+            "V20260613000053__drift_unique_next",
+            DriftBaseline::Snapshot(baseline),
+        );
+        let result = apply_plan(&mut ctx, &next, &next_ctx, &guard).await;
+        assert!(
+            matches!(result, Err(RunnerError::DriftDetected { ref report, .. })
+            if report.diagnostics.iter().any(|d| d.code == "D610")),
+            "{result:?}"
+        );
+        let after = crate::migrate::verify::live_schema_for_repair(&mut ctx, &setup.bucket, None)
+            .await
+            .unwrap();
+        assert!(!after.models.contains_key("drift_after_handles"));
+        assert_eq!(
+            crate::migrate::select_all_ledger_rows(&mut ctx)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     /// Advisory-only (warning-severity) divergence proceeds: an extra live
     /// index produces D611 (Warning), and the gate refuses only on
     /// error-severity drift (`report.has_errors()`).

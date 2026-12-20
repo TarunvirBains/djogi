@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Schema verification and migration preflight report D610 when a column is
+  missing its inline UNIQUE constraint. PostgreSQL-generated alternate names
+  still receive the existing advisory check (#539).
+
 - Test, seed and maintenance database routing now validates the destination
   before connecting. Non-routing options are preserved and database command
   diagnostics omit connection strings. Use one PostgreSQL host for
