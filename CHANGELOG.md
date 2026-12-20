@@ -167,6 +167,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any credential they could have carried; resume with the new writers and
   relay only — an earlier relay publishes without the version gate.
 
+- **Notification diagnostics are value-free.** The `notify` listener
+  logged a malformed payload verbatim, every server notice and connection
+  error in full, and `NotifyError` kept the raw payload (`PayloadDecode {
+  raw, source }`), the id and its parser's message (`InvalidId { id,
+  reason }`) and the driver's error text (`ListenerStartFailed`). Any
+  session that can reach a channel can send arbitrary text on it, and a
+  server message can quote what it saw. The listener now logs a malformed
+  payload by channel and size, notices and connection errors by severity /
+  SQLSTATE; `PayloadDecode` carries a static `reason`, `InvalidId` the
+  `pk_type` it failed to parse as, and `ListenerStartFailed` the failing
+  step and SQLSTATE. `subscribe` and `TypedReceiver::recv` no longer require
+  `<M::Pk as FromStr>::Err: Display` (#514).
+
 - **Publish failures are value-free.** `PublishError::Transient` and
   `Permanent` carry a `reason: &'static str` instead of a `message: String`,
   `Provider`'s `Display` and `Debug` name only the class (its provider error
