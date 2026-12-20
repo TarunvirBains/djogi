@@ -66,6 +66,16 @@ impl LineString {
     }
 
     /// Decode an EWKB buffer into a `LineString`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GeoError::MalformedEwkb`] when the buffer is truncated, is not
+    /// little-endian, carries a different geometry type, contains an invalid
+    /// coordinate or an invalid decoded geometry, or declares more elements than
+    /// the remaining bytes can hold. Each declared count is checked against the
+    /// remaining input before storage for its elements is reserved, so memory
+    /// use stays proportional to the input size. Returns
+    /// [`GeoError::UnexpectedSrid`] when the SRID is not 4326.
     pub fn from_ewkb_bytes(bytes: &[u8]) -> Result<Self, GeoError> {
         ewkb::decode_linestring(bytes)
     }
@@ -195,5 +205,26 @@ mod tests {
         let mut out = BytesMut::new();
         ls.to_sql(&Type::BYTEA, &mut out).unwrap();
         assert_eq!(out.as_ref(), expected.as_slice());
+    }
+
+    #[test]
+    fn from_ewkb_bytes_rejects_oversized_count() {
+        use postgres_types::{FromSql, Type};
+
+        // A valid encoding cut down to its 9-byte header and 4-byte point count, with
+        // the count replaced by the largest `u32` and no point bytes after it.
+        let mut bytes = LineString::new(&[p(0.0, 0.0), p(1.0, 1.0)])
+            .unwrap()
+            .to_ewkb_bytes();
+        bytes.truncate(13);
+        bytes[9..13].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        assert!(matches!(
+            LineString::from_ewkb_bytes(&bytes),
+            Err(GeoError::MalformedEwkb(_))
+        ));
+        // The `FromSql` codec shares the decoder, so values read from a `geography`
+        // column get the same check.
+        assert!(<LineString as FromSql>::from_sql(&Type::BYTEA, &bytes).is_err());
     }
 }

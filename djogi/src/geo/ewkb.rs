@@ -17,6 +17,15 @@
 //! that write directly into the `tokio_postgres` bind buffer) and `std`.
 //! It does not pull in `postgres_types`, `serde`, or any higher-level
 //! database adapter.
+//!
+//! # Untrusted input
+//! The decoders accept buffers they did not produce, such as bytes read back from
+//! a database column or received over a network. Each element count a buffer
+//! declares is checked against the bytes that remain before storage for those
+//! elements is reserved, and the reservation itself is fallible. A hostile length
+//! header is therefore reported as [`GeoError::MalformedEwkb`] instead of
+//! panicking or aborting the process, and memory use stays proportional to the
+//! size of the input rather than to the counts it claims.
 
 use bytes::BufMut;
 
@@ -62,6 +71,30 @@ const SUBTYPE_LINESTRING: [u8; 4] = [0x02, 0x00, 0x00, 0x00];
 /// Polygon base type word (no SRID flag) → `0x00000003` LE. Used by every
 /// headerless sub-polygon inside a `MultiPolygon` envelope.
 const SUBTYPE_POLYGON: [u8; 4] = [0x03, 0x00, 0x00, 0x00];
+
+// ── minimum wire sizes of counted elements ────────────────────────────────────
+//
+// `read_count` multiplies a declared count by one of these to decide whether the
+// remaining input can possibly hold that many elements. Each is the smallest
+// number of bytes one element can occupy on the wire; an over-large value would
+// reject valid input, so they are pinned against the encoders in the tests.
+//
+// The bound limits storage to a multiple of the input size, not to the input size
+// itself: a ring is 4 bytes on the wire but a `Vec` header in memory (24 bytes on
+// 64-bit targets), so a buffer of nothing but empty rings reserves several times its
+// own length. Raising `RING_MIN_BYTES` to the size of a valid ring would tighten that,
+// but would tie wire-level checks to polygon rules and change the error for such rings.
+
+/// Wire size of one coordinate pair (two little-endian `f64` values).
+const COORD_PAIR_BYTES: u64 = 16;
+/// Smallest wire size of a polygon ring: its `u32` point count.
+const RING_MIN_BYTES: u64 = 4;
+/// Wire size of a headerless `MultiPoint` member: endian byte, type word, coordinate pair.
+const MULTIPOINT_MEMBER_BYTES: u64 = 21;
+/// Smallest wire size of a headerless `MultiLineString` member: endian byte, type word, `u32` point count.
+const LINESTRING_MEMBER_MIN_BYTES: u64 = 9;
+/// Smallest wire size of a headerless `MultiPolygon` member: endian byte, type word, `u32` ring count.
+const POLYGON_MEMBER_MIN_BYTES: u64 = 9;
 
 // ── EWKB header helpers ───────────────────────────────────────────────────────
 
@@ -131,6 +164,49 @@ fn read_f64(bytes: &[u8], pos: usize) -> Result<f64, GeoError> {
             .try_into()
             .expect("slice is exactly 8 bytes"),
     ))
+}
+
+/// Read a little-endian `u32` element count at `pos` and check that the bytes
+/// after it can hold that many elements of at least `min_elem_bytes` each.
+///
+/// Returns `(count, offset_after_count)`. A count that passes is bounded by the
+/// input length; reserve storage for it with [`reserve_exact`], which also
+/// reports allocation failure instead of panicking or aborting.
+fn read_count(
+    bytes: &[u8],
+    pos: usize,
+    min_elem_bytes: u64,
+    what: &str,
+) -> Result<(usize, usize), GeoError> {
+    debug_assert!(
+        min_elem_bytes > 0,
+        "a zero element size would disable the bound"
+    );
+    let declared = read_u32(bytes, pos)?;
+    let body = pos + 4;
+    let remaining = u64::try_from(bytes.len().saturating_sub(body)).unwrap_or(u64::MAX);
+    // `u32::MAX * 21` fits in `u64`, so the product cannot overflow even where `usize` is 32 bits.
+    let needed = u64::from(declared) * min_elem_bytes;
+    if needed > remaining {
+        return Err(GeoError::MalformedEwkb(format!(
+            "{what} count {declared} needs at least {needed} bytes but only {remaining} remain after offset {body}"
+        )));
+    }
+    // `declared <= needed <= remaining`, so the conversion cannot fail on any supported target.
+    let count = usize::try_from(declared).map_err(|_| {
+        GeoError::MalformedEwkb(format!("{what} count {declared} does not fit in usize"))
+    })?;
+    Ok((count, body))
+}
+
+/// Reserve room for exactly `count` elements, reporting an unrepresentable or
+/// unsatisfiable reservation as an error instead of panicking or aborting.
+fn reserve_exact<T>(count: usize, what: &str) -> Result<Vec<T>, GeoError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(count).map_err(|e| {
+        GeoError::MalformedEwkb(format!("{what} count {count} cannot be reserved: {e}"))
+    })?;
+    Ok(v)
 }
 
 /// Guard helper used by all EWKB encode functions to convert a Rust `Vec::len()`
@@ -215,9 +291,8 @@ pub(crate) fn linestring_byte_len(ls: &super::LineString) -> usize {
 /// Decode an EWKB buffer into a `LineString`.
 pub(crate) fn decode_linestring(bytes: &[u8]) -> Result<super::LineString, GeoError> {
     let pos = read_outer_header(bytes, TYPE_LINESTRING)?;
-    let n = read_u32(bytes, pos)? as usize;
-    let mut pos = pos + 4;
-    let mut points = Vec::with_capacity(n);
+    let (n, mut pos) = read_count(bytes, pos, COORD_PAIR_BYTES, "LineString point")?;
+    let mut points = reserve_exact(n, "LineString point")?;
     for _ in 0..n {
         let (lon, lat, next) = read_coord_pair(bytes, pos)?;
         let p = super::GeoPoint::new(lat, lon).map_err(|e| {
@@ -270,13 +345,12 @@ fn decode_polygon_body(
     pos: usize,
     err_label: &str,
 ) -> Result<(super::Polygon, usize), GeoError> {
-    let ring_count = read_u32(bytes, pos)? as usize;
-    let mut pos = pos + 4;
-    let mut rings: Vec<Vec<super::GeoPoint>> = Vec::with_capacity(ring_count);
+    let (ring_count, mut pos) = read_count(bytes, pos, RING_MIN_BYTES, "polygon ring")?;
+    let mut rings: Vec<Vec<super::GeoPoint>> = reserve_exact(ring_count, "polygon ring")?;
     for _ in 0..ring_count {
-        let n = read_u32(bytes, pos)? as usize;
-        pos += 4;
-        let mut ring = Vec::with_capacity(n);
+        let (n, after_count) = read_count(bytes, pos, COORD_PAIR_BYTES, "polygon ring point")?;
+        pos = after_count;
+        let mut ring = reserve_exact(n, "polygon ring point")?;
         for _ in 0..n {
             let (lon, lat, next) = read_coord_pair(bytes, pos)?;
             let p = super::GeoPoint::new(lat, lon).map_err(|e| {
@@ -320,9 +394,8 @@ pub(crate) fn multipoint_byte_len(mp: &super::MultiPoint) -> usize {
 /// Decode an EWKB buffer into a `MultiPoint`.
 pub(crate) fn decode_multipoint(bytes: &[u8]) -> Result<super::MultiPoint, GeoError> {
     let pos = read_outer_header(bytes, TYPE_MULTIPOINT)?;
-    let n = read_u32(bytes, pos)? as usize;
-    let mut pos = pos + 4;
-    let mut points = Vec::with_capacity(n);
+    let (n, mut pos) = read_count(bytes, pos, MULTIPOINT_MEMBER_BYTES, "MultiPoint point")?;
+    let mut points = reserve_exact(n, "MultiPoint point")?;
     for i in 0..n {
         // Each sub-point: endian(1) + type_word(4) + lon(8) + lat(8) = 21 bytes.
         if pos + 21 > bytes.len() {
@@ -395,9 +468,13 @@ pub(crate) fn multilinestring_byte_len(mls: &super::MultiLineString) -> usize {
 /// Decode an EWKB buffer into a `MultiLineString`.
 pub(crate) fn decode_multilinestring(bytes: &[u8]) -> Result<super::MultiLineString, GeoError> {
     let pos = read_outer_header(bytes, TYPE_MULTILINESTRING)?;
-    let line_count = read_u32(bytes, pos)? as usize;
-    let mut pos = pos + 4;
-    let mut lines = Vec::with_capacity(line_count);
+    let (line_count, mut pos) = read_count(
+        bytes,
+        pos,
+        LINESTRING_MEMBER_MIN_BYTES,
+        "MultiLineString line",
+    )?;
+    let mut lines = reserve_exact(line_count, "MultiLineString line")?;
     for li in 0..line_count {
         // Sub-linestring header: endian(1) + type_word(4) = 5 bytes.
         if pos + 5 > bytes.len() {
@@ -419,9 +496,9 @@ pub(crate) fn decode_multilinestring(bytes: &[u8]) -> Result<super::MultiLineStr
         }
         pos += 5;
         // Point count + coords for this sub-linestring.
-        let n = read_u32(bytes, pos)? as usize;
-        pos += 4;
-        let mut points = Vec::with_capacity(n);
+        let (n, after_count) = read_count(bytes, pos, COORD_PAIR_BYTES, "MultiLineString point")?;
+        pos = after_count;
+        let mut points = reserve_exact(n, "MultiLineString point")?;
         for pi in 0..n {
             let (lon, lat, next) = read_coord_pair(bytes, pos)?;
             let p = super::GeoPoint::new(lat, lon).map_err(|e| {
@@ -485,9 +562,9 @@ pub(crate) fn multipolygon_byte_len(mp: &super::MultiPolygon) -> usize {
 /// Decode an EWKB buffer into a `MultiPolygon`.
 pub(crate) fn decode_multipolygon(bytes: &[u8]) -> Result<super::MultiPolygon, GeoError> {
     let pos = read_outer_header(bytes, TYPE_MULTIPOLYGON)?;
-    let poly_count = read_u32(bytes, pos)? as usize;
-    let mut pos = pos + 4;
-    let mut polygons = Vec::with_capacity(poly_count);
+    let (poly_count, mut pos) =
+        read_count(bytes, pos, POLYGON_MEMBER_MIN_BYTES, "MultiPolygon polygon")?;
+    let mut polygons = reserve_exact(poly_count, "MultiPolygon polygon")?;
     for pi in 0..poly_count {
         // Sub-polygon header: endian(1) + type_word(4) = 5 bytes.
         if pos + 5 > bytes.len() {
@@ -522,7 +599,8 @@ pub(crate) fn decode_multipolygon(bytes: &[u8]) -> Result<super::MultiPolygon, G
 
 #[cfg(test)]
 mod tests {
-    use super::encode_count_u32;
+    use super::*;
+    use crate::geo::{GeoPoint, LineString, MultiLineString, MultiPoint, MultiPolygon, Polygon};
 
     // Overflow guard fires when count exceeds u32::MAX.
     // We use (u32::MAX as usize) + 1 to produce the smallest overflow value.
@@ -598,5 +676,521 @@ mod tests {
         assert_eq!(encode_count_u32(0, "any"), 0u32);
         assert_eq!(encode_count_u32(1, "any"), 1u32);
         assert_eq!(encode_count_u32(u32::MAX as usize, "any"), u32::MAX);
+    }
+
+    // ── decode: counts declared by untrusted input ───────────────────────────
+
+    /// A count no empty body can back: two elements' worth of bytes with none present.
+    const UNBACKED_COUNT: u32 = 2;
+
+    /// The 9-byte outer header (endian byte, type word, SRID) and nothing else.
+    fn outer(type_word: [u8; 4]) -> Vec<u8> {
+        let mut v = vec![ENDIAN_BYTE];
+        v.extend_from_slice(&type_word);
+        v.extend_from_slice(&SRID_BYTES);
+        v
+    }
+
+    fn push_count(buf: &mut Vec<u8>, n: u32) {
+        buf.extend_from_slice(&n.to_le_bytes());
+    }
+
+    /// The 5-byte header of a headerless `Multi*` member: endian byte and type word.
+    fn push_member_header(buf: &mut Vec<u8>, subtype: [u8; 4]) {
+        buf.push(ENDIAN_BYTE);
+        buf.extend_from_slice(&subtype);
+    }
+
+    /// A count rejection carries "remain after offset", which no geometry-validation
+    /// message contains (several of those say "needs at least").
+    fn assert_count_rejected<T: std::fmt::Debug>(result: Result<T, GeoError>, context: &str) {
+        match result {
+            Err(GeoError::MalformedEwkb(msg)) => assert!(
+                msg.contains("remain after offset"),
+                "{context}: expected a count-vs-remaining-bytes rejection, got {msg:?}"
+            ),
+            other => panic!("{context}: expected MalformedEwkb, got {other:?}"),
+        }
+    }
+
+    // One builder per counted site: the outer header, the enclosing counts and
+    // member headers needed to reach the site, the count `n`, and no element bytes.
+
+    fn linestring_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_LINESTRING);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn polygon_rings_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_POLYGON);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn polygon_points_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_POLYGON);
+        push_count(&mut v, 1);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn multipoint_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_MULTIPOINT);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn multilinestring_lines_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_MULTILINESTRING);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn multilinestring_points_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_MULTILINESTRING);
+        push_count(&mut v, 1);
+        push_member_header(&mut v, SUBTYPE_LINESTRING);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn multipolygon_polygons_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_MULTIPOLYGON);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn multipolygon_rings_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_MULTIPOLYGON);
+        push_count(&mut v, 1);
+        push_member_header(&mut v, SUBTYPE_POLYGON);
+        push_count(&mut v, n);
+        v
+    }
+
+    fn multipolygon_points_buf(n: u32) -> Vec<u8> {
+        let mut v = outer(TYPE_MULTIPOLYGON);
+        push_count(&mut v, 1);
+        push_member_header(&mut v, SUBTYPE_POLYGON);
+        push_count(&mut v, 1);
+        push_count(&mut v, n);
+        v
+    }
+
+    /// The decoder a buffer is meant for, so one table can drive every site.
+    #[derive(Clone, Copy, Debug)]
+    enum Kind {
+        LineString,
+        Polygon,
+        MultiPoint,
+        MultiLineString,
+        MultiPolygon,
+    }
+
+    fn decode_any(kind: Kind, bytes: &[u8]) -> Result<(), GeoError> {
+        match kind {
+            Kind::LineString => decode_linestring(bytes).map(drop),
+            Kind::Polygon => decode_polygon(bytes).map(drop),
+            Kind::MultiPoint => decode_multipoint(bytes).map(drop),
+            Kind::MultiLineString => decode_multilinestring(bytes).map(drop),
+            Kind::MultiPolygon => decode_multipolygon(bytes).map(drop),
+        }
+    }
+
+    type BufferBuilder = fn(u32) -> Vec<u8>;
+
+    /// Every counted site: label, decoder kind, and the builder for a buffer whose
+    /// count at that site is the builder's argument.
+    const SITES: [(&str, Kind, BufferBuilder); 9] = [
+        ("LineString points", Kind::LineString, linestring_buf),
+        ("Polygon rings", Kind::Polygon, polygon_rings_buf),
+        ("Polygon ring points", Kind::Polygon, polygon_points_buf),
+        ("MultiPoint points", Kind::MultiPoint, multipoint_buf),
+        (
+            "MultiLineString lines",
+            Kind::MultiLineString,
+            multilinestring_lines_buf,
+        ),
+        (
+            "MultiLineString points",
+            Kind::MultiLineString,
+            multilinestring_points_buf,
+        ),
+        (
+            "MultiPolygon polygons",
+            Kind::MultiPolygon,
+            multipolygon_polygons_buf,
+        ),
+        (
+            "MultiPolygon rings",
+            Kind::MultiPolygon,
+            multipolygon_rings_buf,
+        ),
+        (
+            "MultiPolygon ring points",
+            Kind::MultiPolygon,
+            multipolygon_points_buf,
+        ),
+    ];
+
+    #[test]
+    fn linestring_decode_rejects_count_exceeding_remaining_bytes() {
+        assert_count_rejected(
+            decode_linestring(&linestring_buf(UNBACKED_COUNT)),
+            "LineString count",
+        );
+    }
+
+    #[test]
+    fn polygon_decode_rejects_ring_count_exceeding_remaining_bytes() {
+        assert_count_rejected(
+            decode_polygon(&polygon_rings_buf(UNBACKED_COUNT)),
+            "Polygon ring count",
+        );
+    }
+
+    #[test]
+    fn polygon_decode_rejects_ring_point_count_exceeding_remaining_bytes() {
+        assert_count_rejected(
+            decode_polygon(&polygon_points_buf(UNBACKED_COUNT)),
+            "Polygon ring point count",
+        );
+    }
+
+    #[test]
+    fn multipoint_decode_rejects_count_exceeding_remaining_bytes() {
+        assert_count_rejected(
+            decode_multipoint(&multipoint_buf(UNBACKED_COUNT)),
+            "MultiPoint count",
+        );
+    }
+
+    #[test]
+    fn multilinestring_decode_rejects_line_count_exceeding_remaining_bytes() {
+        assert_count_rejected(
+            decode_multilinestring(&multilinestring_lines_buf(UNBACKED_COUNT)),
+            "MultiLineString line count",
+        );
+    }
+
+    #[test]
+    fn multilinestring_decode_rejects_point_count_exceeding_remaining_bytes() {
+        assert_count_rejected(
+            decode_multilinestring(&multilinestring_points_buf(UNBACKED_COUNT)),
+            "MultiLineString point count",
+        );
+    }
+
+    #[test]
+    fn multipolygon_decode_rejects_polygon_count_exceeding_remaining_bytes() {
+        assert_count_rejected(
+            decode_multipolygon(&multipolygon_polygons_buf(UNBACKED_COUNT)),
+            "MultiPolygon polygon count",
+        );
+    }
+
+    #[test]
+    fn multipolygon_decode_rejects_nested_ring_and_point_counts() {
+        assert_count_rejected(
+            decode_multipolygon(&multipolygon_rings_buf(UNBACKED_COUNT)),
+            "MultiPolygon ring count",
+        );
+        assert_count_rejected(
+            decode_multipolygon(&multipolygon_points_buf(UNBACKED_COUNT)),
+            "MultiPolygon ring point count",
+        );
+    }
+
+    // ── read_count / reserve_exact ───────────────────────────────────────────
+
+    /// The message of a `MalformedEwkb` error; fails the test on any other outcome.
+    fn malformed_message<T: std::fmt::Debug>(result: Result<T, GeoError>) -> String {
+        match result {
+            Err(GeoError::MalformedEwkb(msg)) => msg,
+            other => panic!("expected MalformedEwkb, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_count_accepts_exact_fit_and_rejects_one_byte_short() {
+        let mut buf = Vec::new();
+        push_count(&mut buf, 2);
+        buf.extend_from_slice(&[0u8; 32]);
+        assert_eq!(read_count(&buf, 0, COORD_PAIR_BYTES, "x").unwrap(), (2, 4));
+
+        buf.pop();
+        assert_count_rejected(read_count(&buf, 0, COORD_PAIR_BYTES, "x"), "one byte short");
+    }
+
+    #[test]
+    fn read_count_measures_remaining_bytes_from_the_count_offset() {
+        // Three unrelated leading bytes, then a count of 1 and exactly one coordinate pair.
+        let mut buf = vec![0xAA; 3];
+        push_count(&mut buf, 1);
+        buf.extend_from_slice(&[0u8; 16]);
+        assert_eq!(read_count(&buf, 3, COORD_PAIR_BYTES, "x").unwrap(), (1, 7));
+
+        buf.pop();
+        let msg = malformed_message(read_count(&buf, 3, COORD_PAIR_BYTES, "x"));
+        assert!(
+            msg.contains("only 15 remain after offset 7"),
+            "unexpected message: {msg:?}"
+        );
+    }
+
+    #[test]
+    fn read_count_does_not_overflow_at_u32_max() {
+        let mut buf = Vec::new();
+        push_count(&mut buf, u32::MAX);
+        // `u32::MAX` times the widest per-element size is the largest product the
+        // helper ever forms; it must be rejected, not wrapped.
+        assert_count_rejected(
+            read_count(&buf, 0, MULTIPOINT_MEMBER_BYTES, "x"),
+            "u32::MAX count",
+        );
+    }
+
+    #[test]
+    fn read_count_accepts_zero_count_with_no_trailing_bytes() {
+        let mut buf = Vec::new();
+        push_count(&mut buf, 0);
+        assert_eq!(read_count(&buf, 0, COORD_PAIR_BYTES, "x").unwrap(), (0, 4));
+    }
+
+    #[test]
+    fn read_count_rejects_a_truncated_count_header() {
+        let msg = malformed_message(read_count(&[1, 0, 0], 0, COORD_PAIR_BYTES, "x"));
+        assert!(
+            msg.contains("buffer too short to read u32"),
+            "unexpected message: {msg:?}"
+        );
+    }
+
+    #[test]
+    fn reserve_exact_reports_unrepresentable_capacity_as_an_error() {
+        // `usize::MAX / 8` eight-byte elements exceed `isize::MAX` bytes on every
+        // target, so the layout check fails before any allocation is attempted.
+        let msg = malformed_message(reserve_exact::<u64>(usize::MAX / 8, "x"));
+        assert!(
+            msg.contains("cannot be reserved"),
+            "unexpected message: {msg:?}"
+        );
+
+        let v = reserve_exact::<u8>(4, "x").unwrap();
+        assert!(v.capacity() >= 4);
+    }
+
+    // ── minimum member sizes ─────────────────────────────────────────────────
+
+    #[test]
+    fn minimal_members_pass_the_count_bound_and_fail_later_validation() {
+        // Each buffer holds the smallest element its counted site allows, so it meets
+        // the per-element minimum exactly. It must get past the count check and be
+        // rejected for what it contains, which proves the minima are not over-strict.
+        let cases = [
+            (
+                "MultiLineString with one empty sub-linestring",
+                Kind::MultiLineString,
+                multilinestring_points_buf(0),
+                22,
+                "got 0 point(s)",
+            ),
+            (
+                "MultiPolygon with one ringless sub-polygon",
+                Kind::MultiPolygon,
+                multipolygon_rings_buf(0),
+                22,
+                "Polygon needs at least one ring",
+            ),
+            (
+                "Polygon with one empty ring",
+                Kind::Polygon,
+                polygon_points_buf(0),
+                17,
+                "outer ring needs at least 4 points",
+            ),
+        ];
+        for (label, kind, bytes, expected_len, semantic) in cases {
+            assert_eq!(bytes.len(), expected_len, "{label}: fixture length");
+            let msg = malformed_message(decode_any(kind, &bytes));
+            assert!(
+                msg.contains("failed validation:"),
+                "{label}: expected a validation failure, got {msg:?}"
+            );
+            assert!(
+                !msg.contains("remain after offset"),
+                "{label}: rejected by the count bound: {msg:?}"
+            );
+            assert!(
+                msg.contains(semantic),
+                "{label}: expected {semantic:?}, got {msg:?}"
+            );
+        }
+    }
+
+    fn pt(lat: f64, lon: f64) -> GeoPoint {
+        GeoPoint::new(lat, lon).unwrap()
+    }
+
+    /// A closed four-point ring whose vertices are offset by `shift` degrees.
+    fn ring(shift: f64) -> Vec<GeoPoint> {
+        vec![
+            pt(shift, shift),
+            pt(shift, shift + 1.0),
+            pt(shift + 1.0, shift + 1.0),
+            pt(shift, shift),
+        ]
+    }
+
+    /// A three-point line whose latitudes are offset by `shift` degrees.
+    fn line(shift: f64) -> LineString {
+        LineString::new(&[pt(shift, 0.0), pt(shift, 1.0), pt(shift + 1.0, 1.0)]).unwrap()
+    }
+
+    /// The difference between two encoder byte lengths, as the `u64` the wire constants use.
+    fn grew_by(bigger: usize, smaller: usize) -> u64 {
+        u64::try_from(bigger - smaller).unwrap()
+    }
+
+    #[test]
+    fn wire_size_constants_match_the_encoders() {
+        // One more point in a `LineString`.
+        let ls_two = LineString::new(&[pt(0.0, 0.0), pt(1.0, 1.0)]).unwrap();
+        let ls_three = LineString::new(&[pt(0.0, 0.0), pt(1.0, 1.0), pt(2.0, 2.0)]).unwrap();
+        assert_eq!(
+            grew_by(linestring_byte_len(&ls_three), linestring_byte_len(&ls_two)),
+            COORD_PAIR_BYTES
+        );
+
+        // One more `MultiPoint` member.
+        let mp_one = MultiPoint::new(&[pt(0.0, 0.0)]).unwrap();
+        let mp_two = MultiPoint::new(&[pt(0.0, 0.0), pt(1.0, 1.0)]).unwrap();
+        assert_eq!(
+            grew_by(multipoint_byte_len(&mp_two), multipoint_byte_len(&mp_one)),
+            MULTIPOINT_MEMBER_BYTES
+        );
+
+        // One more `Polygon` ring: its point count plus four coordinate pairs.
+        let solid = Polygon::with_ring(ring(0.0)).unwrap();
+        let holed = Polygon::with_holes(ring(0.0), vec![ring(2.0)]).unwrap();
+        assert_eq!(
+            grew_by(polygon_byte_len(&holed), polygon_byte_len(&solid)),
+            RING_MIN_BYTES + 4 * COORD_PAIR_BYTES
+        );
+
+        // One more `MultiLineString` member: its header plus two coordinate pairs.
+        let one_line = MultiLineString::new(vec![ls_two.clone()]).unwrap();
+        let two_lines = MultiLineString::new(vec![ls_two.clone(), ls_two]).unwrap();
+        assert_eq!(
+            grew_by(
+                multilinestring_byte_len(&two_lines),
+                multilinestring_byte_len(&one_line)
+            ),
+            LINESTRING_MEMBER_MIN_BYTES + 2 * COORD_PAIR_BYTES
+        );
+
+        // One more `MultiPolygon` member: its header, one ring count and one four-point ring.
+        let one_polygon = MultiPolygon::new(vec![solid.clone()]).unwrap();
+        let two_polygons = MultiPolygon::new(vec![solid.clone(), solid]).unwrap();
+        assert_eq!(
+            grew_by(
+                multipolygon_byte_len(&two_polygons),
+                multipolygon_byte_len(&one_polygon)
+            ),
+            POLYGON_MEMBER_MIN_BYTES + RING_MIN_BYTES + 4 * COORD_PAIR_BYTES
+        );
+    }
+
+    // ── hostile counts and mutation sweeps ───────────────────────────────────
+
+    /// Counts a hostile buffer might declare, from the largest `u32` down to a size
+    /// that is still far beyond anything the sample encodings below can back.
+    const HOSTILE_COUNTS: [u32; 8] = [
+        u32::MAX,
+        u32::MAX - 1,
+        0x8000_0000,
+        0x7FFF_FFFF,
+        0x1000_0000,
+        0x0100_0000,
+        1_000_000,
+        100_000,
+    ];
+
+    #[test]
+    fn hostile_counts_are_rejected_at_every_site() {
+        for (label, kind, build) in SITES {
+            for n in HOSTILE_COUNTS {
+                assert_count_rejected(
+                    decode_any(kind, &build(n)),
+                    &format!("{label} count {n:#x}"),
+                );
+            }
+        }
+    }
+
+    /// One valid encoding per decodable kind, built through the public constructors.
+    fn samples() -> Vec<(Kind, Vec<u8>)> {
+        let polygon = Polygon::with_holes(ring(0.0), vec![ring(2.0)]).unwrap();
+        vec![
+            (Kind::LineString, line(0.0).to_ewkb_bytes()),
+            (Kind::Polygon, polygon.to_ewkb_bytes()),
+            (
+                Kind::MultiPoint,
+                MultiPoint::new(&[pt(0.0, 0.0), pt(1.0, 1.0)])
+                    .unwrap()
+                    .to_ewkb_bytes(),
+            ),
+            (
+                Kind::MultiLineString,
+                MultiLineString::new(vec![line(0.0), line(2.0)])
+                    .unwrap()
+                    .to_ewkb_bytes(),
+            ),
+            (
+                Kind::MultiPolygon,
+                MultiPolygon::new(vec![Polygon::with_ring(ring(5.0)).unwrap(), polygon])
+                    .unwrap()
+                    .to_ewkb_bytes(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_strict_prefix_of_a_valid_encoding_is_rejected() {
+        for (kind, bytes) in samples() {
+            decode_any(kind, &bytes)
+                .unwrap_or_else(|e| panic!("{kind:?}: the full encoding must decode: {e}"));
+            for len in 0..bytes.len() {
+                assert!(
+                    decode_any(kind, &bytes[..len]).is_err(),
+                    "{kind:?}: a {len}-byte prefix of a {}-byte encoding must be rejected",
+                    bytes.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overwriting_any_four_byte_window_with_a_hostile_count_never_panics() {
+        for (kind, bytes) in samples() {
+            // Every byte offset past the outer header, not only count-aligned ones, so
+            // counts land on coordinates and member headers as well as on real counts.
+            for pos in 9..bytes.len().saturating_sub(3) {
+                for n in HOSTILE_COUNTS {
+                    let mut mutated = bytes.clone();
+                    mutated[pos..pos + 4].copy_from_slice(&n.to_le_bytes());
+                    // Depending on what was overwritten the decode may succeed or fail;
+                    // the pass condition is that it returns at all (no panic, no abort)
+                    // and that every rejection is reported as malformed EWKB.
+                    if let Err(e) = decode_any(kind, &mutated) {
+                        assert!(
+                            matches!(e, GeoError::MalformedEwkb(_)),
+                            "{kind:?}: window at {pos} set to {n:#x} gave {e:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
