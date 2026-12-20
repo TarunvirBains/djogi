@@ -592,3 +592,43 @@ async fn prefetch_decodes_a_proxy_under_the_owner_identity(mut ctx: djogi::Djogi
         .expect("the proxy row resolves");
     assert_eq!(view.token, "tok-prefetch");
 }
+
+/// Aliased result columns only locate a value: both sides of a pair join and
+/// both snapshots of a returning update decode under the storage owner's
+/// identity, through the parent and through its proxy alike.
+#[djogi::djogi_test(sync_models = [TransferVault])]
+async fn aliased_reads_decode_under_the_owner_identity(mut ctx: djogi::DjogiContext) {
+    let stored = TransferVault::create(&mut ctx, vault("v-j", "tok-joined"))
+        .await
+        .expect("create vault");
+
+    let pairs = TransferVault::objects()
+        .cross_join_with(TransferVaultView::objects())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("pair join of a model and its proxy");
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].0.token, "tok-joined");
+    assert_eq!(pairs[0].1.token, "tok-joined");
+
+    let snapshots = TransferVaultView::objects()
+        .filter(|f| f.label().eq("v-j".to_string()))
+        .update(|f| f.label().set("v-j-renamed".to_string()))
+        .execute_returning_pairs(&mut ctx)
+        .await
+        .expect("returning pairs through a proxy");
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].old.label, "v-j");
+    assert_eq!(snapshots[0].new.label, "v-j-renamed");
+    assert_eq!(snapshots[0].old.token, "tok-joined");
+    assert_eq!(snapshots[0].new.token, "tok-joined");
+
+    let deleted = TransferVaultView::objects()
+        .filter(|f| f.label().eq("v-j-renamed".to_string()))
+        .delete_returning(&mut ctx)
+        .await
+        .expect("returning delete through a proxy");
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].token, "tok-joined");
+    assert!(TransferVault::get(&mut ctx, stored.id).await.is_err());
+}

@@ -503,6 +503,18 @@ cause: `RingEmpty`, `MissingKey` (gap / malformed), `UnknownVersion`,
 `UnknownKeyIndex`, `CiphertextTooShort`, an AEAD authentication failure, an RNG
 failure, or a UTF-8 decode failure.
 
+Two more variants refuse an operation before it reaches the database:
+
+- `ProtectedOperand` — a query or statement used an encrypted column as a
+  value operand, a transfer source or target, a set-operation or export
+  column, or named an arbiter or column whose classification cannot be
+  established. It names the model, table, column (or constraint) and use,
+  never a value. Fix the query; nothing was sent.
+- `StorageIdentity` — the registered models disagree about who owns a
+  table's storage (a duplicate type name, two independent models over one
+  table, or a proxy that does not match its owner). Raised when a pool is
+  built and when migrations project the registry.
+
 ## Non-goals
 
 - **Searchable / deterministic encryption** — nonce-based GCM is non-deterministic
