@@ -175,6 +175,11 @@ encrypted column cannot take part in them:
   encrypted column. `union_all` compares nothing and decodes every row under
   the model's own identity; use it, and deduplicate on a plain key if
   needed.
+- **Cross-model set operations** (`union_as`, `union_all_as`,
+  `intersect_as`, `except_as`) decode every arm's rows as the target row
+  type, so an arm — a model queryset or a visage queryset — that projects an
+  encrypted column is refused: its ciphertext would reach another type's
+  decoder.
 
 The terminals refuse before any SQL, tenant statement or `none()`
 short-circuit. To copy rows of an encrypted model, read them and write them

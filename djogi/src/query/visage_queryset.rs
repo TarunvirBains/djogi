@@ -334,6 +334,15 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
         self
     }
 
+    /// Validate the filter and ordering against columns encrypted at rest
+    /// in the source model's table.
+    pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{OperandScope, check_orderings, check_q};
+        let scope = OperandScope::of::<V::Model>();
+        check_q(&scope, &self.condition)?;
+        check_orderings(&scope, &self.ordering)
+    }
+
     /// Project this visage queryset to a single exposed column for subquery
     /// embedding.
     pub fn selecting<U>(self, col: VisageColumn<V, U>) -> Result<VisageSubquery<V, U>, DjogiError> {

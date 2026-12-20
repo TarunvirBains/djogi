@@ -221,6 +221,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Both run before any SQL, tenant statement or empty-input return.
   `OperandUse` gains `SetOperation`.
 
+- **Cross-model set operations refuse encrypted arms.** An arm of
+  `union_as` / `union_all_as` / `intersect_as` / `except_as` that projects a
+  column encrypted at rest, or uses one in its filter or ordering, is refused
+  with `DjogiError::ProtectedOperand` before any SQL: the combined rows
+  decode as the target type, so equal arity could carry ciphertext into
+  another type's decoder.
+
 - **Closure tables validate their key columns.** `materialize_closure` and
   closure-pair joins refuse a closure key column encrypted at rest — on the
   closure model or on a registered model of the table an overridden
