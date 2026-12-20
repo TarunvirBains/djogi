@@ -1001,10 +1001,19 @@ pub(crate) mod test_models {
     /// unreachable; `descriptor = ...` supplies a descriptor for code that
     /// reads one.
     macro_rules! fake_storage_model {
-        (@descriptor) => {
-            unreachable!()
-        };
-        (@descriptor $descriptor:expr) => {
+        (@descriptor $name:ident, $table:literal) => {{
+            // A minimal descriptor — no fields, no events — for code that
+            // only reads model-level metadata.
+            static DESCRIPTOR: crate::descriptor::ModelDescriptor =
+                crate::descriptor::model_descriptor(
+                    stringify!($name),
+                    $table,
+                    crate::descriptor::PkType::HeerId,
+                    &[],
+                );
+            &DESCRIPTOR
+        }};
+        (@descriptor $name:ident, $table:literal, $descriptor:expr) => {
             $descriptor
         };
         ($name:ident, $table:literal, $columns:expr $(, descriptor = $descriptor:expr)?) => {
@@ -1022,7 +1031,7 @@ pub(crate) mod test_models {
                     unreachable!()
                 }
                 fn descriptor() -> &'static crate::descriptor::ModelDescriptor {
-                    fake_storage_model!(@descriptor $($descriptor)?)
+                    fake_storage_model!(@descriptor $name, $table $(, $descriptor)?)
                 }
                 fn __djogi_table_storage() -> crate::storage_identity::TableStorage {
                     crate::storage_identity::TableStorage::new(stringify!($name), $table, &$columns)

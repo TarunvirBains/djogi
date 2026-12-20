@@ -438,6 +438,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction commits instead of being dropped on a pool-backed context
   (#514).
 
+- **Set-based writes of events models publish or refuse.** A count-only
+  queryset `update(...).execute(ctx)` (and the generated `bulk_update`),
+  a queryset `delete` and `delete_returning` changed rows of an events
+  model without publishing any event. For an events model the update now
+  returns every changed row and publishes one `Save` event per returned
+  image, and both deletes publish one `Delete` event per deleted row's
+  snapshot, each in the event write scope; the count terminals still
+  return the row count. `INSERT ... SELECT`, `MERGE` and
+  `materialize_closure`, which return no row an event could be built from,
+  refuse a target that publishes events with the new
+  `DjogiError::EventWriteUnsupported` before any SQL or empty-source
+  short-circuit (#514).
+
 - **The `_insecurely` bulk writes publish events.** `bulk_create_insecurely`
   and `bulk_upsert_insecurely` on an events model wrote no outbox rows at
   all. They now publish exactly what `bulk_create` and `bulk_upsert` do —

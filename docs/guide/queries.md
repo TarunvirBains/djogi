@@ -920,11 +920,14 @@ let inserted: Vec<OrderArchive> = CompletedOrder::objects()
     .await?;
 ```
 
-`execute_returning` does **not** fire `before_save` / `after_save` hooks or
-enqueue outbox events — INSERT...SELECT is a bulk operation and per-row hooks
-would be prohibitively expensive. Adopters who need per-row side effects should
-use the returned `Vec<T>` to drive a subsequent hook loop or re-query the target
-table.
+`execute_returning` does **not** fire `before_save` / `after_save` hooks —
+INSERT...SELECT is a bulk operation and per-row hooks would be prohibitively
+expensive. Adopters who need per-row side effects should use the returned
+`Vec<T>` to drive a subsequent hook loop or re-query the target table. A
+target model that publishes outbox events (`#[model(events)]`) is refused
+with `DjogiError::EventWriteUnsupported` by both terminals, before any SQL:
+the inserted rows are computed in SQL and never decoded, so no event could
+be built for them. Copy into such a model with `bulk_create` instead.
 
 **Warning — unbounded materialisation.** `execute_returning` loads one `T` per
 inserted row into memory. For large copy operations, prefer `.execute(...)` for

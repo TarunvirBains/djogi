@@ -325,6 +325,18 @@ where
         // See [`validate_closure_metadata_idents`] for the contract.
         validate_closure_metadata_idents::<C>()?;
         check_closure_columns::<C>(crate::query::protected::OperandUse::InsertTarget)?;
+        // The closure rows are computed and written in SQL, so no outbox
+        // event can be built for them.
+        if let Some(model) = closure_events_target(
+            C::descriptor(),
+            C::table(),
+            ::inventory::iter::<crate::descriptor::ModelDescriptor>(),
+        ) {
+            return Err(DjogiError::event_write_unsupported(
+                model,
+                "closure materialization",
+            ));
+        }
 
         // Empty-roots short-circuit. `roots: Some(vec![])` means
         // "walk closure for no source rows" — we honour that by
@@ -424,6 +436,27 @@ fn check_closure_columns<C: ClosureModel>(
         usage,
         ::inventory::iter::<crate::descriptor::ModelDescriptor>(),
     )
+}
+
+/// The type name of a model that publishes outbox events and whose table
+/// closure materialization would write — the closure model itself, or,
+/// when [`ClosureModel::table`] names another relation, a registered model
+/// mapping it — or `None` when the write publishes nothing.
+fn closure_events_target<'a>(
+    closure: &'static crate::descriptor::ModelDescriptor,
+    table: &str,
+    registered: impl IntoIterator<Item = &'a crate::descriptor::ModelDescriptor>,
+) -> Option<&'static str> {
+    if closure.has_outbox {
+        return Some(closure.type_name);
+    }
+    if closure.table_name.eq_ignore_ascii_case(table) {
+        return None;
+    }
+    registered
+        .into_iter()
+        .find(|model| model.has_outbox && model.table_name.eq_ignore_ascii_case(table))
+        .map(|model| model.type_name)
 }
 
 /// [`check_closure_columns`] against an explicit set of registered models.
@@ -1386,6 +1419,39 @@ mod tests {
                     column: "token",
                     usage: OperandUse::JoinKey,
                 })
+            );
+        }
+
+        static EVENT_ROW_FIELDS: [FieldDescriptor; 1] =
+            [field_descriptor("source_id", FieldSqlType::BigInt, false)];
+        static EVENT_ROWS: ModelDescriptor = ModelDescriptor {
+            has_outbox: true,
+            ..model_descriptor("EventRow", "event_rows", PkType::HeerId, &EVENT_ROW_FIELDS)
+        };
+        static PLAIN_CLOSURE: ModelDescriptor =
+            model_descriptor("PlainClosure", "plain_closure", PkType::HeerId, &[]);
+
+        #[test]
+        fn closure_writes_refuse_tables_that_publish_events() {
+            // The closure model itself publishes events.
+            assert_eq!(
+                closure_events_target(&EVENT_ROWS, "event_rows", []),
+                Some("EventRow")
+            );
+            // An overridden table mapped by a registered events model, in
+            // any case spelling.
+            assert_eq!(
+                closure_events_target(&PLAIN_CLOSURE, "EVENT_ROWS", [&SECRET_ROWS, &EVENT_ROWS]),
+                Some("EventRow")
+            );
+            // Its own table, or a relation no events model maps.
+            assert_eq!(
+                closure_events_target(&PLAIN_CLOSURE, "plain_closure", [&EVENT_ROWS]),
+                None
+            );
+            assert_eq!(
+                closure_events_target(&PLAIN_CLOSURE, "secret_rows", [&SECRET_ROWS]),
+                None
             );
         }
 

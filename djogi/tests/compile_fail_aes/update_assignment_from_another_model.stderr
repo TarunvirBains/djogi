@@ -7,19 +7,19 @@ error[E0277]: `UpdateAssignment<RawToken>` is not a set of update assignments fo
     = note: an assignment carries the model whose field built it; build it from the `Vault` field handle the update closure receives
 help: the trait `IntoAssignments<Vault>` is not implemented for `UpdateAssignment<RawToken>`
       but trait `IntoAssignments<RawToken>` is implemented for it
-   --> djogi/src/query/update.rs:372:1
+   --> djogi/src/query/update.rs:374:1
     |
-372 | impl<M: Model> IntoAssignments<M> for UpdateAssignment<M> {
+374 | impl<M: Model> IntoAssignments<M> for UpdateAssignment<M> {
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     = help: for that trait implementation, expected `RawToken`, found `Vault`
 note: required by a bound in `update::<impl QuerySet<T>>::update`
-   --> djogi/src/query/update.rs:658:12
+   --> djogi/src/query/update.rs:697:12
     |
-628 | impl<T: Model> QuerySet<T> {
+667 | impl<T: Model> QuerySet<T> {
 ...
-655 |     pub fn update<F, A>(self, f: F) -> UpdateStmt<T>
+694 |     pub fn update<F, A>(self, f: F) -> UpdateStmt<T>
 ...
-658 |         A: IntoAssignments<T>,
+697 |         A: IntoAssignments<T>,
     |            ^^^^^^^^^^^^^^^^^^ required by this bound in `update::<impl QuerySet<T>>::update`
 
 error[E0277]: `Vec<UpdateAssignment<RawToken>>` is not a set of update assignments for `Vault`
@@ -34,9 +34,9 @@ error[E0277]: `Vec<UpdateAssignment<RawToken>>` is not a set of update assignmen
     = note: an assignment carries the model whose field built it; build it from the `Vault` field handle the update closure receives
 help: the trait `IntoAssignments<Vault>` is not implemented for `Vec<UpdateAssignment<RawToken>>`
       but trait `IntoAssignments<RawToken>` is implemented for it
-   --> djogi/src/query/update.rs:378:1
+   --> djogi/src/query/update.rs:380:1
     |
-378 | impl<M: Model> IntoAssignments<M> for Vec<UpdateAssignment<M>> {
+380 | impl<M: Model> IntoAssignments<M> for Vec<UpdateAssignment<M>> {
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     = help: for that trait implementation, expected `RawToken`, found `Vault`
 note: required by a bound in `Vault::bulk_update`

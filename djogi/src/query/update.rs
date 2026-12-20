@@ -60,6 +60,7 @@
 use crate::DjogiError;
 use crate::context::DjogiContext;
 use crate::model::Model;
+use crate::outbox::OutboxAction;
 use crate::pg::accumulator::as_params;
 use crate::pg::decode::{FromJoinedPgRow, FromPgRow, decode_at};
 use crate::query::condition::FilterValue;
@@ -71,6 +72,7 @@ use crate::query::sql::{
     build_update_returning_pairs,
 };
 use crate::query::terminal::auto_set_tenant;
+use crate::transaction::EventWriteScope;
 use std::future::Future;
 use std::marker::PhantomData;
 
@@ -491,6 +493,12 @@ impl<T: Model> UpdateStmt<T> {
     /// The public return type remains `u64`. Pool-backed contexts keep the
     /// existing row-count fast path; wrap the call in `atomic(...)` when bulk cache
     /// invalidation must be commit/rollback-aware.
+    /// # Events
+    /// For a `#[model(events)]` model the update returns every changed row
+    /// and publishes one `Save` event per row, built from its returned
+    /// image — it runs as [`execute_returning_pairs`](Self::execute_returning_pairs)
+    /// and returns the number of rows — so a count-only update never
+    /// changes rows without their events.
     pub fn execute<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -512,6 +520,12 @@ impl<T: Model> UpdateStmt<T> {
             // and matches the structural-empty contract on `QuerySet::none()`.
             if self.qs.is_empty() || self.assignments.is_empty() {
                 return Ok(0);
+            }
+            // An events model publishes a `Save` event per changed row, so
+            // its update returns every changed row (see
+            // `execute_returning_pairs`) instead of only counting them.
+            if T::descriptor().has_outbox {
+                return T::__djogi_update_emitting_events(self, ctx).await;
             }
             auto_set_tenant::<T>(ctx).await?;
             if T::__djogi_should_collect_bulk_update_ids(ctx) {
@@ -580,7 +594,10 @@ impl<T: Model> UpdateStmt<T> {
     /// Lifecycle hooks are **not** run for this bulk path:
     /// `before_save`/`after_save` do not fire per row.
     /// For `#[model(events)]` models, this method emits one `Save` outbox row
-    /// per returned `pair.new` payload using a batched insert path.
+    /// per returned `pair.new` payload using a batched insert path, and the
+    /// update, its outbox rows and its notifications run in one
+    /// framework-owned transaction (pool-backed context) or savepoint
+    /// (inside a transaction), so they commit together or not at all.
     /// Cache invalidation is enqueued once per bulk statement with
     /// `InvalidationReason::OnSave` via `ctx.on_commit`, invalidating every
     /// returned `pair.new` primary key after commit and preserving warmed entries
@@ -601,28 +618,50 @@ impl<T: Model> UpdateStmt<T> {
             if self.qs.is_empty() || self.assignments.is_empty() {
                 return Ok(Vec::new());
             }
-            auto_set_tenant::<T>(ctx).await?;
-            let acc = build_update_returning_pairs(&self.qs, &self.assignments)
-                .map_err(crate::DjogiError::from)?;
-            let (sql, binds) = acc.into_parts();
-            let params = as_params(&binds);
-            let rows = ctx.query_all(&sql, &params).await?;
-            let mut pairs = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let old = T::from_joined_pg_row(row, "__djogi_old__")?;
-                let new = T::from_joined_pg_row(row, "__djogi_new__")?;
-                pairs.push(ReturningPair { old, new });
+            if T::descriptor().has_outbox {
+                // The update, its events and its notifications commit
+                // together or not at all.
+                let mut scope = EventWriteScope::open(ctx).await?;
+                let outcome =
+                    EventWriteScope::catch(update_returning_pairs(&self, scope.context())).await;
+                return scope.finish(outcome).await;
             }
-            let outbox_rows: Vec<&T> = pairs.iter().map(|pair| &pair.new).collect();
-            <T as Model>::__djogi_emit_save_outbox_batch(ctx, &outbox_rows).await?;
-            let cache_ids: Vec<T::Pk> = pairs
-                .iter()
-                .map(|pair| pair.new.pk_value().clone())
-                .collect();
-            <T as Model>::__djogi_enqueue_bulk_on_save_cache_invalidation(ctx, cache_ids)?;
-            Ok(pairs)
+            update_returning_pairs(&self, ctx).await
         }
     }
+}
+
+/// The body of [`UpdateStmt::execute_returning_pairs`] after validation:
+/// run the update, decode both images of every changed row, publish one
+/// `Save` event per new image (a no-op for a model without events) and
+/// enqueue the cache invalidation.
+async fn update_returning_pairs<T>(
+    stmt: &UpdateStmt<T>,
+    ctx: &mut DjogiContext,
+) -> Result<Vec<ReturningPair<T>>, DjogiError>
+where
+    T: Model + FromPgRow + FromJoinedPgRow,
+{
+    auto_set_tenant::<T>(ctx).await?;
+    let acc = build_update_returning_pairs(&stmt.qs, &stmt.assignments)
+        .map_err(crate::DjogiError::from)?;
+    let (sql, binds) = acc.into_parts();
+    let params = as_params(&binds);
+    let rows = ctx.query_all(&sql, &params).await?;
+    let mut pairs = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let old = T::from_joined_pg_row(row, "__djogi_old__")?;
+        let new = T::from_joined_pg_row(row, "__djogi_new__")?;
+        pairs.push(ReturningPair { old, new });
+    }
+    let outbox_rows: Vec<&T> = pairs.iter().map(|pair| &pair.new).collect();
+    <T as Model>::__djogi_emit_outbox_batch(ctx, &outbox_rows, OutboxAction::Save).await?;
+    let cache_ids: Vec<T::Pk> = pairs
+        .iter()
+        .map(|pair| pair.new.pk_value().clone())
+        .collect();
+    <T as Model>::__djogi_enqueue_bulk_on_save_cache_invalidation(ctx, cache_ids)?;
+    Ok(pairs)
 }
 
 impl<T: Model> QuerySet<T> {
@@ -679,6 +718,11 @@ impl<T: Model> QuerySet<T> {
     /// table" DDL-style reach for `TRUNCATE` via
     /// [`DjogiContext::raw_execute`](crate::DjogiContext::raw_execute);
     /// this method only runs `DELETE FROM`.
+    /// # Events
+    /// For a `#[model(events)]` model the delete returns every deleted row
+    /// and publishes one `Delete` event per row, built from its snapshot —
+    /// it runs as [`delete_returning`](Self::delete_returning) and returns
+    /// the number of rows.
     /// ```ignore
     /// Post::objects()
     ///     .filter(|f| f.published().eq(false))
@@ -700,6 +744,12 @@ impl<T: Model> QuerySet<T> {
             // structural-none queryset returns `Ok(0)` with no SQL.
             if self.is_empty() {
                 return Ok(0);
+            }
+            // An events model publishes a `Delete` event per deleted row,
+            // so its delete returns every deleted row (see
+            // `delete_returning`) instead of only counting them.
+            if T::descriptor().has_outbox {
+                return T::__djogi_delete_emitting_events(self, ctx).await;
             }
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_delete(&self).map_err(crate::DjogiError::from)?;
@@ -733,6 +783,11 @@ impl<T: Model> QuerySet<T> {
     /// plaintext of fields encrypted at rest. `Debug` output redacts those
     /// fields (the model's generated `Debug` prints them as `<redacted>`);
     /// the values themselves are application data.
+    /// # Events
+    /// For a `#[model(events)]` model, publishes one `Delete` event per
+    /// returned snapshot; the delete, its outbox rows and its notifications
+    /// run in one framework-owned transaction or savepoint, so they commit
+    /// together or not at all.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -752,18 +807,41 @@ impl<T: Model> QuerySet<T> {
             if self.is_empty() {
                 return Ok(Vec::new());
             }
-            auto_set_tenant::<T>(ctx).await?;
-            let acc = build_delete_returning(&self).map_err(crate::DjogiError::from)?;
-            let (sql, binds) = acc.into_parts();
-            let params = as_params(&binds);
-            let rows = ctx.query_all(&sql, &params).await?;
-            let mut deleted = Vec::with_capacity(rows.len());
-            for row in &rows {
-                deleted.push(T::from_joined_pg_row(row, "__djogi_old__")?);
+            if T::descriptor().has_outbox {
+                // The delete, its events and its notifications commit
+                // together or not at all.
+                let mut scope = EventWriteScope::open(ctx).await?;
+                let outcome =
+                    EventWriteScope::catch(delete_returning_rows(&self, scope.context())).await;
+                return scope.finish(outcome).await;
             }
-            Ok(deleted)
+            delete_returning_rows(&self, ctx).await
         }
     }
+}
+
+/// The body of [`QuerySet::delete_returning`] after validation: run the
+/// delete, decode every deleted row's snapshot and publish one `Delete`
+/// event per snapshot (a no-op for a model without events).
+async fn delete_returning_rows<T>(
+    qs: &QuerySet<T>,
+    ctx: &mut DjogiContext,
+) -> Result<Vec<T>, DjogiError>
+where
+    T: Model + FromPgRow + FromJoinedPgRow,
+{
+    auto_set_tenant::<T>(ctx).await?;
+    let acc = build_delete_returning(qs).map_err(crate::DjogiError::from)?;
+    let (sql, binds) = acc.into_parts();
+    let params = as_params(&binds);
+    let rows = ctx.query_all(&sql, &params).await?;
+    let mut deleted = Vec::with_capacity(rows.len());
+    for row in &rows {
+        deleted.push(T::from_joined_pg_row(row, "__djogi_old__")?);
+    }
+    let outbox_rows: Vec<&T> = deleted.iter().collect();
+    <T as Model>::__djogi_emit_outbox_batch(ctx, &outbox_rows, OutboxAction::Delete).await?;
+    Ok(deleted)
 }
 
 #[cfg(test)]

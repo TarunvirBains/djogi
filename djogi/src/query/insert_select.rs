@@ -2057,6 +2057,15 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// `Err(DjogiError::Validation(...))` for any of the rejection cases
     /// listed on [`execute`](InsertSelectStmt::execute).
     fn validate_execute(&self) -> Result<(), DjogiError> {
+        // The inserted rows are computed in SQL and never decoded, so no
+        // event can be built for them: refuse a target that publishes
+        // events rather than insert rows without them.
+        if T::descriptor().has_outbox {
+            return Err(DjogiError::event_write_unsupported(
+                T::descriptor().type_name,
+                "INSERT ... SELECT",
+            ));
+        }
         self.check_operands()?;
 
         // Validation: empty column list.
@@ -2421,6 +2430,12 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     ///
     /// A column encrypted at rest anywhere in the statement fails first
     /// with [`DjogiError::ProtectedOperand`]; see the module docs.
+    /// # Events models (no SQL issued)
+    /// A target that publishes outbox events (`#[model(events)]`) is refused
+    /// with [`DjogiError::EventWriteUnsupported`] before any other check:
+    /// the inserted rows are computed in SQL and never decoded, so no event
+    /// could be built for them. Copy into such a model by reading the
+    /// source rows and writing them with `bulk_create`.
     /// # Short-circuit case (no SQL issued)
     /// After validation passes, returns `Ok(0)` without touching the
     /// database when the source queryset is [`QuerySet::none`]-derived
@@ -2498,11 +2513,12 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// defaults. Rows are decoded via [`FromPgRow`].
     /// # Hooks and outbox
     /// Like [`execute`](InsertSelectStmt::execute), this terminal does
-    /// **not** fire `before_save` / `after_save` hooks or enqueue outbox
-    /// events. INSERT...SELECT is designed for bulk operations where
-    /// per-row hooks would be prohibitively expensive. Adopters who need
-    /// per-row side effects should follow up with a typed queryset over
-    /// the returned IDs.
+    /// **not** fire `before_save` / `after_save` hooks. INSERT...SELECT is
+    /// designed for bulk operations where per-row hooks would be
+    /// prohibitively expensive. Adopters who need per-row side effects
+    /// should follow up with a typed queryset over the returned IDs. A
+    /// target that publishes outbox events (`#[model(events)]`) is refused
+    /// with [`DjogiError::EventWriteUnsupported`], as by `execute`.
     /// # Warning — unbounded materialisation
     /// This method loads **one `T` per inserted row** into memory. For
     /// large copy operations, consider calling [`execute`] for the count
@@ -3459,6 +3475,35 @@ mod tests {
             descriptor = &VAULT_DESCRIPTOR
         );
         fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        static EVENT_ENTRY_DESCRIPTOR: ModelDescriptor = ModelDescriptor {
+            has_outbox: true,
+            ..model_descriptor("EventEntry", "event_entries", PkType::HeerId, &[])
+        };
+        fake_storage_model!(
+            EventEntry,
+            "event_entries",
+            ENTRY_COLUMNS,
+            descriptor = &EVENT_ENTRY_DESCRIPTOR
+        );
+
+        #[test]
+        fn events_targets_are_refused_before_any_other_check() {
+            for source in [QuerySet::<Entry>::new(), QuerySet::<Entry>::new().none()] {
+                let stmt = source.insert_into::<EventEntry, _, _>(|_, _| {
+                    vec![
+                        field::<EventEntry, String>("note")
+                            .copy_from(field::<Entry, String>("note").as_insert_source()),
+                    ]
+                });
+                match stmt.validate_execute() {
+                    Err(DjogiError::EventWriteUnsupported { model, operation }) => {
+                        assert_eq!((model, operation), ("EventEntry", "INSERT ... SELECT"));
+                    }
+                    other => panic!("expected EventWriteUnsupported, got {other:?}"),
+                }
+            }
+        }
 
         fn field<M: Model, V>(column: &'static str) -> FieldRef<M, V> {
             FieldRef::new(column)

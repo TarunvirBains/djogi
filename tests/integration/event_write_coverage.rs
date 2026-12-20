@@ -4,11 +4,20 @@
 //! the row the database returned — never from the caller's copy — and none
 //! for a row it did not change. Each test runs on its own database.
 
+use djogi::cache::Cacheable;
 use djogi::prelude::*;
+use djogi::query::MergeWhenCondition;
 
 #[model(table = "coverage_events", pk = HeerId, events)]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CoverageEvent {
+    pub label: String,
+}
+
+/// A plain model, the source of the set-based writes into an events model.
+#[model(table = "coverage_sources", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct CoverageSource {
     pub label: String,
 }
 
@@ -201,4 +210,187 @@ async fn insecure_bulk_writes_publish_like_their_ordinary_counterparts(mut ctx: 
             entry("save", created[0].id, "insecure-upserted"),
         ]
     );
+}
+
+async fn seed(ctx: &mut DjogiContext, labels: &[&str]) -> Vec<CoverageEvent> {
+    let mut rows = Vec::with_capacity(labels.len());
+    for label in labels {
+        rows.push(
+            CoverageEvent::create(ctx, event(label))
+                .await
+                .expect("create"),
+        );
+    }
+    djogi::testing::clear_outbox_for_test(ctx, "coverage_events_outbox")
+        .await
+        .expect("clear the seeding events");
+    rows
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn queryset_update_publishes_one_save_event_per_changed_row(mut ctx: DjogiContext) {
+    let rows = seed(&mut ctx, &["update-a", "update-b", "update-untouched"]).await;
+    let changed = CoverageEvent::objects()
+        .filter(|f| {
+            f.label()
+                .in_(["update-a".to_owned(), "update-b".to_owned()])
+        })
+        .update(|f| f.label().set("updated".to_owned()))
+        .execute(&mut ctx)
+        .await
+        .expect("update");
+    assert_eq!(changed, 2);
+    let mut events = outbox_events(&mut ctx).await;
+    events.sort();
+    let mut expected = vec![
+        entry("save", rows[0].id, "updated"),
+        entry("save", rows[1].id, "updated"),
+    ];
+    expected.sort();
+    assert_eq!(
+        events, expected,
+        "one event per changed row, with its new values"
+    );
+
+    // The generated `bulk_update` runs the same terminal.
+    djogi::testing::clear_outbox_for_test(&mut ctx, "coverage_events_outbox")
+        .await
+        .expect("clear");
+    let changed = CoverageEvent::bulk_update(&mut ctx, vec![rows[2].id], |f| {
+        f.label().set("bulk-updated".to_owned())
+    })
+    .await
+    .expect("bulk_update");
+    assert_eq!(changed, 1);
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![entry("save", rows[2].id, "bulk-updated")]
+    );
+
+    // An update that changes nothing publishes nothing.
+    let changed = CoverageEvent::objects()
+        .filter(|f| f.label().eq("no-such-row".to_owned()))
+        .update(|f| f.label().set("never".to_owned()))
+        .execute(&mut ctx)
+        .await
+        .expect("empty update");
+    assert_eq!(changed, 0);
+    let changed = CoverageEvent::objects()
+        .none()
+        .update(|f| f.label().set("never".to_owned()))
+        .execute(&mut ctx)
+        .await
+        .expect("none() update");
+    assert_eq!(changed, 0);
+    assert_eq!(outbox_events(&mut ctx).await.len(), 1);
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn queryset_deletes_publish_one_delete_event_per_deleted_row(mut ctx: DjogiContext) {
+    let rows = seed(&mut ctx, &["delete-a", "delete-b", "delete-c"]).await;
+    let deleted = CoverageEvent::objects()
+        .filter(|f| f.label().eq("delete-a".to_owned()))
+        .delete(&mut ctx)
+        .await
+        .expect("delete");
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![entry("delete", rows[0].id, "delete-a")]
+    );
+
+    let snapshots = CoverageEvent::objects()
+        .filter(|f| f.label().eq("delete-b".to_owned()))
+        .delete_returning(&mut ctx)
+        .await
+        .expect("delete_returning");
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![
+            entry("delete", rows[0].id, "delete-a"),
+            entry("delete", rows[1].id, "delete-b")
+        ]
+    );
+
+    let none = CoverageEvent::objects()
+        .none()
+        .delete(&mut ctx)
+        .await
+        .expect("none() delete");
+    assert_eq!(none, 0);
+    let missing = CoverageEvent::objects()
+        .filter(|f| f.label().eq("no-such-row".to_owned()))
+        .delete(&mut ctx)
+        .await
+        .expect("empty delete");
+    assert_eq!(missing, 0);
+    assert_eq!(outbox_events(&mut ctx).await.len(), 2);
+}
+
+fn assert_event_write_refused<T: std::fmt::Debug>(result: Result<T, DjogiError>, operation: &str) {
+    match result {
+        Err(DjogiError::EventWriteUnsupported {
+            model,
+            operation: refused,
+            ..
+        }) => {
+            assert!(model.ends_with("CoverageEvent"), "{model}");
+            assert_eq!(refused, operation);
+        }
+        other => panic!("expected EventWriteUnsupported for {operation}, got {other:?}"),
+    }
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent, CoverageSource])]
+async fn set_based_copies_into_an_events_model_are_refused(mut ctx: DjogiContext) {
+    CoverageSource::create(
+        &mut ctx,
+        CoverageSource {
+            label: "copied".to_owned(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("seed the source");
+
+    let insert = CoverageSource::objects().insert_into::<CoverageEvent, _, _>(|t, s| {
+        vec![t.label().copy_from(s.label().as_insert_source())]
+    });
+    assert_event_write_refused(insert.clone().execute(&mut ctx).await, "INSERT ... SELECT");
+    assert_event_write_refused(
+        insert.execute_returning(&mut ctx).await,
+        "INSERT ... SELECT",
+    );
+    // Refused before the empty-source short-circuit as well.
+    let none = CoverageSource::objects()
+        .none()
+        .insert_into::<CoverageEvent, _, _>(|t, s| {
+            vec![t.label().copy_from(s.label().as_insert_source())]
+        });
+    assert_event_write_refused(none.execute(&mut ctx).await, "INSERT ... SELECT");
+
+    let merge = CoverageSource::objects()
+        .merge_into::<CoverageEvent, _, _>(|target, source| {
+            target.label().merge_on_eq(source.label())
+        })
+        .when_not_matched_then_insert(
+            None::<MergeWhenCondition<CoverageSource, CoverageEvent>>,
+            vec![
+                CoverageEvent::fields()
+                    .label()
+                    .merge_insert_from(CoverageSource::fields().label()),
+            ],
+        );
+    assert_event_write_refused(merge.execute(&mut ctx).await, "MERGE");
+
+    assert_eq!(
+        CoverageEvent::objects()
+            .count(&mut ctx)
+            .await
+            .expect("count"),
+        0,
+        "nothing was written"
+    );
+    assert!(outbox_events(&mut ctx).await.is_empty());
 }

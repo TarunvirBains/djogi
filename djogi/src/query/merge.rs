@@ -223,6 +223,24 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
         self.when_matched_and_update(condition, updates)
     }
 
+    /// Run the `MERGE` and return the number of target rows it affected.
+    ///
+    /// The whole statement is validated first — before any SQL, tenant
+    /// statement or empty-source short-circuit — and returns
+    /// [`MergeCounts::zero`] without touching the database when the source
+    /// queryset is `QuerySet::none()`-derived.
+    ///
+    /// # Errors
+    /// - [`DjogiError::EventWriteUnsupported`] when the target model
+    ///   publishes outbox events (`#[model(events)]`): `MERGE` inserts,
+    ///   updates and deletes target rows in SQL without returning them, so
+    ///   no event could be built for them. Write those rows through the
+    ///   model's own write methods.
+    /// - [`DjogiError::ProtectedOperand`] when the statement uses a column
+    ///   encrypted at rest.
+    /// - [`DjogiError::MergeNoBranches`], [`DjogiError::MergeSourceInvalid`]
+    ///   and [`DjogiError::MergeBranchInvalid`] for a malformed statement.
+    /// - Database errors from the statement.
     pub async fn execute(self, ctx: &mut DjogiContext) -> Result<MergeCounts, DjogiError> {
         // 1. Validation before short-circuit
         self.validate()?;
@@ -307,6 +325,15 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
     }
 
     fn validate(&self) -> Result<(), DjogiError> {
+        // MERGE inserts, updates and deletes target rows in SQL without
+        // returning them, so no event can be built for them: refuse a
+        // target that publishes events rather than change rows without them.
+        if T::descriptor().has_outbox {
+            return Err(DjogiError::event_write_unsupported(
+                T::descriptor().type_name,
+                "MERGE",
+            ));
+        }
         self.check_operands()?;
         let target_table = T::table_name();
         if self.on.is_empty() {
@@ -1545,7 +1572,14 @@ mod tests {
             unreachable!()
         }
         fn descriptor() -> &'static ModelDescriptor {
-            unreachable!()
+            // Model-level metadata only: no fields, no events.
+            static DESCRIPTOR: ModelDescriptor = crate::descriptor::model_descriptor(
+                "Fake",
+                "fake",
+                crate::descriptor::PkType::HeerId,
+                &[],
+            );
+            &DESCRIPTOR
         }
         fn get(
             _ctx: &mut DjogiContext,
@@ -1938,6 +1972,42 @@ mod tests {
 
         const NONE: Option<MergeWhenCondition<Entry, Vault>> = None;
         const NONE_FROM_VAULT: Option<MergeWhenCondition<Vault, Entry>> = None;
+
+        static EVENT_ENTRY_DESCRIPTOR: crate::descriptor::ModelDescriptor =
+            crate::descriptor::ModelDescriptor {
+                has_outbox: true,
+                ..crate::descriptor::model_descriptor(
+                    "EventEntry",
+                    "event_entries",
+                    crate::descriptor::PkType::HeerId,
+                    &[],
+                )
+            };
+        fake_storage_model!(
+            EventEntry,
+            "event_entries",
+            ENTRY_COLUMNS,
+            descriptor = &EVENT_ENTRY_DESCRIPTOR
+        );
+
+        #[test]
+        fn events_targets_are_refused_before_any_other_check() {
+            const NONE_INTO_EVENTS: Option<MergeWhenCondition<Entry, EventEntry>> = None;
+            for source in [QuerySet::<Entry>::new(), QuerySet::<Entry>::new().none()] {
+                let stmt = source
+                    .merge_into::<EventEntry, _, _>(|_, _| {
+                        field::<EventEntry, String>("note")
+                            .merge_on_eq(field::<Entry, String>("note"))
+                    })
+                    .when_matched_and_delete(NONE_INTO_EVENTS);
+                match stmt.validate() {
+                    Err(DjogiError::EventWriteUnsupported { model, operation }) => {
+                        assert_eq!((model, operation), ("EventEntry", "MERGE"));
+                    }
+                    other => panic!("expected EventWriteUnsupported, got {other:?}"),
+                }
+            }
+        }
 
         #[test]
         fn on_keys_cannot_compare_ciphertext() {

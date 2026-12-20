@@ -281,13 +281,41 @@ pub fn expand(
                 }
             }
 
-            fn __djogi_emit_save_outbox_batch<'ctx>(
+            fn __djogi_emit_outbox_batch<'ctx>(
                 ctx: &'ctx mut ::djogi::context::DjogiContext,
                 rows: &'ctx [&'ctx Self],
+                action: ::djogi::outbox::OutboxAction,
             ) -> impl ::std::future::Future<
                 Output = ::std::result::Result<(), ::djogi::DjogiError>,
             > + ::std::marker::Send {
-                async move { ::djogi::outbox::emit_save_events_batch(ctx, rows).await }
+                async move { ::djogi::outbox::emit_events_batch(ctx, rows, action).await }
+            }
+
+            // A count-only queryset update or delete of an events model
+            // returns every changed row instead, so each publishes its
+            // event; the returning terminals run in the event write scope.
+            fn __djogi_update_emitting_events<'ctx>(
+                stmt: ::djogi::query::UpdateStmt<Self>,
+                ctx: &'ctx mut ::djogi::context::DjogiContext,
+            ) -> impl ::std::future::Future<
+                Output = ::std::result::Result<u64, ::djogi::DjogiError>,
+            > + ::std::marker::Send + 'ctx {
+                async move {
+                    let __pairs = stmt.execute_returning_pairs(ctx).await?;
+                    ::std::result::Result::Ok(__pairs.len() as u64)
+                }
+            }
+
+            fn __djogi_delete_emitting_events<'ctx>(
+                qs: ::djogi::query::QuerySet<Self>,
+                ctx: &'ctx mut ::djogi::context::DjogiContext,
+            ) -> impl ::std::future::Future<
+                Output = ::std::result::Result<u64, ::djogi::DjogiError>,
+            > + ::std::marker::Send + 'ctx {
+                async move {
+                    let __deleted = qs.delete_returning(ctx).await?;
+                    ::std::result::Result::Ok(__deleted.len() as u64)
+                }
             }
         }
     } else {

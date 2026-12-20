@@ -1370,6 +1370,33 @@ pub enum DjogiError {
     #[error("model storage identity validation failed: {0}")]
     StorageIdentity(#[from] crate::storage_identity::StorageIdentityError),
 
+    /// A set-based write would change rows of a `#[model(events)]` model
+    /// without building their outbox events.
+    ///
+    /// `INSERT ... SELECT` (`QuerySet::insert_into`), `MERGE`
+    /// (`QuerySet::merge_into`) and closure-table materialization
+    /// (`Model::materialize_closure`) compute the rows they write inside the
+    /// database and return no snapshot an event can be built from, so they
+    /// refuse a target model that publishes events — before any SQL, tenant
+    /// statement or empty-input short-circuit. Write those rows through the
+    /// model's own write methods (`create`, `bulk_create`, `bulk_upsert`,
+    /// `save`, queryset `update` / `delete`), which publish one event per
+    /// changed row.
+    ///
+    /// Classified as **terminal** — the statement must change.
+    #[error(
+        "{operation} cannot write rows of `{model}`: the model publishes outbox events and \
+         this statement returns no row to build them from; write the rows through the \
+         model's own write methods"
+    )]
+    #[non_exhaustive]
+    EventWriteUnsupported {
+        /// Rust type name of the events model the statement targets.
+        model: &'static str,
+        /// The refused operation, such as `INSERT ... SELECT`.
+        operation: &'static str,
+    },
+
     /// Field codec encode failed during CRUD write.
     /// Carries the model, field, and codec ID so operators can identify which
     /// protected field failed from log output. Terminal — not retryable.
@@ -1570,6 +1597,12 @@ impl DjogiError {
         Self::InvalidSubqueryModifier { op, reason }
     }
 
+    /// Construct an [`EventWriteUnsupported`](Self::EventWriteUnsupported)
+    /// error for `operation` targeting the events model `model`.
+    pub fn event_write_unsupported(model: &'static str, operation: &'static str) -> Self {
+        Self::EventWriteUnsupported { model, operation }
+    }
+
     /// Construct a `FieldCodecStartup` error. Called by startup validation when
     /// codec key is missing or malformed. Accepts a Vec of errors (collected
     /// from all validators), matching the [`PresentationStartup`](Self::PresentationStartup) pattern.
@@ -1647,6 +1680,7 @@ impl DjogiError {
     /// | [`DuplicateConstraintName`](Self::DuplicateConstraintName) | terminal |
     /// | [`ConcurrentReadsRequirePoolContext`](Self::ConcurrentReadsRequirePoolContext) | terminal |
     /// | [`UnsupportedPostgresVersion`](Self::UnsupportedPostgresVersion) | terminal |
+    /// | [`EventWriteUnsupported`](Self::EventWriteUnsupported) | terminal |
     /// The Db row reflects the existing `is_lock_error`
     /// classifier: Postgres SQLSTATEs `40001` (serialization
     /// failure), `40P01` (deadlock detected), and `55P03`
@@ -1758,6 +1792,7 @@ impl DjogiError {
             #[cfg(feature = "aes-codec")]
             DjogiError::FieldCodecStartup { .. } => "FieldCodecStartup",
             DjogiError::StorageIdentity { .. } => "StorageIdentity",
+            DjogiError::EventWriteUnsupported { .. } => "EventWriteUnsupported",
             #[cfg(feature = "aes-codec")]
             DjogiError::FieldCodecEncode { .. } => "FieldCodecEncode",
             #[cfg(feature = "aes-codec")]

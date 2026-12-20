@@ -563,17 +563,64 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
         async { Ok(()) }
     }
 
-    /// Framework-internal batched outbox hook for bulk
-    /// `execute_returning_pairs` writes.
+    /// Framework-internal batched outbox hook for the queryset writes
+    /// (`execute_returning_pairs`, `delete_returning`): one `action` event
+    /// per row.
     /// Default is a hidden no-op so non-events models compile without
     /// `EventPayload`/outbox plumbing.
     #[doc(hidden)]
-    fn __djogi_emit_save_outbox_batch<'ctx>(
+    fn __djogi_emit_outbox_batch<'ctx>(
         ctx: &'ctx mut DjogiContext,
         rows: &'ctx [&'ctx Self],
+        action: crate::outbox::OutboxAction,
     ) -> impl Future<Output = Result<(), DjogiError>> + Send + 'ctx {
-        let _ = (ctx, rows);
+        let _ = (ctx, rows, action);
         async { Ok(()) }
+    }
+
+    /// Framework-internal: the event-emitting form of a count-only queryset
+    /// `update` on a `#[model(events)]` model.
+    ///
+    /// [`UpdateStmt::execute`](crate::query::UpdateStmt::execute) routes an
+    /// events model here, and `#[model(events)]` implements it with
+    /// [`execute_returning_pairs`](crate::query::UpdateStmt::execute_returning_pairs),
+    /// so every changed row's returned image publishes a `Save` event. The
+    /// default — reached only by hand-written `Model` impls, which never
+    /// declare events — refuses rather than update rows without events.
+    #[doc(hidden)]
+    fn __djogi_update_emitting_events<'ctx>(
+        stmt: crate::query::UpdateStmt<Self>,
+        ctx: &'ctx mut DjogiContext,
+    ) -> impl Future<Output = Result<u64, DjogiError>> + Send + 'ctx {
+        let _ = (stmt, ctx);
+        async {
+            Err(DjogiError::event_write_unsupported(
+                ::core::any::type_name::<Self>(),
+                "queryset update",
+            ))
+        }
+    }
+
+    /// Framework-internal: the event-emitting form of a count-only queryset
+    /// `delete` on a `#[model(events)]` model.
+    ///
+    /// [`QuerySet::delete`](crate::query::QuerySet::delete) routes an events
+    /// model here, and `#[model(events)]` implements it with
+    /// [`delete_returning`](crate::query::QuerySet::delete_returning), so
+    /// every deleted row's snapshot publishes a `Delete` event. The default
+    /// refuses, as for [`Model::__djogi_update_emitting_events`].
+    #[doc(hidden)]
+    fn __djogi_delete_emitting_events<'ctx>(
+        qs: crate::query::QuerySet<Self>,
+        ctx: &'ctx mut DjogiContext,
+    ) -> impl Future<Output = Result<u64, DjogiError>> + Send + 'ctx {
+        let _ = (qs, ctx);
+        async {
+            Err(DjogiError::event_write_unsupported(
+                ::core::any::type_name::<Self>(),
+                "queryset delete",
+            ))
+        }
     }
 
     /// Framework-internal cache invalidation hook for save-style writes.
@@ -726,9 +773,15 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     ///   self-FK edges to walk.
     /// - Any [`ClosureModel`] column-name accessor returns an invalid
     ///   identifier (non-ASCII, reserved keyword, > 63 bytes, etc.).
-    ///   Returns the underlying database error wrapped in
-    ///   [`DjogiError`] for query failures (typically a missing unique
-    ///   constraint surfaces as `42P10` here).
+    ///
+    /// Returns [`DjogiError::ProtectedOperand`] when a closure column is
+    /// encrypted at rest, and [`DjogiError::EventWriteUnsupported`] when
+    /// the closure table belongs to a model that publishes outbox events
+    /// (`#[model(events)]`): the closure rows are computed in SQL, so no
+    /// event could be built for them. Both are raised before any SQL, also
+    /// for empty `roots`. Returns the underlying database error wrapped in
+    /// [`DjogiError`] for query failures (typically a missing unique
+    /// constraint surfaces as `42P10` here).
     /// # Example
     /// ```ignore
     /// // Initial population — walk every row.

@@ -83,6 +83,20 @@ primary-key SQL type.
   publish one `Create` / `Save` event per row the statement returned,
   written in batched `INSERT`s (and, with the `notify` feature, one
   notification statement for the whole batch).
+- Queryset `update(...).execute(ctx)` / `bulk_update` publish one `Save`
+  event per changed row, built from the row the `UPDATE` returned:
+  for an events model the update returns every changed row (as
+  `execute_returning_pairs` does) instead of only counting them, so the
+  count it returns still matches the events it published. Queryset
+  `delete(ctx)` / `delete_returning(ctx)` likewise publish one `Delete`
+  event per deleted row's snapshot.
+- `INSERT ... SELECT` (`insert_into`), `MERGE` (`merge_into`) and
+  closure-table materialization compute and write their rows in SQL
+  without returning a snapshot to build an event from, so they refuse a
+  target that publishes events with `DjogiError::EventWriteUnsupported`
+  — before any SQL, also for an empty source. Write those rows through
+  the model's own methods (`bulk_create`, `bulk_upsert`, queryset
+  `update`).
 - Raw writes that bypass `DjogiContext` (e.g. running a statement
   directly against an underlying `tokio_postgres::Client`) skip the
   outbox path entirely. The outbox is tied to `DjogiContext`, not to

@@ -406,3 +406,24 @@ async fn bulk_create_with_a_failing_row_writes_no_row(mut ctx: DjogiContext) {
     assert!(stored_labels(&mut ctx).await.is_empty());
     assert!(outbox_events(&mut ctx).await.is_empty());
 }
+
+#[djogi::djogi_test(sync_models = [AtomicEvent])]
+async fn queryset_update_with_a_failing_payload_changes_nothing(mut ctx: DjogiContext) {
+    AtomicEvent::create(&mut ctx, event("queryset-original"))
+        .await
+        .expect("create");
+    let err = AtomicEvent::objects()
+        .update(|f| f.label().set(format!("{FAIL_PROJECTION}:queryset")))
+        .execute(&mut ctx)
+        .await
+        .expect_err("the changed row's payload fails");
+    assert!(matches!(err, DjogiError::Serde(_)), "{err}");
+    assert_eq!(
+        stored_labels(&mut ctx).await,
+        vec!["queryset-original".to_owned()]
+    );
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![pair("create", "queryset-original")]
+    );
+}
