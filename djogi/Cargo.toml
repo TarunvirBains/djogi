@@ -1324,6 +1324,16 @@ path = "../tests/integration/field_codec_aes_roundtrip.rs"
 harness = true
 required-features = ["aes-codec"]
 
+# Columns encrypted at rest never move through SQL: INSERT ... SELECT,
+# MERGE, closure tables, set operations, row exports and visage reads
+# refuse or decode them through the codec. Requires `aes-codec`; runs
+# against the live dev DB.
+[[test]]
+name = "field_codec_aes_transfers"
+path = "../tests/integration/field_codec_aes_transfers.rs"
+harness = true
+required-features = ["aes-codec"]
+
 [[test]]
 name = "verify_outbox_scoping"
 path = "../tests/integration/verify_outbox_scoping.rs"

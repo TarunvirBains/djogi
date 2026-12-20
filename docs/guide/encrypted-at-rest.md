@@ -138,8 +138,32 @@ it builds SQL, sets the tenant, or returns early for empty input or a
 `none()` queryset. A refusal is `DjogiError::ProtectedOperand`, which names the
 model, table, column and use, never a value; nothing reaches the database.
 Column references resolve the way PostgreSQL resolves them (a subquery's own
-columns shadow the enclosing query's), and a qualified reference to a table
-outside the query is refused rather than trusted.
+columns shadow the enclosing query's, and unquoted names fold case, so
+`TOKEN` names `token`), and a qualified reference to a table outside the
+query is refused rather than trusted.
+
+### SQL transfers never carry an encrypted column
+
+Statements that move values inside the database run no field codec, so an
+encrypted column cannot take part in them:
+
+- **`INSERT ... SELECT`** (`QuerySet::insert_into`) refuses an encrypted
+  column as an insert target (plain values and literals would bypass the
+  codec), inside a copied source projection (the copy would expose
+  ciphertext as ordinary bytes, or carry it to a column that authenticates
+  under another identity — even the same column of the same model is
+  refused), in the source filter or ordering, as an `ON CONFLICT` arbiter
+  column, in a conflict predicate, as a `DO UPDATE SET` target or value, and
+  through `EXCLUDED`. A null test on a nullable encrypted column remains
+  allowed. A named arbiter (`ConflictTarget::constraint`) on a table with
+  encrypted columns must be a unique or exclusion constraint the model
+  declares; name the primary key or a field-level `unique` arbiter through
+  `ConflictTarget::columns` instead.
+
+Both terminals refuse before any SQL, tenant statement or `none()`
+short-circuit. To copy rows of an encrypted model, read them and write them
+through the model (`create` / `bulk_create`), which encrypts each value under
+its target's identity.
 
 ### Proxies share their parent's storage identity
 

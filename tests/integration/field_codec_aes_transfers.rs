@@ -1,0 +1,175 @@
+// Columns encrypted at rest never move through SQL.
+//
+// # What this file pins
+//
+// An encrypted column stores ciphertext authenticated under its storage
+// owner's identity. SQL that writes, copies, compares or exports the column
+// without the field codec would store plaintext where ciphertext belongs,
+// expose ciphertext as ordinary bytes, or move it to a column that
+// authenticates under another identity. Each statement below is built
+// outside the restricted handles (a forged field handle stands in for any
+// such route) and must be refused before any SQL runs — including when the
+// source is a `none()` queryset that would otherwise return early — and
+// leave the stored rows untouched. Plain columns of the same models keep
+// working.
+//
+// # Environment requirement
+//
+// Pool startup validates the field-codec key ring, so
+// `DJOGI_FIELD_CODEC_KEY_0` must hold 64 lowercase hex characters before
+// this binary runs:
+//
+// ```text
+// DJOGI_FIELD_CODEC_KEY_0=0000000000000000000000000000000000000000000000000000000000000001 \
+//     cargo test -p djogi --features aes-codec --test field_codec_aes_transfers
+// ```
+
+#![cfg(feature = "aes-codec")]
+
+use djogi::prelude::*;
+use djogi::query::field::__macro_support::__make_field_ref;
+use djogi::types::{DateTime, HeerId};
+
+fn sentinel_id() -> HeerId {
+    <HeerId as PrimaryKey>::sentinel()
+}
+
+/// An encrypted model with a plain column beside its encrypted ones.
+#[model(table = "transfer_vaults", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct TransferVault {
+    pub label: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "encrypted transfer token",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub token: String,
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "nullable encrypted transfer note",
+        codec = "aes256_gcm_v1"
+    ))]
+    pub memo: Option<String>,
+}
+
+/// A plain model whose text columns could receive a copy.
+#[model(table = "transfer_notes", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct TransferNote {
+    pub label: String,
+    pub body: String,
+}
+
+fn vault(label: &str, token: &str) -> TransferVault {
+    TransferVault {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: label.to_string(),
+        token: token.to_string(),
+        memo: Some(format!("{token}-memo")),
+    }
+}
+
+fn note(label: &str, body: &str) -> TransferNote {
+    TransferNote {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: label.to_string(),
+        body: body.to_string(),
+    }
+}
+
+fn assert_refused<T: std::fmt::Debug>(result: Result<T, DjogiError>, column: &str) {
+    match result {
+        Err(DjogiError::ProtectedOperand(err)) => {
+            let text = err.to_string();
+            assert!(text.contains(&format!("`{column}`")), "{text}");
+        }
+        other => panic!("expected a protected-operand refusal for `{column}`, got {other:?}"),
+    }
+}
+
+/// Both rows still hold exactly what the model wrote.
+async fn assert_untouched(ctx: &mut djogi::DjogiContext, vault_id: HeerId) {
+    let stored = TransferVault::get(ctx, vault_id).await.expect("reload");
+    assert_eq!(stored.token, "tok-a");
+    assert_eq!(stored.memo.as_deref(), Some("tok-a-memo"));
+    assert_eq!(TransferVault::objects().count(ctx).await.expect("count"), 1);
+    assert_eq!(TransferNote::objects().count(ctx).await.expect("count"), 1);
+}
+
+#[djogi::djogi_test(sync_models = [TransferVault, TransferNote])]
+async fn insert_select_refuses_every_encrypted_transfer(mut ctx: djogi::DjogiContext) {
+    let stored = TransferVault::create(&mut ctx, vault("v-a", "tok-a"))
+        .await
+        .expect("create vault");
+    TransferNote::create(&mut ctx, note("n-a", "body-a"))
+        .await
+        .expect("create note");
+    let token = __make_field_ref::<TransferVault, String>(None, "token");
+    let label = __make_field_ref::<TransferVault, String>(None, "label");
+
+    // Plain into encrypted, through both terminals and on a `none()` source.
+    let into_token = |source: QuerySet<TransferNote>| {
+        source.insert_into::<TransferVault, _, _>(move |_, n| {
+            vec![
+                label.copy_from(n.label().as_insert_source()),
+                token.copy_from(n.body().as_insert_source()),
+            ]
+        })
+    };
+    assert_refused(
+        into_token(TransferNote::objects()).execute(&mut ctx).await,
+        "token",
+    );
+    assert_refused(
+        into_token(TransferNote::objects())
+            .execute_returning(&mut ctx)
+            .await,
+        "token",
+    );
+    assert_refused(
+        into_token(TransferNote::objects().none())
+            .execute(&mut ctx)
+            .await,
+        "token",
+    );
+
+    // Encrypted into plain would copy ciphertext out as text.
+    let leak = TransferVault::objects().insert_into::<TransferNote, _, _>(move |n, _| {
+        vec![
+            n.label().copy_from(label.as_insert_source()),
+            n.body().copy_from(token.as_insert_source()),
+        ]
+    });
+    assert_refused(leak.execute(&mut ctx).await, "token");
+
+    // A conflict clause cannot reach an encrypted column through `EXCLUDED`.
+    let upsert = TransferNote::objects()
+        .insert_into::<TransferVault, _, _>(move |_, n| {
+            vec![label.copy_from(n.label().as_insert_source())]
+        })
+        .on_conflict_do_update(ConflictTarget::columns([label]), move |_| {
+            vec![label.conflict_set_expr::<TransferNote, _>(token.excluded())]
+        });
+    assert_refused(upsert.execute(&mut ctx).await, "token");
+
+    assert_untouched(&mut ctx, stored.id).await;
+
+    // Plain columns of the encrypted model still copy.
+    let copied = TransferVault::objects()
+        .filter(|f| f.memo().is_not_null())
+        .insert_into::<TransferNote, _, _>(|n, v| {
+            vec![
+                n.label().copy_from(v.label().as_insert_source()),
+                n.body().copy_from(v.label().as_insert_source()),
+            ]
+        })
+        .execute(&mut ctx)
+        .await
+        .expect("a plain-column copy from an encrypted model");
+    assert_eq!(copied, 1);
+}

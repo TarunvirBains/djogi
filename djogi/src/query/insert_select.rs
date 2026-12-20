@@ -114,6 +114,26 @@
 //!   projection — neither of which the closure-built source-expression
 //!   list guarantees. Rejecting all non-default distinct modes keeps
 //!   the surface obviously correct.
+//! # Columns encrypted at rest
+//! An `INSERT ... SELECT` moves values in SQL, where no field codec runs.
+//! A column declared `#[field(protected(codec = "..."))]` therefore cannot
+//! take part: writing it would store a plain value where ciphertext belongs,
+//! and copying it would expose its ciphertext as ordinary bytes or move it
+//! to a column that authenticates under a different identity. The
+//! generated handles of an encrypted field have no `copy_from`,
+//! `as_insert_source`, `excluded` or `conflict_*` methods, and both
+//! terminals refuse a statement built any other way with
+//! [`DjogiError::ProtectedOperand`] — before any SQL, tenant setup or
+//! `none()` short-circuit — when an encrypted column is an `INSERT` target,
+//! appears in a copied source projection, the source filter or ordering, an
+//! `ON CONFLICT` arbiter or predicate, a `DO UPDATE SET` target or value, or
+//! `EXCLUDED` (a null test on a nullable encrypted column is allowed). A
+//! named arbiter ([`ConflictTarget::constraint`]) on a table with encrypted
+//! columns must be a unique or exclusion constraint the target model
+//! declares; name other arbiters through their columns. Copy rows of an
+//! encrypted model through the model (`Model::create` /
+//! `Model::bulk_create`), which encrypts each value; a target with a
+//! non-nullable encrypted column cannot be populated by this statement.
 //! # Allowed source state
 //! - **`condition`** (WHERE clause) — the canonical filter surface.
 //! - **`ordering`** (ORDER BY) — composes with LIMIT to deterministically
@@ -1956,6 +1976,74 @@ impl<S: Model, T: Model> std::fmt::Debug for InsertSelectStmt<S, T> {
 }
 
 impl<S: Model, T: Model> InsertSelectStmt<S, T> {
+    /// Validate every column the statement reads or writes against columns
+    /// encrypted at rest.
+    ///
+    /// SQL cannot move a value into or out of an encrypted column: a value
+    /// the statement writes there bypasses the field codec, and ciphertext
+    /// it copies elsewhere is either exposed as plain bytes or authenticated
+    /// under the wrong identity. So an encrypted column is refused as an
+    /// `INSERT` target, inside a copied source projection, as an `ON
+    /// CONFLICT` arbiter column, as a `DO UPDATE SET` target, through
+    /// `EXCLUDED` and in any conflict predicate (null tests excepted). The
+    /// source queryset's filter and ordering are checked against the source
+    /// model. A named arbiter on a table with encrypted columns must be a
+    /// constraint the target model declares; see
+    /// [`crate::query::protected::check_conflict_constraint`].
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{
+            OperandScope, OperandUse, check_column, check_conflict_constraint, check_expr,
+            check_queryset,
+        };
+        check_queryset(&self.source)?;
+        let source = OperandScope::of::<S>();
+        let target = OperandScope::of::<T>();
+        for column in &self.columns {
+            check_column(&target, column.target_column, OperandUse::InsertTarget)?;
+            check_expr(&source, &column.source, OperandUse::CopySource)?;
+        }
+        let Some(clause) = &self.on_conflict else {
+            return Ok(());
+        };
+        match &clause.target {
+            Some(ConflictTarget::Columns {
+                columns,
+                inference_predicate,
+            }) => {
+                for column in columns {
+                    check_column(&target, column, OperandUse::ConflictTarget)?;
+                }
+                if let Some(predicate) = inference_predicate {
+                    check_expr(&target, &predicate.node, OperandUse::Predicate)?;
+                }
+            }
+            Some(ConflictTarget::Constraint {
+                name,
+                inference_predicate,
+            }) => {
+                check_conflict_constraint(T::__djogi_table_storage(), T::descriptor, name)?;
+                if let Some(predicate) = inference_predicate {
+                    check_expr(&target, &predicate.node, OperandUse::Predicate)?;
+                }
+            }
+            None => {}
+        }
+        if let ConflictAction::DoUpdate {
+            assignments,
+            where_clause,
+        } = &clause.action
+        {
+            for assignment in assignments {
+                check_column(&target, assignment.target_column, OperandUse::Assignment)?;
+                check_expr(&target, assignment.value_node(), OperandUse::Expression)?;
+            }
+            if let Some(condition) = where_clause {
+                check_expr(&target, &condition.node, OperandUse::Predicate)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Validate the column mapping and source-queryset state.
     /// Called by both [`execute`](InsertSelectStmt::execute) and
     /// [`execute_returning`](InsertSelectStmt::execute_returning) before
@@ -1969,6 +2057,8 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// `Err(DjogiError::Validation(...))` for any of the rejection cases
     /// listed on [`execute`](InsertSelectStmt::execute).
     fn validate_execute(&self) -> Result<(), DjogiError> {
+        self.check_operands()?;
+
         // Validation: empty column list.
         if self.columns.is_empty() {
             return Err(DjogiError::Validation(format!(
@@ -2328,6 +2418,9 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     ///   `select_related_paths`, a `cache_target`, a non-default
     ///   `LockMode`, or a non-default `DistinctMode`. See the module
     ///   docs for the rationale on each.
+    ///
+    /// A column encrypted at rest anywhere in the statement fails first
+    /// with [`DjogiError::ProtectedOperand`]; see the module docs.
     /// # Short-circuit case (no SQL issued)
     /// After validation passes, returns `Ok(0)` without touching the
     /// database when the source queryset is [`QuerySet::none`]-derived
@@ -2416,9 +2509,9 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// and then querying the target table with a filter on the known ID
     /// range or a `created_at` window.
     /// # Validation rejections
-    /// Same as [`execute`](InsertSelectStmt::execute): empty column
-    /// mapping, duplicate target column, unsupported source-queryset
-    /// state.
+    /// Same as [`execute`](InsertSelectStmt::execute): a column encrypted
+    /// at rest anywhere in the statement, empty column mapping, duplicate
+    /// target column, unsupported source-queryset state.
     /// # Short-circuit
     /// Returns `Ok(Vec::new())` when the source queryset is
     /// [`QuerySet::none`]-derived (`is_empty() == true`).
@@ -3307,5 +3400,276 @@ mod tests {
                 if m.contains("not a column") || m.contains("not a valid Postgres identifier")),
             "a non-identifier conflict column must be rejected, got: {err:?}"
         );
+    }
+
+    mod encrypted {
+        //! Transfers into, out of and between columns encrypted at rest.
+        use super::super::*;
+        use crate::descriptor::{
+            ExclusionConstraintSpec, ExclusionElement, FieldSqlType, IndexColumnSpec, IndexKind,
+            IndexSpec, IndexTarget, IndexType, ModelDescriptor, PkType, field_descriptor,
+            model_descriptor,
+        };
+        use crate::query::ProtectedOperandError;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        static VAULT_DESCRIPTOR: ModelDescriptor = ModelDescriptor {
+            indexes: &[IndexSpec {
+                name: "vaults_label_key",
+                target: IndexTarget::Columns(&[IndexColumnSpec::simple("label")]),
+                kind: IndexKind::UniqueConstraint,
+                index_type: IndexType::BTree,
+                predicate: None,
+                include: &[],
+                nulls_not_distinct: false,
+                requires_out_of_transaction: false,
+                extension_dependency: None,
+            }],
+            exclusion_constraints: &[ExclusionConstraintSpec {
+                name: "vaults_label_excl",
+                using: "gist",
+                elements: &[ExclusionElement {
+                    expr: "label",
+                    with_operator: "=",
+                }],
+                where_clause: None,
+                deferrable: false,
+                initially_deferred: false,
+                extension_dependency: None,
+            }],
+            ..model_descriptor(
+                "Vault",
+                "vaults",
+                PkType::HeerId,
+                &[
+                    field_descriptor("label", FieldSqlType::Text, false),
+                    field_descriptor("token", FieldSqlType::Bytea, true),
+                    field_descriptor("secret", FieldSqlType::Bytea, false),
+                ],
+            )
+        };
+
+        fake_storage_model!(
+            Vault,
+            "vaults",
+            VAULT_COLUMNS,
+            descriptor = &VAULT_DESCRIPTOR
+        );
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        fn field<M: Model, V>(column: &'static str) -> FieldRef<M, V> {
+            FieldRef::new(column)
+        }
+
+        fn refused<S: Model, T: Model>(
+            stmt: InsertSelectStmt<S, T>,
+            column: &str,
+            usage: OperandUse,
+        ) {
+            match stmt.validate_execute() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                })) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        fn into_vault(
+            source: QuerySet<Entry>,
+            column: &'static str,
+        ) -> InsertSelectStmt<Entry, Vault> {
+            source.insert_into::<Vault, _, _>(move |_, _| {
+                vec![
+                    field::<Vault, String>(column)
+                        .copy_from(field::<Entry, String>("note").as_insert_source()),
+                ]
+            })
+        }
+
+        #[test]
+        fn encrypted_columns_never_take_part_in_a_copy() {
+            // Plain into encrypted, on an ordinary and a `none()` source.
+            refused(
+                into_vault(QuerySet::new(), "token"),
+                "token",
+                OperandUse::InsertTarget,
+            );
+            refused(
+                into_vault(QuerySet::new().none(), "secret"),
+                "secret",
+                OperandUse::InsertTarget,
+            );
+            // A literal would bind its plaintext against the column.
+            refused(
+                QuerySet::<Entry>::new().insert_into::<Vault, _, _>(|_, _| {
+                    vec![
+                        field::<Vault, String>("TOKEN")
+                            .copy_from(InsertSelectSource::literal("plain".to_string())),
+                    ]
+                }),
+                "token",
+                OperandUse::InsertTarget,
+            );
+            // Encrypted into plain exposes ciphertext as ordinary bytes.
+            refused(
+                QuerySet::<Vault>::new().insert_into::<Entry, _, _>(|_, _| {
+                    vec![
+                        field::<Entry, String>("note")
+                            .copy_from(field::<Vault, String>("token").as_insert_source()),
+                    ]
+                }),
+                "token",
+                OperandUse::CopySource,
+            );
+            // Between encrypted columns, including the same column: the
+            // target refuses before the source is consulted.
+            for source in ["secret", "token"] {
+                refused(
+                    QuerySet::<Vault>::new().insert_into::<Vault, _, _>(move |_, _| {
+                        vec![
+                            field::<Vault, String>("token")
+                                .copy_from(field::<Vault, String>(source).as_insert_source()),
+                        ]
+                    }),
+                    "token",
+                    OperandUse::InsertTarget,
+                );
+            }
+            // The source filter is checked against the source model.
+            let filtered = QuerySet::<Vault>::new()
+                .filter(|_| field::<Vault, String>("secret").eq("x".to_string()))
+                .insert_into::<Entry, _, _>(|_, _| {
+                    vec![
+                        field::<Entry, String>("note")
+                            .copy_from(field::<Vault, String>("label").as_insert_source()),
+                    ]
+                });
+            refused(filtered, "secret", OperandUse::Predicate);
+            // Plain columns of an encrypted model copy freely.
+            let plain = QuerySet::<Vault>::new()
+                .filter(|_| field::<Vault, Option<String>>("token").is_not_null())
+                .insert_into::<Entry, _, _>(|_, _| {
+                    vec![
+                        field::<Entry, String>("note")
+                            .copy_from(field::<Vault, String>("label").as_insert_source()),
+                    ]
+                });
+            assert!(plain.validate_execute().is_ok());
+        }
+
+        fn upsert() -> InsertSelectStmt<Entry, Vault> {
+            QuerySet::<Entry>::new().insert_into::<Vault, _, _>(|_, _| {
+                vec![
+                    field::<Vault, String>("label")
+                        .copy_from(field::<Entry, String>("note").as_insert_source()),
+                ]
+            })
+        }
+
+        #[test]
+        fn conflict_clauses_cannot_reach_encrypted_columns() {
+            let label = field::<Vault, String>("label");
+            let token = field::<Vault, String>("token");
+            refused(
+                upsert().on_conflict_do_nothing(ConflictTarget::columns([token])),
+                "token",
+                OperandUse::ConflictTarget,
+            );
+            refused(
+                upsert().on_conflict_do_nothing(
+                    ConflictTarget::columns([label])
+                        .where_predicate(|_| token.conflict_eq_value("x".to_string())),
+                ),
+                "token",
+                OperandUse::Predicate,
+            );
+            refused(
+                upsert().on_conflict_do_update(ConflictTarget::columns([label]), |_| {
+                    vec![token.conflict_set_value::<Entry>("plain".to_string())]
+                }),
+                "token",
+                OperandUse::Assignment,
+            );
+            refused(
+                upsert().on_conflict_do_update(ConflictTarget::columns([label]), |_| {
+                    vec![label.conflict_set_expr::<Entry, _>(token.excluded())]
+                }),
+                "token",
+                OperandUse::Expression,
+            );
+            refused(
+                upsert().on_conflict_do_update_where(
+                    ConflictTarget::columns([label]),
+                    |_| vec![label.conflict_excluded::<Entry>()],
+                    |_| token.excluded().conflict_eq(label),
+                ),
+                "token",
+                OperandUse::Predicate,
+            );
+            // A null test on a nullable encrypted column compares no value.
+            let nullable = field::<Vault, Option<String>>("token");
+            let guarded = upsert().on_conflict_do_update_where(
+                ConflictTarget::columns([label]),
+                |_| vec![label.conflict_excluded::<Entry>()],
+                |_| nullable.conflict_is_null(),
+            );
+            assert!(guarded.validate_execute().is_ok());
+        }
+
+        #[test]
+        fn named_arbiters_on_encrypted_tables_must_be_declared() {
+            for declared in ["vaults_label_key", "VAULTS_LABEL_EXCL"] {
+                let stmt = upsert().on_conflict_do_nothing(ConflictTarget::constraint(declared));
+                assert!(stmt.validate_execute().is_ok(), "{declared}");
+            }
+            for unknown in ["vaults_pkey", "vaults_token_key"] {
+                let stmt = upsert().on_conflict_do_nothing(ConflictTarget::constraint(unknown));
+                assert!(
+                    matches!(
+                        stmt.validate_execute(),
+                        Err(DjogiError::ProtectedOperand(
+                            ProtectedOperandError::UnresolvedConstraint { constraint, .. }
+                        )) if constraint == unknown
+                    ),
+                    "{unknown}"
+                );
+            }
+            // A table without encrypted columns accepts any arbiter name.
+            let plain = QuerySet::<Vault>::new()
+                .insert_into::<Entry, _, _>(|_, _| {
+                    vec![
+                        field::<Entry, String>("note")
+                            .copy_from(field::<Vault, String>("label").as_insert_source()),
+                    ]
+                })
+                .on_conflict_do_nothing(ConflictTarget::constraint("entries_note_key"));
+            assert!(plain.validate_execute().is_ok());
+        }
+
+        #[test]
+        fn debug_output_carries_no_values() {
+            const CANARY: &str = "insert-select-canary";
+            let label = field::<Vault, String>("label");
+            let stmt = QuerySet::<Entry>::new()
+                .filter(|_| field::<Entry, String>("note").eq(CANARY.to_string()))
+                .insert_into::<Vault, _, _>(|_, _| {
+                    vec![label.copy_from(InsertSelectSource::literal(CANARY.to_string()))]
+                })
+                .on_conflict_do_update_where(
+                    ConflictTarget::columns([label])
+                        .where_predicate(|_| label.conflict_neq_value(CANARY.to_string())),
+                    |_| vec![label.conflict_set_value::<Entry>(CANARY.to_string())],
+                    |_| label.excluded().conflict_eq_value(CANARY.to_string()),
+                );
+            for text in [format!("{stmt:?}"), format!("{stmt:#?}")] {
+                assert!(!text.contains(CANARY), "{text}");
+                assert!(text.contains("label"), "{text}");
+            }
+        }
     }
 }

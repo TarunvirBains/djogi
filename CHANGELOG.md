@@ -193,6 +193,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repeated targets — before the empty-`ids` return and before lifting row
   security.
 
+- **`INSERT ... SELECT` refuses encrypted columns.** Both
+  `InsertSelectStmt` terminals refuse, with `DjogiError::ProtectedOperand`
+  and before any SQL, tenant statement or `none()` short-circuit, a column
+  encrypted at rest used as an insert target, in a copied source projection,
+  in the source filter or ordering, as an `ON CONFLICT` arbiter column or
+  predicate operand, as a `DO UPDATE SET` target or value, or through
+  `EXCLUDED` (null tests excepted). A named arbiter on a table with encrypted
+  columns must be a unique or exclusion constraint the target model
+  declares (`ProtectedOperandError::UnresolvedConstraint` otherwise).
+  `OperandUse` gains `InsertTarget` and `CopySource`.
+
 - **Filter clauses validate their column.** `FilterClause::from_lookup` (and
   the hidden parts path the generated filter builders use) panics when the
   column is not a plain SQL identifier, matching the generated field

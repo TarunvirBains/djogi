@@ -510,6 +510,7 @@ jobs:
         run: |
           cargo test -p djogi --features aes-codec --lib field_codec
           cargo test -p djogi --features aes-codec --test field_codec_aes_roundtrip
+          cargo test -p djogi --features aes-codec --test field_codec_aes_transfers
 
   adopter-cli-tests-1:
     name: Adopter CLI Tests (Part 1)

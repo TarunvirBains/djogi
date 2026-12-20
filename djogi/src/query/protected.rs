@@ -87,6 +87,13 @@ pub enum OperandUse {
     Projection,
     /// An `ON CONFLICT` target column.
     ConflictTarget,
+    /// A column an `INSERT` (an `INSERT ... SELECT`, a `MERGE` insert
+    /// action or a materialized closure) writes. A value written there by
+    /// SQL bypasses the field codec.
+    InsertTarget,
+    /// A column whose stored value a statement copies into another column
+    /// (an `INSERT ... SELECT` projection, a `MERGE` source value).
+    CopySource,
 }
 
 impl std::fmt::Display for OperandUse {
@@ -103,6 +110,8 @@ impl std::fmt::Display for OperandUse {
             OperandUse::JoinKey => "a join key",
             OperandUse::Projection => "a subquery projection",
             OperandUse::ConflictTarget => "an ON CONFLICT target",
+            OperandUse::InsertTarget => "an INSERT target column",
+            OperandUse::CopySource => "a value copied into another column",
         })
     }
 }
@@ -151,6 +160,24 @@ pub enum ProtectedOperandError {
         reference: &'static str,
         /// How the query used it.
         usage: OperandUse,
+    },
+    /// A named `ON CONFLICT` arbiter on a table holding encrypted columns is
+    /// not a unique or exclusion constraint the model declares, so whether
+    /// it compares an encrypted column cannot be established.
+    #[error(
+        "constraint `{constraint}` named as the ON CONFLICT arbiter for `{model}` (table \
+         `{table}`) is not a unique or exclusion constraint the model declares; the table \
+         holds columns encrypted at rest, so an undeclared arbiter is refused — name the \
+         arbiter's columns with `ConflictTarget::columns` instead"
+    )]
+    #[non_exhaustive]
+    UnresolvedConstraint {
+        /// Rust type name of the statement's target model.
+        model: &'static str,
+        /// That model's table.
+        table: &'static str,
+        /// The constraint name as written.
+        constraint: &'static str,
     },
 }
 
@@ -728,6 +755,66 @@ pub(crate) fn check_column(
     check_reference(scope, column, usage, NullTest::No)
 }
 
+/// Validate a named `ON CONFLICT ON CONSTRAINT` arbiter of a statement on
+/// the table `storage` describes, whose model's declarations `descriptor`
+/// returns (read only when the table holds an encrypted column).
+///
+/// A table without encrypted columns accepts any name: no arbiter can
+/// compare ciphertext there. On a table with encrypted columns the name
+/// must be a unique constraint or index (`#[model(indexes(...))]`) or an
+/// exclusion constraint the model declares, and none of its key columns
+/// may be encrypted; a key expression is raw SQL and stays outside this
+/// check, like any raw SQL. Any other name — the primary key, a field-level
+/// `unique` constraint, a constraint created outside the model — cannot be
+/// classified, so it is refused; `ConflictTarget::columns` names the same
+/// arbiter through checked columns.
+pub(crate) fn check_conflict_constraint(
+    storage: TableStorage,
+    descriptor: fn() -> &'static crate::descriptor::ModelDescriptor,
+    name: &'static str,
+) -> Result<(), ProtectedOperandError> {
+    use crate::descriptor::{IndexKind, IndexTarget};
+    if storage.columns.iter().all(|column| column.codec.is_none()) {
+        return Ok(());
+    }
+    let descriptor = descriptor();
+    let scope = OperandScope::root(storage);
+    let usage = OperandUse::ConflictTarget;
+    if let Some(index) = descriptor.indexes.iter().find(|index| {
+        index.name.eq_ignore_ascii_case(name)
+            && matches!(
+                index.kind,
+                IndexKind::UniqueConstraint | IndexKind::UniqueIndex
+            )
+    }) {
+        if let IndexTarget::Columns(columns) = index.target {
+            for column in columns {
+                check_column(&scope, column.name, usage)?;
+            }
+        }
+        return Ok(());
+    }
+    if let Some(exclusion) = descriptor
+        .exclusion_constraints
+        .iter()
+        .find(|exclusion| exclusion.name.eq_ignore_ascii_case(name))
+    {
+        // A plain-column element resolves against the table; an expression
+        // element is raw SQL.
+        for element in exclusion.elements {
+            if crate::ident::check_plain_ident(element.expr, false).is_ok() {
+                check_column(&scope, element.expr, usage)?;
+            }
+        }
+        return Ok(());
+    }
+    Err(ProtectedOperandError::UnresolvedConstraint {
+        model: storage.model,
+        table: storage.table,
+        constraint: name,
+    })
+}
+
 /// Validate update assignments: an encrypted target column is refused for
 /// every assignment form, and an expression value is checked as an
 /// expression.
@@ -792,35 +879,45 @@ where
     }
     Ok(())
 }
+/// Minimal models over fixed storage, shared by the unit tests of the
+/// operand validators and of the statements that call them.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::expr::Expr;
-    use crate::query::condition::{FilterValue, Leaf};
-    use crate::query::field::FieldRef;
-    use crate::query::filter::{FilterClause, Lookup};
-    use crate::query::grouped::IntoGroupKeyTuple;
-    use crate::query::update::UpdateAssignment;
+pub(crate) mod test_models {
     use crate::storage_identity::StorageColumn;
 
-    static VAULT_COLUMNS: [StorageColumn; 4] = [
+    /// `vaults`: two plain columns, a nullable encrypted `token` and a
+    /// non-nullable encrypted `secret`.
+    pub(crate) static VAULT_COLUMNS: [StorageColumn; 4] = [
         StorageColumn::new("id", None, false),
         StorageColumn::new("label", None, false),
         StorageColumn::new("token", Some("aes256_gcm_v1"), true),
         StorageColumn::new("secret", Some("aes256_gcm_v1"), false),
     ];
-    static ENTRY_COLUMNS: [StorageColumn; 3] = [
+
+    /// `entries`: plain columns only.
+    pub(crate) static ENTRY_COLUMNS: [StorageColumn; 3] = [
         StorageColumn::new("id", None, false),
         StorageColumn::new("vault_id", None, false),
         StorageColumn::new("note", None, false),
     ];
 
-    macro_rules! fake_model {
-        ($name:ident, $table:literal, $columns:expr) => {
+    /// Declare a `Model` + `FromPgRow` over `$table` whose storage is
+    /// `$columns`. Every method that would touch a database is
+    /// unreachable; `descriptor = ...` supplies a descriptor for code that
+    /// reads one.
+    macro_rules! fake_storage_model {
+        (@descriptor) => {
+            unreachable!()
+        };
+        (@descriptor $descriptor:expr) => {
+            $descriptor
+        };
+        ($name:ident, $table:literal, $columns:expr $(, descriptor = $descriptor:expr)?) => {
+            #[derive(Clone)]
             struct $name;
             impl crate::model::__sealed::Sealed for $name {}
             #[allow(clippy::manual_async_fn)]
-            impl Model for $name {
+            impl crate::model::Model for $name {
                 type Pk = i64;
                 type Fields = ();
                 fn table_name() -> &'static str {
@@ -830,10 +927,10 @@ mod tests {
                     unreachable!()
                 }
                 fn descriptor() -> &'static crate::descriptor::ModelDescriptor {
-                    unreachable!()
+                    fake_storage_model!(@descriptor $($descriptor)?)
                 }
-                fn __djogi_table_storage() -> TableStorage {
-                    TableStorage::new(stringify!($name), $table, &$columns)
+                fn __djogi_table_storage() -> crate::storage_identity::TableStorage {
+                    crate::storage_identity::TableStorage::new(stringify!($name), $table, &$columns)
                 }
                 fn get(
                     _ctx: &mut crate::context::DjogiContext,
@@ -870,14 +967,42 @@ mod tests {
                     async { unreachable!() }
                 }
             }
+            impl crate::pg::decode::FromPgRow for $name {
+                const COLUMNS: &'static [&'static str] = &{
+                    let mut names = [""; $columns.len()];
+                    let mut i = 0;
+                    while i < names.len() {
+                        names[i] = $columns[i].name;
+                        i += 1;
+                    }
+                    names
+                };
+                const COLUMN_LIST: &'static str = "*";
+                fn from_pg_row(_row: &tokio_postgres::Row) -> Result<Self, crate::DjogiError> {
+                    unreachable!()
+                }
+            }
         };
     }
+    pub(crate) use fake_storage_model;
+}
 
-    fake_model!(Vault, "vaults", VAULT_COLUMNS);
-    fake_model!(Entry, "entries", ENTRY_COLUMNS);
+#[cfg(test)]
+mod tests {
+    use super::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+    use super::*;
+    use crate::expr::Expr;
+    use crate::query::condition::{FilterValue, Leaf};
+    use crate::query::field::FieldRef;
+    use crate::query::filter::{FilterClause, Lookup};
+    use crate::query::grouped::IntoGroupKeyTuple;
+    use crate::query::update::UpdateAssignment;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
     // A proxy-shaped model: same table, maps only `label`, but the table's
     // storage (its owner's columns) still classifies `token`.
-    fake_model!(VaultLabel, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(VaultLabel, "vaults", VAULT_COLUMNS);
 
     fn field<M: Model, V>(column: &'static str) -> FieldRef<M, V> {
         FieldRef::new(column)

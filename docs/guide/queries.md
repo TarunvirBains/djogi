@@ -897,6 +897,10 @@ a programming error does not hide behind a silent `Ok(0)`.
   neither of which the closure-built mapping guarantees. All non-default
   distinct modes are rejected.
 
+A column encrypted at rest cannot be inserted, copied, compared or
+assigned by the statement at all — see
+[SQL transfers never carry an encrypted column](encrypted-at-rest.md#sql-transfers-never-carry-an-encrypted-column).
+
 ### Return value and RETURNING
 
 **`.execute(&mut ctx)`** returns the affected row count (`u64`).
