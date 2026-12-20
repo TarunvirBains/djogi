@@ -32,7 +32,7 @@ use syn::ItemStruct;
 use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
 use super::sql_bind::{
     BindKind, FieldCodecBinding, WrapperShape, create_param_tokens, decode_field_tokens,
-    decode_joined_field_tokens, push_bind_tokens,
+    decode_field_tokens_owned_by, decode_joined_field_tokens, push_bind_tokens,
 };
 
 /// How a field's value is held in its column.
@@ -87,6 +87,21 @@ impl StorageField {
     /// Emit the ordinal decode expression for this field at `col_idx`.
     pub fn decode_ordinal(&self, col_idx: usize) -> TokenStream {
         decode_field_tokens(&self.bind, self.shape, col_idx, &self.column, self.codec())
+    }
+
+    /// Emit the ordinal decode expression for this field at `col_idx` in a
+    /// decoder outside the model's impl blocks (a visage's), authenticating
+    /// an encrypted field under the storage owner of `owner` — the model
+    /// type declaring the field.
+    pub fn decode_ordinal_owned_by(&self, col_idx: usize, owner: &TokenStream) -> TokenStream {
+        decode_field_tokens_owned_by(
+            &self.bind,
+            self.shape,
+            col_idx,
+            &self.column,
+            self.codec(),
+            owner,
+        )
     }
 
     /// Emit the by-name decode expression for this field, reading the

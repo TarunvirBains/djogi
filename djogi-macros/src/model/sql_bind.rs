@@ -263,7 +263,13 @@ impl FieldCodecBinding {
     /// The storage owner's type name, as an expression valid inside any impl
     /// block of the model (`Self` is the model type).
     fn owner_expr(&self) -> TokenStream {
-        quote! { <Self as ::djogi::__private::StorageModel>::STORAGE_OWNER }
+        Self::owner_of(&quote! { Self })
+    }
+
+    /// The storage owner's type name of `model`, which names the `#[model]`
+    /// type (or `Self` inside one of its impl blocks).
+    fn owner_of(model: &TokenStream) -> TokenStream {
+        quote! { <#model as ::djogi::__private::StorageModel>::STORAGE_OWNER }
     }
 
     fn field_lit(&self) -> syn::LitStr {
@@ -331,10 +337,11 @@ impl FieldCodecBinding {
 
     /// Emit an expression that decodes the stored bytes produced by `stored`
     /// (an expression of type `Vec<u8>`, or `Option<Vec<u8>>` when
-    /// `nullable`) into the logical value (`V` / `Option<V>`).
-    fn decode_expr(&self, nullable: bool, stored: TokenStream) -> TokenStream {
+    /// `nullable`) into the logical value (`V` / `Option<V>`), authenticating
+    /// under the storage owner of the model `owner` names.
+    fn decode_expr(&self, nullable: bool, stored: TokenStream, owner: &TokenStream) -> TokenStream {
         let codec_ty = codec_id_to_type_path(&self.codec_id);
-        let model_lit = self.owner_expr();
+        let model_lit = Self::owner_of(owner);
         let field_lit = self.field_lit();
         let map_err = quote! {
             |__e| {
@@ -497,6 +504,7 @@ fn decode_tokens(
     shape: WrapperShape,
     column: ColumnRef<'_>,
     codec: Option<&FieldCodecBinding>,
+    owner: &TokenStream,
 ) -> TokenStream {
     let nullable = shape.is_nullable();
     if let Some(codec) = codec {
@@ -517,7 +525,7 @@ fn decode_tokens(
                     .map_err(|__e| ::djogi::__private::pg::decode_failure(#name_expr, &__e))?
             },
         };
-        return shape.wrap_decoded(codec.decode_expr(nullable, stored));
+        return shape.wrap_decoded(codec.decode_expr(nullable, stored, owner));
     }
 
     let Some(wide) = kind.wide_type() else {
@@ -582,6 +590,21 @@ pub fn decode_field_tokens(
     col_name: &str,
     codec: Option<&FieldCodecBinding>,
 ) -> TokenStream {
+    decode_field_tokens_owned_by(kind, shape, col_idx, col_name, codec, &quote! { Self })
+}
+
+/// [`decode_field_tokens`] for a decoder outside the model's own impl
+/// blocks — a visage's row decoder — where an encrypted field still
+/// authenticates under the storage owner of `owner`, the `#[model]` type
+/// that declares the field.
+pub fn decode_field_tokens_owned_by(
+    kind: &BindKind,
+    shape: WrapperShape,
+    col_idx: usize,
+    col_name: &str,
+    codec: Option<&FieldCodecBinding>,
+    owner: &TokenStream,
+) -> TokenStream {
     decode_tokens(
         kind,
         shape,
@@ -590,6 +613,7 @@ pub fn decode_field_tokens(
             name: col_name,
         },
         codec,
+        owner,
     )
 }
 
@@ -606,7 +630,13 @@ pub fn decode_joined_field_tokens(
     col_name_expr: TokenStream,
     codec: Option<&FieldCodecBinding>,
 ) -> TokenStream {
-    decode_tokens(kind, shape, ColumnRef::Named(col_name_expr), codec)
+    decode_tokens(
+        kind,
+        shape,
+        ColumnRef::Named(col_name_expr),
+        codec,
+        &quote! { Self },
+    )
 }
 
 /// Emit the `rust_source_type` token for a specific Rust type string.

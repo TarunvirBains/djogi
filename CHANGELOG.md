@@ -228,6 +228,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decode as the target type, so equal arity could carry ciphertext into
   another type's decoder.
 
+- **Visages present encrypted fields explicitly.** Exposing a field
+  encrypted at rest in a visage scope without a per-scope presentation codec
+  is now a compile error (use a masking codec, or `Identity` to reveal the
+  plaintext deliberately); previously the visage cloned the decrypted value
+  into a public, serializable field. Visage querysets now decode such a
+  field's stored ciphertext under the model's storage identity before
+  presenting it — they failed to decode it before — so a queried visage
+  equals the in-memory conversion. The field's `{Visage}Fields` accessor
+  returns the restricted `EncryptedField` handle regardless of codec, visage
+  terminals validate their filter and ordering against encrypted columns,
+  and a visage with an encrypted field prints it as `<redacted>` in `Debug`.
+
 - **Presentation codec errors carry no codec content.**
   `VisageError::PresentationCodec` now holds a value-free
   `failure: PresentationFailure` instead of the boxed codec error: a built-in

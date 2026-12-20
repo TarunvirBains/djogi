@@ -494,7 +494,13 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // visage struct fields, alias-bearing SELECT projection
     // entries, positional FromPgRow decode arms, and From/TryFrom
     // init blocks per the spec.
-    let projections_ts = visages::expand(&struct_item, &model_attrs, &field_attrs, &derived_attrs);
+    let projections_ts = visages::expand(
+        &struct_item,
+        &model_attrs,
+        &field_attrs,
+        &derived_attrs,
+        &storage_fields,
+    );
 
     // 10. Advisory warnings — emit a `#[deprecated]` const for each field
     // that carries `outbox = "ignore"` without a matching `rationale`.

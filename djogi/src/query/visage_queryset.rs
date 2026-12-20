@@ -49,6 +49,14 @@
 //! `email` on the `public` scope) are absent from the SELECT
 //! projection and from any `RETURNING` shape — they cannot leak
 //! through this surface.
+//! # Columns encrypted at rest
+//! Every terminal checks the filter and ordering against columns encrypted
+//! at rest in the source model's table before building SQL, refusing a
+//! value operand with [`DjogiError::ProtectedOperand`]. An encrypted field a
+//! scope exposes is read as its stored ciphertext and decoded under the
+//! source model's storage identity before its per-scope presentation codec
+//! runs — exactly the value the in-memory `TryFrom<&Model>` conversion
+//! presents.
 //! # Why RPITIT (not `async fn`)
 //! Every terminal returns `impl Future<Output = ...> + Send` rather
 //! than using bare `async fn`. The explicit `+ Send` bound matches the
@@ -503,6 +511,7 @@ where
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             let (sql, binds) = run_all_sql(&self)?;
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;
@@ -521,6 +530,7 @@ where
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             // Force LIMIT 2 so we can distinguish single-row success from
             // multi-row failure without a separate COUNT round trip.
             let table = self.table;
@@ -552,6 +562,7 @@ where
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             self.limit = Some(1);
             let (sql, binds) = run_all_sql(&self)?;
             let params = as_params(&binds);
@@ -576,6 +587,7 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             let (sql, binds) = build_visage_count(&self)
                 .map_err(DjogiError::from)?
                 .into_parts();
@@ -594,6 +606,7 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             let (sql, binds) = build_visage_exists(&self)
                 .map_err(DjogiError::from)?
                 .into_parts();

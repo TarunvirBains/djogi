@@ -218,14 +218,20 @@ pub fn expand(ctx: &VisageEmitContext<'_>) -> TokenStream {
             continue;
         }
         let column = crate::syn_util::column_name_from_ident(fname);
+        // An encrypted column arrives as its stored ciphertext; decode it
+        // through the model's storage record, under the model's storage
+        // owner, before any presentation runs.
+        let stored = match ctx.encrypted_field(fname) {
+            Some(record) => record.decode_ordinal_owned_by(idx, &quote! { #source }),
+            None => quote! { ::djogi::__private::pg::decode_at::<_>(row, #idx, #column)? },
+        };
         decode_assignments.push(emit_scalar_decode_assignment(
             fname,
             &field.ty,
             attrs,
             &source_name_str,
             scope,
-            &column,
-            idx,
+            &stored,
         ));
         idx += 1;
     }
@@ -397,20 +403,20 @@ fn emit_decode_assignment(fname: &Ident, column_name: &str, idx: usize) -> Token
     }
 }
 
-/// Emit the struct-init decode token for one scalar user column at ordinal
-/// `idx`, applying any per-scope presentation codec after the storage value is
-/// decoded.
+/// Emit the struct-init decode token for one scalar user column, applying
+/// any per-scope presentation codec exactly once to the decoded storage
+/// value. `stored` is the expression decoding the column into the field's
+/// declared type — through the at-rest codec for an encrypted field.
 fn emit_scalar_decode_assignment(
     fname: &Ident,
     fty: &syn::Type,
     attrs: &FieldAttrs,
     source_name: &str,
     scope: &str,
-    column_name: &str,
-    idx: usize,
+    stored: &TokenStream,
 ) -> TokenStream {
     let Some(entry) = lookup_per_scope_codec(attrs, scope) else {
-        return emit_decode_assignment(fname, column_name, idx);
+        return quote! { #fname: #stored };
     };
 
     let codec_ty = &entry.codec_type;
@@ -421,8 +427,7 @@ fn emit_scalar_decode_assignment(
     if entry.fallible {
         quote! {
             #fname: {
-                let __djogi_storage_value: #fty =
-                    ::djogi::__private::pg::decode_at::<#fty>(row, #idx, #column_name)?;
+                let __djogi_storage_value: #fty = #stored;
                 <#codec_ty as ::djogi::presentation::TryPresentationCodec<#fty>>::try_present(
                     &__djogi_storage_value,
                 )
@@ -437,8 +442,7 @@ fn emit_scalar_decode_assignment(
     } else {
         quote! {
             #fname: {
-                let __djogi_storage_value: #fty =
-                    ::djogi::__private::pg::decode_at::<#fty>(row, #idx, #column_name)?;
+                let __djogi_storage_value: #fty = #stored;
                 <#codec_ty as ::djogi::presentation::PresentationCodec<#fty>>::present(
                     &__djogi_storage_value,
                 )

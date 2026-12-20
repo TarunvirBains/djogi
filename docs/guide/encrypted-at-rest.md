@@ -189,6 +189,39 @@ short-circuit. To copy rows of an encrypted model, read them and write them
 through the model (`create` / `bulk_create`), which encrypts each value under
 its target's identity.
 
+### Visages present encrypted fields explicitly
+
+A visage that exposes an encrypted field must name a presentation codec for
+every scope it exposes the field in — a masking codec such as `MaskString`,
+or `Identity` to reveal the plaintext deliberately. Exposing it without one
+is a compile error, because the visage would otherwise copy the decrypted
+value into a public, serializable field.
+
+```rust
+#[field(
+    expose(public, admin),
+    protected(
+        sensitivity = "secret",
+        rationale = "API token",
+        codec = "aes256_gcm_v1",
+        per_scope = {
+            public = { presentation_codec = MaskString };
+            admin = { presentation_codec = Identity }
+        }
+    )
+)]
+pub api_token: String,
+```
+
+A visage queryset (`AccountAdmin::filter(...)`) reads the stored ciphertext,
+decodes it under the model's storage identity and presents it once, so the
+result equals the in-memory `AccountAdmin::from(&account)`. The visage's
+`{Visage}Fields` accessor for the field returns the restricted
+`EncryptedField` handle whatever the codec — even a queryable one such as
+`Identity` — and visage terminals refuse forged value operands like any
+other query. The visage's `Debug` output prints the field as `<redacted>`;
+serialization emits the presented value.
+
 ### Proxies share their parent's storage identity
 
 A proxy (`#[model(proxy_for = Parent)]`) reads and writes its parent's table,

@@ -332,3 +332,161 @@ async fn set_operations_and_lateral_joins_decode_through_proxies(mut ctx: djogi:
         "token",
     );
 }
+
+// ── Visages ────────────────────────────────────────────────────────────────
+
+/// Rejects one specific value, quoting it, as a careless codec might.
+pub struct RejectsSentinel;
+
+#[derive(Debug)]
+pub struct RejectedValue(String);
+
+impl std::fmt::Display for RejectedValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot present {}", self.0)
+    }
+}
+
+impl std::error::Error for RejectedValue {}
+
+impl djogi::presentation::PresentationCodecInfo<String> for RejectsSentinel {
+    type Output = String;
+}
+
+impl djogi::presentation::TryPresentationCodec<String> for RejectsSentinel {
+    type Error = RejectedValue;
+
+    fn try_present(value: &String) -> Result<String, Self::Error> {
+        if value.starts_with("reject") {
+            Err(RejectedValue(value.clone()))
+        } else {
+            Ok(format!("ok:{}", value.len()))
+        }
+    }
+}
+
+/// Encrypted fields presented per scope: masked publicly, revealed
+/// deliberately to admins, and through a fallible codec on export.
+#[model(table = "presented_vaults", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct PresentedVault {
+    #[field(expose(public, admin, export))]
+    pub label: String,
+    #[field(
+        expose(public, admin, export),
+        protected(
+            sensitivity = "secret",
+            rationale = "encrypted token with per-scope presentation",
+            codec = "aes256_gcm_v1",
+            per_scope = {
+                public = { presentation_codec = djogi::presentation::builtins::MaskString };
+                admin = { presentation_codec = djogi::presentation::builtins::Identity };
+                export = { try_presentation_codec = RejectsSentinel }
+            }
+        )
+    )]
+    pub token: String,
+    #[field(
+        expose(admin),
+        protected(
+            sensitivity = "secret",
+            rationale = "nullable encrypted memo revealed to admins",
+            codec = "aes256_gcm_v1",
+            per_scope = { admin = { presentation_codec = djogi::presentation::builtins::Identity } }
+        )
+    )]
+    pub memo: Option<String>,
+}
+
+fn presented(label: &str, token: &str, memo: Option<&str>) -> PresentedVault {
+    PresentedVault {
+        id: sentinel_id(),
+        created_at: DateTime::UNIX_EPOCH,
+        updated_at: DateTime::UNIX_EPOCH,
+        label: label.to_string(),
+        token: token.to_string(),
+        memo: memo.map(str::to_string),
+    }
+}
+
+#[djogi::djogi_test(sync_models = [PresentedVault])]
+async fn visages_decode_encrypted_fields_and_present_them_once(mut ctx: djogi::DjogiContext) {
+    let with_memo = PresentedVault::create(&mut ctx, presented("p-a", "tok-alpha", Some("memo-a")))
+        .await
+        .expect("create");
+    let without_memo = PresentedVault::create(&mut ctx, presented("p-b", "tok-beta", None))
+        .await
+        .expect("create");
+
+    // A queried visage decodes the ciphertext under the model's identity and
+    // presents it exactly as the in-memory conversion does.
+    for model in [&with_memo, &without_memo] {
+        let label = model.label.clone();
+        let queried = PresentedVaultAdmin::filter(move |f| f.label().eq(label))
+            .fetch_one(&mut ctx)
+            .await
+            .expect("admin visage read");
+        let in_memory = PresentedVaultAdmin::from(model);
+        assert_eq!(queried.token, model.token);
+        assert_eq!(queried.token, in_memory.token);
+        assert_eq!(queried.memo, model.memo);
+        assert_eq!(queried.memo, in_memory.memo);
+
+        let label = model.label.clone();
+        let public = PresentedVaultPublic::filter(move |f| f.label().eq(label))
+            .fetch_one(&mut ctx)
+            .await
+            .expect("public visage read");
+        assert_eq!(public.token, PresentedVaultPublic::from(model).token);
+        assert_ne!(
+            public.token, model.token,
+            "the public scope masks the token"
+        );
+
+        // `Debug` never prints an encrypted field, whatever its presentation.
+        let debug = format!("{queried:?} {queried:#?} {public:?}");
+        assert!(!debug.contains(&model.token), "{debug}");
+        assert!(debug.contains(&model.label), "{debug}");
+        if let Some(memo) = &model.memo {
+            assert!(!debug.contains(memo.as_str()), "{debug}");
+        }
+    }
+
+    // The restricted handle filters on presence.
+    let absent = PresentedVaultAdmin::filter(|f| f.memo().is_null())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("null test through the visage handle");
+    assert_eq!(absent.len(), 1);
+    assert_eq!(absent[0].label, "p-b");
+
+    // A forged value operand is refused before SQL.
+    let token = __make_field_ref::<PresentedVault, String>(None, "token");
+    assert_refused(
+        PresentedVaultAdmin::filter(move |_| token.eq("tok-alpha".to_string()))
+            .fetch_all(&mut ctx)
+            .await,
+        "token",
+    );
+    assert_refused(
+        PresentedVaultAdmin::order_by(move |_| token.asc())
+            .count(&mut ctx)
+            .await,
+        "token",
+    );
+
+    // A failing presentation reports the codec's error type, never the value.
+    let rejected = PresentedVault::create(&mut ctx, presented("p-c", "reject-me-token", None))
+        .await
+        .expect("create");
+    let err = PresentedVaultExport::filter(|f| f.label().eq("p-c".to_string()))
+        .fetch_one(&mut ctx)
+        .await
+        .expect_err("the export codec rejects this token");
+    let text = format!("{err} {err:?}");
+    assert!(!text.contains("reject-me-token"), "{text}");
+    assert!(text.contains("RejectedValue"), "{text}");
+    let in_memory = PresentedVaultExport::try_from(&rejected)
+        .expect_err("the in-memory export rejects the same token");
+    assert!(!format!("{in_memory} {in_memory:?}").contains("reject-me-token"));
+}
