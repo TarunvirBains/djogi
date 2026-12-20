@@ -1,0 +1,297 @@
+//! The outbox worker publishes only payloads a current writer produced.
+//!
+//! Every framework writer stamps an outbox row with
+//! `djogi::outbox::PAYLOAD_VERSION`; rows with a lower version — written
+//! before the version existed, or by an older writer — carry payloads of
+//! unknown provenance. These tests seed such rows in every worker state
+//! through the framework's typed test support and drive the worker
+//! primitives a relay uses: no unverified payload reaches a publisher
+//! through a claim, a retry or stale-lease recovery, and the remediation
+//! functions list, dispose of or release them as documented. Each test runs
+//! on its own database.
+
+use djogi::outbox::worker::{self, OutboxRow};
+use djogi::outbox::{PAYLOAD_VERSION, PublishError, Publisher};
+use djogi::prelude::*;
+use djogi::testing::{OutboxSeedForTest, insert_outbox_row_for_test, outbox_rows_for_test};
+use std::sync::Mutex;
+use time::{Duration, OffsetDateTime};
+
+const OUTBOX: &str = "gate_events_outbox";
+
+#[model(table = "gate_events", pk = HeerId, events)]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GateEvent {
+    pub label: String,
+}
+
+/// A model without events, for the release refusal.
+#[model(table = "gate_plain", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct GatePlain {
+    pub label: String,
+}
+
+/// A payload an earlier release could have written with a decrypted value
+/// in it.
+fn legacy_payload() -> serde_json::Value {
+    serde_json::json!({ "label": "legacy", "token": "legacy-plaintext-canary" })
+}
+
+/// Seed one unverified (`payload_version = 0`) row in `state`.
+async fn seed_legacy(
+    ctx: &mut DjogiContext,
+    state: &str,
+    retry_count: i32,
+    leased_until: Option<OffsetDateTime>,
+) -> HeerId {
+    let row_id: i64 = 4_242;
+    insert_outbox_row_for_test(
+        ctx,
+        OUTBOX,
+        OutboxSeedForTest {
+            row_id: &row_id,
+            action: "save",
+            payload: legacy_payload(),
+            state,
+            payload_version: 0,
+            retry_count,
+            leased_until,
+        },
+    )
+    .await
+    .expect("seed a legacy outbox row")
+}
+
+async fn state_of(ctx: &mut DjogiContext, id: HeerId) -> String {
+    outbox_rows_for_test(ctx, OUTBOX)
+        .await
+        .expect("read outbox rows")
+        .into_iter()
+        .find(|row| row.id == id)
+        .map(|row| row.state)
+        .unwrap_or_else(|| "<deleted>".to_owned())
+}
+
+/// Records every row a relay hands it.
+#[derive(Default)]
+struct RecordingPublisher {
+    published: Mutex<Vec<(HeerId, String)>>,
+}
+
+#[async_trait::async_trait]
+impl Publisher for RecordingPublisher {
+    async fn publish(&self, row: &OutboxRow) -> Result<(), PublishError> {
+        self.published
+            .lock()
+            .expect("publisher log")
+            .push((row.id, row.payload.to_string()));
+        Ok(())
+    }
+}
+
+/// One relay iteration — claim, publish, mark — as the reference relay
+/// runs it.
+async fn relay_once(ctx: &mut DjogiContext, publisher: &RecordingPublisher) {
+    let rows = worker::claim_pending(ctx, OUTBOX, 100, Duration::minutes(5))
+        .await
+        .expect("claim");
+    for row in rows {
+        assert!(row.payload_version >= PAYLOAD_VERSION);
+        publisher.publish(&row).await.expect("publish");
+        worker::mark_published(ctx, OUTBOX, row.id)
+            .await
+            .expect("mark published");
+    }
+}
+
+#[djogi::djogi_test(sync_models = [GateEvent])]
+async fn unverified_payloads_never_reach_a_publisher(mut ctx: DjogiContext) {
+    let now = OffsetDateTime::now_utc();
+    let legacy_pending = seed_legacy(&mut ctx, "pending", 0, None).await;
+    let legacy_retry = seed_legacy(&mut ctx, "pending", 2, Some(now - Duration::seconds(5))).await;
+    let legacy_leased =
+        seed_legacy(&mut ctx, "processing", 0, Some(now + Duration::minutes(5))).await;
+    let legacy_stale = seed_legacy(&mut ctx, "processing", 0, Some(now - Duration::hours(1))).await;
+    let legacy_failed = seed_legacy(&mut ctx, "failed", 10, None).await;
+    let legacy_published = seed_legacy(&mut ctx, "published", 0, None).await;
+
+    let verified = GateEvent::create(
+        &mut ctx,
+        GateEvent {
+            label: "verified".to_owned(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create");
+
+    let publisher = RecordingPublisher::default();
+    relay_once(&mut ctx, &publisher).await;
+
+    // The claim quarantined both unverified pending rows — the fresh one
+    // and the one waiting out a retry backoff — instead of publishing them.
+    assert_eq!(state_of(&mut ctx, legacy_pending).await, "quarantined");
+    assert_eq!(state_of(&mut ctx, legacy_retry).await, "quarantined");
+    // An older relay's live lease is left alone until it expires; terminal
+    // rows are never touched by the worker.
+    assert_eq!(state_of(&mut ctx, legacy_leased).await, "processing");
+    assert_eq!(state_of(&mut ctx, legacy_failed).await, "failed");
+    assert_eq!(state_of(&mut ctx, legacy_published).await, "published");
+
+    // Stale-lease recovery quarantines the expired unverified lease rather
+    // than returning it to `pending`.
+    let moved = worker::recover_stale(&mut ctx, OUTBOX, Duration::seconds(1))
+        .await
+        .expect("recover_stale");
+    assert_eq!(moved, 1);
+    assert_eq!(state_of(&mut ctx, legacy_stale).await, "quarantined");
+    relay_once(&mut ctx, &publisher).await;
+
+    let published = publisher.published.lock().expect("publisher log").clone();
+    assert_eq!(published.len(), 1, "only the verified event was published");
+    assert!(
+        published
+            .iter()
+            .all(|(_, payload)| !payload.contains("legacy-plaintext-canary")),
+        "no unverified payload reached the publisher"
+    );
+    let outbox = outbox_rows_for_test(&mut ctx, OUTBOX)
+        .await
+        .expect("outbox");
+    let verified_row = outbox
+        .iter()
+        .find(|row| row.row_id == verified.id.as_i64().to_string())
+        .expect("the verified event");
+    assert_eq!(verified_row.payload_version, PAYLOAD_VERSION);
+    assert_eq!(verified_row.state, "published");
+    assert_eq!(published[0].0, verified_row.id);
+}
+
+#[djogi::djogi_test(sync_models = [GateEvent])]
+async fn a_retried_unverified_row_is_quarantined_not_republished(mut ctx: DjogiContext) {
+    // An older relay claimed this row and then recorded a retryable
+    // failure, returning it to `pending` — the claim gate still applies.
+    let legacy = seed_legacy(&mut ctx, "processing", 0, Some(OffsetDateTime::now_utc())).await;
+    worker::mark_failed(&mut ctx, OUTBOX, legacy, "broker unavailable", true)
+        .await
+        .expect("mark failed");
+    assert_eq!(state_of(&mut ctx, legacy).await, "pending");
+    let claimed = worker::claim_pending(&mut ctx, OUTBOX, 100, Duration::minutes(5))
+        .await
+        .expect("claim");
+    assert!(claimed.is_empty());
+    assert_eq!(state_of(&mut ctx, legacy).await, "quarantined");
+}
+
+#[djogi::djogi_test(sync_models = [GateEvent])]
+async fn remediation_lists_quarantined_rows_and_purges_unverified_ones(mut ctx: DjogiContext) {
+    let now = OffsetDateTime::now_utc();
+    let pending = seed_legacy(&mut ctx, "pending", 0, None).await;
+    let leased = seed_legacy(&mut ctx, "processing", 0, Some(now + Duration::minutes(5))).await;
+    seed_legacy(&mut ctx, "failed", 10, None).await;
+    seed_legacy(&mut ctx, "published", 0, None).await;
+    let verified = GateEvent::create(
+        &mut ctx,
+        GateEvent {
+            label: "kept".to_owned(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create");
+
+    // The operator's quarantine also takes an older relay's live lease out
+    // of circulation.
+    let quarantined = worker::quarantine_unverified(&mut ctx, OUTBOX)
+        .await
+        .expect("quarantine");
+    assert_eq!(quarantined, 2);
+    let listed = worker::quarantined_rows(&mut ctx, OUTBOX, 10)
+        .await
+        .expect("list");
+    let mut listed_ids: Vec<i64> = listed.iter().map(|row| row.id.as_i64()).collect();
+    listed_ids.sort_unstable();
+    let mut expected = vec![pending.as_i64(), leased.as_i64()];
+    expected.sort_unstable();
+    assert_eq!(listed_ids, expected);
+    assert!(
+        listed
+            .iter()
+            .all(|row| row.row_id == "4242" && row.payload_version == 0)
+    );
+    let text = format!("{listed:?}");
+    assert!(
+        !text.contains("legacy-plaintext-canary"),
+        "listing carries no payload: {text}"
+    );
+
+    // Disposal removes every unverified row in every state.
+    let purged = worker::purge_unverified(&mut ctx, OUTBOX)
+        .await
+        .expect("purge");
+    assert_eq!(purged, 4);
+    let remaining = outbox_rows_for_test(&mut ctx, OUTBOX)
+        .await
+        .expect("outbox");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].row_id, verified.id.as_i64().to_string());
+    assert_eq!(remaining[0].payload_version, PAYLOAD_VERSION);
+}
+
+#[djogi::djogi_test(sync_models = [GateEvent, GatePlain])]
+async fn a_plain_events_model_can_release_its_quarantined_rows(mut ctx: DjogiContext) {
+    let legacy = seed_legacy(&mut ctx, "pending", 0, None).await;
+    let claimed = worker::claim_pending(&mut ctx, OUTBOX, 100, Duration::minutes(5))
+        .await
+        .expect("claim");
+    assert!(claimed.is_empty());
+    assert_eq!(state_of(&mut ctx, legacy).await, "quarantined");
+
+    let released = worker::release_quarantined_insecurely::<GateEvent>(&mut ctx)
+        .await
+        .expect("release");
+    assert_eq!(released, 1);
+    let claimed = worker::claim_pending(&mut ctx, OUTBOX, 100, Duration::minutes(5))
+        .await
+        .expect("claim");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, legacy);
+    assert_eq!(claimed[0].payload_version, PAYLOAD_VERSION);
+
+    let refused = worker::release_quarantined_insecurely::<GatePlain>(&mut ctx).await;
+    assert!(
+        matches!(&refused, Err(DjogiError::Validation(msg)) if msg.contains("declares no events")),
+        "{refused:?}"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [GateEvent])]
+async fn every_framework_writer_stamps_the_payload_version(mut ctx: DjogiContext) {
+    let created = GateEvent::bulk_create(
+        &mut ctx,
+        vec![
+            GateEvent {
+                label: "bulk-a".to_owned(),
+                ..Default::default()
+            },
+            GateEvent {
+                label: "bulk-b".to_owned(),
+                ..Default::default()
+            },
+        ],
+    )
+    .await
+    .expect("bulk_create");
+    created[0].clone().delete(&mut ctx).await.expect("delete");
+    let outbox = outbox_rows_for_test(&mut ctx, OUTBOX)
+        .await
+        .expect("outbox");
+    assert_eq!(outbox.len(), 3);
+    assert!(
+        outbox
+            .iter()
+            .all(|row| row.payload_version == PAYLOAD_VERSION),
+        "single and batched writers stamp every row"
+    );
+}

@@ -53,7 +53,8 @@
 //! The helpers that read or write arbitrary tables, install schema fixtures
 //! or keys, or read stored ciphertext and outbox payloads —
 //! `stored_ciphertext_for_test`, `outbox_rows_for_test` /
-//! `OutboxRowForTest`, `clear_outbox_for_test`,
+//! `OutboxRowForTest`, `insert_outbox_row_for_test` /
+//! `OutboxSeedForTest`, `clear_outbox_for_test`,
 //! `install_accounts_balance_increment_trigger_for_test` and
 //! `install_presentation_hmac_key_for_testing` — exist only when the
 //! `testing` feature is enabled (or under `cfg(test)`), so a production
@@ -1323,6 +1324,32 @@ pub struct OutboxRowForTest {
     pub payload: serde_json::Value,
     /// Worker state, usually `pending` immediately after emission.
     pub state: String,
+    /// Event-payload version the writer recorded.
+    pub payload_version: i16,
+    /// The reason the worker recorded for the last failed publish, if any.
+    pub failed_reason: Option<String>,
+}
+
+/// One outbox row as [`insert_outbox_row_for_test`] seeds it — typically
+/// a row an earlier release, or an older relay, would have left behind.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub struct OutboxSeedForTest<'a> {
+    /// Source-row primary key, bound as the outbox table's `row_id` type.
+    pub row_id: &'a (dyn tokio_postgres::types::ToSql + Sync),
+    /// `create`, `save` or `delete`.
+    pub action: &'a str,
+    /// The stored payload.
+    pub payload: serde_json::Value,
+    /// Worker state: `pending`, `processing`, `published`, `failed` or
+    /// `quarantined`.
+    pub state: &'a str,
+    /// Event-payload version; `0` for a row that predates versions.
+    pub payload_version: i16,
+    /// Retryable failures recorded so far.
+    pub retry_count: i32,
+    /// Lease expiry (`processing`) or next-attempt time (retried `pending`).
+    pub leased_until: Option<time::OffsetDateTime>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -1343,7 +1370,7 @@ pub async fn outbox_rows_for_test(
 ) -> Result<Vec<OutboxRowForTest>, DjogiError> {
     validate_outbox_table_for_test(table)?;
     let sql = format!(
-        "SELECT id, row_id::text, action, payload, state \
+        "SELECT id, row_id::text, action, payload, state, payload_version, failed_reason \
          FROM {table} \
          ORDER BY created_at, id"
     );
@@ -1371,6 +1398,14 @@ pub async fn outbox_rows_for_test(
         let state = row
             .try_get(4)
             .map_err(|e| DjogiError::Db(DbError::other(format!("outbox state decode: {e}"))))?;
+        let payload_version = row.try_get(5).map_err(|e| {
+            DjogiError::Db(DbError::other(format!(
+                "outbox payload_version decode: {e}"
+            )))
+        })?;
+        let failed_reason = row.try_get(6).map_err(|e| {
+            DjogiError::Db(DbError::other(format!("outbox failed_reason decode: {e}")))
+        })?;
 
         out.push(OutboxRowForTest {
             id,
@@ -1378,10 +1413,56 @@ pub async fn outbox_rows_for_test(
             action,
             payload,
             state,
+            payload_version,
+            failed_reason,
         });
     }
 
     Ok(out)
+}
+
+/// Insert one row into a framework-owned outbox table exactly as `seed`
+/// describes it, returning its id — for tests that need rows no current
+/// writer produces, such as a payload without the current payload version
+/// or a row an older relay left mid-lease.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub async fn insert_outbox_row_for_test(
+    ctx: &mut DjogiContext,
+    table: &str,
+    seed: OutboxSeedForTest<'_>,
+) -> Result<crate::types::HeerId, DjogiError> {
+    validate_outbox_table_for_test(table)?;
+    let sql = format!(
+        "INSERT INTO {table} \
+         (row_id, action, payload, state, payload_version, retry_count, leased_until) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id"
+    );
+    let rows = ctx
+        .raw_rows(
+            &sql,
+            &[
+                seed.row_id,
+                &seed.action,
+                &seed.payload,
+                &seed.state,
+                &seed.payload_version,
+                &seed.retry_count,
+                &seed.leased_until,
+            ],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| DjogiError::Db(DbError::other("outbox seed returned no id")))?;
+    let id_raw: i64 = row
+        .try_get(0)
+        .map_err(|e| DjogiError::Db(DbError::other(format!("outbox id decode: {e}"))))?;
+    crate::types::HeerId::from_i64(id_raw).map_err(|e| {
+        DjogiError::Db(DbError::other(format!(
+            "outbox id is not a valid HeerId {id_raw}: {e}"
+        )))
+    })
 }
 
 /// Delete all rows from a framework-owned outbox table for integration tests.

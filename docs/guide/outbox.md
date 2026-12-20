@@ -42,21 +42,26 @@ The projected shape is:
 
 ```sql
 CREATE TABLE notifications_outbox (
-    id            BIGINT PRIMARY KEY DEFAULT heerid_next_desc(),
-    row_id        BIGINT NOT NULL,    -- matches the source table PK type
-    action        TEXT NOT NULL
-                  CHECK (action IN ('create', 'save', 'delete')),
-    payload       JSONB NOT NULL,
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    state         TEXT NOT NULL DEFAULT 'pending'
-                  CHECK (state IN ('pending', 'processing', 'published', 'failed')),
-    leased_until  TIMESTAMPTZ,
-    retry_count   INTEGER NOT NULL DEFAULT 0,
-    failed_reason TEXT
+    id              BIGINT PRIMARY KEY DEFAULT heerid_next(),
+    row_id          BIGINT NOT NULL,    -- matches the source table PK type
+    action          TEXT NOT NULL
+                    CHECK (action IN ('create', 'save', 'delete')),
+    payload         JSONB NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    state           TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending', 'processing', 'published', 'failed',
+                                     'quarantined')),
+    leased_until    TIMESTAMPTZ,
+    retry_count     INTEGER NOT NULL DEFAULT 0,
+    failed_reason   TEXT,
+    payload_version SMALLINT NOT NULL DEFAULT 0
 );
 CREATE INDEX ON notifications_outbox (state, created_at)
     WHERE state = 'pending';
 ```
+
+`payload_version` records which payload format wrote the row; see
+[Payload versions](#payload-versions).
 
 The `row_id` SQL type follows the source model's primary key type. `HeerId`,
 `HeerIdRecencyBiased`, and integer-backed keys use `BIGINT`; `RanjId` and
@@ -134,30 +139,38 @@ rolls back discards them.
 
 ## Consumer pattern
 
-Publishers poll the outbox with `WHERE state = 'pending'`, ship
-the rows to their destination (Kafka, SQS, webhook, etc.), and
-`UPDATE ... SET state = 'published'` when done. Row locking via
-`.skip_locked()` (see the [transactions guide](./transactions.md))
-lets multiple publisher workers safely compete for the same table.
+With the `outbox` feature, `djogi::outbox::worker` provides the consumer
+side, and the reference `djogi-outbox-relay` binary
+(`cargo build -p djogi --features outbox --bin djogi-outbox-relay`) runs
+it in a loop for a list of outbox tables:
 
 ```rust
-let batch: Vec<NotificationOutbox> = NotificationOutbox::objects()
-    .filter(|f| f.state().eq("pending".to_string()))
-    .order_by(|f| f.created_at().asc())
-    .limit(100)
-    .skip_locked()
-    .fetch_all(ctx).await?;
+use djogi::outbox::worker;
+use djogi::outbox::Publisher as _;
 
-for row in &batch {
-    ship_to_kafka(&row.payload).await?;
-}
+djogi::transaction::atomic(&mut ctx, |tx| Box::pin(async move {
+    // Leases up to 100 pending rows (FOR UPDATE SKIP LOCKED, so several
+    // relays can share a table).
+    for row in worker::claim_pending(tx, "notifications_outbox", 100, lease).await? {
+        match publisher.publish(&row).await {
+            Ok(()) => worker::mark_published(tx, "notifications_outbox", row.id).await?,
+            Err(e) => {
+                worker::mark_failed(tx, "notifications_outbox", row.id, &e.to_string(), true)
+                    .await?
+            }
+        }
+    }
+    Ok::<_, DjogiError>(())
+})).await?;
 
-NotificationOutbox::bulk_update(
-    ctx,
-    batch.iter().map(|r| r.id).collect(),
-    |f| f.state().set("published".to_string()),
-).await?;
+// Return rows whose relay crashed mid-lease, outside the claim scope.
+worker::recover_stale(&mut ctx, "notifications_outbox", stale_threshold).await?;
 ```
+
+A `Publisher` delivers one `OutboxRow` to a downstream transport; the
+built-in `NotifyPublisher` sends the payload with `pg_notify` on a channel
+of your choosing. Outbox tables are framework-owned, not models: read and
+change them through these primitives rather than a hand-declared model.
 
 ### Built-in publisher
 
@@ -167,12 +180,89 @@ reference `djogi-outbox-relay` binary uses. To deliver rows elsewhere (Kafka,
 Redis, NATS, a webhook, …), implement the `djogi::outbox::Publisher` trait in
 your application.
 
+## Payload versions
+
+Every row a framework writer inserts carries
+`djogi::outbox::PAYLOAD_VERSION` in `payload_version` (currently `1`: the
+payload described under [Payload policy](#payload-policy)). A row with a
+lower version — one written before the column existed, which the
+migration adding it gives `0`, or one an older release's writer inserts —
+has a payload of unknown provenance: before version 1, a model's payload
+was its serialized row, and an encrypted field's decrypted value could
+reach it.
+
+The worker never hands such a row to a publisher:
+
+- `claim_pending` claims only verified rows, and first moves every
+  unverified `pending` row — including one waiting out a retry backoff —
+  to the `quarantined` state (logging how many at `warn` level under
+  `djogi::outbox`);
+- `recover_stale` returns an expired verified lease to `pending` but
+  moves an expired unverified one to `quarantined`;
+- a retry (`mark_failed`) returns a row to `pending`, where the claim
+  gate applies again.
+
+`OutboxRow` can only be built by `claim_pending`, so a `Publisher` —
+including one you write — only ever receives verified payloads, and its
+`Debug` output shows the payload's size, never its content.
+
+Quarantined rows wait for an operator:
+
+| Function | Effect |
+|---|---|
+| `worker::quarantine_unverified(ctx, table)` | Moves every unverified `pending` **and** `processing` row to `quarantined`; returns the count. The relay runs it at startup. |
+| `worker::quarantined_rows(ctx, table, limit)` | Lists quarantined rows — id, `row_id`, action, version, time — **without** their payloads. |
+| `worker::purge_unverified(ctx, table)` | Deletes every unverified row in any state, `published` and `failed` included; returns the count. |
+| `worker::release_quarantined_insecurely::<M>(ctx)` | Re-queues `M`'s quarantined rows as verified. Refused for a model without events or with a field encrypted at rest. Logged at `warn` with the caller's location. |
+
+### Upgrading an existing outbox
+
+Payload versions arrive with a migration that adds `payload_version` to
+every outbox table (existing rows read `0`) and admits the `quarantined`
+state. Stored payloads are not rewritten by it — an earlier release could
+have put a decrypted value into any of them — so treat the upgrade as a
+remediation:
+
+1. **Pause** every writer of the events models and every relay, so no old
+   writer adds unverified rows and no old relay publishes them.
+2. **Migrate**: `djogi migrations compose`, review, and
+   `djogi migrations apply`. The change is additive.
+3. **Quarantine** with the new release:
+   `worker::quarantine_unverified(&mut ctx, "<table>_outbox")` for every
+   outbox table (the new relay also does this at startup). Count what
+   remains unverified in each state.
+4. **Remediate each table.**
+   - For a model that **stores a field encrypted at rest**, never publish
+     the old payloads. Rebuild what can be rebuilt from the source rows —
+     for an event whose row still exists, read it with `M::get` and emit a
+     fresh event for its current state with
+     `djogi::outbox::emit_event(tx, &row, OutboxAction::Save)` inside
+     `atomic()`, using `quarantined_rows` to find the `row_id`s — and then
+     dispose of every old row with `purge_unverified`, which also removes
+     the old `published` and `failed` rows that keep a copy of the
+     payload at rest. A historical event whose row is gone (a delete)
+     cannot be rebuilt.
+   - For a model **without** encrypted fields, the old payloads have the
+     current shape. Review them, then either release them with
+     `release_quarantined_insecurely::<M>` or purge them. Purge instead if
+     a column has since been marked `outbox = "ignore"` or now holds data
+     you treat as sensitive.
+5. **Inspect everything the old payloads reached**: `failed_reason`
+   values, exported or restored caches, backups of the outbox tables,
+   logs that recorded payloads, and every downstream subscriber's
+   storage. Purging the outbox does not reach those copies.
+6. **Rotate** application credentials that could have appeared in an
+   exposed payload.
+7. **Resume** with the new writers and the new relay only. Do not roll
+   back to an earlier writer or relay: an earlier relay publishes without
+   the version gate, and an earlier writer's rows are quarantined.
+
 ## Payload policy
 
-Both outbox emitters — the per-row writes and the batched `Save` rows of
-`execute_returning_pairs` — build each payload through the model's
-`djogi::outbox::EventPayload` impl, which `#[model(events)]` generates, so
-every action shares one shape.
+Both outbox emitters — `emit_event` for single-row writes and
+`emit_events_batch` for the bulk and queryset writes — build each payload
+through the model's `djogi::outbox::EventPayload` impl, which
+`#[model(events)]` generates, so every action shares one shape.
 
 For a model with no field encrypted at rest, the payload is the row
 serialized to JSON minus any `#[field(outbox = "ignore")]` columns.

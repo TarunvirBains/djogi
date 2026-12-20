@@ -24,8 +24,9 @@
 //! # Module layout
 //! - `mod.rs` (this file) — write side: `emit_event`, `OutboxAction`, payload shaping.
 //!   All exports are unchanged.
-//! - `worker` — claim-pending, mark-published/failed, recover-stale. Feature-gated
-//!   on the `outbox` cargo feature.
+//! - `worker` — claim-pending, mark-published/failed, recover-stale, and the
+//!   quarantine of rows whose payload version is unverified. Feature-gated on
+//!   the `outbox` cargo feature.
 //! - `publisher` — `Publisher` trait + `PublishError` enum. Feature-gated on `outbox`.
 //! - `publishers` — concrete publisher implementations. `NotifyPublisher` is the
 //!   only built-in publisher; implement `Publisher` for other transports.
@@ -128,9 +129,23 @@ use postgres_types::ToSql;
 use serde::Serialize;
 use std::fmt::Write as _;
 
+/// The version of the event payload this release writes into every outbox
+/// row's `payload_version` column.
+///
+/// Version 1 is the payload [`EventPayload`] builds: a model with a field
+/// encrypted at rest publishes a column-by-column projection that never
+/// reads an encrypted field. Rows written before the column existed carry
+/// `0` (the column's default, which the migration adding it gives every
+/// existing row), as does a row an older writer inserts into the upgraded
+/// table; their payloads have no such guarantee. The outbox worker
+/// (`djogi::outbox::worker`, behind the `outbox` feature) claims only rows
+/// carrying at least this version and quarantines the rest.
+pub const PAYLOAD_VERSION: i16 = 1;
+
 // Postgres parameter indices are `u16`-bounded (`$1..$65535`). Bulk save
-// outbox inserts use 3 binds per row (`row_id`, `action`, `payload`), so
-// cap each statement well below the ceiling.
+// outbox inserts use 3 binds per row (`row_id`, `action`, `payload`; the
+// payload version is a constant), so cap each statement well below the
+// ceiling.
 const BULK_SAVE_INSERT_MAX_BINDS: usize = 30_000;
 const BULK_SAVE_INSERT_ROWS_PER_CHUNK: usize = BULK_SAVE_INSERT_MAX_BINDS / 3;
 
@@ -288,7 +303,9 @@ where
         .chunks(BULK_SAVE_INSERT_ROWS_PER_CHUNK.max(1))
         .enumerate()
     {
-        let mut sql = format!("INSERT INTO {outbox_table} (row_id, action, payload) VALUES ");
+        let mut sql = format!(
+            "INSERT INTO {outbox_table} (row_id, action, payload, payload_version) VALUES "
+        );
         let mut params: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(chunk.len() * 3);
         let payload_base = chunk_idx * BULK_SAVE_INSERT_ROWS_PER_CHUNK.max(1);
 
@@ -297,7 +314,13 @@ where
                 sql.push_str(", ");
             }
             let base = i * 3;
-            let _ = write!(sql, "(${}, ${}, ${})", base + 1, base + 2, base + 3);
+            let _ = write!(
+                sql,
+                "(${}, ${}, ${}, {PAYLOAD_VERSION})",
+                base + 1,
+                base + 2,
+                base + 3
+            );
             params.push(row.pk_value());
             params.push(&action_str);
             params.push(&payloads[payload_base + i]);
@@ -365,7 +388,10 @@ pub(crate) fn build_notify_payload(action: OutboxAction, id_str: &str) -> String
 /// responsible for validating the identifier via `check_plain_ident`
 /// before passing it in (the SQL embeds the name unquoted).
 fn insert_sql(outbox_table: &str) -> String {
-    format!("INSERT INTO {outbox_table} (row_id, action, payload) VALUES ($1, $2, $3)")
+    format!(
+        "INSERT INTO {outbox_table} (row_id, action, payload, payload_version) \
+         VALUES ($1, $2, $3, {PAYLOAD_VERSION})"
+    )
 }
 
 /// The outbox payload of one row of an `#[model(events)]` model.
@@ -719,6 +745,12 @@ mod tests {
         assert!(sql.contains("$1"));
         assert!(sql.contains("$2"));
         assert!(sql.contains("$3"));
+        assert!(
+            sql.contains(&format!(
+                "payload_version) VALUES ($1, $2, $3, {PAYLOAD_VERSION})"
+            )),
+            "every row is stamped with the payload version: {sql}"
+        );
     }
 
     // build_notify_payload byte-shape tests. The receiver's decoder

@@ -1,4 +1,4 @@
-//! Outbox worker primitives — .
+//! Outbox worker primitives.
 //! These functions implement the consumer side of the transactional outbox
 //! pattern. They are gated on the `outbox` cargo feature so adopters who only
 //! write to the outbox (via `#[model(events)]`) do not pull in this module.
@@ -10,7 +10,30 @@
 //!                                └──mark_failed(retryable=false OR retry_count >= MAX_RETRY)──► failed
 //!
 //! processing ──recover_stale (lease expired)──► pending
+//!
+//! pending / processing (unverified payload) ──quarantine──► quarantined
 //! ```
+//! # Payload provenance
+//! Every row a framework writer inserts carries
+//! [`PAYLOAD_VERSION`](crate::outbox::PAYLOAD_VERSION) in `payload_version`.
+//! A row with a lower version — written before the column existed (the
+//! migration that adds it gives existing rows `0`), or by an older writer
+//! still running against the upgraded table — has a payload of unknown
+//! provenance: an earlier release could serialize a decrypted field into it.
+//! No worker primitive hands such a row to a publisher:
+//! - [`claim_pending`] claims only verified rows, and first moves unverified
+//!   pending rows to `quarantined`;
+//! - [`recover_stale`] returns an expired verified lease to `pending` but an
+//!   unverified one to `quarantined`;
+//! - a retry ([`mark_failed`]) returns a row to `pending`, where the claim
+//!   gate applies again.
+//!
+//! Quarantined rows wait for an operator: [`quarantined_rows`] lists them
+//! without their payloads, [`purge_unverified`] deletes every unverified row
+//! of a table, and [`release_quarantined_insecurely`] re-queues the
+//! quarantined rows of a model that stores no field encrypted at rest, whose
+//! payload shape never depended on the release that wrote it. The upgrade
+//! procedure in the outbox guide walks through them.
 //! # Retry budget
 //! `MAX_RETRY_COUNT = 10` — if a retryable failure occurs ten or more times the
 //! row transitions to `failed` terminally. This is a hard-coded constant rather
@@ -28,6 +51,8 @@
 
 use crate::context::DjogiContext;
 use crate::error::DbError;
+use crate::model::Model;
+use crate::outbox::PAYLOAD_VERSION;
 use crate::{DjogiError, HeerId};
 use time::OffsetDateTime;
 
@@ -47,10 +72,19 @@ pub const MAX_RETRY_COUNT: i32 = 10;
 // ---------------------------------------------------------------------------
 
 /// A claimed outbox row, returned by [`claim_pending`].
-/// The fields correspond to the normative `worker_outbox` schema columns. The
-/// `id` here is the outbox row's own primary key (not the application row's PK);
-/// use `row_id` to correlate with the source table.
-#[derive(Debug, Clone)]
+/// The fields correspond to the outbox table's columns. The `id` here is the
+/// outbox row's own primary key (not the application row's PK); use `row_id`
+/// to correlate with the source table.
+///
+/// Only [`claim_pending`] constructs an `OutboxRow` (the type is
+/// `#[non_exhaustive]`), and it claims only rows whose payload carries the
+/// current [`PAYLOAD_VERSION`], so a [`Publisher`](crate::outbox::Publisher)
+/// receives verified payloads only.
+///
+/// `Debug` shows the row's metadata and the payload's size, never the
+/// payload itself.
+#[derive(Clone)]
+#[non_exhaustive]
 pub struct OutboxRow {
     /// Primary key of the outbox row itself. Used by `mark_published` /
     /// `mark_failed` to target the exact row.
@@ -65,10 +99,49 @@ pub struct OutboxRow {
     /// `OutboxAction::as_sql_str()` values: `"create"`, `"save"`, or `"delete"`.
     pub action: String,
 
-    /// Full JSONB payload — the serialised source row (after `outbox_exclude`
-    /// filtering at write time).
+    /// The event payload the writer built (see
+    /// [`EventPayload`](crate::outbox::EventPayload)).
     pub payload: serde_json::Value,
 
+    /// The event-payload version the writer recorded — at least
+    /// [`PAYLOAD_VERSION`] for every claimed row.
+    pub payload_version: i16,
+
+    /// Wall-clock time the outbox row was inserted, in UTC.
+    pub created_at: OffsetDateTime,
+}
+
+impl std::fmt::Debug for OutboxRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutboxRow")
+            .field("id", &self.id)
+            .field("row_id", &self.row_id)
+            .field("action", &self.action)
+            .field(
+                "payload",
+                &format_args!("<{} bytes>", self.payload.to_string().len()),
+            )
+            .field("payload_version", &self.payload_version)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// An outbox row held in quarantine, returned by [`quarantined_rows`].
+///
+/// Carries what a remediation needs to find the source row — never the
+/// payload, whose provenance is unknown.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct QuarantinedRow {
+    /// Primary key of the outbox row itself.
+    pub id: HeerId,
+    /// Primary key of the source row the event describes, as text.
+    pub row_id: String,
+    /// The recorded action: `"create"`, `"save"` or `"delete"`.
+    pub action: String,
+    /// The payload version the row carries (below [`PAYLOAD_VERSION`]).
+    pub payload_version: i16,
     /// Wall-clock time the outbox row was inserted, in UTC.
     pub created_at: OffsetDateTime,
 }
@@ -121,6 +194,12 @@ fn validate_table_ident(name: &str) -> Result<(), DjogiError> {
 /// remain `pending`. Callers should therefore wrap their claim + publish cycle
 /// in `atomic()` so a publish failure or crash does not leave orphaned
 /// `processing` rows.
+/// # Payload provenance
+/// Only rows carrying at least [`PAYLOAD_VERSION`] are claimed. Before
+/// claiming, every pending row with a lower version is moved to
+/// `quarantined` (a `warn`-level `djogi::outbox` tracing event reports how
+/// many, never their payloads), so it neither reaches a publisher nor
+/// waits silently in `pending`.
 /// # Parameters
 /// - `outbox_table` — the bare table name (e.g. `"worker_outbox"`). Validated
 ///   before SQL embedding; returns an error if invalid.
@@ -134,6 +213,20 @@ pub async fn claim_pending(
     lease_duration: time::Duration,
 ) -> Result<Vec<OutboxRow>, DjogiError> {
     validate_table_ident(outbox_table)?;
+
+    let quarantine_sql = format!(
+        "UPDATE {outbox_table} SET state = 'quarantined', leased_until = NULL \
+         WHERE state = 'pending' AND payload_version < {PAYLOAD_VERSION}"
+    );
+    let quarantined = ctx.execute(&quarantine_sql, &[]).await?;
+    if quarantined > 0 {
+        tracing::warn!(
+            target: "djogi::outbox",
+            table = outbox_table,
+            quarantined,
+            "outbox rows with an unverified payload version were quarantined instead of claimed",
+        );
+    }
 
     // `time::Duration` does not implement `postgres_types::ToSql` directly
     // (the `with-time-0_3` feature covers timestamps, not intervals). We embed
@@ -153,12 +246,13 @@ pub async fn claim_pending(
          WHERE id IN ( \
             SELECT id FROM {outbox_table} \
             WHERE state = 'pending' \
+              AND payload_version >= {PAYLOAD_VERSION} \
               AND (leased_until IS NULL OR leased_until <= now()) \
             ORDER BY created_at \
             LIMIT $1 \
             FOR UPDATE SKIP LOCKED \
          ) \
-         RETURNING id, row_id::text, action, payload, created_at"
+         RETURNING id, row_id::text, action, payload, payload_version, created_at"
     );
 
     // batch_size is u32; i64::from is lossless (u32::MAX < i64::MAX).
@@ -168,30 +262,29 @@ pub async fn claim_pending(
 
     let mut result = Vec::with_capacity(rows.len());
     for row in rows {
-        let id_raw: i64 = row.try_get(0).map_err(|e| {
-            DjogiError::Db(DbError::other(format!("claim_pending: decode id: {e}")))
-        })?;
-        let row_id: String = row.try_get(1).map_err(|e| {
-            DjogiError::Db(DbError::other(format!("claim_pending: decode row_id: {e}")))
-        })?;
-        let action: String = row.try_get(2).map_err(|e| {
-            DjogiError::Db(DbError::other(format!("claim_pending: decode action: {e}")))
-        })?;
-        let payload: serde_json::Value = row.try_get(3).map_err(|e| {
-            DjogiError::Db(DbError::other(format!(
-                "claim_pending: decode payload: {e}"
-            )))
-        })?;
-        let created_at: OffsetDateTime = row.try_get(4).map_err(|e| {
-            DjogiError::Db(DbError::other(format!(
-                "claim_pending: decode created_at: {e}"
-            )))
-        })?;
+        let id_raw: i64 = row
+            .try_get(0)
+            .map_err(|e| crate::pg::decode::decode_failure("id", &e))?;
+        let row_id: String = row
+            .try_get(1)
+            .map_err(|e| crate::pg::decode::decode_failure("row_id", &e))?;
+        let action: String = row
+            .try_get(2)
+            .map_err(|e| crate::pg::decode::decode_failure("action", &e))?;
+        let payload: serde_json::Value = row
+            .try_get(3)
+            .map_err(|e| crate::pg::decode::decode_failure("payload", &e))?;
+        let payload_version: i16 = row
+            .try_get(4)
+            .map_err(|e| crate::pg::decode::decode_failure("payload_version", &e))?;
+        let created_at: OffsetDateTime = row
+            .try_get(5)
+            .map_err(|e| crate::pg::decode::decode_failure("created_at", &e))?;
 
-        let id = HeerId::from_i64(id_raw).map_err(|e| {
-            DjogiError::Db(DbError::other(format!(
-                "claim_pending: invalid HeerId value {id_raw}: {e}"
-            )))
+        let id = HeerId::from_i64(id_raw).map_err(|_| {
+            DjogiError::Db(DbError::other(
+                "claim_pending: an outbox row id is not a valid HeerId",
+            ))
         })?;
 
         result.push(OutboxRow {
@@ -199,6 +292,7 @@ pub async fn claim_pending(
             row_id,
             action,
             payload,
+            payload_version,
             created_at,
         });
     }
@@ -308,14 +402,17 @@ pub async fn mark_failed(
     Ok(())
 }
 
-/// Reset stale `processing` rows back to `pending` so they can be reclaimed.
+/// Reset stale `processing` rows so they can be reclaimed.
 /// A row is considered stale when its `leased_until` timestamp is more than
 /// `stale_threshold` seconds in the past — i.e. the worker that claimed it
 /// failed to call `mark_published` or `mark_failed` within the lease window
 /// and the caller-supplied grace threshold has also elapsed. The grace window
 /// avoids racing healthy workers whose lease has only just expired. This is
 /// the crash-recovery path.
-/// Returns the number of rows that were moved back to `pending`.
+/// A stale row with a verified payload returns to `pending`; one with an
+/// unverified payload version — claimed by an older relay — moves to
+/// `quarantined` instead, so recovery never re-queues it for publication.
+/// Returns the number of rows moved out of `processing`.
 /// # When to call this
 /// Call `recover_stale` periodically (e.g. once per poll loop iteration) from
 /// a separate context — not inside the same atomic scope as `claim_pending`.
@@ -334,13 +431,169 @@ pub async fn recover_stale(
     let threshold_secs = stale_threshold.whole_seconds();
     let sql = format!(
         "UPDATE {outbox_table} \
-         SET state = 'pending', leased_until = NULL \
+         SET state = CASE WHEN payload_version >= {PAYLOAD_VERSION} \
+                          THEN 'pending' ELSE 'quarantined' END, \
+             leased_until = NULL \
          WHERE state = 'processing' AND leased_until < now() - make_interval(secs => {threshold_secs})"
     );
 
     let params: &[&(dyn postgres_types::ToSql + Sync)] = &[];
     let count = ctx.execute(&sql, params).await?;
     Ok(count)
+}
+
+/// Move every `pending` or `processing` row whose payload version is below
+/// [`PAYLOAD_VERSION`] to `quarantined`, returning how many moved.
+///
+/// [`claim_pending`] quarantines unverified pending rows on every call; run
+/// this once during an upgrade — with the older relays stopped — to also
+/// take the rows an older relay left in `processing` out of circulation and
+/// to count what needs remediation. Rows already `published` or `failed`
+/// are left as they are; [`purge_unverified`] removes them.
+pub async fn quarantine_unverified(
+    ctx: &mut DjogiContext,
+    outbox_table: &str,
+) -> Result<u64, DjogiError> {
+    validate_table_ident(outbox_table)?;
+    let sql = format!(
+        "UPDATE {outbox_table} SET state = 'quarantined', leased_until = NULL \
+         WHERE state IN ('pending', 'processing') AND payload_version < {PAYLOAD_VERSION}"
+    );
+    ctx.execute(&sql, &[]).await
+}
+
+/// The `quarantined` rows of `outbox_table`, oldest first, at most `limit` —
+/// without their payloads.
+///
+/// A remediation reads them to find the source rows whose events it can
+/// rebuild — for example, re-reading a row that still exists and emitting
+/// a fresh event for its current state with
+/// [`emit_event`](crate::outbox::emit_event) inside `atomic()` — before
+/// disposing of the quarantined rows with [`purge_unverified`].
+pub async fn quarantined_rows(
+    ctx: &mut DjogiContext,
+    outbox_table: &str,
+    limit: u32,
+) -> Result<Vec<QuarantinedRow>, DjogiError> {
+    validate_table_ident(outbox_table)?;
+    let sql = format!(
+        "SELECT id, row_id::text, action, payload_version, created_at FROM {outbox_table} \
+         WHERE state = 'quarantined' ORDER BY created_at, id LIMIT $1"
+    );
+    let limit = i64::from(limit);
+    let rows = ctx.query_all(&sql, &[&limit]).await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id_raw: i64 = row
+            .try_get(0)
+            .map_err(|e| crate::pg::decode::decode_failure("id", &e))?;
+        let id = HeerId::from_i64(id_raw).map_err(|_| {
+            DjogiError::Db(DbError::other(
+                "quarantined_rows: an outbox row id is not a valid HeerId",
+            ))
+        })?;
+        out.push(QuarantinedRow {
+            id,
+            row_id: row
+                .try_get(1)
+                .map_err(|e| crate::pg::decode::decode_failure("row_id", &e))?,
+            action: row
+                .try_get(2)
+                .map_err(|e| crate::pg::decode::decode_failure("action", &e))?,
+            payload_version: row
+                .try_get(3)
+                .map_err(|e| crate::pg::decode::decode_failure("payload_version", &e))?,
+            created_at: row
+                .try_get(4)
+                .map_err(|e| crate::pg::decode::decode_failure("created_at", &e))?,
+        });
+    }
+    Ok(out)
+}
+
+/// Delete every row of `outbox_table` whose payload version is below
+/// [`PAYLOAD_VERSION`] — in any state, `published` and `failed` included —
+/// returning how many were deleted.
+///
+/// This is the disposal step for payloads of unknown provenance: an earlier
+/// release could have written a decrypted field into a payload, and the
+/// row keeps that copy at rest whatever its state. Rows a framework writer
+/// stamped with the current version are untouched. Export anything you must
+/// keep for audit first, and note that deleting `delete` rows also removes
+/// the tombstones a cache refresh would read from them.
+pub async fn purge_unverified(
+    ctx: &mut DjogiContext,
+    outbox_table: &str,
+) -> Result<u64, DjogiError> {
+    validate_table_ident(outbox_table)?;
+    let sql = format!("DELETE FROM {outbox_table} WHERE payload_version < {PAYLOAD_VERSION}");
+    ctx.execute(&sql, &[]).await
+}
+
+/// Return the quarantined rows of `M`'s outbox to `pending`, stamped with
+/// [`PAYLOAD_VERSION`], returning how many were released.
+///
+/// For a model that stores no field encrypted at rest, an earlier release
+/// serialized its payload exactly as this one does, so its quarantined
+/// events can be published after an operator has reviewed them. The
+/// payloads are re-queued as they are: if a column was excluded from the
+/// payload (`outbox = "ignore"`) or held data you now treat as sensitive
+/// since those rows were written, purge them instead. Every call is logged
+/// at `warn` level with its caller's location, and the `_insecurely` suffix
+/// keeps every call site searchable.
+///
+/// # Errors
+/// [`DjogiError::Validation`] — before any SQL — when `M` declares no
+/// events, or stores a field encrypted at rest: such a model's legacy
+/// payloads may carry decrypted values and must be rebuilt from the source
+/// rows or purged, never released.
+#[track_caller]
+pub fn release_quarantined_insecurely<M: Model>(
+    ctx: &mut DjogiContext,
+) -> impl std::future::Future<Output = Result<u64, DjogiError>> + Send + '_ {
+    let caller = std::panic::Location::caller();
+    async move {
+        let descriptor = M::descriptor();
+        check_releasable(descriptor)?;
+        tracing::warn!(
+            target: "djogi::outbox",
+            model = descriptor.type_name,
+            method = "release_quarantined_insecurely",
+            caller = %caller,
+            "quarantined outbox rows released for publication",
+        );
+        let outbox_table = crate::migrate::naming::outbox_table_name(M::table_name());
+        validate_table_ident(&outbox_table)?;
+        let sql = format!(
+            "UPDATE {outbox_table} \
+             SET state = 'pending', payload_version = {PAYLOAD_VERSION}, leased_until = NULL \
+             WHERE state = 'quarantined' AND payload_version < {PAYLOAD_VERSION}"
+        );
+        ctx.execute(&sql, &[]).await
+    }
+}
+
+/// Refuse [`release_quarantined_insecurely`] for a model without events or
+/// with a field encrypted at rest.
+fn check_releasable(descriptor: &crate::descriptor::ModelDescriptor) -> Result<(), DjogiError> {
+    if !descriptor.has_outbox {
+        return Err(DjogiError::Validation(format!(
+            "model `{}` declares no events, so it has no outbox to release",
+            descriptor.type_name
+        )));
+    }
+    if descriptor
+        .fields
+        .iter()
+        .any(|field| field.protected.is_some_and(|p| p.codec.is_some()))
+    {
+        return Err(DjogiError::Validation(format!(
+            "model `{}` stores fields encrypted at rest; its quarantined outbox rows may carry \
+             decrypted values — rebuild its events from the source rows or purge them",
+            descriptor.type_name
+        )));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -426,5 +679,75 @@ mod tests {
         let max_u32: u32 = u32::MAX;
         let as_i64: i64 = i64::from(max_u32);
         assert_eq!(as_i64, 4_294_967_295_i64);
+    }
+
+    #[test]
+    fn outbox_row_debug_shows_no_payload() {
+        let row = OutboxRow {
+            id: HeerId::from_i64(7).expect("valid HeerId"),
+            row_id: "42".to_owned(),
+            action: "save".to_owned(),
+            payload: serde_json::json!({ "email": "debug-canary@example.test" }),
+            payload_version: PAYLOAD_VERSION,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        };
+        let text = format!("{row:?} {row:#?}");
+        assert!(!text.contains("debug-canary"), "{text}");
+        assert!(text.contains("payload_version"), "{text}");
+        assert!(text.contains("bytes"), "{text}");
+    }
+
+    mod release {
+        use super::*;
+        use crate::descriptor::{
+            FieldDescriptor, FieldSqlType, ModelDescriptor, PkType, ProtectedFieldMetadata,
+            RedactionPolicy, RetentionLabel, Sensitivity, field_descriptor, model_descriptor,
+        };
+
+        static PLAIN_FIELDS: [FieldDescriptor; 1] =
+            [field_descriptor("label", FieldSqlType::Text, false)];
+        static ENCRYPTED_FIELDS: [FieldDescriptor; 2] = [
+            field_descriptor("label", FieldSqlType::Text, false),
+            FieldDescriptor {
+                protected: Some(ProtectedFieldMetadata {
+                    sensitivity: Sensitivity::Secret,
+                    rationale: "test",
+                    redaction: RedactionPolicy::None,
+                    codec: Some("aes256_gcm_v1"),
+                    retention: RetentionLabel::Standard,
+                }),
+                ..field_descriptor("token", FieldSqlType::Bytea, false)
+            },
+        ];
+        static PLAIN_EVENTS: ModelDescriptor = ModelDescriptor {
+            has_outbox: true,
+            ..model_descriptor("PlainEvents", "plain_events", PkType::HeerId, &PLAIN_FIELDS)
+        };
+        static ENCRYPTED_EVENTS: ModelDescriptor = ModelDescriptor {
+            has_outbox: true,
+            ..model_descriptor(
+                "EncryptedEvents",
+                "encrypted_events",
+                PkType::HeerId,
+                &ENCRYPTED_FIELDS,
+            )
+        };
+        static NO_EVENTS: ModelDescriptor =
+            model_descriptor("NoEvents", "no_events", PkType::HeerId, &PLAIN_FIELDS);
+
+        #[test]
+        fn only_plain_events_models_can_release_quarantined_rows() {
+            assert!(check_releasable(&PLAIN_EVENTS).is_ok());
+            let err = check_releasable(&ENCRYPTED_EVENTS).expect_err("encrypted");
+            assert!(
+                matches!(&err, DjogiError::Validation(msg) if msg.contains("`EncryptedEvents`")),
+                "{err}"
+            );
+            let err = check_releasable(&NO_EVENTS).expect_err("no events");
+            assert!(
+                matches!(&err, DjogiError::Validation(msg) if msg.contains("declares no events")),
+                "{err}"
+            );
+        }
     }
 }

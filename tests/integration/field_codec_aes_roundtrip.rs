@@ -2187,3 +2187,17 @@ async fn database_errors_do_not_format_row_values(mut ctx: djogi::DjogiContext) 
         other => panic!("expected DjogiError::Db, got {other:?}"),
     }
 }
+
+/// Quarantined outbox rows of a model that stores encrypted fields may
+/// carry decrypted values written by an earlier release, so they can only
+/// be rebuilt from the source rows or purged — never released.
+#[cfg(feature = "outbox")]
+#[djogi::djogi_test(sync_models = [SecretEventBox])]
+async fn encrypted_models_never_release_quarantined_outbox_rows(mut ctx: djogi::DjogiContext) {
+    let refused =
+        djogi::outbox::worker::release_quarantined_insecurely::<SecretEventBox>(&mut ctx).await;
+    assert!(
+        matches!(&refused, Err(DjogiError::Validation(msg)) if msg.contains("encrypted at rest")),
+        "{refused:?}"
+    );
+}

@@ -1254,6 +1254,15 @@ path = "../tests/integration/event_write_coverage.rs"
 harness = true
 required-features = ["testing"]
 
+# The outbox worker publishes only payloads a current writer stamped with
+# the current payload version, and quarantines the rest. Uses the worker
+# (`outbox`) and seeds legacy rows through `djogi::testing` (`testing`).
+[[test]]
+name = "outbox_worker_gate"
+path = "../tests/integration/outbox_worker_gate.rs"
+harness = true
+required-features = ["outbox", "testing"]
+
 # ── T8.8 — DeltaRefreshHandle knobs: LRU warn + recovery + periodic ──
 
 [[test]]

@@ -1055,11 +1055,18 @@ fn project_outbox_table(
                 .with_check("action IN ('create', 'save', 'delete')"),
             outbox_column("payload", "JSONB", None),
             outbox_column("created_at", "TIMESTAMPTZ", Some("now()")),
-            outbox_column("state", "TEXT", Some("'pending'"))
-                .with_check("state IN ('pending', 'processing', 'published', 'failed')"),
+            outbox_column("state", "TEXT", Some("'pending'")).with_check(
+                "state IN ('pending', 'processing', 'published', 'failed', 'quarantined')",
+            ),
             outbox_column("leased_until", "TIMESTAMPTZ", None).nullable(),
             outbox_column("retry_count", "INTEGER", Some("0")),
             outbox_column("failed_reason", "TEXT", None).nullable(),
+            // The payload version framework writers stamp. The default
+            // marks a row no current writer produced — every row that
+            // predates the column, and any an older writer inserts — as
+            // unverified, which the outbox worker quarantines instead of
+            // publishing.
+            outbox_column("payload_version", "SMALLINT", Some("0")),
         ],
         exclusion_constraints: Vec::new(),
         fts: None,
@@ -3289,7 +3296,7 @@ mod tests {
         assert_eq!(outbox.columns[5].default_sql.as_deref(), Some("'pending'"));
         assert_eq!(
             outbox.columns[5].check.as_deref(),
-            Some("state IN ('pending', 'processing', 'published', 'failed')"),
+            Some("state IN ('pending', 'processing', 'published', 'failed', 'quarantined')"),
         );
         assert_eq!(outbox.columns[6].name, "leased_until");
         assert!(outbox.columns[6].nullable);
@@ -3297,6 +3304,10 @@ mod tests {
         assert_eq!(outbox.columns[7].default_sql.as_deref(), Some("0"));
         assert_eq!(outbox.columns[8].name, "failed_reason");
         assert!(outbox.columns[8].nullable);
+        assert_eq!(outbox.columns[9].name, "payload_version");
+        assert_eq!(outbox.columns[9].sql_type, "SMALLINT");
+        assert!(!outbox.columns[9].nullable);
+        assert_eq!(outbox.columns[9].default_sql.as_deref(), Some("0"));
 
         assert_eq!(global.indexes.len(), 1);
         let idx = &global.indexes[0];

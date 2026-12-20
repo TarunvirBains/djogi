@@ -3226,6 +3226,50 @@ mod tests {
         ));
     }
 
+    /// An outbox table projected before payload versions existed upgrades
+    /// with an additive migration: the `payload_version` column is added
+    /// with its default — so every existing row reads as unverified — and
+    /// the `state` CHECK is amended to admit `quarantined`.
+    #[test]
+    fn outbox_tables_upgrade_additively_to_payload_versions() {
+        let events = ModelDescriptor {
+            has_outbox: true,
+            ..synth_model("widgets", "Widget")
+        };
+        let after = project_one(&events);
+        let mut before = after.clone();
+        let outbox = before
+            .models
+            .get_mut("widgets_outbox")
+            .expect("projected outbox table");
+        outbox.columns.retain(|c| c.name != "payload_version");
+        let state = outbox
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "state")
+            .expect("state column");
+        state.check = Some("state IN ('pending', 'processing', 'published', 'failed')".to_string());
+
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert_eq!(delta.classification, Classification::Additive);
+        assert!(delta.operations.iter().any(|op| matches!(
+            op,
+            SchemaOperation::AddColumn { table, column }
+                if table == "widgets_outbox"
+                    && column.name == "payload_version"
+                    && !column.nullable
+                    && column.default_sql.as_deref() == Some("0")
+        )));
+        assert!(delta.operations.iter().any(|op| matches!(
+            op,
+            SchemaOperation::AlterColumn {
+                table,
+                column,
+                change: ColumnChange::SetCheck { to: Some(check), .. },
+            } if table == "widgets_outbox" && column == "state" && check.contains("'quarantined'")
+        )));
+    }
+
     #[test]
     fn pk_flip_classifies_as_pk_type_flip() {
         let asc = ModelDescriptor {

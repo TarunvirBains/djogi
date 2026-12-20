@@ -491,6 +491,11 @@ jobs:
           --test event_write_atomicity
           --test event_write_coverage
 
+      - name: Outbox worker gate
+        # The worker primitives compile only with `outbox`, and the target
+        # seeds legacy outbox rows through `djogi::testing`.
+        run: cargo test -p djogi --features outbox,testing --test outbox_worker_gate
+
       - name: Notify feature gate
         # `subscribe::<M>` and the publisher hook in `emit_event` only compile
         # with `notify`, which the default-feature workspace sweep never
@@ -525,16 +530,17 @@ jobs:
         # only compile with `aes-codec`, which the default-feature workspace
         # sweep never enables (the targets declare it in `required-features`;
         # the round-trip target also needs `testing` to read stored ciphertext
-        # and outbox rows). All three commands share one `aes-codec,testing`
-        # build. Pool startup validates the codec key ring before any test body
-        # runs, so the step supplies a fixed test-only ring entry; it is not a
-        # production secret.
+        # and outbox rows). The commands share one build that also enables
+        # `outbox` and `notify`, so encrypted events models run with the
+        # outbox worker and the notification hook compiled in. Pool startup
+        # validates the codec key ring before any test body runs, so the step
+        # supplies a fixed test-only ring entry; it is not a production secret.
         env:
           DJOGI_FIELD_CODEC_KEY_0: "0000000000000000000000000000000000000000000000000000000000000001"
         run: |
-          cargo test -p djogi --features aes-codec,testing --lib field_codec
-          cargo test -p djogi --features aes-codec,testing --test field_codec_aes_roundtrip
-          cargo test -p djogi --features aes-codec,testing --test field_codec_aes_transfers
+          cargo test -p djogi --features aes-codec,testing,outbox,notify --lib field_codec
+          cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_roundtrip
+          cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_transfers
 
   adopter-cli-tests-1:
     name: Adopter CLI Tests (Part 1)

@@ -17,6 +17,8 @@ async fn helpers(ctx: &mut DjogiContext, id: HeerIdDesc) {
     let _ = djogi::testing::clear_outbox_for_test(ctx, "testing_helper_rows_outbox").await;
     let _ = djogi::testing::install_accounts_balance_increment_trigger_for_test(ctx).await;
     let _: Option<djogi::testing::OutboxRowForTest> = None;
+    let _: Option<djogi::testing::OutboxSeedForTest<'static>> = None;
+    let _ = djogi::testing::insert_outbox_row_for_test;
 }
 
 fn main() {}

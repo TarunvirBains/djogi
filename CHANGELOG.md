@@ -83,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   null-checked through the filter struct. A method whose name matches another
   field's setter is not generated; use
   `|f| f.field_name().explicit_pg_predicate().is_null()` for that column (#318).
+- `djogi::testing::insert_outbox_row_for_test` / `OutboxSeedForTest` (with
+  `testing`) seed an outbox row in any state and payload version, and
+  `OutboxRowForTest` exposes `payload_version` and `failed_reason`.
+
 - `outbox::emit_events_batch` writes one outbox row per row for any
   `OutboxAction` in batched `INSERT`s, and with the `notify` feature sends
   all of their notifications in one statement. Every bulk write of an
@@ -130,6 +134,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migration differ (behavioral metadata, not schema) (#330).
 
 ### Changed
+
+- **Outbox rows record a payload version, and the worker publishes only
+  verified payloads.** Outbox tables gain `payload_version SMALLINT NOT NULL
+  DEFAULT 0` and a `quarantined` state. Every framework writer stamps
+  `djogi::outbox::PAYLOAD_VERSION` (`1`); a row with a lower version —
+  every row written before this release, or by an older writer — has a
+  payload of unknown provenance, since earlier releases serialized a model's
+  whole decoded row, encrypted fields included. `worker::claim_pending`
+  claims only verified rows and moves unverified `pending` rows to
+  `quarantined`; `recover_stale` quarantines an unverified expired lease
+  instead of re-queuing it; `djogi-outbox-relay` quarantines every
+  unverified `pending` / `processing` row at startup. `OutboxRow` gains
+  `payload_version`, is `#[non_exhaustive]` (only `claim_pending` builds
+  one, so a `Publisher` receives verified payloads only) and its `Debug`
+  omits the payload. New `worker::quarantine_unverified`,
+  `worker::quarantined_rows`, `worker::purge_unverified` and
+  `worker::release_quarantined_insecurely` serve remediation (#514).
+
+  **Upgrading an existing outbox** (full procedure in the outbox guide,
+  "Upgrading an existing outbox"): pause every events-model writer and
+  every relay; compose and apply the additive migration that adds
+  `payload_version` (existing rows read `0`) and the `quarantined` state;
+  run `worker::quarantine_unverified` for every outbox table; for a model
+  with a field encrypted at rest, rebuild the events that can be rebuilt
+  from their source rows (`emit_event` inside `atomic()`) and dispose of
+  every old row — `published` and `failed` included — with
+  `purge_unverified`; for a model without encrypted fields, review the
+  quarantined rows and release them with `release_quarantined_insecurely`
+  or purge them; inspect `failed_reason`, exported caches, backups, logs
+  and downstream subscriber storage that old payloads reached, and rotate
+  any credential they could have carried; resume with the new writers and
+  relay only — an earlier relay publishes without the version gate.
 
 - **Models encrypted at rest are never cached.** A cached row is a decoded
   model, so a model with a `#[field(protected(codec = "..."))]` field put
