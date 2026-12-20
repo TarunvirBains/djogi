@@ -877,12 +877,71 @@ pub async fn mark_partial(
     Ok(())
 }
 
+/// Recorded migration identity, checksums and lifecycle state for one app.
+/// These are ledger claims. Comparing them with the expected migration and
+/// verifying the live catalog are separate checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MigrationRecord {
+    /// App stream. An empty label denotes the global stream.
+    pub app_label: String,
+    /// Version label within this app.
+    pub version: String,
+    /// Recorded forward checksum.
+    pub checksum_up: String,
+    /// Recorded rollback checksum, if a reverse operation exists.
+    pub checksum_down: Option<String>,
+    /// Lifecycle state, including pending and failed migrations.
+    pub status: LedgerStatus,
+    /// Whether the migration ran out of chronological order.
+    pub out_of_order_flag: bool,
+}
+
+/// Read every migration record in one statement, sorted by app and version.
+/// A missing ledger returns the underlying database error. An existing empty
+/// ledger returns an empty vector. No table is created or repaired. The read
+/// does not require access to operator identities or diagnostic notes.
+///
+/// Check both the app label and version when comparing a record with a plan.
+/// The caller chooses which states are acceptable for the installation.
+pub async fn select_migration_records(
+    ctx: &mut DjogiContext,
+) -> Result<Vec<MigrationRecord>, DjogiError> {
+    let rows = ctx
+        .query_all(
+            "SELECT app_label, version, checksum_up, checksum_down, status, out_of_order_flag \
+         FROM djogi_schema_migrations ORDER BY app_label, version",
+            &[],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(MigrationRecord {
+                app_label: row.try_get("app_label")?,
+                version: row.try_get("version")?,
+                checksum_up: row.try_get("checksum_up")?,
+                checksum_down: row.try_get("checksum_down")?,
+                status: read_status(row)?,
+                out_of_order_flag: row.try_get("out_of_order_flag")?,
+            })
+        })
+        .collect()
+}
+
+fn read_status(row: &tokio_postgres::Row) -> Result<LedgerStatus, DjogiError> {
+    let value: String = row.try_get("status")?;
+    LedgerStatus::from_db_str(&value).ok_or_else(|| {
+        DjogiError::Db(DbError::other(format!(
+            "unknown LedgerStatus value in djogi_schema_migrations: {value:?}"
+        )))
+    })
+}
+
 /// Read-only projection of a ledger row used by `migrations status`.
 /// Carries enough fields for the operator-facing list output without
 /// over-fetching (the full [`LedgerRow`] is heavier and includes
-/// fields `status` does not surface). This projection is shaped
-/// it is shaped specifically for the status command's grouped /
-/// time-sorted output.
+/// fields `status` does not surface). For checksums and lifecycle
+/// state use [`select_migration_records`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerSummaryRow {
     /// Ledger row primary key.
@@ -937,12 +996,7 @@ pub async fn select_all(ctx: &mut DjogiContext) -> Result<Vec<LedgerSummaryRow>,
     let rows = ctx.query_all(sql, &[]).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let status_str: String = row.try_get("status")?;
-        let status = LedgerStatus::from_db_str(&status_str).ok_or_else(|| {
-            DjogiError::Db(DbError::other(format!(
-                "unknown LedgerStatus value in djogi_schema_migrations: {status_str:?}"
-            )))
-        })?;
+        let status = read_status(&row)?;
         out.push(LedgerSummaryRow {
             id: row.try_get("id")?,
             version: row.try_get("version")?,
@@ -964,6 +1018,100 @@ pub async fn select_all(ctx: &mut DjogiContext) -> Result<Vec<LedgerSummaryRow>,
 mod tests {
     use super::*;
     use djogi_macros::djogi_test;
+
+    #[djogi_test]
+    async fn read_checksums_keeps_streams_status_and_both_directions(mut ctx: DjogiContext) {
+        use crate::migrate::select_migration_records;
+        let missing = select_migration_records(&mut ctx).await;
+        assert!(matches!(missing, Err(DjogiError::Db(e))
+            if e.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE)));
+        bootstrap(&mut ctx).await.unwrap();
+        assert!(select_migration_records(&mut ctx).await.unwrap().is_empty());
+        let version = "V20261220000000__initial";
+        let earlier = "V20261110000000__first";
+        for (i, (app, recorded, state)) in [
+            ("users", version, LedgerStatus::Applied),
+            ("dates", version, LedgerStatus::Pending),
+            (
+                "",
+                crate::migrate::PHASE_ZERO_VERSION,
+                LedgerStatus::Applied,
+            ),
+            ("dates", earlier, LedgerStatus::Failed),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            insert_pending(
+                &mut ctx,
+                &LedgerRow {
+                    version: recorded.into(),
+                    description: app.into(),
+                    checksum_up: compute_checksum([app]),
+                    checksum_down: (i == 0).then(|| compute_checksum(["down"])),
+                    execution_mode: ExecutionMode::Transactional,
+                    status: state,
+                    execution_time_ms: 0,
+                    out_of_order_flag: i == 1,
+                    applied_steps_count: 0,
+                    total_steps: None,
+                    partial_apply_note: Some("private".into()),
+                    run_id: i as i64 + 1,
+                    snapshot_version: "1".into(),
+                    app_label: app.into(),
+                    leaf_identity: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let mut tx = ctx.begin().await.unwrap();
+        tx.raw_ddl("SET TRANSACTION READ ONLY").await.unwrap();
+        let records = select_migration_records(&mut tx).await.unwrap();
+        tx.rollback().await.unwrap();
+        let [global, first, dates, users] = records.as_slice() else {
+            panic!("expected four distinct app and version pairs")
+        };
+        assert_eq!(global.app_label, "");
+        assert_eq!(global.version, crate::migrate::PHASE_ZERO_VERSION);
+        assert_eq!(first.app_label, "dates");
+        assert_eq!(first.version, earlier);
+        assert_eq!(first.status, LedgerStatus::Failed);
+        assert_eq!(dates.app_label, "dates");
+        assert_eq!(users.app_label, "users");
+        assert_eq!(dates.version, version);
+        assert_eq!(users.version, version);
+        assert_eq!(dates.checksum_up, compute_checksum(["dates"]));
+        assert_eq!(users.checksum_up, compute_checksum(["users"]));
+        assert_eq!(dates.checksum_down, None);
+        assert_eq!(users.checksum_down, Some(compute_checksum(["down"])));
+        assert_eq!(dates.status, LedgerStatus::Pending);
+        assert_eq!(users.status, LedgerStatus::Applied);
+        assert!(dates.out_of_order_flag && !users.out_of_order_flag);
+        assert!(!format!("{records:?}").contains("private"));
+    }
+
+    #[djogi_test]
+    async fn read_checksums_needs_no_operator_or_notes_and_rejects_an_unknown_status(
+        mut ctx: DjogiContext,
+    ) {
+        use crate::migrate::select_migration_records;
+        ctx.raw_ddl(
+            "CREATE TABLE djogi_schema_migrations (
+            app_label TEXT, version TEXT, checksum_up TEXT, checksum_down TEXT,
+            status TEXT, out_of_order_flag BOOL
+        )",
+        )
+        .await
+        .unwrap();
+        assert!(select_migration_records(&mut ctx).await.unwrap().is_empty());
+        ctx.raw_ddl(
+            "INSERT INTO djogi_schema_migrations VALUES ('dates','v','up',NULL,'unknown',false)",
+        )
+        .await
+        .unwrap();
+        assert!(select_migration_records(&mut ctx).await.is_err());
+    }
 
     /// Pre-existing alpha ledgers have the column-level UNIQUE (version)
     /// constraint. After bootstrap, the composite (version, app_label)
