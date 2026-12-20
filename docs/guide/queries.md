@@ -418,10 +418,11 @@ let n = Post::objects()
 // UPDATE posts SET view_count = $1, updated_at = now() WHERE published = $2
 ```
 
-`updated_at = now()` is always appended to the SET list — parity with
-the single-row `save()` path, which also bumps `updated_at` on every
-write. Callers who need to preserve `updated_at` across a bulk update
-reach for the raw escape hatch below.
+Djogi sets `updated_at` automatically on every bulk update, just as
+`save()` does. Assign each business column once and omit `updated_at`.
+Both `execute` and `execute_returning_pairs` reject duplicate targets
+and explicit assignments to `updated_at` with `DjogiError::Validation`
+before sending a query. This check also applies to `QuerySet::none()`.
 
 The returned count is `u64` — `tokio_postgres::Client::execute`'s
 rows-affected return value passed through unchanged.

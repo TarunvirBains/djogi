@@ -370,7 +370,7 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
                 MergeAction::Update(updates) => {
                     let mut cols = HashSet::new();
                     for update in updates {
-                        if update.target_col == "updated_at" {
+                        if update.target_col.eq_ignore_ascii_case("updated_at") {
                             return Err(DjogiError::MergeBranchInvalid {
                                 table: target_table,
                                 reason: format!(
@@ -379,7 +379,7 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
                                 ),
                             });
                         }
-                        if !cols.insert(update.target_col) {
+                        if !cols.insert(crate::ident::unquoted_key(update.target_col)) {
                             return Err(DjogiError::MergeBranchInvalid {
                                 table: target_table,
                                 reason: format!(
@@ -397,7 +397,7 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
                 MergeAction::Insert(columns) => {
                     let mut cols = HashSet::new();
                     for col in columns {
-                        if !cols.insert(col.target_col) {
+                        if !cols.insert(crate::ident::unquoted_key(col.target_col)) {
                             return Err(DjogiError::MergeBranchInvalid {
                                 table: target_table,
                                 reason: format!(
@@ -1645,6 +1645,38 @@ mod tests {
         if let Err(DjogiError::MergeBranchInvalid { reason, .. }) = res {
             assert!(reason.contains("duplicate target column `payload`"));
         }
+    }
+
+    #[test]
+    fn target_validation_folds_unquoted_merge_columns() {
+        let stmt = QuerySet::<Fake>::new()
+            .merge_into::<Fake, _, _>(|tgt, src| tgt.id().merge_on_eq(src.id()));
+        let column = Fake::fields().payload();
+        let alias: FieldRef<Fake, String> = FieldRef::new("PayLoad");
+        let clock: FieldRef<Fake, String> = FieldRef::new("UPDATED_AT");
+        for updates in [
+            vec![column.merge_set("a".into()), alias.merge_set("b".into())],
+            vec![clock.merge_set("a".into())],
+        ] {
+            let update = stmt
+                .clone()
+                .when_matched_and_update(None::<MergeWhenCondition<Fake, Fake>>, updates);
+            assert!(matches!(
+                update.validate(),
+                Err(DjogiError::MergeBranchInvalid { .. })
+            ));
+        }
+        let insert = stmt.when_not_matched_then_insert(
+            None::<MergeWhenCondition<Fake, Fake>>,
+            vec![
+                column.merge_insert_from(column),
+                alias.merge_insert_from(column),
+            ],
+        );
+        assert!(matches!(
+            insert.validate(),
+            Err(DjogiError::MergeBranchInvalid { .. })
+        ));
     }
 
     #[test]
