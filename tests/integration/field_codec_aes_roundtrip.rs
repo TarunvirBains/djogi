@@ -781,22 +781,72 @@ async fn bulk_create_and_bulk_upsert_store_ciphertext(mut ctx: djogi::DjogiConte
 #[djogi::djogi_test(sync_models = [SecretBox])]
 async fn bulk_upsert_rejects_encrypted_conflict_column(mut ctx: djogi::DjogiContext) {
     // Randomized ciphertext never compares equal, so an encrypted column can
-    // never be an ON CONFLICT target; the upsert is refused before any SQL.
-    let err = SecretBox::bulk_upsert(&mut ctx, vec![secret_box("x", None)], &["token"])
-        .await
-        .expect_err("an encrypted conflict column must be rejected");
-    match err {
-        DjogiError::Validation(msg) => {
-            assert!(msg.contains("'token'"), "{msg}");
-            assert!(msg.contains("encrypted at rest"), "{msg}");
+    // never be an ON CONFLICT target; the upsert is refused before any SQL —
+    // including for an empty input, which would otherwise return early.
+    for rows in [vec![secret_box("x", None)], Vec::new()] {
+        let err = SecretBox::bulk_upsert(&mut ctx, rows, &["token"])
+            .await
+            .expect_err("an encrypted conflict column must be rejected");
+        match err {
+            DjogiError::ProtectedOperand(err) => {
+                let msg = err.to_string();
+                assert!(msg.contains("`token`"), "{msg}");
+                assert!(msg.contains("ON CONFLICT target"), "{msg}");
+            }
+            other => panic!("expected DjogiError::ProtectedOperand, got {other:?}"),
         }
-        other => panic!("expected DjogiError::Validation, got {other:?}"),
+    }
+    // An empty or unknown conflict target is refused for an empty input too.
+    for cols in [&[][..], &["missing_column"][..]] {
+        match SecretBox::bulk_upsert(&mut ctx, Vec::new(), cols).await {
+            Err(DjogiError::Validation(_)) => {}
+            other => panic!("expected DjogiError::Validation for {cols:?}, got {other:?}"),
+        }
     }
     assert_eq!(
         SecretBox::objects().count(&mut ctx).await.expect("count"),
         0,
         "the rejected upsert must not write",
     );
+}
+
+/// The insecure tenant variants refuse an encrypted conflict target or a
+/// forged encrypted assignment even for an empty input, inside a
+/// transaction that stays usable afterwards; the plain `bulk_update` does
+/// the same. (That the refusal precedes the row-security statement is
+/// pinned by the macro expansion tests.)
+#[djogi::djogi_test(sync_models = [TenantSecret])]
+async fn insecure_bulk_writes_validate_before_lifting_row_security(mut ctx: djogi::DjogiContext) {
+    use djogi::query::field::__macro_support::__make_field_ref;
+
+    let result = djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            match TenantSecret::bulk_upsert_insecurely(tx, Vec::new(), &["token"]).await {
+                Err(DjogiError::ProtectedOperand(_)) => {}
+                other => panic!("expected an encrypted conflict-target refusal, got {other:?}"),
+            }
+            let forged = __make_field_ref::<TenantSecret, Vec<u8>>(None, "token");
+            match TenantSecret::bulk_update_insecurely(tx, Vec::new(), move |_| {
+                forged.set(b"raw".to_vec())
+            })
+            .await
+            {
+                Err(DjogiError::ProtectedOperand(_)) => {}
+                other => panic!("expected an encrypted assignment refusal, got {other:?}"),
+            }
+            Ok::<(), DjogiError>(())
+        })
+    })
+    .await;
+    result.expect("the refusals leave the transaction usable");
+
+    let forged = __make_field_ref::<TenantSecret, Vec<u8>>(None, "token");
+    match TenantSecret::bulk_update(&mut ctx, Vec::new(), move |_| forged.set(b"raw".to_vec()))
+        .await
+    {
+        Err(DjogiError::ProtectedOperand(_)) => {}
+        other => panic!("expected an encrypted assignment refusal, got {other:?}"),
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────

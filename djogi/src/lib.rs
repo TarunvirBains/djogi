@@ -338,6 +338,7 @@ pub mod __private {
         pub use crate::query::field::djogi_field_macro_support::__make_djogi_field;
         pub use crate::query::filter::{FilterClauseParts, clauses_into_condition, clauses_into_q};
         pub use crate::query::portable::{PortablePredicateError, SqlEmitContext};
+        pub use crate::query::protected::__bulk_upsert_preflight;
         pub use crate::query::q::{IntoQ, Q};
 
         /// Hidden macro-support forwarding wrapper for `filter_clause_is_null`.

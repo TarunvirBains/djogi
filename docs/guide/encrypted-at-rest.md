@@ -199,8 +199,10 @@ unquoted reference matches case-insensitively (`TOKEN` names the column
 spelling.
 
 At runtime, an encrypted column in the `conflict_cols` of `bulk_upsert` /
-`bulk_upsert_insecurely` returns `DjogiError::Validation` before the upsert
-statement runs, and transactional outbox payloads never include encrypted
+`bulk_upsert_insecurely` (or `bulk_upsert_by_descriptor`) returns
+`DjogiError::ProtectedOperand` before any SQL runs — even for an empty `rows`
+input, and before the `_insecurely` variant lifts row security — and
+transactional outbox payloads never include encrypted
 fields; see the
 [outbox guide](./outbox.md#encrypted-at-rest-fields-are-never-published).
 

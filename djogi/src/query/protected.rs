@@ -735,6 +735,48 @@ pub(crate) fn check_assignments<T: Model>(
     Ok(())
 }
 
+/// Validate a bulk upsert's conflict target before any row, tenant or SQL
+/// work: `conflict_cols` must be non-empty, every entry must name a column
+/// `M` declares (exactly as its storage record spells it), and none may be
+/// encrypted at rest — every write stores freshly randomized ciphertext, so
+/// equal plaintexts never conflict and the upsert would silently degrade to
+/// an insert.
+///
+/// Every generated bulk upsert (`bulk_upsert`, `bulk_upsert_insecurely`, and
+/// `bulk_upsert_by_descriptor` through `bulk_upsert`) calls this first, so
+/// an invalid target is refused even for an empty `rows` input and before
+/// any tenant or row-security statement runs.
+///
+/// # Errors
+///
+/// [`DjogiError::Validation`](crate::DjogiError::Validation) for an empty or
+/// unknown column list; [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand)
+/// for an encrypted column.
+#[doc(hidden)]
+pub fn __bulk_upsert_preflight<M>(
+    method: &'static str,
+    conflict_cols: &[&'static str],
+) -> Result<(), crate::DjogiError>
+where
+    M: Model + crate::storage_identity::StorageModel,
+{
+    if conflict_cols.is_empty() {
+        return Err(crate::DjogiError::Validation(format!(
+            "{method} requires at least one conflict column"
+        )));
+    }
+    let scope = OperandScope::of::<M>();
+    for column in conflict_cols {
+        if crate::storage_identity::find_column(M::STORAGE_COLUMNS, column).is_none() {
+            return Err(crate::DjogiError::Validation(format!(
+                "unknown conflict column '{column}' for table {}",
+                M::STORAGE_TABLE
+            )));
+        }
+        check_column(&scope, column, OperandUse::ConflictTarget)?;
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -138,6 +138,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
   report the encryption restriction instead of "is not an iterator".
 
+- **Bulk writes validate before any early return.** Every generated bulk
+  upsert (`bulk_upsert`, `bulk_upsert_insecurely`, and
+  `bulk_upsert_by_descriptor`) runs one shared conflict-target preflight —
+  non-empty, declared columns only (spelled as the storage record spells
+  them), none encrypted — before its empty-`rows` return and before tenant
+  or row-security statements. An encrypted conflict column now fails with
+  `DjogiError::ProtectedOperand` instead of `DjogiError::Validation`, and an
+  empty or unknown conflict target fails even for empty `rows`.
+  `bulk_update` and `bulk_update_insecurely` build and validate their
+  statement — encrypted operands, an explicit `updated_at` assignment and
+  repeated targets — before the empty-`ids` return and before lifting row
+  security.
+
 - **Update assignments carry their model.** `UpdateAssignment` is now
   `UpdateAssignment<M>` and `IntoAssignments` is `IntoAssignments<M>`;
   `QuerySet::update`, `bulk_update` and `bulk_update_insecurely` accept only

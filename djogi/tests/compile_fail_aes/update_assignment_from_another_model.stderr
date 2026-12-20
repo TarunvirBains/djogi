@@ -13,13 +13,13 @@ help: the trait `IntoAssignments<Vault>` is not implemented for `UpdateAssignmen
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     = help: for that trait implementation, expected `RawToken`, found `Vault`
 note: required by a bound in `update::<impl QuerySet<T>>::update`
-   --> djogi/src/query/update.rs:649:12
+   --> djogi/src/query/update.rs:656:12
     |
-619 | impl<T: Model> QuerySet<T> {
+626 | impl<T: Model> QuerySet<T> {
 ...
-646 |     pub fn update<F, A>(self, f: F) -> UpdateStmt<T>
+653 |     pub fn update<F, A>(self, f: F) -> UpdateStmt<T>
 ...
-649 |         A: IntoAssignments<T>,
+656 |         A: IntoAssignments<T>,
     |            ^^^^^^^^^^^^^^^^^^ required by this bound in `update::<impl QuerySet<T>>::update`
 
 error[E0277]: `Vec<UpdateAssignment<RawToken>>` is not a set of update assignments for `Vault`

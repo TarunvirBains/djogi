@@ -437,9 +437,16 @@ impl<T: Model> UpdateStmt<T> {
         )
     }
 
-    // Validate once before tenant setup, the cache-aware path and either
-    // SQL emitter. Only macro-provided column names belong in diagnostics.
-    fn validate(&self, terminal: &str) -> Result<(), DjogiError> {
+    /// Validate the complete statement the way `terminal` does before it
+    /// runs: encrypted-column operands, unsupported queryset modifiers,
+    /// explicit `updated_at` assignments and repeated targets. Both update
+    /// terminals call this before tenant setup, the cache-aware path and
+    /// either SQL emitter; the generated `bulk_update` wrappers call it
+    /// before their empty-input return and before any row-security
+    /// statement, so a refused statement fails for every input. Only
+    /// macro-provided column names belong in its diagnostics.
+    #[doc(hidden)]
+    pub fn __validate(&self, terminal: &str) -> Result<(), DjogiError> {
         self.check_operands()?;
         self.qs.validate_mutation_read_tail(terminal)?;
         let mut targets = std::collections::HashSet::new();
@@ -492,7 +499,7 @@ impl<T: Model> UpdateStmt<T> {
         T: 'ctx,
     {
         async move {
-            self.validate("update")?;
+            self.__validate("update")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns
@@ -584,7 +591,7 @@ impl<T: Model> UpdateStmt<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
-            self.validate("execute_returning_pairs")?;
+            self.__validate("execute_returning_pairs")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns an
@@ -878,7 +885,7 @@ mod tests {
             for terminal in ["update", "execute_returning_pairs"] {
                 for stmt in [&duplicate, &timestamp] {
                     assert!(matches!(
-                        stmt.validate(terminal),
+                        stmt.__validate(terminal),
                         Err(DjogiError::Validation(_))
                     ));
                 }

@@ -2106,55 +2106,6 @@ pub fn expand(
         parts.join(", ")
     };
 
-    // Valid-column set for runtime validation of bulk_upsert's
-    // `conflict_cols` argument. Include the three framework columns
-    // (id / created_at / updated_at) so upserts on `id` (the common
-    // case) validate, as well as every user field. This closes the
-    // "user passes arbitrary string — gets SQL-injected" vector.
-    let bulk_valid_columns: Vec<String> = {
-        let mut v: Vec<String> = vec![
-            "id".to_string(),
-            "created_at".to_string(),
-            "updated_at".to_string(),
-        ];
-        v.extend(user_col_names.iter().cloned());
-        v
-    };
-    let bulk_valid_columns_lit = bulk_valid_columns.iter().map(|s| quote! { #s });
-
-    // Encrypted-at-rest columns cannot be `ON CONFLICT` targets: every write
-    // stores freshly randomized ciphertext, so two rows carrying the same
-    // plaintext never compare equal and the conflict clause can never fire —
-    // an upsert keyed on one would silently degrade to a plain insert. The
-    // runtime check rejects such a key with a typed validation error instead.
-    // Models without encrypted fields emit nothing here.
-    let encrypted_column_names: Vec<String> = user_storage
-        .iter()
-        .filter(|f| f.codec().is_some())
-        .map(|f| f.column.clone())
-        .collect();
-    let reject_encrypted_conflict_cols = if encrypted_column_names.is_empty() {
-        TokenStream::new()
-    } else {
-        let encrypted_lit = encrypted_column_names.iter().map(|s| quote! { #s });
-        quote! {
-            const __ENCRYPTED_COLS: &[&str] = &[ #(#encrypted_lit),* ];
-            for col in conflict_cols {
-                if __ENCRYPTED_COLS.contains(col) {
-                    return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                        ::std::format!(
-                            "conflict column '{}' of table {} is encrypted at rest and \
-                             cannot be an ON CONFLICT target: each write stores freshly \
-                             randomized ciphertext, so equal plaintexts never conflict",
-                            col,
-                            #table,
-                        )
-                    ));
-                }
-            }
-        }
-    };
-
     // Per-row bind tokens for bulk_create / bulk_upsert's VALUES tail.
     // Uses SqlAccumulator::push_bind for each field — emits a positional
     // `$n` placeholder and stores the bind value by move (fields come from
@@ -2261,12 +2212,15 @@ pub fn expand(
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
                 A: ::djogi::query::IntoAssignments<Self>,
             {
-                if ids.is_empty() { return ::std::result::Result::Ok(0); }
-                <Self as ::djogi::model::Model>::objects()
+                // Build and validate the statement before the empty-input
+                // return, so a refused assignment fails for every input.
+                let __empty = ids.is_empty();
+                let __stmt = <Self as ::djogi::model::Model>::objects()
                     .filter(|f| f.id().in_(ids))
-                    .update(closure)
-                    .execute(ctx)
-                    .await
+                    .update(closure);
+                __stmt.__validate("bulk_update")?;
+                if __empty { return ::std::result::Result::Ok(0); }
+                __stmt.execute(ctx).await
             }
         }
     } else {
@@ -2288,12 +2242,15 @@ pub fn expand(
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
                 A: ::djogi::query::IntoAssignments<Self>,
             {
-                if ids.is_empty() { return ::std::result::Result::Ok(0); }
-                <Self as ::djogi::model::Model>::objects()
+                // Build and validate the statement before the empty-input
+                // return, so a refused assignment fails for every input.
+                let __empty = ids.is_empty();
+                let __stmt = <Self as ::djogi::model::Model>::objects()
                     .filter(|f| f.id().in_(ids))
-                    .update(closure)
-                    .execute(ctx)
-                    .await
+                    .update(closure);
+                __stmt.__validate("bulk_update")?;
+                if __empty { return ::std::result::Result::Ok(0); }
+                __stmt.execute(ctx).await
             }
         }
     };
@@ -2587,31 +2544,19 @@ pub fn expand(
                 rows: ::std::vec::Vec<Self>,
                 conflict_cols: &[&'static str],
             ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                // One preflight for every bulk upsert: a non-empty
+                // conflict target naming only declared, non-encrypted
+                // columns. Runs before the empty-input return and the
+                // tenant statement, and closes the arbitrary-string
+                // SQL-injection path for `conflict_cols`.
+                ::djogi::__private::query::__bulk_upsert_preflight::<Self>(
+                    "bulk_upsert",
+                    conflict_cols,
+                )?;
                 if rows.is_empty() {
                     return ::std::result::Result::Ok(::std::vec::Vec::new());
                 }
-                if conflict_cols.is_empty() {
-                    return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                        "bulk_upsert requires at least one conflict column".to_string()
-                    ));
-                }
                 #auto_set_tenant
-                // Validate every conflict column against the macro-
-                // emitted allow-list of real columns. Rejects typos
-                // and closes the arbitrary-string SQL-injection path.
-                const __VALID_COLS: &[&str] = &[ #(#bulk_valid_columns_lit),* ];
-                for col in conflict_cols {
-                    if !__VALID_COLS.contains(col) {
-                        return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                            ::std::format!(
-                                "unknown conflict column '{}' for table {}",
-                                col,
-                                #table,
-                            )
-                        ));
-                    }
-                }
-                #reject_encrypted_conflict_cols
 
                 let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
                 {
@@ -3058,7 +3003,6 @@ pub fn expand(
                 format!("INSERT INTO {table} (id, {bulk_insert_col_list}) VALUES ");
             let insecure_do_update =
                 format!(" DO UPDATE SET {bulk_upsert_set_list} RETURNING {column_list}");
-            let insecure_valid_cols_lit = bulk_valid_columns.iter().map(|s| quote! { #s });
 
             // Per-row binds for the upsert path (same shape as
             // `id_first_per_row_binds`). Uses `push_bind_tokens` for
@@ -3118,28 +3062,16 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        // Validate the conflict target before row security
+                        // is lifted or any row is considered.
+                        ::djogi::__private::query::__bulk_upsert_preflight::<Self>(
+                            "bulk_upsert_insecurely",
+                            conflict_cols,
+                        )?;
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         if rows.is_empty() {
                             return ::std::result::Result::Ok(::std::vec::Vec::new());
                         }
-                        if conflict_cols.is_empty() {
-                            return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                                "bulk_upsert_insecurely requires at least one conflict column".to_string()
-                            ));
-                        }
-                        const __VALID_COLS: &[&str] = &[ #(#insecure_valid_cols_lit),* ];
-                        for col in conflict_cols {
-                            if !__VALID_COLS.contains(col) {
-                                return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                                    ::std::format!(
-                                        "unknown conflict column '{}' for table {}",
-                                        col,
-                                        #table,
-                                    )
-                                ));
-                            }
-                        }
-                        #reject_encrypted_conflict_cols
                         let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_upsert_prefix);
                         {
                             let mut __first = true;
@@ -3434,8 +3366,16 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        // Validate the statement before row security is
+                        // lifted or the empty-input return.
+                        let __empty = ids.is_empty();
+                        let __stmt = <Self as ::djogi::model::Model>::objects()
+                            .filter(|f| f.id().in_(ids))
+                            .update(closure);
+                        __stmt.__validate("bulk_update_insecurely")?;
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
-                        Self::bulk_update(ctx, ids, closure).await
+                        if __empty { return ::std::result::Result::Ok(0); }
+                        __stmt.execute(ctx).await
                     }
                 }
 
@@ -4569,15 +4509,66 @@ mod tests {
         assert!(save.contains(&encode_call("recovery")), "{save}");
     }
 
+    /// Every bulk write validates before it can succeed on empty input:
+    /// the upsert's conflict target goes through the shared preflight, and
+    /// `bulk_update` validates its statement, ahead of the empty-input
+    /// return.
     #[test]
-    fn bulk_upsert_rejects_encrypted_conflict_columns() {
+    fn bulk_writes_validate_before_the_empty_input_return() {
         let file = encrypted_model();
-        let body = method_body(&file, "bulk_upsert");
-        assert!(
-            body.contains("const__ENCRYPTED_COLS:&[&str]=&[\"token\",\"recovery\"];"),
-            "{body}"
+        let upsert = method_body(&file, "bulk_upsert");
+        let preflight = upsert
+            .find("__bulk_upsert_preflight::<Self>(\"bulk_upsert\",conflict_cols,)?")
+            .unwrap_or_else(|| panic!("bulk_upsert must call the preflight: {upsert}"));
+        let empty = upsert
+            .find("ifrows.is_empty()")
+            .expect("empty-input return");
+        assert!(preflight < empty, "{upsert}");
+        let update = method_body(&file, "bulk_update");
+        let check = update
+            .find("__stmt.__validate(\"bulk_update\")?")
+            .unwrap_or_else(|| panic!("bulk_update must validate: {update}"));
+        let empty = update.find("if__empty{").expect("empty-input return");
+        assert!(check < empty, "{update}");
+    }
+
+    /// The insecure tenant variants validate before they lift row security,
+    /// so a refused operation never leaves `row_security = off` behind in
+    /// the caller's transaction.
+    #[test]
+    fn insecure_bulk_writes_validate_before_lifting_row_security() {
+        let file = expand_model(
+            quote! { table = "tenant_secret_emit", pk = HeerId, tenant_key = "org_id" },
+            quote! {
+                #[derive(Debug, Clone)]
+                pub struct TenantSecret {
+                    pub org_id: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted token",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: String,
+                }
+            },
         );
-        assert!(body.contains("isencryptedatrestand"), "{body}");
+        let lift = "SETLOCALrow_security=off";
+        let upsert = method_body(&file, "bulk_upsert_insecurely");
+        let preflight = upsert
+            .find("__bulk_upsert_preflight::<Self>(\"bulk_upsert_insecurely\",conflict_cols,)?")
+            .unwrap_or_else(|| panic!("must call the preflight: {upsert}"));
+        assert!(
+            preflight < upsert.find(lift).expect("row-security lift"),
+            "{upsert}"
+        );
+        let update = method_body(&file, "bulk_update_insecurely");
+        let check = update
+            .find("__stmt.__validate(\"bulk_update_insecurely\")?")
+            .unwrap_or_else(|| panic!("must validate: {update}"));
+        assert!(
+            check < update.find(lift).expect("row-security lift"),
+            "{update}"
+        );
     }
 
     /// Every string literal in `tokens`, in emission order.
