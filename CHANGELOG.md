@@ -228,6 +228,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decode as the target type, so equal arity could carry ciphertext into
   another type's decoder.
 
+- **Presentation codec errors carry no codec content.**
+  `VisageError::PresentationCodec` now holds a value-free
+  `failure: PresentationFailure` instead of the boxed codec error: a built-in
+  keyed codec's configuration error is kept (`BuiltIn`), and any other
+  codec's error is reduced to its type name (`Codec { error_type }`), since a
+  codec's error can quote the protected value it was presenting. Both the
+  in-memory `TryFrom<&Model>` conversion and visage row decoding map errors
+  this way, through a library function that keeps a codec with an
+  uninhabited error type free of unreachable-code warnings.
+
 - **Whole-row exports refuse encrypted columns.** `as_mvt` / `as_geobuf`
   terminals validate the queryset and annotation operands and refuse a model
   that projects a column encrypted at rest — the export would ship its

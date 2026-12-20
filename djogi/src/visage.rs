@@ -508,19 +508,22 @@ pub enum VisageError {
     /// A presentation codec failed while projecting a protected field
     /// during visage construction.
     /// This variant is emitted when a `TryPresentationCodec` implementation
-    /// returns an error for a specific `(model, field, scope)` triple.
-    /// The `codec` field names the Rust type path of the failing codec so
-    /// operators can identify which presentation declaration needs attention
-    /// (e.g. a missing HMAC key that was not caught at startup validation
-    /// because `validate_startup_inventory` was not called).
-    /// # Note on `source`
-    /// The inner error is boxed as `dyn Error + Send + Sync` because codec
-    /// error types vary. The original error type is preserved via
-    /// `#[source]` for `.source()` chaining and for `std::error::Error`
-    /// downcast.
+    /// returns an error for a specific `(model, field, scope)` triple —
+    /// from the in-memory `TryFrom<&Model>` conversion and from a visage
+    /// queryset's row decoding alike. The `codec` field names the Rust type
+    /// path of the failing codec so operators can identify which
+    /// presentation declaration needs attention (e.g. a missing HMAC key
+    /// that was not caught at startup validation because
+    /// `validate_startup_inventory` was not called).
+    /// # Why the codec's error is not kept
+    /// A codec runs on the protected value itself, so its error message or
+    /// source chain can quote that value. The error is therefore reduced to
+    /// a [`PresentationFailure`] at the presentation boundary: a built-in
+    /// codec's documented, value-free error is kept; any other codec's
+    /// error is identified by its type name and then dropped.
     #[error(
         "visage of {model}.{field} for scope `{scope}` failed: \
-         codec `{codec}` presentation error"
+         codec `{codec}` presentation error: {failure}"
     )]
     PresentationCodec {
         /// Rust type name of the owning model (e.g. `"User"`).
@@ -532,10 +535,82 @@ pub enum VisageError {
         /// Rust type-path string of the codec (e.g.
         /// `"djogi::presentation::builtins::HmacSha256HexString"`).
         codec: &'static str,
-        /// The underlying error returned by the codec.
+        /// What the codec reported, without its content.
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+        failure: PresentationFailure,
     },
+}
+
+/// What a fallible presentation codec reported, without its content.
+///
+/// Carried by [`VisageError::PresentationCodec`]. A codec's own error type
+/// can hold — and print — the protected value it was presenting, so only
+/// value-free facts survive the presentation boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PresentationFailure {
+    /// A built-in keyed codec's error, which names configuration (the key's
+    /// environment variable), never a field value.
+    BuiltIn(crate::presentation::BuiltInPresentationError),
+    /// Another codec's error, identified by its Rust type name only.
+    #[non_exhaustive]
+    Codec {
+        /// `std::any::type_name` of the codec's error type.
+        error_type: &'static str,
+    },
+}
+
+impl std::fmt::Display for PresentationFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BuiltIn(error) => std::fmt::Display::fmt(error, f),
+            Self::Codec { error_type } => {
+                write!(f, "the codec returned an error of type `{error_type}`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PresentationFailure {}
+
+impl VisageError {
+    /// Map a fallible presentation codec's error into
+    /// [`VisageError::PresentationCodec`], keeping only a
+    /// [`PresentationFailure`] and dropping the error itself.
+    ///
+    /// Macro-support: generated visage conversions and row decoders pass
+    /// the returned function to `Result::map_err`, so no generated closure
+    /// consumes a codec error by value — a codec whose error type is
+    /// uninhabited (`Infallible`) compiles without unreachable-code
+    /// warnings in the adopter's crate.
+    #[doc(hidden)]
+    pub fn __presentation_codec<E>(
+        model: &'static str,
+        field: &'static str,
+        scope: &'static str,
+        codec: &'static str,
+    ) -> impl FnOnce(E) -> VisageError
+    where
+        E: std::error::Error + 'static,
+    {
+        move |error: E| {
+            let failure = match (&error as &dyn std::any::Any)
+                .downcast_ref::<crate::presentation::BuiltInPresentationError>()
+            {
+                Some(builtin) => PresentationFailure::BuiltIn(*builtin),
+                None => PresentationFailure::Codec {
+                    error_type: std::any::type_name::<E>(),
+                },
+            };
+            VisageError::PresentationCodec {
+                model,
+                field,
+                scope,
+                codec,
+                failure,
+            }
+        }
+    }
 }
 
 /// Unreachable — `Infallible` has no inhabitants. The impl exists so
@@ -596,6 +671,40 @@ mod tests {
         assert!(msg.contains("facility_site"));
         assert!(msg.contains("Site"));
         assert!(msg.contains("INTEGER"));
+    }
+
+    #[test]
+    fn presentation_failures_keep_no_codec_content() {
+        #[derive(Debug)]
+        struct LeakyError(String);
+        impl std::fmt::Display for LeakyError {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "cannot present {}", self.0)
+            }
+        }
+        impl std::error::Error for LeakyError {}
+
+        const CANARY: &str = "presentation-canary-value";
+        let err = VisageError::__presentation_codec("User", "ssn", "public", "LeakyCodec")(
+            LeakyError(CANARY.to_string()),
+        );
+        let text = format!("{err} {err:?} {err:#?}");
+        assert!(!text.contains(CANARY), "{text}");
+        assert!(text.contains("LeakyError"), "{text}");
+        let source = std::error::Error::source(&err).expect("failure is the source");
+        assert!(!source.to_string().contains(CANARY));
+        assert!(source.source().is_none());
+
+        let builtin = crate::presentation::BuiltInPresentationError::KeyNotValidated {
+            env: "DJOGI_PRESENTATION_HMAC_KEY",
+        };
+        match VisageError::__presentation_codec("User", "ssn", "public", "Hmac")(builtin) {
+            VisageError::PresentationCodec { failure, .. } => {
+                assert_eq!(failure, PresentationFailure::BuiltIn(builtin));
+                assert!(failure.to_string().contains("DJOGI_PRESENTATION_HMAC_KEY"));
+            }
+            other => panic!("expected a presentation-codec error, got {other:?}"),
+        }
     }
 
     #[test]

@@ -426,14 +426,12 @@ fn emit_scalar_decode_assignment(
                 <#codec_ty as ::djogi::presentation::TryPresentationCodec<#fty>>::try_present(
                     &__djogi_storage_value,
                 )
-                .map_err(::std::boxed::Box::new)
-                .map_err(|__djogi_codec_err| ::djogi::VisageError::PresentationCodec {
-                    model: #source_name,
-                    field: #fname_str,
-                    scope: #scope_str,
-                    codec: #codec_type_name_for_err,
-                    source: __djogi_codec_err,
-                })?
+                .map_err(::djogi::VisageError::__presentation_codec(
+                    #source_name,
+                    #fname_str,
+                    #scope_str,
+                    #codec_type_name_for_err,
+                ))?
             }
         }
     } else {

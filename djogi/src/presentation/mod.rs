@@ -400,8 +400,11 @@ pub trait PresentationCodec<Input>: PresentationCodecInfo<Input> {
 /// [`VisageError::PresentationCodec`](crate::visage::VisageError::PresentationCodec).
 pub trait TryPresentationCodec<Input>: PresentationCodecInfo<Input> {
     /// The error type returned when `try_present` fails.
-    /// Must implement `std::error::Error + Send + Sync + 'static` so
-    /// it can be boxed into `VisageError::PresentationCodec::source`.
+    /// Must implement `std::error::Error + Send + Sync + 'static`. Generated
+    /// code reduces it to a value-free
+    /// [`PresentationFailure`](crate::visage::PresentationFailure) — its
+    /// type name, or a [`BuiltInPresentationError`] as is — because an
+    /// error raised while presenting a protected value can quote it.
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Attempt to transform `value` into the codec's output type.

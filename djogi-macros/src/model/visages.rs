@@ -654,23 +654,22 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                     });
 
                     // Init: infallible vs fallible dispatch. The fallible
-                    // arm maps the codec's error type into
-                    // `VisageError::PresentationCodec` by boxing the
-                    // source error. Passing Box::new directly to map_err
-                    // avoids an unreachable call in the generated closure
-                    // when a try codec uses Infallible as its error type.
+                    // arm maps the codec's error into a value-free
+                    // `VisageError::PresentationCodec` through the
+                    // library's mapper — a function value, so no
+                    // generated closure consumes the error, which keeps a
+                    // codec with an uninhabited error type free of
+                    // unreachable-code warnings.
                     if entry.fallible {
                         has_try_codec = true;
                         user_inits.push(quote! {
                             #fname: <#codec_ty as ::djogi::presentation::TryPresentationCodec<#fty>>::try_present(&src.#fname)
-                                .map_err(::std::boxed::Box::new)
-                                .map_err(|__djogi_codec_err| ::djogi::VisageError::PresentationCodec {
-                                    model: #source_name_str,
-                                    field: #fname_str,
-                                    scope: #scope_str,
-                                    codec: #codec_type_name_for_err,
-                                    source: __djogi_codec_err,
-                                })?,
+                                .map_err(::djogi::VisageError::__presentation_codec(
+                                    #source_name_str,
+                                    #fname_str,
+                                    #scope_str,
+                                    #codec_type_name_for_err,
+                                ))?,
                         });
                     } else {
                         user_inits.push(quote! {

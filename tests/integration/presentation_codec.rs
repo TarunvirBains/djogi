@@ -255,12 +255,13 @@ pub struct UserWithFailingFetchCodec {
 
 struct FailingFetchCodec;
 
+/// Quotes the value it rejected, as a careless codec error might.
 #[derive(Debug)]
-struct FailingFetchCodecError;
+struct FailingFetchCodecError(String);
 
 impl std::fmt::Display for FailingFetchCodecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("failing fetch codec rejected sentinel value")
+        write!(f, "failing fetch codec rejected {}", self.0)
     }
 }
 
@@ -277,7 +278,7 @@ impl TryPresentationCodec<String> for FailingFetchCodec {
 
     fn try_present(value: &String) -> Result<String, Self::Error> {
         if value == "fail-on-fetch" {
-            Err(FailingFetchCodecError)
+            Err(FailingFetchCodecError(value.clone()))
         } else {
             Ok(format!("presented:{value}"))
         }
@@ -615,13 +616,18 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
         .await
         .expect_err("fetch public visage must surface the fallible codec error");
 
+    // The codec's error quoted the rejected value; the visage error keeps
+    // only its type name.
+    let text = format!("{err} {err:?} {err:#?}");
+    assert!(!text.contains("fail-on-fetch"), "{text}");
     match err {
         DjogiError::Visage(VisageError::PresentationCodec {
             model,
             field,
             scope,
             codec,
-            source,
+            failure,
+            ..
         }) => {
             assert_eq!(model, "UserWithFailingFetchCodec");
             assert_eq!(field, "secret");
@@ -630,13 +636,23 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
                 codec.contains("FailingFetchCodec"),
                 "codec context must name FailingFetchCodec, got {codec}"
             );
-            assert!(
-                source.is::<FailingFetchCodecError>(),
-                "source error must preserve FailingFetchCodecError, got {source:?}"
-            );
+            match failure {
+                PresentationFailure::Codec { error_type, .. } => assert!(
+                    error_type.ends_with("FailingFetchCodecError"),
+                    "the failure names the codec's error type, got {error_type}"
+                ),
+                other => panic!("expected a codec failure, got {other:?}"),
+            }
         }
         other => panic!("expected VisageError::PresentationCodec, got {other:?}"),
     }
+
+    // The in-memory conversion maps the same way.
+    let in_memory = UserWithFailingFetchCodecPublic::try_from(&user)
+        .expect_err("the in-memory conversion surfaces the codec error");
+    let text = format!("{in_memory} {in_memory:?}");
+    assert!(!text.contains("fail-on-fetch"), "{text}");
+    assert!(text.contains("FailingFetchCodecError"), "{text}");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

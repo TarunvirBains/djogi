@@ -1171,16 +1171,18 @@ Two constraints are enforced at macro expansion time:
 
 ### Codec error type
 
-When a `try_presentation_codec` codec fails during a visage queryset fetch, the error surfaces as:
+When a `try_presentation_codec` codec fails — during a visage queryset fetch or the in-memory `TryFrom<&Model>` conversion — the error surfaces as:
 
 ```rust
 DjogiError::Visage(VisageError::PresentationCodec {
-    model: &str,   // Rust type name of the model
-    field: &str,   // field name
-    scope: &str,   // scope key (e.g. "public")
-    codec: String, // codec type path string
-    source: Box<dyn std::error::Error + Send + Sync>,  // the codec's error
+    model: &str,                  // Rust type name of the model
+    field: &str,                  // field name
+    scope: &str,                  // scope key (e.g. "public")
+    codec: &str,                  // codec type path string
+    failure: PresentationFailure, // what the codec reported, value-free
 })
 ```
+
+The codec ran on the protected value, so its own error can quote that value. Generated code therefore keeps only a `PresentationFailure`: `BuiltIn(error)` for a built-in keyed codec's configuration error (which names the key's environment variable, never a value), or `Codec { error_type }` — the codec error's Rust type name — for any other codec. The codec's error message and source chain are discarded.
 
 This variant is `#[non_exhaustive]`. Match `_ => ...` alongside the named variant when handling `VisageError`.

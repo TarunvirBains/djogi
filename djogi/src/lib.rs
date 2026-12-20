@@ -536,7 +536,7 @@ pub use types::{
 // typed Postgres network types (`network` feature).
 #[cfg(feature = "network")]
 pub use types::{CidrAddr, CidrAddrError, MacAddr, MacAddrParseError};
-pub use visage::{DjogiVisage, VisageError};
+pub use visage::{DjogiVisage, PresentationFailure, VisageError};
 
 /// The canonical adopter import.
 /// `use djogi::prelude::*;` brings the framework's adopter-facing surface into
@@ -752,7 +752,7 @@ pub mod prelude {
         DeferScope, IsolationLevel, TransactionRetryBackoff, atomic, atomic_with,
         retry_on_conflict, retry_on_conflict_with_backoff,
     };
-    pub use crate::visage::{DjogiVisage, VisageError};
+    pub use crate::visage::{DjogiVisage, PresentationFailure, VisageError};
     pub use djogi_macros::Model;
     // Relation wrappers — unresolved (`ForeignKey`, `OneToOneField`) are
     // what user model structs declare; resolved (`ForeignKeyResolved`,
