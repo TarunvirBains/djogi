@@ -18,9 +18,9 @@
 //! consumers that currently process `Save` payloads would break if the payload
 //! shape changed silently. A diff-outbox schema requires a separate plan
 //! (migration, new action type, worker shape change, and publisher review).
-//! `Model::delete_returning` similarly emits a single `Delete` row with the
-//! DB-returned pre-delete snapshot as the payload — identical to `delete()`
-//! but using the authoritative DB snapshot rather than the consumed `self`.
+//! `Model::delete` and `Model::delete_returning` emit a single `Delete` row
+//! whose payload is the row the `DELETE` returned — the database's snapshot,
+//! never the caller's consumed `self` — and none when no row matched.
 //! # Module layout
 //! - `mod.rs` (this file) — write side: `emit_event`, `OutboxAction`, payload shaping.
 //!   All exports are unchanged.
@@ -151,8 +151,8 @@ pub enum OutboxAction {
     /// outbox call runs.
     Save,
     /// `Model::delete` — row removed from the primary table. Payload
-    /// carries the pre-delete snapshot so downstream consumers can
-    /// reconstruct what was removed.
+    /// carries the removed row as the `DELETE` returned it, so downstream
+    /// consumers can reconstruct what was removed.
     Delete,
 }
 

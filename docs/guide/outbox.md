@@ -70,8 +70,11 @@ primary-key SQL type.
 - `n.save(ctx)` → UPDATE the row with RETURNING *, then INSERT an
   outbox row whose payload reflects the DB-rehydrated state (so
   trigger-mutated columns surface in the payload).
-- `n.delete(ctx)` → DELETE the row, INSERT an outbox row carrying the
-  pre-delete snapshot.
+- `n.delete(ctx)` / `n.delete_returning(ctx)` → DELETE the row with
+  RETURNING, then INSERT an outbox row carrying the row the database
+  removed — never the caller's possibly stale copy, nor a `before_delete`
+  hook's in-memory changes. A delete that matches no row (it was already
+  gone) succeeds and publishes nothing.
 - Raw writes that bypass `DjogiContext` (e.g. running a statement
   directly against an underlying `tokio_postgres::Client`) skip the
   outbox path entirely. The outbox is tied to `DjogiContext`, not to

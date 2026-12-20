@@ -489,6 +489,7 @@ jobs:
           --test hooks_delete
           --test outbox_tombstones
           --test event_write_atomicity
+          --test event_write_coverage
 
       - name: Notify feature gate
         # `subscribe::<M>` and the publisher hook in `emit_event` only compile

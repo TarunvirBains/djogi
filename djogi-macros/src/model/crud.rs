@@ -255,18 +255,6 @@ pub fn expand(
     } else {
         quote! {}
     };
-    let emit_outbox_delete = if model_attrs.events {
-        quote! {
-            ::djogi::outbox::emit_event(
-                ctx,
-                &self,
-                ::djogi::outbox::OutboxAction::Delete,
-            ).await?;
-        }
-    } else {
-        quote! {}
-    };
-
     let emit_outbox_returning_save = quote! {
         <Self as ::djogi::model::Model>::__djogi_emit_save_outbox(
             ctx,
@@ -677,6 +665,11 @@ pub fn expand(
     // `delete` SQL: DELETE WHERE id = $1. `self` is consumed (moved in).
     // -------------------------------------------------------------------------
     let delete_sql = format!("DELETE FROM {table} WHERE id = $1");
+    // An events model's `delete` publishes the row the database removed —
+    // never the caller's possibly stale copy — and nothing when no row
+    // matched, so its DELETE returns the row.
+    let delete_returning_row_sql =
+        format!("DELETE FROM {table} WHERE id = $1 RETURNING {column_list}");
 
     let owned_pk_param = match &model_attrs.pk {
         PkStrategy::HeerId
@@ -1617,34 +1610,53 @@ pub fn expand(
         quote! { self }
     };
 
-    let delete_body_statements = quote! {
-            #snapshot_auth_state_before_auto_set
-            #auto_set_tenant
-            // D3 step 1: before_delete fires before the
-            // DELETE composes its parameter slice. Returning Err short-
-            // circuits via `?` — no DELETE, no outbox row, surrounding
-            // atomic() rolls back through standard error propagation.
-            #before_delete_call
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
-                #owned_pk_param,
-            ];
-            // D3 step 2 — DELETE.
+    let delete_statement = if model_attrs.events {
+        quote! {
+            // Zero rows deleted — the row was already gone — publishes no
+            // event.
+            if let ::std::option::Option::Some(__raw_deleted) =
+                <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
+                    ctx, #delete_returning_row_sql, __params,
+                )
+                .await?
+            {
+                let __deleted =
+                    <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_deleted)?;
+                ::djogi::outbox::emit_event(
+                    ctx,
+                    &__deleted,
+                    ::djogi::outbox::OutboxAction::Delete,
+                )
+                .await?;
+            }
+        }
+    } else {
+        quote! {
             <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__execute_for_macros(
                 ctx, #delete_sql, __params,
             )
             .await?;
-            // D3 step 3 — outbox carries the pre-delete snapshot
-            // (reads `self` before it drops at function scope end).
-            // No-op for non-events models.
-            #emit_outbox_delete
-            // D3 step 4: after_delete observes the
-            // consumed-but-still-in-scope `self` (last valid read of the
-            // pre-delete snapshot — the DB row is gone, but the outbox
-            // row carries the canonical payload by the time after_delete
-            // fires). Order is load-bearing: an audit sink consuming
-            // outbox sees the row before after_delete's body runs.
+        }
+    };
+    let delete_body_statements = quote! {
+            #snapshot_auth_state_before_auto_set
+            #auto_set_tenant
+            // before_delete fires before the DELETE composes its parameter
+            // slice. Returning Err short-circuits — no DELETE, no outbox row.
+            #before_delete_call
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                #owned_pk_param,
+            ];
+            // The DELETE, and for an events model the outbox row carrying
+            // the row the DELETE removed.
+            #delete_statement
+            // after_delete observes the consumed-but-still-in-scope `self`
+            // (the DB row is gone; the outbox row carries the deleted
+            // row by the time after_delete fires). Order is load-bearing:
+            // an audit sink consuming the outbox sees the row before
+            // after_delete's body runs.
             #after_delete_call
-            // 5 — enqueue on_commit cache invalidation.
+            // Enqueue on_commit cache invalidation.
             // Captured by value; pool-backed contexts warn + drop.
             // L2 backend errors are logged at `warn!` level — L1 is
             // still correctly invalidated; only L2 distribution
@@ -1783,13 +1795,15 @@ pub fn expand(
         (TokenStream::new(), TokenStream::new())
     };
 
-    // Outbox for delete_returning: emit Delete from `self` so hook-time
-    // mutations are preserved.
+    // Outbox for delete_returning: emit Delete from the snapshot the
+    // DELETE returned. A `before_delete` hook may mutate the in-memory
+    // `self`, but those changes never reached the database, so they are not
+    // part of the event.
     let emit_outbox_drp_delete = if model_attrs.events {
         quote! {
             ::djogi::outbox::emit_event(
                 ctx,
-                &self,
+                &__deleted,
                 ::djogi::outbox::OutboxAction::Delete,
             ).await?;
         }
@@ -1951,7 +1965,7 @@ pub fn expand(
                     let __deleted = <Self as ::djogi::__private::pg::FromJoinedPgRow>::from_joined_pg_row(
                         &__raw_row, "__djogi_old__",
                     )?;
-                    // Outbox: emit from `self` so `before_delete` mutations are included.
+                    // Outbox: emit the DB snapshot the DELETE returned.
                     #emit_outbox_drp_delete
                     // Hooks: after_delete receives `self` (after outbox emission).
                     #after_drp_call

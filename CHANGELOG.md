@@ -433,6 +433,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction commits instead of being dropped on a pool-backed context
   (#514).
 
+- **Delete events carry the deleted row.** `delete` on an events model
+  published the caller's copy — possibly stale, or for a row that no longer
+  existed — and ignored the affected-row count; `delete_returning`
+  published the caller's copy after `before_delete` mutations, which never
+  reached the database. Both now publish the row their `DELETE … RETURNING`
+  removed, and a `delete` that matches no row publishes nothing (#514).
+
 - Schema verification and migration preflight report D610 when a column is
   missing its inline UNIQUE constraint. PostgreSQL-generated alternate names
   still receive the existing advisory check (#539).

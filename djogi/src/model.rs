@@ -324,7 +324,12 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
         ctx: &'ctx mut DjogiContext,
     ) -> impl Future<Output = Result<(), DjogiError>> + Send + 'ctx;
 
-    /// Delete this row.
+    /// Delete this row. Deleting a row that no longer exists succeeds.
+    /// # Events
+    /// For a `#[model(events)]` model the `DELETE` returns the row it
+    /// removed and the `Delete` outbox row carries that row as the database
+    /// held it — not this possibly stale value. A delete that matches no
+    /// row publishes nothing.
     fn delete(self, ctx: &mut DjogiContext) -> impl Future<Output = Result<(), DjogiError>> + Send;
 
     /// Reload this row from the database, returning a fresh instance.
@@ -400,11 +405,11 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// is the DB-authoritative pre-delete snapshot, not the caller's value.
     /// # Hooks and outbox
     /// Hook and outbox order mirrors `delete()`:
-    /// `before_delete → DELETE RETURNING → outbox(self) → after_delete(self) → on_commit`.
-    /// The outbox `Delete` payload is the in-memory instance (`self`) after
-    /// `before_delete` mutations. This keeps hook-time mutations visible to both
-    /// `after_delete` and outbox consumers, while the return value remains the
-    /// DB snapshot (`deleted`) returned by `RETURNING`.
+    /// `before_delete → DELETE RETURNING → outbox(deleted) → after_delete(self) → on_commit`.
+    /// The outbox `Delete` payload is the DB snapshot (`deleted`) the
+    /// `DELETE` returned — the value this method also returns. `after_delete`
+    /// receives the in-memory instance (`self`), including any
+    /// `before_delete` mutations, which never reached the database.
     /// # Protected fields
     /// The returned snapshot is an ordinary model value, so it holds every
     /// field decoded, including the plaintext of fields encrypted at rest.

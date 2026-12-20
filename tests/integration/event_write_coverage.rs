@@ -1,0 +1,97 @@
+//! Which writes of a `#[model(events)]` model publish which events.
+//!
+//! Every write publishes exactly one event per row it changed, built from
+//! the row the database returned — never from the caller's copy — and none
+//! for a row it did not change. Each test runs on its own database.
+
+use djogi::prelude::*;
+
+#[model(table = "coverage_events", pk = HeerId, events)]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CoverageEvent {
+    pub label: String,
+}
+
+fn event(label: &str) -> CoverageEvent {
+    CoverageEvent {
+        label: label.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// `(action, row id, payload label)` of every outbox row, in insertion order.
+async fn outbox_events(ctx: &mut DjogiContext) -> Vec<(String, String, String)> {
+    djogi::testing::outbox_rows_for_test(ctx, "coverage_events_outbox")
+        .await
+        .expect("read outbox rows")
+        .into_iter()
+        .map(|row| {
+            let label = row
+                .payload
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("<missing>")
+                .to_owned();
+            (row.action, row.row_id, label)
+        })
+        .collect()
+}
+
+fn entry(action: &str, id: HeerId, label: &str) -> (String, String, String) {
+    (action.to_owned(), id.as_i64().to_string(), label.to_owned())
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn delete_publishes_the_deleted_row_not_the_callers_copy(mut ctx: DjogiContext) {
+    let mut row = CoverageEvent::create(&mut ctx, event("stored"))
+        .await
+        .expect("create");
+    let id = row.id;
+    // The caller's copy drifts from the database without being saved.
+    row.label = "stale-copy".to_owned();
+    row.delete(&mut ctx).await.expect("delete");
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![entry("create", id, "stored"), entry("delete", id, "stored")],
+        "the delete event carries the row the database removed"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn deleting_a_row_that_is_already_gone_publishes_nothing(mut ctx: DjogiContext) {
+    let row = CoverageEvent::create(&mut ctx, event("once"))
+        .await
+        .expect("create");
+    let id = row.id;
+    let copy = row.clone();
+    row.delete(&mut ctx).await.expect("first delete");
+    copy.delete(&mut ctx)
+        .await
+        .expect("deleting a row that is already gone succeeds");
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![entry("create", id, "once"), entry("delete", id, "once")],
+        "only the delete that removed the row publishes"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn delete_returning_publishes_its_database_snapshot(mut ctx: DjogiContext) {
+    let mut row = CoverageEvent::create(&mut ctx, event("snapshot"))
+        .await
+        .expect("create");
+    let id = row.id;
+    row.label = "stale-copy".to_owned();
+    let deleted = row
+        .delete_returning(&mut ctx)
+        .await
+        .expect("delete_returning");
+    assert_eq!(deleted.label, "snapshot");
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![
+            entry("create", id, "snapshot"),
+            entry("delete", id, "snapshot")
+        ]
+    );
+}

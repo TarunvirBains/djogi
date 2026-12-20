@@ -1245,6 +1245,15 @@ path = "../tests/integration/event_write_atomicity.rs"
 harness = true
 required-features = ["testing"]
 
+# Which writes of a `#[model(events)]` model publish which events: one per
+# changed row, built from the row the database returned. Reads outbox rows
+# through `djogi::testing`, so it needs `testing`.
+[[test]]
+name = "event_write_coverage"
+path = "../tests/integration/event_write_coverage.rs"
+harness = true
+required-features = ["testing"]
+
 # ── T8.8 — DeltaRefreshHandle knobs: LRU warn + recovery + periodic ──
 
 [[test]]

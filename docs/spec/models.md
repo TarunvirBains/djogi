@@ -132,7 +132,7 @@ For models with `#[field(version)]`, the same optimistic-lock behavior applies: 
 
 **`delete_returning`** — consumes `self`, performs `DELETE … RETURNING WITH (OLD AS __djogi_old)`, and returns the pre-delete DB snapshot (`Self`). The returned row is more authoritative than the consumed `self` because it reflects any `BEFORE DELETE` trigger effects.
 
-Hook order: `before_delete → DELETE RETURNING → outbox(deleted) → after_delete(deleted) → on_commit`.
+Hook order: `before_delete → DELETE RETURNING → outbox(deleted) → after_delete(self) → on_commit`. The `Delete` outbox payload is the DB snapshot the `DELETE` returned; `after_delete` receives the consumed `self`, including any `before_delete` mutations, which never reached the database. Plain `delete()` likewise publishes the row its `DELETE … RETURNING` removed, and nothing when no row matched.
 
 **`ReturningPair<T>`** — both fields are non-null typed model instances:
 - `pair.old` — row state immediately before the UPDATE.
