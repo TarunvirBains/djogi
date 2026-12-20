@@ -14,7 +14,7 @@ Because Dioxus components are pure Rust, the same component tree is reachable fr
 
 ## Web Framework Integration
 
-Maahi is planned as a Dioxus application using Axum. It is unavailable in the current release.
+Maahi is planned as a Dioxus full-stack application, which runs as an Axum router. It is unavailable in the current release. The planned integration path is for an adopter to merge Maahi's router into their existing Axum router.
 
 Adopters on other web frameworks would run Maahi as a separate process and reverse-proxy `/_admin/` to it. The previous spec's per-framework integration story is narrowed: Maahi is Axum-only by design.
 
