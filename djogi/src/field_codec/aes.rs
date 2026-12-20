@@ -650,18 +650,16 @@ mod tests {
     }
 }
 
-/// Ring-isolation tests requiring a specific cold-cache ring state.
+/// Key-ring tests that need a cold ring cache.
 ///
-/// **Single-`OnceLock` honesty:** [`CODEC_RING`] is single-set per process, so
-/// at most one "fresh-ring" test in a `cargo test` run actually exercises a cold
-/// `load_ring`; the rest hit the populated cache and degrade to best-effort
-/// no-ops. Each test here is `#[serial_test::serial]` and guards on the cache
-/// state so a populated ring does not make it fail spuriously. The load-bearing
-/// guarantees come from (a) `ring_loading_two_keys_active_index_one` +
-/// `cross_ring_entry_non_interference`, which set the ring they need first when
-/// the cache is cold, and (b) the integration round-trip against a real DB. We
-/// do NOT add a `reset_ring()` hook — it would defeat the immutability invariant
-/// the whole design rests on.
+/// [`CODEC_RING`] is set once per process, so a scenario that depends on
+/// how the ring loads — the active index, a gap, a malformed or missing
+/// entry, rotation across restarts — is only meaningful in a process whose
+/// cache is still empty. Each test here therefore re-runs this test binary
+/// filtered to [`child_entry`], with every `DJOGI_FIELD_CODEC_KEY_*`
+/// variable cleared and the scenario's own ring set, and requires the
+/// child to report the scenario passed. In the parent run `child_entry`
+/// finds no scenario and returns immediately.
 #[cfg(all(test, feature = "aes-codec"))]
 mod ring_isolation_tests {
     use super::*;
@@ -669,225 +667,194 @@ mod ring_isolation_tests {
     const KEY_0: &str = "0000000000000000000000000000000000000000000000000000000000000001";
     const KEY_1: &str = "0000000000000000000000000000000000000000000000000000000000000002";
 
-    #[serial_test::serial]
-    #[test]
-    fn ring_loading_one_key_active_index_zero() {
-        // With a single-entry ring the active index is 0, so a fresh encode
-        // records key_index byte == 0. Only meaningful when this is the first
-        // test to populate the cache; otherwise the cached ring decides the
-        // active index and we skip the assertion.
-        test_with_codec_ring(&[KEY_0], || {
-            if CODEC_RING.get().map(|r| r.len()) == Some(1) {
-                let blob = Aes256GcmV1::encode("M", "f", &"x".to_string()).unwrap();
-                assert_eq!(blob[1], 0, "single-key ring active index must be 0");
-            }
-        });
+    /// Names the scenario a child process runs.
+    const SCENARIO_ENV: &str = "DJOGI_RING_ISOLATION_SCENARIO";
+    /// Carries a ciphertext (hex) from one child to the next.
+    const BLOB_ENV: &str = "DJOGI_RING_ISOLATION_BLOB";
+    /// Printed by a child once its scenario passed.
+    const PASSED: &str = "ring-isolation-scenario-passed";
+
+    /// Run `scenario` in a fresh process of this test binary with exactly
+    /// the ring entries `keys` (plus `extra` variables), require it to
+    /// pass, and return its standard output.
+    fn run_isolated(scenario: &str, keys: &[(u8, &str)], extra: &[(&str, &str)]) -> String {
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let mut command = std::process::Command::new(exe);
+        command.args([
+            "--exact",
+            "field_codec::aes::ring_isolation_tests::child_entry",
+            "--nocapture",
+            "--test-threads=1",
+        ]);
+        for index in 0..32 {
+            command.env_remove(format!("DJOGI_FIELD_CODEC_KEY_{index}"));
+        }
+        for (index, key) in keys {
+            command.env(format!("DJOGI_FIELD_CODEC_KEY_{index}"), key);
+        }
+        command.env(SCENARIO_ENV, scenario);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        let output = command.output().expect("spawn the isolated scenario");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success(),
+            "scenario `{scenario}` failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains(&format!("{PASSED}:{scenario}")),
+            "scenario `{scenario}` did not run:\n{stdout}"
+        );
+        stdout
     }
 
-    #[serial_test::serial]
+    /// The entry point of a child process; a no-op in the parent run.
     #[test]
-    fn ring_loading_two_keys_active_index_one() {
-        // With a two-entry ring the active index is 1: a fresh encode records
-        // key_index byte == 1. Guarded on the cache holding the 2-entry ring.
-        test_with_codec_ring(&[KEY_0, KEY_1], || {
-            if CODEC_RING.get().map(|r| r.len()) == Some(2) {
+    fn child_entry() {
+        let Ok(scenario) = std::env::var(SCENARIO_ENV) else {
+            return;
+        };
+        assert!(
+            CODEC_RING.get().is_none(),
+            "a child starts with a cold ring"
+        );
+        match scenario.as_str() {
+            "one_key" => {
+                load_ring().expect("one-key ring");
                 let blob = Aes256GcmV1::encode("M", "f", &"x".to_string()).unwrap();
-                assert_eq!(blob[1], 1, "two-key ring active index must be 1");
+                assert_eq!(blob[1], 0, "a single-key ring's active index is 0");
             }
-        });
-    }
-
-    #[serial_test::serial]
-    #[test]
-    fn cross_ring_entry_non_interference() {
-        // key_A@0, key_B@1, same (model, field, plaintext): forging a key_A blob
-        // to claim key_index 1 (key_B's slot) and decoding fails authentication.
-        // This guards the regression that would drop key_index from HKDF
-        // derivation. Guarded on the 2-entry ring being active.
-        test_with_codec_ring(&[KEY_0, KEY_1], || {
-            if CODEC_RING.get().map(|r| r.len()) == Some(2) {
-                // Active index is 1, so a fresh blob records key_index == 1 and
-                // derives its subkey from ring[1]. Forge it to claim key_index 0
-                // (ring[0] = key_A) — the subkey then mismatches and auth fails.
+            "two_keys" => {
+                load_ring().expect("two-key ring");
                 let mut blob = Aes256GcmV1::encode("M", "f", &"x".to_string()).unwrap();
-                assert_eq!(blob[1], 1);
-                blob[1] = 0; // claim key_A's slot for a key_B-encrypted blob
+                assert_eq!(blob[1], 1, "a two-key ring's active index is 1");
+                // A key-B blob forged to claim key A's slot fails
+                // authentication: the key index feeds the subkey.
+                blob[1] = 0;
                 let err = Aes256GcmV1::decode("M", "f", &blob).unwrap_err();
-                assert!(
-                    matches!(err, CodecError::AeadError(_)),
-                    "forging the key_index must fail authentication: {err:?}"
+                assert!(matches!(err, CodecError::AeadError(_)), "{err:?}");
+            }
+            "rotation_encode" => {
+                load_ring().expect("ring before rotation");
+                let blob = Aes256GcmV1::encode("M", "f", &"rotated".to_string()).unwrap();
+                assert_eq!(blob[1], 0);
+                println!("blob={}", hex::encode(&blob));
+            }
+            "rotation_decode" => {
+                load_ring().expect("ring after rotation");
+                let blob = hex::decode(std::env::var(BLOB_ENV).expect("the earlier blob"))
+                    .expect("hex blob");
+                assert_eq!(
+                    Aes256GcmV1::decode("M", "f", &blob).unwrap(),
+                    "rotated",
+                    "a value written before the rotation still decrypts"
                 );
+                let fresh = Aes256GcmV1::encode("M", "f", &"new".to_string()).unwrap();
+                assert_eq!(fresh[1], 1, "new writes use the appended key");
             }
-        });
-    }
-
-    #[serial_test::serial]
-    #[test]
-    fn key_rotation_round_trip() {
-        // Rotation honesty: because the OnceLock is single-set, a second
-        // `test_with_codec_ring` call does NOT re-populate the ring. This test
-        // can only exercise rotation if it is the first to touch the cache. We
-        // assert what the live cache state supports and document that the
-        // load-bearing rotation coverage is the integration round-trip + the
-        // two-key load test, not this best-effort assertion.
-        test_with_codec_ring(&[KEY_0], || {
-            let len = CODEC_RING.get().map(|r| r.len());
-            if len == Some(1) {
-                let blob = Aes256GcmV1::encode("M", "f", &"v".to_string()).unwrap();
-                assert_eq!(blob[1], 0, "first ring entry encodes under index 0");
-                // Old blob decodes under index 0 regardless of later cache state.
-                assert_eq!(Aes256GcmV1::decode("M", "f", &blob).unwrap(), "v");
-            }
-        });
-    }
-
-    #[serial_test::serial]
-    #[test]
-    fn ring_immutability() {
-        // Set the ring, then mutate the env var to garbage; a subsequent
-        // encode/decode still succeeds (the cached ring wins).
-        test_with_codec_ring(&[KEY_0], || {
-            // Only meaningful once the ring is cached.
-            if CODEC_RING.get().is_some() {
+            "immutability" => {
+                load_ring().expect("ring");
+                // SAFETY: this child process runs this one test on one
+                // thread, so nothing reads the environment concurrently.
                 unsafe { std::env::set_var("DJOGI_FIELD_CODEC_KEY_0", "not-hex-garbage") };
                 let blob = Aes256GcmV1::encode("M", "f", &"v".to_string()).unwrap();
                 assert_eq!(Aes256GcmV1::decode("M", "f", &blob).unwrap(), "v");
+                assert!(
+                    load_ring().is_ok(),
+                    "the cached ring wins over the environment"
+                );
             }
-        });
-    }
-
-    #[serial_test::serial]
-    #[test]
-    fn missing_ring_startup_failure() {
-        // With no DJOGI_FIELD_CODEC_KEY_* set AND CODEC_RING unset, load_ring →
-        // RingEmpty. Best-effort: only meaningful with a cold OnceLock.
-        let _lock = TEST_CODEC_ENV_MUTEX.lock().unwrap();
-        let prev: Vec<Option<String>> = (0..32)
-            .map(|i| std::env::var(format!("DJOGI_FIELD_CODEC_KEY_{i}")).ok())
-            .collect();
-        for i in 0..32 {
-            unsafe { std::env::remove_var(format!("DJOGI_FIELD_CODEC_KEY_{i}")) };
-        }
-        if CODEC_RING.get().is_none() {
-            let err = load_ring().unwrap_err();
-            assert!(matches!(err, CodecError::RingEmpty), "got: {err:?}");
-        }
-        for (i, p) in prev.into_iter().enumerate() {
-            let name = format!("DJOGI_FIELD_CODEC_KEY_{i}");
-            match p {
-                Some(v) => unsafe { std::env::set_var(&name, &v) },
-                None => unsafe { std::env::remove_var(&name) },
+            "empty" => {
+                let err = load_ring().unwrap_err();
+                assert!(matches!(err, CodecError::RingEmpty), "{err:?}");
+                // A failed load caches nothing, and decoding needs a ring.
+                assert!(CODEC_RING.get().is_none());
             }
-        }
-    }
-
-    #[serial_test::serial]
-    #[test]
-    fn ring_gap_detection() {
-        // _0 and _2 set, _1 unset → MissingKey { index: 1, kind: Gap }. The gap
-        // is detected when scanning index 2 (the first present entry past the
-        // hole), so the missing index reported is 1 (= ring.len() at that point).
-        // Best-effort: only meaningful with a cold OnceLock.
-        let _lock = TEST_CODEC_ENV_MUTEX.lock().unwrap();
-        let prev: Vec<Option<String>> = (0..32)
-            .map(|i| std::env::var(format!("DJOGI_FIELD_CODEC_KEY_{i}")).ok())
-            .collect();
-        for i in 0..32 {
-            unsafe { std::env::remove_var(format!("DJOGI_FIELD_CODEC_KEY_{i}")) };
-        }
-        unsafe {
-            std::env::set_var("DJOGI_FIELD_CODEC_KEY_0", KEY_0);
-            std::env::set_var("DJOGI_FIELD_CODEC_KEY_2", KEY_1);
-        }
-        if CODEC_RING.get().is_none() {
-            let err = load_ring().unwrap_err();
-            match err {
-                CodecError::MissingKey {
-                    index,
+            "gap" => match load_ring().unwrap_err() {
+                err @ CodecError::MissingKey {
+                    index: 1,
                     kind: MissingKeyKind::Gap,
-                } => {
-                    assert_eq!(index, 1);
-                    assert!(err.to_string().contains("DJOGI_FIELD_CODEC_KEY_1"));
-                }
-                other => panic!("expected MissingKey gap at index 1, got: {other:?}"),
-            }
-        }
-        for (i, p) in prev.into_iter().enumerate() {
-            let name = format!("DJOGI_FIELD_CODEC_KEY_{i}");
-            match p {
-                Some(v) => unsafe { std::env::set_var(&name, &v) },
-                None => unsafe { std::env::remove_var(&name) },
-            }
-        }
-    }
-
-    #[serial_test::serial]
-    #[test]
-    fn malformed_entry_detection() {
-        // _0 set to a non-hex value → MissingKey { index: 0, Malformed }.
-        // Best-effort: only meaningful with a cold OnceLock.
-        let _lock = TEST_CODEC_ENV_MUTEX.lock().unwrap();
-        let prev: Vec<Option<String>> = (0..32)
-            .map(|i| std::env::var(format!("DJOGI_FIELD_CODEC_KEY_{i}")).ok())
-            .collect();
-        for i in 0..32 {
-            unsafe { std::env::remove_var(format!("DJOGI_FIELD_CODEC_KEY_{i}")) };
-        }
-        unsafe { std::env::set_var("DJOGI_FIELD_CODEC_KEY_0", "not-64-lowercase-hex") };
-        if CODEC_RING.get().is_none() {
-            let err = load_ring().unwrap_err();
-            match err {
-                CodecError::MissingKey {
-                    index,
+                } => assert!(err.to_string().contains("DJOGI_FIELD_CODEC_KEY_1")),
+                other => panic!("expected a gap at index 1, got {other:?}"),
+            },
+            "malformed" => match load_ring().unwrap_err() {
+                err @ CodecError::MissingKey {
+                    index: 0,
                     kind: MissingKeyKind::Malformed,
                 } => {
-                    assert_eq!(index, 0);
-                    assert!(err.to_string().contains("DJOGI_FIELD_CODEC_KEY_0"));
+                    let text = format!("{err} {err:?}");
+                    assert!(text.contains("DJOGI_FIELD_CODEC_KEY_0"), "{text}");
+                    assert!(
+                        !text.contains("not-64"),
+                        "the key value is never echoed: {text}"
+                    );
                 }
-                other => panic!("expected MissingKey malformed at index 0, got: {other:?}"),
-            }
-        }
-        for (i, p) in prev.into_iter().enumerate() {
-            let name = format!("DJOGI_FIELD_CODEC_KEY_{i}");
-            match p {
-                Some(v) => unsafe { std::env::set_var(&name, &v) },
-                None => unsafe { std::env::remove_var(&name) },
-            }
-        }
-    }
-
-    #[serial_test::serial]
-    #[test]
-    fn base_key_only_missing_distinction() {
-        // No vars → RingEmpty; _0 unset but _1 present → MissingKey gap at 0.
-        // Best-effort: only meaningful with a cold OnceLock.
-        let _lock = TEST_CODEC_ENV_MUTEX.lock().unwrap();
-        let prev: Vec<Option<String>> = (0..32)
-            .map(|i| std::env::var(format!("DJOGI_FIELD_CODEC_KEY_{i}")).ok())
-            .collect();
-        for i in 0..32 {
-            unsafe { std::env::remove_var(format!("DJOGI_FIELD_CODEC_KEY_{i}")) };
-        }
-        unsafe { std::env::set_var("DJOGI_FIELD_CODEC_KEY_1", KEY_1) };
-        if CODEC_RING.get().is_none() {
-            let err = load_ring().unwrap_err();
-            match err {
-                CodecError::MissingKey {
+                other => panic!("expected a malformed entry at index 0, got {other:?}"),
+            },
+            "base_missing" => match load_ring().unwrap_err() {
+                err @ CodecError::MissingKey {
                     index: 0,
                     kind: MissingKeyKind::Gap,
-                } => {
-                    assert!(err.to_string().contains("DJOGI_FIELD_CODEC_KEY_0"));
-                }
-                other => panic!("expected MissingKey gap at index 0, got: {other:?}"),
-            }
+                } => assert!(err.to_string().contains("DJOGI_FIELD_CODEC_KEY_0")),
+                other => panic!("expected a gap at index 0, got {other:?}"),
+            },
+            other => panic!("unknown ring-isolation scenario `{other}`"),
         }
-        for (i, p) in prev.into_iter().enumerate() {
-            let name = format!("DJOGI_FIELD_CODEC_KEY_{i}");
-            match p {
-                Some(v) => unsafe { std::env::set_var(&name, &v) },
-                None => unsafe { std::env::remove_var(&name) },
-            }
-        }
+        println!("{PASSED}:{scenario}");
+    }
+
+    #[test]
+    fn ring_loading_one_key_active_index_zero() {
+        run_isolated("one_key", &[(0, KEY_0)], &[]);
+    }
+
+    #[test]
+    fn ring_loading_two_keys_active_index_one_and_entries_do_not_interfere() {
+        run_isolated("two_keys", &[(0, KEY_0), (1, KEY_1)], &[]);
+    }
+
+    #[test]
+    fn key_rotation_keeps_old_values_decryptable_across_restarts() {
+        let before = run_isolated("rotation_encode", &[(0, KEY_0)], &[]);
+        // libtest may print the test's name on the same line first.
+        let blob = before
+            .lines()
+            .find_map(|line| line.split_once("blob=").map(|(_, rest)| rest))
+            .and_then(|rest| rest.split_whitespace().next())
+            .expect("the child printed its blob");
+        run_isolated(
+            "rotation_decode",
+            &[(0, KEY_0), (1, KEY_1)],
+            &[(BLOB_ENV, blob)],
+        );
+    }
+
+    #[test]
+    fn the_cached_ring_ignores_later_environment_changes() {
+        run_isolated("immutability", &[(0, KEY_0)], &[]);
+    }
+
+    #[test]
+    fn missing_ring_fails_to_load() {
+        run_isolated("empty", &[], &[]);
+    }
+
+    #[test]
+    fn ring_gap_is_reported_at_the_missing_index() {
+        run_isolated("gap", &[(0, KEY_0), (2, KEY_1)], &[]);
+    }
+
+    #[test]
+    fn malformed_entry_is_reported_without_its_value() {
+        run_isolated("malformed", &[(0, "not-64-lowercase-hex")], &[]);
+    }
+
+    #[test]
+    fn missing_base_key_is_a_gap_at_index_zero() {
+        run_isolated("base_missing", &[(1, KEY_1)], &[]);
     }
 
     /// An authenticated ciphertext whose plaintext is not UTF-8 fails to
