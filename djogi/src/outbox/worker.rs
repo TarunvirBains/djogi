@@ -6,8 +6,8 @@
 //! ```text
 //! pending ──claim_pending──► processing ──mark_published──► published
 //!                                │
-//!                                ├──mark_failed(retryable=true, retry_count < MAX_RETRY)──► pending
-//!                                └──mark_failed(retryable=false OR retry_count >= MAX_RETRY)──► failed
+//!                                ├──mark_failed(retryable, retry_count < MAX_RETRY)──► pending
+//!                                └──mark_failed(permanent OR retry_count >= MAX_RETRY)──► failed
 //!
 //! processing ──recover_stale (lease expired)──► pending
 //!
@@ -34,6 +34,10 @@
 //! quarantined rows of a model that stores no field encrypted at rest, whose
 //! payload shape never depended on the release that wrote it. The upgrade
 //! procedure in the outbox guide walks through them.
+//! # Failure reasons
+//! `failed_reason` records [`PublishError::failure_reason`] — the failure class
+//! and, for transient and permanent failures, the publisher's static reason —
+//! never a provider error's text, which can quote the payload it was given.
 //! # Retry budget
 //! `MAX_RETRY_COUNT = 10` — if a retryable failure occurs ten or more times the
 //! row transitions to `failed` terminally. This is a hard-coded constant rather
@@ -53,6 +57,7 @@ use crate::context::DjogiContext;
 use crate::error::DbError;
 use crate::model::Model;
 use crate::outbox::PAYLOAD_VERSION;
+use crate::outbox::publisher::PublishError;
 use crate::{DjogiError, HeerId};
 use time::OffsetDateTime;
 
@@ -324,22 +329,26 @@ pub async fn mark_published(
     Ok(())
 }
 
-/// Transition an outbox row from `processing` based on publish outcome.
-/// - **Retryable + below budget**: row moves back to `pending`, `retry_count`
-///   increments by one, and `leased_until` is cleared. The next
-///   [`claim_pending`] call will pick it up again.
-/// - **Non-retryable OR budget exhausted** (`retry_count >= MAX_RETRY_COUNT`):
-///   row transitions to `failed` terminally with `failed_reason` set to
-///   `error_message`.
-///   `row_id` is the outbox row's own `id` (from `OutboxRow::id`).
+/// Transition an outbox row from `processing` according to a failed publish.
+/// - **Retryable** (a [`PublishError`] that
+///   [`is_retryable`](PublishError::is_retryable)) **and below budget**: row
+///   moves back to `pending`, `retry_count` increments by one, and
+///   `leased_until` holds the next attempt back by an exponential backoff.
+///   The next [`claim_pending`] after that picks it up again.
+/// - **Permanent, or budget exhausted** (`retry_count >= MAX_RETRY_COUNT`):
+///   row transitions to `failed` terminally.
+///
+/// `failed_reason` records [`PublishError::failure_reason`] — never a
+/// provider error's text, which can quote the payload it was given.
+/// `row_id` is the outbox row's own `id` (from `OutboxRow::id`).
 pub async fn mark_failed(
     ctx: &mut DjogiContext,
     outbox_table: &str,
     row_id: HeerId,
-    error_message: &str,
-    retryable: bool,
+    failure: &PublishError,
 ) -> Result<(), DjogiError> {
     validate_table_ident(outbox_table)?;
+    let reason = failure.failure_reason();
 
     // First, fetch current retry_count so we can decide which branch to take.
     // We do this as a separate query rather than a single conditional UPDATE to
@@ -352,18 +361,16 @@ pub async fn mark_failed(
     let maybe_row = ctx.query_opt(&fetch_sql, fetch_params).await?;
 
     let current_retry: i32 = match maybe_row {
-        Some(row) => row.try_get(0).map_err(|e| {
-            DjogiError::Db(DbError::other(format!(
-                "mark_failed: decode retry_count: {e}"
-            )))
-        })?,
+        Some(row) => row
+            .try_get(0)
+            .map_err(|e| crate::pg::decode::decode_failure("retry_count", &e))?,
         None => {
             // Row not found or not in 'processing' state — nothing to do.
             return Ok(());
         }
     };
 
-    let transition_to_pending = retryable && current_retry < MAX_RETRY_COUNT;
+    let transition_to_pending = failure.is_retryable() && current_retry < MAX_RETRY_COUNT;
 
     if transition_to_pending {
         // Retryable and within budget: return to pending, increment counter, and
@@ -386,7 +393,7 @@ pub async fn mark_failed(
                  failed_reason = $2 \
              WHERE id = $1 AND state = 'processing'"
         );
-        let params: &[&(dyn postgres_types::ToSql + Sync)] = &[&id_raw, &error_message];
+        let params: &[&(dyn postgres_types::ToSql + Sync)] = &[&id_raw, &reason];
         ctx.execute(&sql, params).await?;
     } else {
         // Non-retryable or budget exhausted: mark terminal failure.
@@ -395,7 +402,7 @@ pub async fn mark_failed(
              SET state = 'failed', failed_reason = $2 \
              WHERE id = $1 AND state = 'processing'"
         );
-        let params: &[&(dyn postgres_types::ToSql + Sync)] = &[&id_raw, &error_message];
+        let params: &[&(dyn postgres_types::ToSql + Sync)] = &[&id_raw, &reason];
         ctx.execute(&sql, params).await?;
     }
 

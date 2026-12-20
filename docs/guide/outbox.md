@@ -154,10 +154,8 @@ djogi::transaction::atomic(&mut ctx, |tx| Box::pin(async move {
     for row in worker::claim_pending(tx, "notifications_outbox", 100, lease).await? {
         match publisher.publish(&row).await {
             Ok(()) => worker::mark_published(tx, "notifications_outbox", row.id).await?,
-            Err(e) => {
-                worker::mark_failed(tx, "notifications_outbox", row.id, &e.to_string(), true)
-                    .await?
-            }
+            // Retries a transient failure, fails a permanent one.
+            Err(failure) => worker::mark_failed(tx, "notifications_outbox", row.id, &failure).await?,
         }
     }
     Ok::<_, DjogiError>(())
@@ -169,7 +167,13 @@ worker::recover_stale(&mut ctx, "notifications_outbox", stale_threshold).await?;
 
 A `Publisher` delivers one `OutboxRow` to a downstream transport; the
 built-in `NotifyPublisher` sends the payload with `pg_notify` on a channel
-of your choosing. Outbox tables are framework-owned, not models: read and
+of your choosing. A publisher reports failure with a `PublishError`:
+`Transient { reason }` (retried) or `Permanent { reason }` (failed
+terminally), whose `reason` is a `&'static str`, or `Provider(error)`
+(retried) wrapping a provider's own error. `mark_failed` records only the
+class and static reason in `failed_reason`, and a `Provider` error formats
+as `provider error` — a provider's text, which can quote the payload it
+was handed, never reaches the table or a log line through them. Outbox tables are framework-owned, not models: read and
 change them through these primitives rather than a hand-declared model.
 
 ### Built-in publisher

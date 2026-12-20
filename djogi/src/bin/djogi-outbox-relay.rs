@@ -149,22 +149,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Ok(()) => {
                                 worker::mark_published(ctx, &tbl, row_id).await?;
                             }
-                            Err(djogi::outbox::PublishError::Transient { message }) => {
-                                worker::mark_failed(ctx, &tbl, row_id, &message, true).await?;
-                            }
-                            Err(djogi::outbox::PublishError::Permanent { message }) => {
-                                worker::mark_failed(ctx, &tbl, row_id, &message, false).await?;
-                            }
-                            // Provider errors have unknown transience. Per
-                            // `PublishError::Provider`'s rustdoc, the relay
-                            // treats them as transient by default so a pool
-                            // hiccup or connection drop does not terminally
-                            // fail the row. The retry budget
-                            // (`MAX_RETRY_COUNT`) is what bounds pathological
-                            // cases.
-                            Err(e) => {
-                                let msg = e.to_string();
-                                worker::mark_failed(ctx, &tbl, row_id, &msg, true).await?;
+                            // `mark_failed` retries a transient or provider
+                            // failure (provider errors have unknown
+                            // transience; the retry budget bounds them) and
+                            // fails a permanent one, recording only the
+                            // failure's value-free reason.
+                            Err(failure) => {
+                                worker::mark_failed(ctx, &tbl, row_id, &failure).await?;
                             }
                         }
                     }

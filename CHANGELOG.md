@@ -167,6 +167,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any credential they could have carried; resume with the new writers and
   relay only — an earlier relay publishes without the version gate.
 
+- **Publish failures are value-free.** `PublishError::Transient` and
+  `Permanent` carry a `reason: &'static str` instead of a `message: String`,
+  `Provider`'s `Display` and `Debug` name only the class (its provider error
+  stays its `source`), and `worker::mark_failed` takes the `&PublishError`
+  — deciding the retry itself via the new `PublishError::is_retryable` —
+  instead of a message and a `retryable` flag, recording only
+  `PublishError::failure_reason` in `failed_reason`. A provider's text,
+  which can quote the payload it was handed, no longer reaches the outbox
+  table or the relay's output (#514).
+
 - **Models encrypted at rest are never cached.** A cached row is a decoded
   model, so a model with a `#[field(protected(codec = "..."))]` field put
   that field's plaintext into its `Punnu`, from where an L2 backend, export

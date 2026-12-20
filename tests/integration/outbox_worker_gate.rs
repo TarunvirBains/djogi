@@ -173,9 +173,16 @@ async fn a_retried_unverified_row_is_quarantined_not_republished(mut ctx: DjogiC
     // An older relay claimed this row and then recorded a retryable
     // failure, returning it to `pending` — the claim gate still applies.
     let legacy = seed_legacy(&mut ctx, "processing", 0, Some(OffsetDateTime::now_utc())).await;
-    worker::mark_failed(&mut ctx, OUTBOX, legacy, "broker unavailable", true)
-        .await
-        .expect("mark failed");
+    worker::mark_failed(
+        &mut ctx,
+        OUTBOX,
+        legacy,
+        &PublishError::Transient {
+            reason: "broker unavailable",
+        },
+    )
+    .await
+    .expect("mark failed");
     assert_eq!(state_of(&mut ctx, legacy).await, "pending");
     let claimed = worker::claim_pending(&mut ctx, OUTBOX, 100, Duration::minutes(5))
         .await
@@ -293,5 +300,88 @@ async fn every_framework_writer_stamps_the_payload_version(mut ctx: DjogiContext
             .iter()
             .all(|row| row.payload_version == PAYLOAD_VERSION),
         "single and batched writers stamp every row"
+    );
+}
+
+/// A provider error whose text quotes the payload it was handed.
+#[derive(Debug)]
+struct EchoingProviderError(String);
+
+impl std::fmt::Display for EchoingProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "broker rejected {}", self.0)
+    }
+}
+
+impl std::error::Error for EchoingProviderError {}
+
+#[djogi::djogi_test(sync_models = [GateEvent])]
+async fn failed_publishes_record_no_provider_text(mut ctx: DjogiContext) {
+    GateEvent::create(
+        &mut ctx,
+        GateEvent {
+            label: "fails-to-publish".to_owned(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create");
+    let rows = worker::claim_pending(&mut ctx, OUTBOX, 10, Duration::minutes(5))
+        .await
+        .expect("claim");
+    let row = rows.into_iter().next().expect("the verified event");
+    let failure = PublishError::Provider(Box::new(EchoingProviderError(row.payload.to_string())));
+    let logged = format!("{failure} {failure:?}");
+    assert!(!logged.contains("fails-to-publish"), "{logged}");
+    worker::mark_failed(&mut ctx, OUTBOX, row.id, &failure)
+        .await
+        .expect("mark failed");
+
+    let stored = outbox_rows_for_test(&mut ctx, OUTBOX)
+        .await
+        .expect("outbox")
+        .into_iter()
+        .find(|stored| stored.id == row.id)
+        .expect("the failed row");
+    assert_eq!(stored.state, "pending", "a provider failure is retried");
+    assert_eq!(stored.failed_reason.as_deref(), Some("provider error"));
+
+    // A permanent failure fails the row with its static reason.
+    let verified = GateEvent::create(
+        &mut ctx,
+        GateEvent {
+            label: "permanently-refused".to_owned(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create");
+    let claimed = worker::claim_pending(&mut ctx, OUTBOX, 10, Duration::minutes(5))
+        .await
+        .expect("claim");
+    let row = claimed
+        .into_iter()
+        .find(|claimed| claimed.row_id == verified.id.as_i64().to_string())
+        .expect("the second verified event");
+    worker::mark_failed(
+        &mut ctx,
+        OUTBOX,
+        row.id,
+        &PublishError::Permanent {
+            reason: "payload too large",
+        },
+    )
+    .await
+    .expect("mark failed");
+    let stored = outbox_rows_for_test(&mut ctx, OUTBOX)
+        .await
+        .expect("outbox")
+        .into_iter()
+        .find(|stored| stored.id == row.id)
+        .expect("the failed row");
+    assert_eq!(stored.state, "failed");
+    assert_eq!(
+        stored.failed_reason.as_deref(),
+        Some("permanent: payload too large")
     );
 }
