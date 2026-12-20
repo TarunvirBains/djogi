@@ -31,7 +31,7 @@
 use std::path::PathBuf;
 
 use djogi::migrate::{
-    SeedError, SeedOutcome, create_workspace_dir_all, derive_per_database_url,
+    SeedError, SeedLedgerStatus, SeedOutcome, fetch_seed_record, create_workspace_dir_all, derive_per_database_url,
     read_workspace_file_to_string, remove_workspace_dir_all, run_seeds, write_workspace_file,
 };
 
@@ -128,6 +128,14 @@ async fn seed_runner_applies_seeds_and_records_in_ledger(mut ctx: djogi::DjogiCo
     .expect("first run ok");
     let outcomes: Vec<SeedOutcome> = report.entries.iter().map(|e| e.outcome).collect();
     assert_eq!(outcomes, vec![SeedOutcome::Applied, SeedOutcome::Applied]);
+    let mut read_only = ctx.begin().await.unwrap();
+    read_only.raw_ddl("SET TRANSACTION READ ONLY").await.unwrap();
+    let record = fetch_seed_record(&mut read_only, "02_data").await.unwrap().unwrap();
+    read_only.rollback().await.unwrap();
+    assert_eq!(record.status, SeedLedgerStatus::Applied);
+    assert_eq!(record.checksum_up, djogi::migrate::compute_seed_checksum(
+        "INSERT INTO seed_widgets (id, name) VALUES (2, 'beta');\n"
+    ));
 
     // The data must have landed.
     let count: i64 = ctx
@@ -418,6 +426,12 @@ async fn seed_runner_leaves_stale_claim_on_finalize_failure(mut ctx: djogi::Djog
         .await
         .expect("seed ledger status");
     assert_eq!(status, "running", "claim row must stay running after the gap");
+    let expected = djogi::migrate::compute_seed_checksum("INSERT INTO seed_stale_claim (id) VALUES (1);\n");
+    let recorded = djogi::migrate::fetch_recorded_seed_checksum(&mut ctx, "01_finalize_gap").await.unwrap();
+    assert_eq!(recorded.as_deref(), Some(expected.as_str()));
+    let record = fetch_seed_record(&mut ctx, "01_finalize_gap").await.unwrap().unwrap();
+    assert_eq!(record.checksum_up, expected);
+    assert_eq!(record.status, SeedLedgerStatus::Running);
 
     let rerun = run_seeds(
         &mut ctx,
@@ -480,6 +494,12 @@ async fn seed_runner_marks_failed_claim_and_refuses_retry(mut ctx: djogi::DjogiC
         .await
         .expect("seed ledger status");
     assert_eq!(status, "failed");
+    let expected = djogi::migrate::compute_seed_checksum("INSERT INTO seed_missing_target (id) VALUES (1);\n");
+    let recorded = djogi::migrate::fetch_recorded_seed_checksum(&mut ctx, "01_broken").await.unwrap();
+    assert_eq!(recorded.as_deref(), Some(expected.as_str()));
+    let record = fetch_seed_record(&mut ctx, "01_broken").await.unwrap().unwrap();
+    assert_eq!(record.checksum_up, expected);
+    assert_eq!(record.status, SeedLedgerStatus::Failed);
 
     let rerun = run_seeds(
         &mut ctx,
@@ -1038,6 +1058,12 @@ async fn verify_excludes_only_the_framework_seed_ledger(mut ctx: djogi::DjogiCon
 /// from a permission or connectivity failure without parsing an error string.
 #[djogi::djogi_test]
 async fn missing_seed_ledger_preserves_prepare_sqlstate(mut ctx: djogi::DjogiContext) {
+    let read = fetch_seed_record(&mut ctx, "first").await;
+    assert!(
+        matches!(&read, Err(SeedError::LedgerWrite { source: djogi::DjogiError::Db(error) })
+            if error.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE)),
+        "expected a typed undefined-table error, got {read:?}"
+    );
     let result = djogi::migrate::fetch_recorded_seed_checksum(&mut ctx, "first").await;
     assert!(
         matches!(&result, Err(SeedError::LedgerWrite { source: djogi::DjogiError::Db(error) })
@@ -1053,4 +1079,18 @@ async fn missing_seed_ledger_preserves_prepare_sqlstate(mut ctx: djogi::DjogiCon
             .unwrap(),
         None
     );
+    assert_eq!(fetch_seed_record(&mut ctx, "first").await.unwrap(), None);
+}
+
+#[djogi::djogi_test]
+async fn seed_record_read_needs_no_diagnostic_column_and_rejects_unknown_status(mut ctx: djogi::DjogiContext) {
+    ctx.raw_ddl("CREATE TABLE djogi_seed_runs (
+        seed_name TEXT, checksum_up TEXT, status TEXT
+    )").await.unwrap();
+    ctx.raw_ddl("INSERT INTO djogi_seed_runs VALUES ('broken', 'v1', 'invalid'), ('done', 'v2', 'applied')").await.unwrap();
+    let record = fetch_seed_record(&mut ctx, "done").await.unwrap().unwrap();
+    assert_eq!(record.status, SeedLedgerStatus::Applied);
+    assert_eq!(record.checksum_up, "v2");
+    let result = fetch_seed_record(&mut ctx, "broken").await;
+    assert!(matches!(result, Err(SeedError::LedgerStatusUnknown { .. })));
 }

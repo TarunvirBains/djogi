@@ -178,10 +178,10 @@ pub use schema::{
 // unambiguous names ensure `use` lines and match arms cannot mix
 // them up.
 pub use seed::{
-    DiscoveredSeed, SEED_LEDGER_TABLE_DDL, SEEDS_DIRNAME, SeedError, SeedOutcome, SeedReport,
-    SeedReportEntry, bootstrap as bootstrap_seed_ledger, compute_seed_checksum,
-    derive_per_database_url, discover_seeds,
-    fetch_recorded_checksum as fetch_recorded_seed_checksum,
+    DiscoveredSeed, SEED_LEDGER_TABLE_DDL, SEEDS_DIRNAME, SeedError, SeedLedgerStatus, SeedOutcome,
+    SeedRecord, SeedReport, SeedReportEntry, bootstrap as bootstrap_seed_ledger,
+    compute_seed_checksum, derive_per_database_url, discover_seeds,
+    fetch_recorded_checksum as fetch_recorded_seed_checksum, fetch_seed_record,
     insert_recorded as insert_recorded_seed, run_seeds,
 };
 pub use segment::{MigrationPlan, Segment, SegmentKind, plan_delta};
