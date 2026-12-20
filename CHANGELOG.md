@@ -138,6 +138,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
   report the encryption restriction instead of "is not an iterator".
 
+- **Failure events record kinds, not payloads.** A failed rollback, an
+  `on_commit` callback error and a cache insert or invalidation failure are
+  traced with the error's variant (and SQLSTATE) or type name only; a
+  panicking `on_commit` callback is recorded without its panic message.
+  The `_insecurely` audit notices and retry diagnostics are unchanged.
+
 - **Errors describe failures structurally.** `DbError` now formats as
   severity and SQLSTATE plus the primary message for classes whose messages
   name objects rather than values; the server's `DETAIL`, `HINT` and context

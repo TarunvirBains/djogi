@@ -762,7 +762,7 @@ where
             // surface the original error.
             if let Err(rb_err) = guard.rollback().await {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "atomic: rollback after closure Err failed; returning closure err",
                 );
             }
@@ -773,7 +773,7 @@ where
             // panic so the transaction doesn't leak.
             if let Err(rb_err) = guard.rollback().await {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "atomic: rollback after closure panic failed; resuming panic",
                 );
             }
@@ -821,7 +821,7 @@ where
         Ok(Err(err)) => {
             if let Err(rb_err) = guard.rollback().await {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "atomic: rollback after closure Err failed; returning closure err",
                 );
             }
@@ -831,7 +831,7 @@ where
         Err(panic_payload) => {
             if let Err(rb_err) = guard.rollback().await {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "atomic: rollback after closure panic failed; resuming panic",
                 );
             }
@@ -1056,7 +1056,7 @@ where
             };
             if let Some(rb_err) = rollback_error {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "atomic: ROLLBACK TO SAVEPOINT after closure Err failed; \
                      returning closure err",
                 );
@@ -1080,7 +1080,7 @@ where
             };
             if let Some(rb_err) = rollback_error {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "atomic: ROLLBACK TO SAVEPOINT after closure panic failed; \
                      resuming panic",
                 );

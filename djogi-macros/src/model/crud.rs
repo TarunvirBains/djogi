@@ -254,7 +254,7 @@ pub fn expand(
                     {
                         ::djogi::__private::tracing::warn!(
                             target: "djogi::cache",
-                            error = ?__e,
+                            error_type = ::std::any::type_name_of_val(&__e),
                             model = ::std::any::type_name::<Self>(),
                             "Punnu::invalidate L2 backend failed during on_commit drain",
                         );
@@ -296,7 +296,7 @@ pub fn expand(
                         {
                             ::djogi::__private::tracing::warn!(
                                 target: "djogi::cache",
-                                error = ?__e,
+                                error_type = ::std::any::type_name_of_val(&__e),
                                 model = ::std::any::type_name::<Self>(),
                                 "Punnu::invalidate L2 backend failed during on_commit drain",
                             );
@@ -1365,7 +1365,7 @@ pub fn expand(
                                 {
                                     ::djogi::__private::tracing::warn!(
                                         target: "djogi::cache",
-                                        error = ?__e,
+                                        error_type = ::std::any::type_name_of_val(&__e),
                                         model = ::std::any::type_name::<Self>(),
                                         "Punnu::invalidate L2 backend failed during on_commit drain",
                                     );
@@ -1468,7 +1468,7 @@ pub fn expand(
                         {
                             ::djogi::__private::tracing::warn!(
                                 target: "djogi::cache",
-                                error = ?__e,
+                                error_type = ::std::any::type_name_of_val(&__e),
                                 model = ::std::any::type_name::<Self>(),
                                 "Punnu::invalidate L2 backend failed during on_commit drain",
                             );
@@ -1601,7 +1601,7 @@ pub fn expand(
                     {
                         ::djogi::__private::tracing::warn!(
                             target: "djogi::cache",
-                            error = ?__e,
+                            error_type = ::std::any::type_name_of_val(&__e),
                             model = ::std::any::type_name::<Self>(),
                             "Punnu::invalidate L2 backend failed during on_commit drain",
                         );
@@ -1810,7 +1810,7 @@ pub fn expand(
                             {
                                 ::djogi::__private::tracing::warn!(
                                     target: "djogi::cache",
-                                    error = ?__e,
+                                    error_type = ::std::any::type_name_of_val(&__e),
                                     model = ::std::any::type_name::<Self>(),
                                     "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair)",
                                 );
@@ -1883,7 +1883,7 @@ pub fn expand(
                                 {
                                     ::djogi::__private::tracing::warn!(
                                         target: "djogi::cache",
-                                        error = ?__e,
+                                        error_type = ::std::any::type_name_of_val(&__e),
                                         model = ::std::any::type_name::<Self>(),
                                         "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair versioned)",
                                     );
@@ -1956,7 +1956,7 @@ pub fn expand(
                             {
                                 ::djogi::__private::tracing::warn!(
                                     target: "djogi::cache",
-                                    error = ?__e,
+                                    error_type = ::std::any::type_name_of_val(&__e),
                                     model = ::std::any::type_name::<Self>(),
                                     "Punnu::invalidate L2 backend failed during on_commit drain (delete_returning)",
                                 );

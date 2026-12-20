@@ -167,9 +167,11 @@ impl<T: crate::types::Cacheable + Clone> CacheTarget<T> for PunnuCacheTarget<T> 
             // the error preserves observability without breaking the
             // caller.
             if let Err(e) = punnu.insert(value).await {
+                // A cache error can carry serializer or backend text that
+                // quotes the cached value; record only its type.
                 tracing::warn!(
                     target: "djogi::cache",
-                    error = ?e,
+                    error_type = std::any::type_name_of_val(&e),
                     "Punnu::insert failed during QuerySet::cache hook; continuing",
                 );
             }

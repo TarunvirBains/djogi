@@ -1680,6 +1680,95 @@ impl DjogiError {
     }
 }
 
+/// A value-free description of a [`DjogiError`] for diagnostics: its
+/// variant and, for a database error, its SQLSTATE. Framework `tracing`
+/// events about a failed rollback, callback or cache operation record this
+/// instead of the error itself, whose message can quote application data.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ErrorDiagnostic<'a> {
+    kind: &'static str,
+    sqlstate: Option<&'a str>,
+}
+
+impl std::fmt::Display for ErrorDiagnostic<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.sqlstate {
+            Some(code) => write!(f, "{}({code})", self.kind),
+            None => f.write_str(self.kind),
+        }
+    }
+}
+
+impl DjogiError {
+    /// The variant and SQLSTATE of this error, for value-free diagnostics.
+    pub(crate) fn diagnostic(&self) -> ErrorDiagnostic<'_> {
+        let sqlstate = match self {
+            DjogiError::Db(db) | DjogiError::LockConflict(db) => db.code().map(|code| code.code()),
+            _ => None,
+        };
+        let kind = match self {
+            DjogiError::Auth { .. } => "Auth",
+            #[cfg(feature = "spatial")]
+            DjogiError::Geo { .. } => "Geo",
+            DjogiError::Db { .. } => "Db",
+            DjogiError::NotFound { .. } => "NotFound",
+            DjogiError::MultipleObjects { .. } => "MultipleObjects",
+            DjogiError::IdGeneration { .. } => "IdGeneration",
+            DjogiError::RelationUnloaded { .. } => "RelationUnloaded",
+            DjogiError::Serde { .. } => "Serde",
+            DjogiError::Visage { .. } => "Visage",
+            DjogiError::GoneAggregate { .. } => "GoneAggregate",
+            DjogiError::Decode { .. } => "Decode",
+            DjogiError::MissingIdempotencyKey { .. } => "MissingIdempotencyKey",
+            DjogiError::Validation { .. } => "Validation",
+            DjogiError::LockConflict { .. } => "LockConflict",
+            DjogiError::StreamOutsideTransaction => "StreamOutsideTransaction",
+            DjogiError::TransactionPoisoned { .. } => "TransactionPoisoned",
+            DjogiError::SessionStatementDisallowedInTransaction { .. } => {
+                "SessionStatementDisallowedInTransaction"
+            }
+            DjogiError::RawTransactionControlDisallowedInTransaction { .. } => {
+                "RawTransactionControlDisallowedInTransaction"
+            }
+            DjogiError::UnsupportedAggregate { .. } => "UnsupportedAggregate",
+            DjogiError::InvalidSubqueryModifier { .. } => "InvalidSubqueryModifier",
+            DjogiError::AliasCollision { .. } => "AliasCollision",
+            DjogiError::PoolTimeout { .. } => "PoolTimeout",
+            DjogiError::SetRoleOutsideTransaction => "SetRoleOutsideTransaction",
+            DjogiError::InvalidRoleName { .. } => "InvalidRoleName",
+            DjogiError::Predicate { .. } => "Predicate",
+            DjogiError::ProtectedOperand { .. } => "ProtectedOperand",
+            DjogiError::SetOpArmInvalid { .. } => "SetOpArmInvalid",
+            DjogiError::SetOpOuterOrderingInvalid { .. } => "SetOpOuterOrderingInvalid",
+            DjogiError::CrossModelSetOpTenantConflict { .. } => "CrossModelSetOpTenantConflict",
+            DjogiError::CrossModelSetOpColumnMismatch { .. } => "CrossModelSetOpColumnMismatch",
+            DjogiError::IsolationLevelOnNestedScope { .. } => "IsolationLevelOnNestedScope",
+            DjogiError::ConstraintModeOutsideTransaction => "ConstraintModeOutsideTransaction",
+            DjogiError::UnknownConstraintName { .. } => "UnknownConstraintName",
+            DjogiError::ConstraintNotDeferrable { .. } => "ConstraintNotDeferrable",
+            DjogiError::EmptyDeferConstraintsScope => "EmptyDeferConstraintsScope",
+            DjogiError::ConflictingDeferrabilitySpec { .. } => "ConflictingDeferrabilitySpec",
+            DjogiError::OrphanDeferrabilitySpec { .. } => "OrphanDeferrabilitySpec",
+            DjogiError::DuplicateConstraintName { .. } => "DuplicateConstraintName",
+            DjogiError::ConcurrentReadsRequirePoolContext => "ConcurrentReadsRequirePoolContext",
+            DjogiError::MergeSourceInvalid { .. } => "MergeSourceInvalid",
+            DjogiError::MergeBranchInvalid { .. } => "MergeBranchInvalid",
+            DjogiError::MergeNoBranches { .. } => "MergeNoBranches",
+            DjogiError::PresentationStartup { .. } => "PresentationStartup",
+            #[cfg(feature = "aes-codec")]
+            DjogiError::FieldCodecStartup { .. } => "FieldCodecStartup",
+            DjogiError::StorageIdentity { .. } => "StorageIdentity",
+            #[cfg(feature = "aes-codec")]
+            DjogiError::FieldCodecEncode { .. } => "FieldCodecEncode",
+            #[cfg(feature = "aes-codec")]
+            DjogiError::FieldCodecDecode { .. } => "FieldCodecDecode",
+            DjogiError::UnsupportedPostgresVersion { .. } => "UnsupportedPostgresVersion",
+            DjogiError::StalePhaseZeroStatement { .. } => "StalePhaseZeroStatement",
+        };
+        ErrorDiagnostic { kind, sqlstate }
+    }
+}
+
 /// Return `true` if the database error wraps a Postgres lock/serialization
 /// conflict — the class of failures that `retry_on_conflict()` is
 /// willing to re-run the closure through.
@@ -1754,6 +1843,20 @@ mod tests {
             }
             other => panic!("expected DjogiError::Serde, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn diagnostics_name_the_variant_and_sqlstate_only() {
+        let db = DjogiError::Db(DbError::synthetic_sqlstate("23505", "duplicate key canary"));
+        assert_eq!(db.diagnostic().to_string(), "Db(23505)");
+        let validation = DjogiError::Validation("validation-canary".into());
+        assert_eq!(validation.diagnostic().to_string(), "Validation");
+        assert_eq!(
+            DjogiError::not_found("canary_table")
+                .diagnostic()
+                .to_string(),
+            "NotFound"
+        );
     }
 
     #[test]

@@ -749,7 +749,7 @@ impl DjogiContext {
         if let Some(poison_err) = self.transaction_poison_error() {
             if let Err(rb_err) = self.rollback_in_place().await {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "DjogiContext::commit: rollback of poisoned transaction failed; detaching connection",
                 );
                 self.detach_transaction_connection();
@@ -767,7 +767,7 @@ impl DjogiContext {
         if let Some(poison_err) = self.transaction_poison_error() {
             if let Err(rb_err) = self.rollback_in_place().await {
                 tracing::error!(
-                    error = ?rb_err,
+                    error = %rb_err.diagnostic(),
                     "DjogiContext::commit_in_place: rollback of poisoned transaction failed",
                 );
             }
@@ -1870,19 +1870,13 @@ pub(crate) async fn drain_on_commit(callbacks: Vec<OnCommitCallback>) {
         match result {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::error!(
-                error = ?e,
+                error = %e.diagnostic(),
                 "on_commit callback returned Err; continuing",
             ),
-            Err(panic_payload) => {
-                let msg = panic_payload
-                    .downcast_ref::<&'static str>()
-                    .copied()
-                    .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
-                    .unwrap_or("<non-string panic payload>");
-                tracing::error!(
-                    panic = %msg,
-                    "on_commit callback panicked; continuing",
-                );
+            // The panic payload is application text and can carry data;
+            // record only that the callback panicked.
+            Err(_panic_payload) => {
+                tracing::error!("on_commit callback panicked; continuing");
             }
         }
     }
@@ -2330,5 +2324,23 @@ mod tests {
         assert_eq!(first_field, "shared_col");
         assert_eq!(second_model, "Beta");
         assert_eq!(second_field, "shared_col");
+    }
+
+    /// A failing or panicking `on_commit` callback is logged by kind only:
+    /// neither the error's message nor the panic payload reaches tracing.
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn on_commit_failures_are_logged_without_their_payloads() {
+        let callbacks: Vec<OnCommitCallback> = vec![
+            Box::new(|| {
+                Box::pin(async { Err(DjogiError::Validation("callback-canary-error".to_owned())) })
+            }),
+            Box::new(|| Box::pin(async { panic!("callback-canary-panic") })),
+        ];
+        drain_on_commit(callbacks).await;
+        assert!(logs_contain("on_commit callback returned Err"));
+        assert!(logs_contain("Validation"));
+        assert!(logs_contain("on_commit callback panicked"));
+        assert!(!logs_contain("callback-canary"));
     }
 }
