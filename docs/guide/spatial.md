@@ -288,8 +288,8 @@ of these types; the same GiST `IndexSpec` is emitted (out-of-transaction,
 ### Decoding bytes you did not produce
 
 `from_ewkb_bytes` on `LineString`, `Polygon`, `MultiPoint`, `MultiLineString`
-and `MultiPolygon` checks every length header against the bytes that remain
-before it reserves any storage, and returns `GeoError::MalformedEwkb` when a
+and `MultiPolygon` checks each length header against the bytes that remain
+before reserving storage for its elements, and returns `GeoError::MalformedEwkb` when a
 header declares more elements than the buffer can hold. Memory use is
 proportional to the buffer you pass in, not to the counts it claims. The
 `FromSql` impls decode through the same path, so values read from a
