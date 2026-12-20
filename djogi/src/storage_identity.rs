@@ -178,6 +178,20 @@ pub const fn find_column(columns: &[StorageColumn], name: &str) -> Option<Storag
     None
 }
 
+/// Whether any of `columns` is encrypted at rest, usable in `const`
+/// evaluation.
+#[doc(hidden)]
+pub const fn any_encrypted(columns: &[StorageColumn]) -> bool {
+    let mut i = 0;
+    while i < columns.len() {
+        if columns[i].codec.is_some() {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// A registry-wide storage identity conflict found by
 /// [`validate_storage_registry`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -455,6 +469,8 @@ mod tests {
             Some(StorageColumn::new("token", Some("aes256_gcm_v1"), true))
         );
         assert_eq!(find_column(&columns, "missing"), None);
+        assert!(any_encrypted(&columns));
+        assert!(!any_encrypted(&columns[..1]));
     }
 
     #[test]

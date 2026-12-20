@@ -222,6 +222,12 @@ result equals the in-memory `AccountAdmin::from(&account)`. The visage's
 other query. The visage's `Debug` output prints the field as `<redacted>`;
 serialization emits the presented value.
 
+A visage cannot embed a full model that stores an encrypted column
+(`expose(scope -> Account)`): the embed would clone the decrypted model into
+the visage. Embed one of its visages (`expose(scope -> AccountPublic)`), which
+presents each encrypted field explicitly; the full embed is a compile error
+on the relation field.
+
 ### Proxies share their parent's storage identity
 
 A proxy (`#[model(proxy_for = Parent)]`) reads and writes its parent's table,

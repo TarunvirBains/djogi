@@ -38,7 +38,7 @@ use crate::model::visage_ctx::{
     ScopeMembership, VisageEmitContext, classify_field_for_scope, is_full_peer_for,
 };
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::{Ident, ItemStruct};
 
 /// Every scope emits one generated visage struct, in this fixed order.
@@ -629,6 +629,8 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
     // printed as a fixed marker: its presented value may be the plaintext
     // itself (`Identity`), and `Debug` output reaches logs.
     let mut debug_entries: Vec<TokenStream> = Vec::new();
+    // Compile-time refusals of full-peer embeds over encrypted storage.
+    let mut full_peer_checks: Vec<TokenStream> = Vec::new();
     let mut any_redacted = false;
     if !matches!(model_attrs.pk, PkStrategy::None) {
         debug_entries.push(quote! { .field("id", &self.id) });
@@ -786,7 +788,29 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                 let is_full_peer = is_full_peer_for(exposure, &relation_info);
 
                 let peer_init_expr = if is_full_peer {
-                    // Full-peer: clone the resolved target value.
+                    // A full peer model is cloned decrypted into this
+                    // serializable visage, so a peer storing an encrypted
+                    // column is refused at compile time; a narrow peer
+                    // visage presents its fields explicitly instead.
+                    let msg = format!(
+                        "visage field `{fname_str}` embeds the full `{}` model, which stores a \
+                         column encrypted at rest; embedding it would copy the decrypted value \
+                         into this visage. Embed one of `{}`'s visages instead (for \
+                         example `expose({scope} -> {}Public)`), which presents encrypted \
+                         fields explicitly",
+                        relation_info.target_name,
+                        relation_info.target_name,
+                        relation_info.target_name,
+                    );
+                    full_peer_checks.push(quote_spanned! {fname.span()=>
+                        const _: () = {
+                            if ::djogi::__private::storage_any_encrypted(
+                                <#peer_path as ::djogi::__private::StorageModel>::STORAGE_COLUMNS,
+                            ) {
+                                ::core::panic!(#msg);
+                            }
+                        };
+                    });
                     quote! { ::std::clone::Clone::clone(__djogi_peer) }
                 } else {
                     // Narrow visage: dispatch via TryFrom<&Target>.
@@ -1095,6 +1119,8 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
         }
 
         #redacted_debug
+
+        #(#full_peer_checks)*
 
         #conv_impl
 

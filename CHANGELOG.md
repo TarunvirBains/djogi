@@ -246,6 +246,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns the restricted `EncryptedField` handle regardless of codec, visage
   terminals validate their filter and ordering against encrypted columns,
   and a visage with an encrypted field prints it as `<redacted>` in `Debug`.
+  Embedding a full model that stores an encrypted column
+  (`expose(scope -> Model)`) is a compile error on the relation field; embed
+  one of its visages instead.
 
 - **Presentation codec errors carry no codec content.**
   `VisageError::PresentationCodec` now holds a value-free
