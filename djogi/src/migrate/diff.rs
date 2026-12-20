@@ -1487,23 +1487,17 @@ pub fn diff_bucket_maps(
                     after.get(dest_bucket).and_then(|s| s.models.get(model)),
                 ) {
                     for after_col in &to.columns {
-                        let before_identity = from
-                            .columns
-                            .iter()
-                            .find(|c| c.name == after_col.name)
-                            .and_then(|c| c.codec_identity.as_ref());
-                        if let (Some(b), Some(a)) =
-                            (before_identity, after_col.codec_identity.as_ref())
-                            && b != a
+                        let Some(before_col) =
+                            from.columns.iter().find(|c| c.name == after_col.name)
+                        else {
+                            continue;
+                        };
+                        if let Some(reason) =
+                            encrypted_identity_refusal(model, before_col, after_col)
                         {
-                            delta.operations.push(SchemaOperation::Unsupported {
-                                reason: encrypted_identity_change_reason(
-                                    model,
-                                    &after_col.name,
-                                    b,
-                                    a,
-                                ),
-                            });
+                            delta
+                                .operations
+                                .push(SchemaOperation::Unsupported { reason });
                         }
                     }
                 }
@@ -2266,6 +2260,51 @@ fn encrypted_identity_change_reason(
     )
 }
 
+/// Reason recorded when the snapshot holds an encrypted column without the
+/// storage identity its values were written under — a snapshot written
+/// before identities were recorded. The differ cannot tell whether the
+/// owning model was renamed since, so it refuses until the operator adopts
+/// the current identity explicitly.
+pub(crate) fn unrecorded_identity_reason(
+    table: &str,
+    column: &str,
+    after: &CodecIdentitySchema,
+) -> String {
+    format!(
+        "table `{table}`: the migration snapshot records no storage identity for encrypted \
+         column `{column}` (it predates recorded identities). The current models would bind it \
+         to (`{}`, `{}`), but a model renamed since the snapshot was written would bind it to a \
+         new identity and leave every stored value undecryptable. Confirm that `{}` is the \
+         model that wrote the column's values — reading an existing row through it decodes \
+         without error — then rerun `djogi migrations compose --adopt-codec-identities` to \
+         record the identities.",
+        after.owner, after.column, after.owner
+    )
+}
+
+/// The refusal for an encrypted column whose identity changed, or whose
+/// identity the snapshot never recorded, between `before` and `after`;
+/// `None` when the identity is unchanged or the column is not encrypted on
+/// both sides (a codec added or dropped is a `CodecChange`).
+fn encrypted_identity_refusal(
+    table: &str,
+    before: &ColumnSchema,
+    after: &ColumnSchema,
+) -> Option<String> {
+    match (&before.codec_identity, &after.codec_identity) {
+        (Some(from), Some(to)) if from != to => Some(encrypted_identity_change_reason(
+            table,
+            &after.name,
+            from,
+            to,
+        )),
+        (None, Some(to)) if before.codec.is_some() => {
+            Some(unrecorded_identity_reason(table, &after.name, to))
+        }
+        _ => None,
+    }
+}
+
 fn emit_alter_column(
     parent: &TableSchema,
     before: &ColumnSchema,
@@ -2276,15 +2315,12 @@ fn emit_alter_column(
     // A changed identity for a column encrypted on both sides cannot be
     // migrated by any generated SQL: it would need every value decrypted
     // under the old identity and re-encrypted under the new one. A missing
-    // `before` identity (a snapshot written before identities were
-    // recorded) is not a change — the projection's identity is recorded the
-    // next time the snapshot is written.
-    if let (Some(from), Some(to)) = (&before.codec_identity, &after.codec_identity)
-        && from != to
-    {
-        ops.push(SchemaOperation::Unsupported {
-            reason: encrypted_identity_change_reason(&table, &after.name, from, to),
-        });
+    // `before` identity on an encrypted column (a snapshot written before
+    // identities were recorded) is refused too: the differ cannot tell
+    // whether the owning model was renamed since, so the operator adopts the
+    // current identity explicitly (`compose --adopt-codec-identities`).
+    if let Some(reason) = encrypted_identity_refusal(&table, before, after) {
+        ops.push(SchemaOperation::Unsupported { reason });
         return;
     }
     {
@@ -5645,17 +5681,81 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_without_a_recorded_identity_is_not_a_transition() {
-        // A snapshot written before identities were recorded: the projection
-        // now carries one, nothing else differs, and no migration results.
+    fn a_snapshot_without_a_recorded_identity_is_refused_until_adopted() {
+        // A snapshot written before identities were recorded: the differ
+        // cannot tell the unchanged model from one renamed since, so both
+        // are refused rather than silently recording the current identity.
         let before = build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        for owner in ["Secret", "RenamedSecret"] {
+            let after = with_identity(
+                build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+                Some((owner, "token")),
+            );
+            let delta = diff_schemas(&before, &after, empty_global());
+            let reason = unsupported_reason(&delta).expect("unrecorded identity is refused");
+            assert!(
+                reason.contains("records no storage identity for encrypted column `token`"),
+                "{reason}"
+            );
+            assert!(
+                reason.contains(&format!("(`{owner}`, `token`)")),
+                "{reason}"
+            );
+            assert!(reason.contains("--adopt-codec-identities"), "{reason}");
+            assert!(
+                delta
+                    .operations
+                    .iter()
+                    .all(|op| matches!(op, SchemaOperation::Unsupported { .. })),
+                "{:?}",
+                delta.operations
+            );
+        }
+
+        // Adoption records the projection's identity; the snapshot then
+        // diffs empty against the same models.
         let after = with_identity(
             build_codec_table("BYTEA", Some("aes256_gcm_v1")),
             Some(("Secret", "token")),
         );
-        let delta = diff_schemas(&before, &after, empty_global());
+        let mut snapshots = BTreeMap::from([(empty_global(), before)]);
+        let models = BTreeMap::from([(empty_global(), after.clone())]);
+        let adopted = crate::migrate::adopt_codec_identities(&mut snapshots, &models);
+        assert_eq!(
+            adopted,
+            vec![crate::migrate::AdoptedCodecIdentity {
+                bucket: empty_global(),
+                table: "vault".to_string(),
+                column: "token".to_string(),
+                owner: "Secret".to_string(),
+            }]
+        );
+        let delta = diff_schemas(&snapshots[&empty_global()], &after, empty_global());
         assert!(delta.operations.is_empty(), "{:?}", delta.operations);
-        assert!(matches!(delta.classification, Classification::NoOp));
+        // A second adoption finds nothing left to record.
+        assert!(crate::migrate::adopt_codec_identities(&mut snapshots, &models).is_empty());
+    }
+
+    #[test]
+    fn adoption_skips_columns_the_projection_does_not_encrypt_the_same_way() {
+        let before = build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        // The projection swapped the codec: nothing is adopted, and the
+        // differ reports the codec change itself.
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v2")),
+            Some(("Secret", "token")),
+        );
+        let mut snapshots = BTreeMap::from([(empty_global(), before)]);
+        let models = BTreeMap::from([(empty_global(), after)]);
+        assert!(crate::migrate::adopt_codec_identities(&mut snapshots, &models).is_empty());
+        // A bucket the projection no longer has is left alone.
+        let other = BucketKey {
+            database: "main".to_string(),
+            app: "gone".to_string(),
+        };
+        let mut snapshots =
+            BTreeMap::from([(other, build_codec_table("BYTEA", Some("aes256_gcm_v1")))]);
+        assert!(crate::migrate::adopt_codec_identities(&mut snapshots, &models).is_empty());
     }
 
     #[test]

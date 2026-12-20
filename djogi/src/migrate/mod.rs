@@ -186,7 +186,8 @@ pub use seed::{
 };
 pub use segment::{MigrationPlan, Segment, SegmentKind, plan_delta};
 pub use snapshot::{
-    SnapshotError, load_snapshot, parse_snapshot_bytes, save_snapshot, serialize_snapshot,
+    AdoptedCodecIdentity, SnapshotError, adopt_codec_identities, load_snapshot,
+    parse_snapshot_bytes, save_snapshot, serialize_snapshot,
 };
 pub use sql::{LossyRollbackKind, LossyRollbackWarning, OperationSql, SqlEmitError, lower_delta};
 pub use status::{

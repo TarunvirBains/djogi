@@ -487,10 +487,21 @@ Either change leaves every existing value undecryptable unless each one is
 decrypted under the old identity and re-encrypted under the new one, which
 needs a hand-written migration run during a maintenance window.
 
-A snapshot written by an earlier release has no recorded identities; the
-first migration composed with this release records them. Compose and apply a
-migration before renaming a model with encrypted columns, so the snapshot
-holds the identity the rename would change.
+A snapshot written by an earlier release records the codec of an encrypted
+column but not its identity, so it cannot show whether the owning model was
+renamed since — and a rename made before the next compose would otherwise
+go unnoticed, leaving every stored value undecryptable. Compose therefore
+refuses such a column until its identity is established explicitly:
+
+1. Confirm the identity the refusal names: with the build you are about to
+   compose from, read an existing row of each listed model (`Model::get`);
+   a row that decodes proves its values were written under that model's
+   name. A `FieldCodecDecode` error means the model was renamed since —
+   restore its old name first.
+2. Run `djogi migrations compose --adopt-codec-identities`. It prints every
+   identity it adopts and writes it into the bucket's `schema_snapshot.json`
+   (review the diff), then composes as usual; later composes check
+   renames against the recorded identity.
 
 ## Ciphertext layout
 

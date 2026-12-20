@@ -244,8 +244,12 @@ pub struct ColumnSchema {
     /// the differ refuses such a transition (a model rename, or a rename of
     /// the encrypted column) instead of composing a migration for it.
     /// `Some` exactly when [`Self::codec`] is `Some` in a projection;
-    /// `None` for plaintext columns and for snapshots written before the
-    /// identity was recorded, which record it at their next rewrite.
+    /// `None` for plaintext columns and for encrypted columns of snapshots
+    /// written before the identity was recorded. The differ refuses such an
+    /// encrypted column — it cannot tell whether the owning model was
+    /// renamed since — until the identity is adopted explicitly
+    /// ([`crate::migrate::adopt_codec_identities`], run by
+    /// `djogi migrations compose --adopt-codec-identities`).
     /// Omitted from the serialized snapshot when `None`, so plaintext
     /// columns serialize as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]

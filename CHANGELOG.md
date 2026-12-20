@@ -135,6 +135,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Snapshots without recorded encrypted-column identities must adopt
+  them explicitly.** A migration snapshot written before encrypted-column
+  identities were recorded holds the codec but not the identity, and the
+  differ silently recorded the current projection's identity at the next
+  compose — so a model renamed before that compose went undetected and
+  left every stored value undecryptable. Compose now refuses such a column
+  (an unsupported change naming the identity the current models would
+  bind it to) until the operator confirms it and reruns with the new
+  `djogi migrations compose --adopt-codec-identities`, which prints each
+  adopted identity and writes it into the bucket's snapshot. The new
+  `migrate::adopt_codec_identities` implements the step (#514).
+
 - **Outbox rows record a payload version, and the worker publishes only
   verified payloads.** Outbox tables gain `payload_version SMALLINT NOT NULL
   DEFAULT 0` and a `quarantined` state. Every framework writer stamps

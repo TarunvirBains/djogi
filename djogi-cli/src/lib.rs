@@ -410,6 +410,17 @@ pub enum MigrationsCommand {
         /// it does not read the pending JSON's `checksum_up` field.
         #[arg(long, default_value_t = false)]
         force_overwrite: bool,
+        /// Record the storage identity of every encrypted column whose
+        /// snapshot predates recorded identities, as the current models
+        /// bind it, before composing. Compose refuses such a column until
+        /// its identity is adopted, because a model renamed since the
+        /// snapshot was written would leave its stored values
+        /// undecryptable: confirm each listed model wrote the values —
+        /// reading an existing row through it decodes — then pass this
+        /// flag. Each adopted identity is printed and written to the
+        /// bucket's snapshot.
+        #[arg(long, default_value_t = false)]
+        adopt_codec_identities: bool,
         /// Workspace root override. Defaults to the current working
         /// directory.
         #[arg(long)]
@@ -1001,6 +1012,7 @@ fn dispatch_command(
                 name,
                 allow_destructive,
                 force_overwrite,
+                adopt_codec_identities,
                 workspace,
             } => {
                 if provider.models().is_empty() {
@@ -1010,8 +1022,11 @@ fn dispatch_command(
                 migrations::compose_cmd(
                     provider,
                     name.as_str(),
-                    *allow_destructive,
-                    *force_overwrite,
+                    migrations::ComposeFlags {
+                        allow_destructive: *allow_destructive,
+                        force_overwrite: *force_overwrite,
+                        adopt_codec_identities: *adopt_codec_identities,
+                    },
                     workspace.clone(),
                 )
             }

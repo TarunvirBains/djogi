@@ -237,6 +237,81 @@ pub fn parse_snapshot_bytes(
     Ok(snapshot)
 }
 
+/// One storage identity [`adopt_codec_identities`] recorded in a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptedCodecIdentity {
+    /// Bucket whose snapshot recorded it.
+    pub bucket: super::projection::BucketKey,
+    /// Table the encrypted column belongs to (its snapshot name).
+    pub table: String,
+    /// The encrypted column.
+    pub column: String,
+    /// The Rust type name of the model its values are now bound to.
+    pub owner: String,
+}
+
+/// Record, in `snapshots`, the storage identity the current projection
+/// (`models`) gives every encrypted column whose snapshot entry has none,
+/// and return what was recorded.
+///
+/// An encrypted column's values are authenticated under its owning model's
+/// Rust type name and the column name. A snapshot written before those
+/// identities were recorded holds the codec without the identity, so the
+/// differ cannot tell whether the owning model was renamed since — after
+/// which every stored value is undecryptable — and refuses to compose until
+/// the identities are established. Adoption is that explicit step: the
+/// operator confirms the current models are the ones that wrote the values
+/// (reading an existing row through each one decodes without error) and
+/// runs `djogi migrations compose --adopt-codec-identities`, which calls
+/// this, prints each adopted identity and writes the updated snapshots.
+///
+/// A column is adopted only when the projection's bucket holds the same
+/// table — by name, or as the table a rename names in `renamed_from` — and
+/// in it the same column with the same codec. Anything else (a codec
+/// change, a column now plain, a table that moved buckets) is left for the
+/// differ to report.
+pub fn adopt_codec_identities(
+    snapshots: &mut std::collections::BTreeMap<super::projection::BucketKey, AppliedSchema>,
+    models: &std::collections::BTreeMap<super::projection::BucketKey, AppliedSchema>,
+) -> Vec<AdoptedCodecIdentity> {
+    let mut adopted = Vec::new();
+    for (bucket, snapshot) in snapshots.iter_mut() {
+        let Some(projected) = models.get(bucket) else {
+            continue;
+        };
+        for (table_name, table) in snapshot.models.iter_mut() {
+            let projected_table = projected.models.get(table_name).or_else(|| {
+                projected
+                    .models
+                    .values()
+                    .find(|t| t.renamed_from.as_deref() == Some(table_name.as_str()))
+            });
+            let Some(projected_table) = projected_table else {
+                continue;
+            };
+            for column in table.columns.iter_mut() {
+                if column.codec.is_none() || column.codec_identity.is_some() {
+                    continue;
+                }
+                let projected_column = projected_table
+                    .columns
+                    .iter()
+                    .find(|c| c.name == column.name && c.codec == column.codec);
+                if let Some(identity) = projected_column.and_then(|c| c.codec_identity.clone()) {
+                    adopted.push(AdoptedCodecIdentity {
+                        bucket: bucket.clone(),
+                        table: table_name.clone(),
+                        column: column.name.clone(),
+                        owner: identity.owner.clone(),
+                    });
+                    column.codec_identity = Some(identity);
+                }
+            }
+        }
+    }
+    adopted
+}
+
 /// Strip a UTF-8 BOM (`EF BB BF`) if the slice starts with one.
 /// Editors and some toolchains insert a BOM into JSON files; tolerate
 /// it on read but never emit it ourselves.
