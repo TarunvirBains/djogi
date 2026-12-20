@@ -1859,7 +1859,10 @@ mod tests {
         let raised = DbError::synthetic_sqlstate("P0001", "secret canary raised by a trigger");
         for err in [data, raised] {
             let text = format!("{err} {err:?}");
-            assert!(!text.contains("canary"), "{text}");
+            assert!(
+                !text.contains("canary"),
+                "`DbError` formats the server's message"
+            );
             assert!(err.source().is_none());
         }
     }
@@ -1870,7 +1873,10 @@ mod tests {
             .expect_err("a string is not a u32")
             .into();
         let text = format!("{err} {err:?}");
-        assert!(!text.contains("canary"), "{text}");
+        assert!(
+            !text.contains("canary"),
+            "a JSON error formats the input it rejected"
+        );
         match err {
             DjogiError::Serde(json) => {
                 assert_eq!(json.category(), JsonErrorCategory::Data);

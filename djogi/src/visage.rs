@@ -689,7 +689,10 @@ mod tests {
             LeakyError(CANARY.to_string()),
         );
         let text = format!("{err} {err:?} {err:#?}");
-        assert!(!text.contains(CANARY), "{text}");
+        assert!(
+            !text.contains(CANARY),
+            "the presentation error formats the codec's message"
+        );
         assert!(text.contains("LeakyError"), "{text}");
         let source = std::error::Error::source(&err).expect("failure is the source");
         assert!(!source.to_string().contains(CANARY));

@@ -699,7 +699,10 @@ mod tests {
             created_at: OffsetDateTime::UNIX_EPOCH,
         };
         let text = format!("{row:?} {row:#?}");
-        assert!(!text.contains("debug-canary"), "{text}");
+        assert!(
+            !text.contains("debug-canary"),
+            "`OutboxRow` `Debug` formats its payload"
+        );
         assert!(text.contains("payload_version"), "{text}");
         assert!(text.contains("bytes"), "{text}");
     }

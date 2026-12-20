@@ -1458,10 +1458,13 @@ mod tests {
         .expect_err("refused");
         let text = format!("{err} {err:?}");
         assert!(
+            !text.contains("canary-plaintext"),
+            "the refusal formats the operand's value"
+        );
+        assert!(
             text.contains("`token`") && text.contains("`vaults`"),
             "{text}"
         );
-        assert!(!text.contains("canary-plaintext"), "{text}");
     }
 
     // ── Debug output carries no query value ─────────────────────────────
@@ -1469,14 +1472,12 @@ mod tests {
     const CANARY: &str = "canary-7f3a-secret";
     const CANARY_INT: i64 = 424_242_424;
 
+    /// A failure names `label`, never the rendering that carried a canary.
     fn assert_redacted(label: &str, debug: String) {
-        assert!(
-            !debug.contains(CANARY),
-            "{label} leaked the canary: {debug}"
-        );
+        assert!(!debug.contains(CANARY), "{label} leaked the canary");
         assert!(
             !debug.contains(&CANARY_INT.to_string()),
-            "{label} leaked the numeric canary: {debug}"
+            "{label} leaked the numeric canary"
         );
     }
 

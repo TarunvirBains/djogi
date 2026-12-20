@@ -114,7 +114,10 @@ async fn driver_diagnostics_carry_no_values(mut ctx: djogi::DjogiContext) {
         .await
         .expect_err("text cannot bind to a BYTEA column");
     let err_text = format!("{err} {err:?}");
-    assert!(!err_text.contains(CANARY), "{err_text}");
+    assert!(
+        !err_text.contains(CANARY),
+        "the bind error formats the bound value"
+    );
 
     // An interval value is bound, not inlined into the SQL text.
     let window = time::Duration::microseconds(CANARY_MICROS);
@@ -143,42 +146,38 @@ async fn driver_diagnostics_carry_no_values(mut ctx: djogi::DjogiContext) {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
+    // The canary checks run first and name the leak, never the line that
+    // carried it; once they pass, printing the captured lines is safe.
     let logs = LOG_LINES.lock().expect("logs").clone();
-    assert!(
-        logs.iter()
-            .any(|line| line.contains("executing statement") && line.contains("<redacted>")),
-        "the driver's parameter log must have been captured, redacted: {logs:#?}"
-    );
     for line in &logs {
-        assert!(
-            !line.contains(CANARY),
-            "a log line carried a bound value: {line}"
-        );
+        assert!(!line.contains(CANARY), "a log line carried a bound value");
         assert!(
             !line.contains(&CANARY_MICROS.to_string()),
-            "a log line carried the interval value: {line}"
+            "a log line carried the interval value"
         );
         assert!(
             !line.contains("SET LOCAL can only be used"),
             "the driver logged a server notice's text: {line}"
         );
     }
+    assert!(
+        logs.iter()
+            .any(|line| line.contains("executing statement") && line.contains("<redacted>")),
+        "the driver's parameter log must have been captured, redacted: {logs:#?}"
+    );
 
     let events = EVENTS.lock().expect("events").clone();
+    for event in &events {
+        assert!(!event.contains(CANARY), "an event carried a bound value");
+        assert!(
+            !event.contains("SET LOCAL can only be used"),
+            "an event carried a notice's text: {event}"
+        );
+    }
     assert!(
         events
             .iter()
             .any(|e| e.contains("server notice") && e.contains("25P01")),
         "the notice must be recorded structurally: {events:#?}"
     );
-    for event in &events {
-        assert!(
-            !event.contains(CANARY),
-            "an event carried a bound value: {event}"
-        );
-        assert!(
-            !event.contains("SET LOCAL can only be used"),
-            "an event carried a notice's text: {event}"
-        );
-    }
 }

@@ -2173,7 +2173,9 @@ async fn database_errors_do_not_format_row_values(mut ctx: djogi::DjogiContext) 
         .await
         .expect_err("a duplicate unique key must fail");
     let text = format!("{err} {err:?} {err:#?}");
-    assert!(!text.contains(KEY), "{text}");
+    // A failure names the leak, never the text that carried it; the
+    // SQLSTATE check below prints the text only once the key is absent.
+    assert!(!text.contains(KEY), "the error formats the row's key value");
     assert!(text.contains("23505"), "{text}");
     match &err {
         DjogiError::Db(db) => {

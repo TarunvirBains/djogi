@@ -230,7 +230,7 @@ async fn remediation_lists_quarantined_rows_and_purges_unverified_ones(mut ctx: 
     let text = format!("{listed:?}");
     assert!(
         !text.contains("legacy-plaintext-canary"),
-        "listing carries no payload: {text}"
+        "the quarantine listing carries a payload"
     );
 
     // Disposal removes every unverified row in every state.
@@ -332,7 +332,10 @@ async fn failed_publishes_record_no_provider_text(mut ctx: DjogiContext) {
     let row = rows.into_iter().next().expect("the verified event");
     let failure = PublishError::Provider(Box::new(EchoingProviderError(row.payload.to_string())));
     let logged = format!("{failure} {failure:?}");
-    assert!(!logged.contains("fails-to-publish"), "{logged}");
+    assert!(
+        !logged.contains("fails-to-publish"),
+        "the publish failure formats the provider's text"
+    );
     worker::mark_failed(&mut ctx, OUTBOX, row.id, &failure)
         .await
         .expect("mark failed");

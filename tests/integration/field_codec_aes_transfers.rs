@@ -444,12 +444,21 @@ async fn visages_decode_encrypted_fields_and_present_them_once(mut ctx: djogi::D
         );
 
         // `Debug` never prints an encrypted field, whatever its presentation.
+        // A failure names the field, never the rendering that carried it.
         let debug = format!("{queried:?} {queried:#?} {public:?}");
-        assert!(!debug.contains(&model.token), "{debug}");
-        assert!(debug.contains(&model.label), "{debug}");
+        assert!(
+            !debug.contains(&model.token),
+            "`Debug` carries the decrypted `token` of {}",
+            model.label
+        );
         if let Some(memo) = &model.memo {
-            assert!(!debug.contains(memo.as_str()), "{debug}");
+            assert!(
+                !debug.contains(memo.as_str()),
+                "`Debug` carries the decrypted `memo` of {}",
+                model.label
+            );
         }
+        assert!(debug.contains(&model.label), "{debug}");
     }
 
     // The restricted handle filters on presence.
@@ -484,7 +493,10 @@ async fn visages_decode_encrypted_fields_and_present_them_once(mut ctx: djogi::D
         .await
         .expect_err("the export codec rejects this token");
     let text = format!("{err} {err:?}");
-    assert!(!text.contains("reject-me-token"), "{text}");
+    assert!(
+        !text.contains("reject-me-token"),
+        "the presentation error carries the rejected value"
+    );
     assert!(text.contains("RejectedValue"), "{text}");
     let in_memory = PresentedVaultExport::try_from(&rejected)
         .expect_err("the in-memory export rejects the same token");

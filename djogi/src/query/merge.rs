@@ -2165,7 +2165,10 @@ mod tests {
                 vec![label.merge_insert_value(CANARY.to_string())],
             );
             for text in [format!("{stmt:?}"), format!("{stmt:#?}")] {
-                assert!(!text.contains(CANARY), "{text}");
+                assert!(
+                    !text.contains(CANARY),
+                    "`MergeStmt` `Debug` formats a value"
+                );
                 assert!(text.contains("label"), "{text}");
             }
         }

@@ -786,11 +786,8 @@ mod ring_isolation_tests {
                     kind: MissingKeyKind::Malformed,
                 } => {
                     let text = format!("{err} {err:?}");
+                    assert!(!text.contains("not-64"), "the error echoes the key value");
                     assert!(text.contains("DJOGI_FIELD_CODEC_KEY_0"), "{text}");
-                    assert!(
-                        !text.contains("not-64"),
-                        "the key value is never echoed: {text}"
-                    );
                 }
                 other => panic!("expected a malformed entry at index 0, got {other:?}"),
             },
@@ -877,8 +874,12 @@ mod ring_isolation_tests {
                     text.push_str(&format!(" {inner} {inner:?}"));
                     source = inner.source();
                 }
-                assert!(!text.contains("canary"), "{text}");
-                assert!(!text.contains("99"), "{text}"); // 'c' = 0x63 = 99 as a byte list
+                assert!(!text.contains("canary"), "the error carries the plaintext");
+                // 'c' = 0x63 = 99, as a byte list would print it.
+                assert!(
+                    !text.contains("99"),
+                    "the error carries the plaintext's bytes"
+                );
                 assert!(matches!(err, CodecError::InvalidUtf8 { valid_up_to: 17 }));
             },
         );

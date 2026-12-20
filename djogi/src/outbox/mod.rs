@@ -721,9 +721,12 @@ mod tests {
         let err = __macro_support::EventColumns::default()
             .column("broken", &Failing)
             .expect_err("a failing column fails the payload");
-        assert!(matches!(err, DjogiError::Serde(_)), "{err:?}");
         let text = format!("{err} {err:?} {err:#?}");
-        assert!(!text.contains("column-canary-value"), "{text}");
+        assert!(
+            !text.contains("column-canary-value"),
+            "the payload error formats the serializer's message"
+        );
+        assert!(matches!(err, DjogiError::Serde(_)), "{err:?}");
     }
 
     #[test]

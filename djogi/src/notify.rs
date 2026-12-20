@@ -850,7 +850,10 @@ mod tests {
                 .err()
                 .expect("must not decode");
             let text = format!("{err} {err:?} {err:#?}");
-            assert!(!text.contains("canary"), "{text}");
+            assert!(
+                !text.contains("canary"),
+                "a decode error carries text from the notification"
+            );
         }
         let err = decode_payload::<FakeModel>(r#"{"kind":"create","id":"id-canary"}"#)
             .err()

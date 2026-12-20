@@ -619,7 +619,10 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
     // The codec's error quoted the rejected value; the visage error keeps
     // only its type name.
     let text = format!("{err} {err:?} {err:#?}");
-    assert!(!text.contains("fail-on-fetch"), "{text}");
+    assert!(
+        !text.contains("fail-on-fetch"),
+        "the visage error carries the rejected value"
+    );
     match err {
         DjogiError::Visage(VisageError::PresentationCodec {
             model,
@@ -651,7 +654,10 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
     let in_memory = UserWithFailingFetchCodecPublic::try_from(&user)
         .expect_err("the in-memory conversion surfaces the codec error");
     let text = format!("{in_memory} {in_memory:?}");
-    assert!(!text.contains("fail-on-fetch"), "{text}");
+    assert!(
+        !text.contains("fail-on-fetch"),
+        "the in-memory error carries the rejected value"
+    );
     assert!(text.contains("FailingFetchCodecError"), "{text}");
 }
 

@@ -3712,7 +3712,10 @@ mod tests {
                     |_| label.excluded().conflict_eq_value(CANARY.to_string()),
                 );
             for text in [format!("{stmt:?}"), format!("{stmt:#?}")] {
-                assert!(!text.contains(CANARY), "{text}");
+                assert!(
+                    !text.contains(CANARY),
+                    "the insert-select statement's `Debug` formats a value"
+                );
                 assert!(text.contains("label"), "{text}");
             }
         }

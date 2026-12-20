@@ -137,7 +137,10 @@ mod tests {
             payload: "provider-canary-payload".to_owned(),
         }));
         let text = format!("{err} {err:?} {err:#?} {}", err.failure_reason());
-        assert!(!text.contains("provider-canary"), "{text}");
+        assert!(
+            !text.contains("provider-canary"),
+            "a provider failure formats the provider's text"
+        );
         assert_eq!(err.failure_reason(), "provider error");
         assert!(err.is_retryable());
         // The provider error stays reachable for deliberate inspection.

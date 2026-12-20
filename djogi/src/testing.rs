@@ -2243,7 +2243,8 @@ mod tests {
         .expect("admin URL with userinfo accepted");
         assert!(
             !url.contains("admin:secret"),
-            "previous userinfo must be stripped; got: {url}",
+            "previous userinfo must be stripped; got: {}",
+            url.replace("admin:secret", "<userinfo>"),
         );
         assert!(
             url.contains(&format!(
