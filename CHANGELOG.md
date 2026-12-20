@@ -51,6 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identifiers change; any existing `schema_snapshot.json` containing shortened
   names will report a one-time index/constraint rename on next
   `djogi migrations compose` (#493).
+- The crate description, keywords, categories and crate-level documentation
+  no longer advertise `axum` / `auth-axum` Cargo features (which have never
+  existed), an admin UI, or shell bindings, and no longer label Djogi a web
+  framework. The `web-framework` keyword is replaced by `postgresql` and the
+  `web-programming` category is dropped, so the published metadata describes a
+  Postgres data engine. Djogi's core is web-framework-agnostic and ships no
+  per-framework features; first-party framework adapters are planned (#553).
 
 ### Fixed
 

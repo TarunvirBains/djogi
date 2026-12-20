@@ -1,12 +1,12 @@
-//! Djogi — A Model-first web framework for Rust.
-//! Define your data schema as Rust structs, and the framework derives
-//! everything else: ORM, migrations, admin UI, audit trail, shell bindings,
-//! JSONB schema handling.
+//! Djogi — a Model-first, Postgres-native data engine for Rust.
+//! Define your data schema as Rust structs, and Djogi derives the ORM,
+//! migrations, audit trail, and JSONB schema handling from them.
 //! Djogi's core is web-framework-agnostic — it owns the data layer and
-//! delegates HTTP routing/middleware/rendering to whichever Rust web
-//! framework the adopter chooses. Axum is the most-supported integration
-//! target today and ships behind the opt-in `axum` feature flag; it is not
-//! a core dependency.
+//! leaves HTTP routing, middleware, and rendering to whichever Rust web
+//! framework you choose. There are no per-framework Cargo features: keep a
+//! pool in your framework's shared state and build a [`DjogiContext`] per
+//! request. First-party adapters for popular frameworks are planned but not
+//! available yet.
 //! # Crate layout at a glance
 //! | Module | Role |
 //! |--------------|------|
