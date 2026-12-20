@@ -1015,6 +1015,45 @@ fn parity_cargo_djogi_matches_direct_adopter_bin_compose() {
     assert_eq!(direct_sql, wrapper_sql, "compose output through cargo djogi should match direct adopter djogi");
 }
 
+/// Cargo runs `cargo djogi <args>` as `cargo-djogi djogi <args>`: the
+/// subcommand name is the first argument after the executable. The wrapper
+/// must not forward it, or the adopter binary rejects the leading `djogi` as
+/// an unknown subcommand. The parity test above invokes the wrapper directly
+/// without that argument, so it cannot catch this.
+///
+/// `shell` is the probe because its refusal is the only exit-2 outcome with
+/// an exact, distinguishable message: an unknown-subcommand parse error also
+/// exits 2, so the message (and an empty stdout) is what proves the adopter
+/// binary received `shell` and not `djogi shell`.
+#[test]
+fn parity_cargo_djogi_strips_cargo_inserted_subcommand_name() {
+    let wrapper_bin = build_cargo_djogi_binary();
+    let workspace = copy_fixture_to_temp("adopter_app");
+    write_minimal_djogi_toml_with_cli(
+        &workspace,
+        "postgres://localhost/none",
+        "adopter-app-bin",
+        "djogi",
+    );
+
+    let out = Command::new(&wrapper_bin)
+        .args(["djogi", "shell"])
+        .current_dir(&workspace)
+        .output()
+        .expect("run cargo-djogi djogi shell");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "djogi shell: not available in this release",
+        "the adopter binary must receive `shell`, not `djogi shell`"
+    );
+}
+
 #[test]
 fn elephant_tracker_binary_does_not_expose_migrate_or_seed_commands() {
     let workspace = copy_elephant_tracker_workspace();
