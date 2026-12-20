@@ -138,6 +138,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
   report the encryption restriction instead of "is not an iterator".
 
+- **Driver diagnostics carry no values.** Every parameterized statement
+  passes its parameters to `tokio-postgres` through a wrapper whose `Debug`
+  is `<redacted>` (encoding still runs the parameter's own checked
+  encoder), so the driver's debug-level parameter log — written before a
+  bind's type check, even for a parameter that then fails — shows no value.
+  Pool connections now record a server notice or connection failure as a
+  `djogi::pg` tracing event with its severity and SQLSTATE only, instead of
+  the driver logging the message text. A `time::Duration` expression
+  literal is bound as an interval parameter (`$n::interval`) rather than
+  written into the SQL text.
+
 - **Query `Debug` output carries no values.** `FilterValue`, `Lookup`, the
   expression IR (literals, full-text and trigram search text, interval
   lengths, spatial geometry, aggregate separators), `Q::Ilike` / `Q::Regex`

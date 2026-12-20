@@ -685,11 +685,18 @@ impl DjogiPoolBuilder {
         // `cfg.builder()` returns the deadpool `PoolBuilder`. We finish it
         // off ourselves so we can attach `wait_timeout` — the high-level
         // `cfg.create_pool` does not expose it.
-        let mut pool_builder = cfg.builder(NoTls).map_err(|e| {
+        let pg_config = cfg.get_pg_config().map_err(|e| {
             DjogiError::Db(DbError::other(format!(
                 "DjogiPool builder: invalid config — {e}"
             )))
         })?;
+        let manager = deadpool_postgres::Manager::from_connect(
+            pg_config,
+            StructuralNoticeConnect,
+            cfg.get_manager_config(),
+        );
+        let mut pool_builder =
+            deadpool_postgres::Pool::builder(manager).config(cfg.get_pool_config());
         pool_builder = pool_builder.runtime(Runtime::Tokio1);
 
         if let Some(d) = self.wait_timeout {
@@ -732,6 +739,66 @@ impl DjogiPoolBuilder {
             inner: pool,
             url: Some(url),
             pool_id: next_pool_id(),
+        })
+    }
+}
+
+/// Opens pool connections and drives each one's message stream, recording
+/// a server notice or a connection failure as a structural `tracing` event:
+/// its severity and SQLSTATE, never its message text.
+///
+/// The driver's own connection future logs every notice's message at
+/// `info` level and the pool's default connector logs connection errors in
+/// full. A notice or error message can quote a value the server saw — a
+/// trigger's `RAISE NOTICE`, a rejected input — so neither reaches a log
+/// verbatim. Asynchronous notifications are not delivered on pool
+/// connections, exactly as with the default connector.
+struct StructuralNoticeConnect;
+
+impl deadpool_postgres::Connect for StructuralNoticeConnect {
+    fn connect(
+        &self,
+        pg_config: &tokio_postgres::Config,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        (tokio_postgres::Client, tokio::task::JoinHandle<()>),
+                        tokio_postgres::Error,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        let pg_config = pg_config.clone();
+        Box::pin(async move {
+            let (client, mut connection) = pg_config.connect(NoTls).await?;
+            let task = tokio::spawn(async move {
+                loop {
+                    match std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+                        Some(Ok(tokio_postgres::AsyncMessage::Notice(notice))) => {
+                            tracing::info!(
+                                target: "djogi::pg",
+                                severity = notice.severity(),
+                                sqlstate = notice.code().code(),
+                                "server notice",
+                            );
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(error)) => {
+                            tracing::warn!(
+                                target: "djogi::pg",
+                                sqlstate = error.code().map(|code| code.code()),
+                                closed = error.is_closed(),
+                                "connection failed",
+                            );
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+            });
+            Ok((client, task))
         })
     }
 }

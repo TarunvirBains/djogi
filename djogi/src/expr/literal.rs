@@ -141,10 +141,9 @@ impl From<crate::types::RanjIdDesc> for Expr<crate::types::RanjIdDesc> {
 
 // `time::Duration` maps to `ExprNode::IntervalLiteral` rather than
 // `FilterValue::*` because `tokio-postgres` / `postgres-types` does not ship
-// a `ToSql` impl for `time::Duration`. Instead of adding a bind parameter,
-// the emitter renders the duration as a raw SQL token
-// `INTERVAL '{microseconds} microseconds'` — so the value is embedded
-// directly in the query text.
+// a `ToSql` impl for `time::Duration`. The emitter binds the microsecond
+// count as an interval parameter (`$n::interval`), keeping the value out of
+// the query text.
 // `Expr::literal(time::Duration::days(30))` produces an `Expr<time::Duration>`
 // whose node is `ExprNode::IntervalLiteral { microseconds: 2592000000000 }`.
 // This expression composes with `Expr<time::OffsetDateTime>` arithmetic via the

@@ -560,6 +560,7 @@ dependencies = [
  "indexmap",
  "inventory",
  "libc",
+ "log",
  "password-hash",
  "phf",
  "postgres-types",

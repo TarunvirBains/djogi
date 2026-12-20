@@ -564,12 +564,14 @@ pub(crate) enum ExprNode {
         pattern: String,
     },
 
-    /// A Postgres `INTERVAL` literal derived from a `time::Duration`.
-    /// Emitted as the raw SQL token `INTERVAL '{microseconds} microseconds'`
-    /// no bind parameter is used because `tokio-postgres` / `postgres-types`
-    /// does not ship a `ToSql` impl for `time::Duration` (the `time` crate's
-    /// native duration type). Microseconds are faithful to `Duration`'s
-    /// full sub-millisecond precision.
+    /// A Postgres `INTERVAL` value derived from a `time::Duration`.
+    /// `tokio-postgres` / `postgres-types` ship no `ToSql` impl for
+    /// `time::Duration`, so the emitter binds the microsecond count as a
+    /// [`crate::Interval`] (`months = 0`, `days = 0`) parameter cast to
+    /// `interval` — `$n::interval`, the same value the literal
+    /// `INTERVAL '{microseconds} microseconds'` denotes. The value stays out
+    /// of the SQL text, which drivers and servers log. Microseconds are
+    /// faithful to `Duration`'s full sub-millisecond precision.
     /// The microsecond count is saturating-clamped to `i64` range at
     /// construction time (via [`super::literal::saturating_micros`]);
     /// Durations outside that range encode as `i64::MAX` or `i64::MIN`
@@ -583,8 +585,7 @@ pub(crate) enum ExprNode {
     /// construction from outside the crate is possible.
     IntervalLiteral {
         /// Microseconds — the full precision of `time::Duration` expressed
-        /// as a `BIGINT`-compatible count, emitted as
-        /// `INTERVAL '{microseconds} microseconds'`.
+        /// as a `BIGINT`-compatible count, bound as an interval parameter.
         microseconds: i64,
     },
 

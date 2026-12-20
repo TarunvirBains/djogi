@@ -1118,16 +1118,13 @@ pub(crate) fn emit_expr(
             acc.push_sql(column);
         }
         ExprNode::IntervalLiteral { microseconds } => {
-            // INTERVAL '{N} microseconds' — the full precision of
-            // `time::Duration` as a Postgres interval literal. The
-            // microsecond count was saturating-clamped to i64 at ExprNode
-            // construction time via `expr::literal::saturating_micros`
-            // (Durations outside ±292,277 years encode as i64::MAX/MIN).
-            // The formatted string consists solely of a decimal integer and
-            // the ASCII keyword "microseconds" — no user-controlled text
-            // reaches this arm, so pushing raw SQL is safe.
-            let literal = format!("INTERVAL '{microseconds} microseconds'");
-            acc.push_sql(&literal);
+            // Bound, never inlined: a duration can be application data, and
+            // SQL text reaches driver and server logs. `Interval` with zero
+            // months and days is the value `INTERVAL 'N microseconds'`
+            // denotes; the explicit cast keeps operator resolution as
+            // unambiguous as the literal form (`date + $n::interval`).
+            acc.push_bind(crate::Interval::new(0, 0, *microseconds));
+            acc.push_sql("::interval");
         }
 
         ExprNode::TsMatch {

@@ -190,6 +190,8 @@ figment = { workspace = true, features = ["test"] }
 rust_decimal_macros.workspace = true
 tracing-test = "0.2"
 serial_test = { workspace = true }
+# Captures the driver's `log` output in the driver-diagnostics test.
+log = "0.4"
 
 # Lihaaf v0.1 — djogi-runtime fixture gate
 #
@@ -1330,6 +1332,14 @@ harness = true
 [[test]]
 name = "verify_column_unique"
 path = "../tests/integration/verify_column_unique.rs"
+harness = true
+
+# Driver-level diagnostics (parameter logging, SQL text, server notices)
+# carry no query values. Installs process-global `log` and `tracing`
+# collectors, so it runs as its own binary.
+[[test]]
+name = "driver_diagnostics"
+path = "../tests/integration/driver_diagnostics.rs"
 harness = true
 
 # Raw-identifier fields (`r#type`) name their SQL column without the `r#`
