@@ -95,3 +95,31 @@ async fn delete_returning_publishes_its_database_snapshot(mut ctx: DjogiContext)
         ]
     );
 }
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn create_with_id_returns_the_stored_row_and_publishes_once(mut ctx: DjogiContext) {
+    let id = <HeerId as djogi::primary_key::PrimaryKeyDbGen>::generate(&mut ctx)
+        .await
+        .expect("pre-generate an id");
+    let created = CoverageEvent::create_with_id(&mut ctx, id, event("first-submit"))
+        .await
+        .expect("insert");
+    assert_eq!(created.id, id);
+    assert_eq!(created.label, "first-submit");
+
+    // A resubmission conflicts: nothing is written, and the method returns
+    // the stored row rather than the second caller's unwritten fields.
+    let duplicate = CoverageEvent::create_with_id(&mut ctx, id, event("second-submit"))
+        .await
+        .expect("a conflicting submit succeeds");
+    assert_eq!(duplicate.id, id);
+    assert_eq!(duplicate.label, "first-submit");
+    assert_eq!(duplicate.created_at, created.created_at);
+    assert_eq!(duplicate.updated_at, created.updated_at);
+
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![entry("create", id, "first-submit")],
+        "only the insert publishes"
+    );
+}

@@ -433,6 +433,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction commits instead of being dropped on a pool-backed context
   (#514).
 
+- **`create_with_id` returns the stored row on conflict and publishes its
+  event.** A resubmission that hit `ON CONFLICT (id) DO NOTHING` returned
+  the caller's own value with the id filled in, so the returned fields —
+  for an encrypted field, the second caller's plaintext — were never what
+  the database held; and an events model published no event even for the
+  insert. The conflict now returns the stored row, read the way `get`
+  reads it (`DjogiError::NotFound` when the context cannot read it), and
+  an events model publishes one `Create` event for the insert and none for
+  a conflict (#514).
+
 - **Delete events carry the deleted row.** `delete` on an events model
   published the caller's copy — possibly stale, or for a row that no longer
   existed — and ignored the affected-row count; `delete_returning`

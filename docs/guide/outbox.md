@@ -67,6 +67,10 @@ primary-key SQL type.
 
 - `Notification::create(ctx, n)` → INSERT the row, INSERT the outbox
   row.
+- `Notification::create_with_id(ctx, id, n)` → INSERT with
+  `ON CONFLICT (id) DO NOTHING`; the insert publishes one `Create` event,
+  a resubmission that hits the conflict publishes none (and returns the
+  stored row). `create_or_find` likewise publishes only when it inserts.
 - `n.save(ctx)` → UPDATE the row with RETURNING *, then INSERT an
   outbox row whose payload reflects the DB-rehydrated state (so
   trigger-mutated columns surface in the payload).

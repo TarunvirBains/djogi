@@ -701,14 +701,23 @@ async fn create_with_id_stores_ciphertext_and_round_trips(mut ctx: djogi::DjogiC
     assert_stored::<SecretBox>(&mut ctx, &id, "recovery", Some("pre-generated-recovery")).await;
 
     // A duplicate submit hits `ON CONFLICT (id) DO NOTHING`: the stored row
-    // keeps the first submission's ciphertext.
+    // keeps the first submission's ciphertext, and the method returns that
+    // stored row decoded — not the second caller's unwritten plaintext.
     let duplicate = SecretBox::create_with_id(&mut ctx, id, secret_box("second-submit", None))
         .await
         .expect("duplicate submit must not error");
     assert_eq!(duplicate.id, id);
-    let fetched = SecretBox::get(&mut ctx, id).await.expect("fetch by id");
-    assert_eq!(fetched.token, "pre-generated-token");
-    assert_eq!(fetched.recovery.as_deref(), Some("pre-generated-recovery"));
+    assert_eq!(
+        duplicate.token, "pre-generated-token",
+        "the returned row is the stored one"
+    );
+    assert_eq!(
+        duplicate.recovery.as_deref(),
+        Some("pre-generated-recovery")
+    );
+    assert_eq!(duplicate.created_at, created.created_at);
+    assert_stored::<SecretBox>(&mut ctx, &id, "token", Some("pre-generated-token")).await;
+    assert_stored::<SecretBox>(&mut ctx, &id, "recovery", Some("pre-generated-recovery")).await;
 }
 
 // ───────────────────────────────────────────────────────────────────────────

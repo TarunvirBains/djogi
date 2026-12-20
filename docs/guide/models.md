@@ -893,7 +893,7 @@ impl Article {
 }
 ```
 
-Used for form pre-generation: allocate the ID up-front via `<HeerId as PrimaryKeyDbGen>::generate(&mut ctx).await?`, render a form with the ID baked in, and submit. The emitted SQL is `INSERT INTO table (id, ...) VALUES ($1, ...) ON CONFLICT (id) DO NOTHING RETURNING *` — idempotent on retry.
+Used for form pre-generation: allocate the ID up-front via `<HeerId as PrimaryKeyDbGen>::generate(&mut ctx).await?`, render a form with the ID baked in, and submit. The emitted SQL is `INSERT INTO table (id, ...) VALUES ($1, ...) ON CONFLICT (id) DO NOTHING RETURNING ...` — idempotent on retry. A resubmission that hits the conflict writes nothing and returns the **stored** row (read the way `get` reads it), not the values it was called with; if that row is not visible to the context — row-level security hides it — the call fails with `DjogiError::NotFound`. For a `#[model(events)]` model only the insert publishes a `Create` event.
 
 ### See also
 

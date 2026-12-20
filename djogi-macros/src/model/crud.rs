@@ -2013,16 +2013,12 @@ pub fn expand(
     // no `impl Future + Send` RPITIT wrapper is needed; the compiler infers
     // `+ Send` from the executor's bound.
     // SQL: INSERT INTO {table} (id, {user_cols}) VALUES ($1, $2..$n+1)
-    // ON CONFLICT (id) DO NOTHING RETURNING *
-    // DONE_WITH_CONCERNS (limitation): when the conflict fires,
-    // `ON CONFLICT DO NOTHING` suppresses the INSERT and RETURNING * returns
-    // no rows. Rather than issue a follow-up SELECT (which would consume the
-    // executor, making transaction callers awkward), the method returns the
-    // caller-supplied `value` with `id` overwritten to the pre-generated id.
-    // The id is guaranteed correct; other fields reflect the *second* caller's
-    // input rather than the first-inserted row. A later phase will add a
-    // `get_or_create` helper that does a proper fetch-on-conflict under an
-    // explicit transaction boundary.
+    // ON CONFLICT (id) DO NOTHING RETURNING {column_list}
+    // When the conflict fires nothing is written and RETURNING yields no
+    // row; the method then reads the stored row the way `get` reads it and
+    // returns that — never the caller's value, whose fields were not
+    // written. An events model publishes its `Create` event only for the
+    // insert; the conflict changes nothing and publishes nothing.
     // -------------------------------------------------------------------------
     let create_with_id_impl = if matches!(model_attrs.pk, PkStrategy::HeerId) {
         let insert_with_id_sql = if n_user == 0 {
@@ -2037,6 +2033,54 @@ pub fn expand(
                 "INSERT INTO {table} (id, {user_col_list}) VALUES ($1, {val_list}) ON CONFLICT (id) DO NOTHING RETURNING {column_list}"
             )
         };
+        // A model without user fields binds nothing from `value`: the
+        // database fills every column, so the value carries no data.
+        let consume_fieldless_value = if n_user == 0 {
+            quote! { let _ = value; }
+        } else {
+            TokenStream::new()
+        };
+        let create_with_id_statements = quote! {
+            #consume_fieldless_value
+            #auto_set_tenant
+            let __id_i64: i64 = id.as_i64();
+            // Widened-type temporaries (empty for direct-mapped types).
+            #(#create_param_pre_decls)*
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                &__id_i64,
+                #(#create_param_entries,)*
+            ];
+            let __maybe_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
+                ctx, #insert_with_id_sql, __params,
+            )
+            .await?;
+            match __maybe_row {
+                ::std::option::Option::Some(__raw) => {
+                    let row = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)?;
+                    #emit_outbox_create
+                    ::std::result::Result::Ok(row)
+                }
+                ::std::option::Option::None => {
+                    // The id is taken: return the stored row, read as
+                    // `get` reads it. No event — nothing changed.
+                    let __existing_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                        &id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync),
+                    ];
+                    match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
+                        ctx, #get_sql, __existing_params,
+                    )
+                    .await? {
+                        ::std::option::Option::Some(__raw) => {
+                            <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)
+                        }
+                        ::std::option::Option::None => {
+                            ::std::result::Result::Err(::djogi::DjogiError::not_found(#table))
+                        }
+                    }
+                }
+            }
+        };
+        let create_with_id_scoped = event_scoped(model_attrs.events, create_with_id_statements);
 
         quote! {
             impl #impl_generics #name #ty_generics #where_clause {
@@ -2046,40 +2090,28 @@ pub fn expand(
                 /// a URL), then passes that same ID on submit. The underlying SQL uses
                 /// `ON CONFLICT (id) DO NOTHING` so that duplicate submits do not
                 /// produce a constraint-violation error.
-                /// **limitation** — on conflict (the row already exists) the
-                /// `RETURNING *` clause returns no rows and this method falls back to
-                /// returning the caller-supplied `value` with its `id` field set to the
-                /// pre-generated id. The id is correct; other fields reflect the
-                /// second caller's input rather than the originally-inserted data. A
-                /// later phase will add a proper `get_or_create` helper that fetches the
-                /// existing row when a conflict fires.
+                ///
+                /// On conflict — a row with this id already exists, such as a
+                /// resubmitted form — nothing is written and the method returns the
+                /// **stored** row, read the way [`get`](::djogi::model::Model::get)
+                /// reads it, rather than `value`: the second submission's fields were
+                /// not written, so returning them would misreport what the database
+                /// holds.
+                ///
+                /// For a `#[model(events)]` model the insert publishes exactly one
+                /// `Create` event; a conflicting call publishes none.
+                ///
+                /// # Errors
+                /// [`DjogiError::NotFound`](::djogi::DjogiError::NotFound) when the id
+                /// is taken by a row this context cannot read — row-level security
+                /// hides it, or it was deleted after the conflict. Database and codec
+                /// errors from the insert or the read.
                 pub async fn create_with_id(
                     ctx: &mut ::djogi::context::DjogiContext,
                     id: ::djogi::types::HeerId,
                     value: Self,
                 ) -> ::std::result::Result<Self, ::djogi::DjogiError> {
-                    #auto_set_tenant
-                    let __id_i64: i64 = id.as_i64();
-                    // Widened-type temporaries (empty for direct-mapped types).
-                    #(#create_param_pre_decls)*
-                    let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
-                        &__id_i64,
-                        #(#create_param_entries,)*
-                    ];
-                    let __maybe_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
-                        ctx, #insert_with_id_sql, __params,
-                    )
-                    .await?;
-                    match __maybe_row {
-                        ::std::option::Option::Some(__raw) => {
-                            <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)
-                        }
-                        ::std::option::Option::None => {
-                            let mut v = value;
-                            v.id = id;
-                            ::std::result::Result::Ok(v)
-                        }
-                    }
+                    #create_with_id_scoped
                 }
             }
         }
