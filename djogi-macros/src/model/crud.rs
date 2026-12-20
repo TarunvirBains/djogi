@@ -1049,9 +1049,7 @@ pub fn expand(
                 let __seq_val: i64 = ::djogi::__private::tokio_postgres::Row::try_get(
                     &__seq_row,
                     "last_seq",
-                ).map_err(|e| ::djogi::DjogiError::Decode(
-                    ::std::format!("sequence_within: failed to decode last_seq: {}", e)
-                ))?;
+                ).map_err(|e| ::djogi::__private::pg::decode_failure("last_seq", &e))?;
                 value.#seq_field_ident = __seq_val;
             };
             // `value` is already mutable via `create_value_binding_default`

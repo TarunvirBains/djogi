@@ -510,15 +510,11 @@ fn decode_tokens(
         let stored = match &column {
             ColumnRef::Ordinal { idx, name } => quote! {
                 ::djogi::__private::tokio_postgres::Row::try_get::<_, #stored_ty>(row, #idx)
-                    .map_err(|__e| ::djogi::DjogiError::Decode(
-                        ::std::format!("column `{}`: {}", #name, __e)
-                    ))?
+                    .map_err(|__e| ::djogi::__private::pg::decode_failure(#name, &__e))?
             },
             ColumnRef::Named(name_expr) => quote! {
                 ::djogi::__private::tokio_postgres::Row::try_get::<_, #stored_ty>(row, #name_expr)
-                    .map_err(|__e| ::djogi::DjogiError::Decode(
-                        ::std::format!("column `{}`: {}", #name_expr, __e)
-                    ))?
+                    .map_err(|__e| ::djogi::__private::pg::decode_failure(#name_expr, &__e))?
             },
         };
         return shape.wrap_decoded(codec.decode_expr(nullable, stored));
@@ -534,9 +530,7 @@ fn decode_tokens(
             },
             ColumnRef::Named(name_expr) => quote! {
                 ::djogi::__private::tokio_postgres::Row::try_get::<_, _>(row, #name_expr)
-                    .map_err(|__e| ::djogi::DjogiError::Decode(
-                        ::std::format!("column `{}`: {}", #name_expr, __e)
-                    ))?
+                    .map_err(|__e| ::djogi::__private::pg::decode_failure(#name_expr, &__e))?
             },
         };
     };

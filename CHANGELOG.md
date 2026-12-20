@@ -138,6 +138,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
   report the encryption restriction instead of "is not an iterator".
 
+- **Errors describe failures structurally.** `DbError` now formats as
+  severity and SQLSTATE plus the primary message for classes whose messages
+  name objects rather than values; the server's `DETAIL`, `HINT` and context
+  are never formatted, nor the message of a data exception (class `22`) or
+  PL/pgSQL `RAISE` (class `P0`), and the driver error is no longer exposed
+  as an error source. New accessors `severity()`, `constraint()`, `table()`,
+  `column()` and `detail()` read the server fields deliberately.
+  `DjogiError::Serde` now carries a `JsonError` (category and position)
+  instead of `serde_json::Error`, whose message can quote the value being
+  serialized. Decode failures name the column and the failure class —
+  a type mismatch keeps its type names — without the stored value or a
+  custom decoder's message. The AES codec's `CodecError::Utf8Error`
+  (which owned the decrypted bytes) is replaced by
+  `CodecError::InvalidUtf8 { valid_up_to }`.
+
 - **Driver diagnostics carry no values.** Every parameterized statement
   passes its parameters to `tokio-postgres` through a wrapper whose `Debug`
   is `<redacted>` (encoding still runs the parameter's own checked

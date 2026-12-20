@@ -1514,3 +1514,31 @@ async fn forged_operands_on_encrypted_columns_are_refused_before_sql(mut ctx: dj
     let reloaded = SecretBox::get(&mut ctx, stored.id).await.expect("reload");
     assert_eq!(reloaded.token, "tok-forged");
 }
+
+/// A database error formats its SQLSTATE and structural message but not
+/// the server's `DETAIL`, which quotes row values; the detail stays
+/// available through the explicit accessor.
+#[djogi::djogi_test(sync_models = [SecretRequest])]
+async fn database_errors_do_not_format_row_values(mut ctx: djogi::DjogiContext) {
+    const KEY: &str = "duplicate-key-canary";
+    SecretRequest::create(&mut ctx, secret_request(KEY, "tok-a", None))
+        .await
+        .expect("first create");
+    let err = SecretRequest::create(&mut ctx, secret_request(KEY, "tok-b", None))
+        .await
+        .expect_err("a duplicate unique key must fail");
+    let text = format!("{err} {err:?} {err:#?}");
+    assert!(!text.contains(KEY), "{text}");
+    assert!(text.contains("23505"), "{text}");
+    match &err {
+        DjogiError::Db(db) => {
+            assert_eq!(db.code().map(|c| c.code()), Some("23505"));
+            assert!(
+                db.detail().is_some_and(|detail| detail.contains(KEY)),
+                "the detail stays readable on request"
+            );
+            assert!(std::error::Error::source(db).is_none());
+        }
+        other => panic!("expected DjogiError::Db, got {other:?}"),
+    }
+}

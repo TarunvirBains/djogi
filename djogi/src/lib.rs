@@ -165,11 +165,11 @@ pub mod __private {
         /// `const COLUMNS`, `const COLUMN_LIST`, and an ordinal
         /// `from_pg_row` body guarded by per-column `debug_assert!`s.
         pub use crate::pg::decode::{
-            FromJoinedPgRow, FromPgRow, decode_at, decode_derived_at, decode_narrowed,
-            decode_narrowed_by_name, decode_narrowed_opt, decode_narrowed_opt_by_name,
-            decode_opt_u64_from_decimal, decode_opt_u64_from_decimal_by_name,
-            decode_u64_from_decimal, decode_u64_from_decimal_by_name, joined_alias_for_prefix,
-            try_get_scalar,
+            FromJoinedPgRow, FromPgRow, decode_at, decode_derived_at, decode_failure,
+            decode_narrowed, decode_narrowed_by_name, decode_narrowed_opt,
+            decode_narrowed_opt_by_name, decode_opt_u64_from_decimal,
+            decode_opt_u64_from_decimal_by_name, decode_u64_from_decimal,
+            decode_u64_from_decimal_by_name, joined_alias_for_prefix, try_get_scalar,
         };
         pub use ::postgres_types::{FromSql, ToSql, Type as PgType};
         pub use ::tokio_postgres::Row as PgRow;
@@ -454,7 +454,7 @@ pub use primary_key::{PrimaryKey, PrimaryKeyClientGen, PrimaryKeyDbGen};
 // `cfg(any(test, feature = "testing"))` so the generated code only compiles
 // in test or feature-enabled builds.
 pub use djogi_macros::djogi_test;
-pub use error::{DbError, DjogiError};
+pub use error::{DbError, DjogiError, JsonError, JsonErrorCategory};
 
 /// Crate-scoped `Result` alias — `Result<T, DjogiError>`.
 /// Every fallible Djogi operation returns a `DjogiError` from a single

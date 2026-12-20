@@ -82,10 +82,23 @@ fn field_codec_startup_error_summary(errors: &[crate::field_codec::CodecStartupE
 /// errors such as "commit called on a pool-backed context". Keeping that shape
 /// behind `DbError` avoids exposing `tokio_postgres` directly in the public
 /// enum while preserving the old generic database-error behavior.
-#[derive(Debug)]
+///
+/// # What `Display` and `Debug` show
+///
+/// A server error formats as its severity and SQLSTATE plus, for classes
+/// whose primary message is structural (it names objects, not values), the
+/// primary message: `ERROR 23505: duplicate key value violates unique
+/// constraint "users_email_key"`. Server `DETAIL`, `HINT` and context lines
+/// — which quote row values (`Key (email)=(…) already exists`, `Failing row
+/// contains (…)`) — are never formatted, and neither is the primary message
+/// of a data exception (SQLSTATE class `22`, which quotes the rejected
+/// input) or of a PL/pgSQL `RAISE` (class `P0`, whose text the application
+/// wrote). The driver error is not exposed as an error source either, so an
+/// error reporter walking the chain cannot reach those fields. Code that
+/// needs them reads them deliberately through [`DbError::message`] and
+/// [`DbError::detail`].
 pub struct DbError(DbErrorKind);
 
-#[derive(Debug)]
 enum DbErrorKind {
     Pg(tokio_postgres::Error),
     Message(Box<str>),
@@ -113,16 +126,56 @@ impl DbError {
         }
     }
 
-    /// Return the most useful human-readable message for this database error.
+    /// The server's severity (`ERROR`, `FATAL`, …), for a database error.
+    pub fn severity(&self) -> Option<&str> {
+        self.db().map(|db| db.severity())
+    }
+
+    /// The constraint a database error names, if any (a unique, foreign
+    /// key, check or exclusion constraint).
+    pub fn constraint(&self) -> Option<&str> {
+        self.db().and_then(|db| db.constraint())
+    }
+
+    /// The table a database error names, if any.
+    pub fn table(&self) -> Option<&str> {
+        self.db().and_then(|db| db.table())
+    }
+
+    /// The column a database error names, if any.
+    pub fn column(&self) -> Option<&str> {
+        self.db().and_then(|db| db.column())
+    }
+
+    /// The server's primary message, or the framework message.
+    ///
+    /// Read deliberately: for a data exception or a PL/pgSQL `RAISE` the
+    /// primary message can quote input or row values, which is why
+    /// `Display` omits it for those classes.
     pub fn message(&self) -> Cow<'_, str> {
         match &self.0 {
             DbErrorKind::Pg(error) => error
                 .as_db_error()
                 .map(|db| Cow::Borrowed(db.message()))
-                .unwrap_or_else(|| Cow::Owned(error.to_string())),
+                .unwrap_or_else(|| Cow::Owned(driver_summary(error))),
             DbErrorKind::Message(message) => Cow::Borrowed(message),
             #[cfg(test)]
             DbErrorKind::SyntheticDb { message, .. } => Cow::Borrowed(message),
+        }
+    }
+
+    /// The server's `DETAIL` line, if any.
+    ///
+    /// Read deliberately: it routinely quotes row values (`Key (email)=(…)
+    /// already exists`), so it is never part of `Display` or `Debug`.
+    pub fn detail(&self) -> Option<&str> {
+        self.db().and_then(|db| db.detail())
+    }
+
+    fn db(&self) -> Option<&tokio_postgres::error::DbError> {
+        match &self.0 {
+            DbErrorKind::Pg(error) => error.as_db_error(),
+            _ => None,
         }
     }
 
@@ -135,31 +188,161 @@ impl DbError {
     }
 }
 
+/// `true` when a SQLSTATE class's primary messages quote values: data
+/// exceptions (`22`) quote the rejected input, and PL/pgSQL `RAISE`
+/// (`P0`) messages are application text.
+fn message_quotes_values(code: &str) -> bool {
+    code.starts_with("22") || code.starts_with("P0")
+}
+
+/// A structural description of a driver error that is not a server error:
+/// a closed connection, a parameter type mismatch (Rust and PostgreSQL type
+/// names), or an I/O failure. Any other cause — a custom `ToSql` or
+/// `FromSql` error — can quote the value it rejected and is not formatted.
+fn driver_summary(error: &tokio_postgres::Error) -> String {
+    use std::error::Error as _;
+    if error.is_closed() {
+        return "connection closed".to_owned();
+    }
+    // The driver's `Display` names the operation only; a structural cause
+    // is appended here so the summary still says what went wrong.
+    match error.source() {
+        None => error.to_string(),
+        Some(cause)
+            if cause.downcast_ref::<postgres_types::WrongType>().is_some()
+                || cause.downcast_ref::<postgres_types::WasNull>().is_some()
+                || cause.downcast_ref::<std::io::Error>().is_some() =>
+        {
+            format!("{error}: {cause}")
+        }
+        Some(_) => format!("{error}: the value could not be converted"),
+    }
+}
+
 impl std::fmt::Display for DbError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0 {
-            DbErrorKind::Pg(error) => write!(f, "{error}"),
+            DbErrorKind::Pg(error) => match error.as_db_error() {
+                Some(db) => {
+                    let code = db.code().code();
+                    write!(f, "{} {code}", db.severity())?;
+                    if !message_quotes_values(code) {
+                        write!(f, ": {}", db.message())?;
+                    }
+                    Ok(())
+                }
+                None => f.write_str(&driver_summary(error)),
+            },
             DbErrorKind::Message(message) => write!(f, "{message}"),
             #[cfg(test)]
-            DbErrorKind::SyntheticDb { message, .. } => write!(f, "{message}"),
+            DbErrorKind::SyntheticDb { code, message } => {
+                write!(f, "ERROR {}", code.code())?;
+                if !message_quotes_values(code.code()) {
+                    write!(f, ": {message}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
 
-impl std::error::Error for DbError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match &self.0 {
-            DbErrorKind::Pg(error) => Some(error),
-            DbErrorKind::Message(_) => None,
-            #[cfg(test)]
-            DbErrorKind::SyntheticDb { .. } => None,
-        }
+impl std::fmt::Debug for DbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbError")
+            .field("sqlstate", &self.code().map(|code| code.code()))
+            .field("summary", &format_args!("{self}"))
+            .field("constraint", &self.constraint())
+            .field("table", &self.table())
+            .field("column", &self.column())
+            .finish()
     }
 }
+
+/// No source: the driver error carries the server's `DETAIL` and context,
+/// which can quote row values.
+impl std::error::Error for DbError {}
 
 impl From<tokio_postgres::Error> for DbError {
     fn from(error: tokio_postgres::Error) -> Self {
         Self(DbErrorKind::Pg(error))
+    }
+}
+
+/// A JSON serialization or parsing failure, described by category and
+/// position only. A `serde_json` message can quote the value being
+/// processed — or a serializer's own error text, which can embed anything —
+/// so the message is not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonError {
+    category: JsonErrorCategory,
+    line: usize,
+    column: usize,
+}
+
+/// The kind of a [`JsonError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JsonErrorCategory {
+    /// Reading or writing the underlying stream failed.
+    Io,
+    /// The input is not syntactically valid JSON.
+    Syntax,
+    /// The JSON or Rust value does not match the expected shape, or a
+    /// `Serialize` / `Deserialize` implementation returned an error.
+    Data,
+    /// The input ended early.
+    Eof,
+}
+
+impl JsonError {
+    /// The failure's category.
+    pub fn category(&self) -> JsonErrorCategory {
+        self.category
+    }
+
+    /// One-based line and column of a parse failure; `(0, 0)` for a
+    /// serialization failure, which has no input position.
+    pub fn position(&self) -> (usize, usize) {
+        (self.line, self.column)
+    }
+}
+
+impl std::fmt::Display for JsonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let category = match self.category {
+            JsonErrorCategory::Io => "I/O",
+            JsonErrorCategory::Syntax => "syntax",
+            JsonErrorCategory::Data => "data",
+            JsonErrorCategory::Eof => "unexpected end of input",
+        };
+        if self.line == 0 {
+            write!(f, "{category} error")
+        } else {
+            write!(
+                f,
+                "{category} error at line {} column {}",
+                self.line, self.column
+            )
+        }
+    }
+}
+
+impl std::error::Error for JsonError {}
+
+impl From<serde_json::Error> for JsonError {
+    fn from(error: serde_json::Error) -> Self {
+        use serde_json::error::Category;
+        let category = match error.classify() {
+            Category::Io => JsonErrorCategory::Io,
+            Category::Syntax => JsonErrorCategory::Syntax,
+            Category::Data => JsonErrorCategory::Data,
+            Category::Eof => JsonErrorCategory::Eof,
+        };
+        Self {
+            category,
+            line: error.line(),
+            column: error.column(),
+        }
     }
 }
 
@@ -341,13 +524,13 @@ pub enum DjogiError {
     },
 
     /// JSON serialization / deserialization failed. Raised by the
-    /// Task 6 transactional-outbox emitter when `serde_json::to_value`
-    /// cannot lower a model row into a JSON document — typically because
-    /// a user field's `Serialize` impl returned an error. Wraps the
-    /// `serde_json::Error` verbatim so the caller can inspect the
-    /// underlying failure.
+    /// transactional-outbox emitter when `serde_json::to_value` cannot lower
+    /// a model row into a JSON document — typically because a user field's
+    /// `Serialize` impl returned an error. Carries the failure's category
+    /// and position, not the `serde_json` message, which can quote the
+    /// value being serialized.
     #[error("JSON serialization error: {0}")]
-    Serde(#[from] serde_json::Error),
+    Serde(JsonError),
 
     /// Visage projection failure — raised when a `TryFrom<&Model>` impl on
     /// a generated visage cannot convert the row.
@@ -1190,6 +1373,9 @@ pub enum DjogiError {
     /// Field codec encode failed during CRUD write.
     /// Carries the model, field, and codec ID so operators can identify which
     /// protected field failed from log output. Terminal — not retryable.
+    /// `error` is the codec's own message, which describes the failure
+    /// structurally (lengths, key indices, codec IDs) and never contains
+    /// plaintext, ciphertext or key material.
     #[cfg(feature = "aes-codec")]
     #[error("field codec encode error on `{model}`.{field} (codec={codec_id}): {error}")]
     #[non_exhaustive]
@@ -1203,6 +1389,9 @@ pub enum DjogiError {
     /// Field codec decode failed during CRUD read.
     /// Carries the model, field, and codec ID so operators can identify which
     /// protected field failed from log output. Terminal — not retryable.
+    /// `error` is the codec's own message, which describes the failure
+    /// structurally (lengths, key indices, codec IDs) and never contains
+    /// plaintext, ciphertext or key material.
     #[cfg(feature = "aes-codec")]
     #[error("field codec decode error on `{model}`.{field} (codec={codec_id}): {error}")]
     #[non_exhaustive]
@@ -1260,6 +1449,13 @@ pub enum DjogiError {
         /// Offending SQL statement (truncated for log safety).
         statement: String,
     },
+}
+
+/// Bridge: a `serde_json` failure keeps its category and position only.
+impl From<serde_json::Error> for DjogiError {
+    fn from(error: serde_json::Error) -> Self {
+        DjogiError::Serde(JsonError::from(error))
+    }
 }
 
 /// Bridge: a lowering failure caused by an encrypted operand surfaces as
@@ -1519,6 +1715,46 @@ pub(crate) fn map_pg_err(e: tokio_postgres::Error) -> DjogiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn db_error_formats_structure_and_omits_value_quoting_messages() {
+        use std::error::Error as _;
+        let unique = DbError::synthetic_sqlstate(
+            "23505",
+            "duplicate key value violates unique constraint \"k\"",
+        );
+        let text = unique.to_string();
+        assert_eq!(
+            text,
+            "ERROR 23505: duplicate key value violates unique constraint \"k\""
+        );
+        let data = DbError::synthetic_sqlstate(
+            "22P02",
+            "invalid input syntax for type integer: \"canary\"",
+        );
+        let raised = DbError::synthetic_sqlstate("P0001", "secret canary raised by a trigger");
+        for err in [data, raised] {
+            let text = format!("{err} {err:?}");
+            assert!(!text.contains("canary"), "{text}");
+            assert!(err.source().is_none());
+        }
+    }
+
+    #[test]
+    fn json_errors_keep_category_and_position_only() {
+        let err: DjogiError = serde_json::from_str::<u32>("\"canary-json\"")
+            .expect_err("a string is not a u32")
+            .into();
+        let text = format!("{err} {err:?}");
+        assert!(!text.contains("canary"), "{text}");
+        match err {
+            DjogiError::Serde(json) => {
+                assert_eq!(json.category(), JsonErrorCategory::Data);
+                assert_eq!(json.position().0, 1);
+            }
+            other => panic!("expected DjogiError::Serde, got {other:?}"),
+        }
+    }
 
     #[test]
     fn not_found_displays_table_name() {

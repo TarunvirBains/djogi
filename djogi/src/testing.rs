@@ -1287,7 +1287,7 @@ pub async fn stored_ciphertext_for_test<M: crate::model::Model>(
         .first()
         .ok_or_else(|| DjogiError::not_found(M::table_name()))?;
     row.try_get::<_, Option<Vec<u8>>>(0)
-        .map_err(|e| DjogiError::Decode(format!("column `{}`: {e}", field.name)))
+        .map_err(|e| crate::pg::decode::decode_failure(field.name, &e))
 }
 
 /// Minimal outbox row shape used by integration tests.

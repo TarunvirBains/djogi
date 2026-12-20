@@ -82,8 +82,13 @@ mod error_types {
         /// rather than a panic. Holds [`getrandom::Error`] so the bare `?`
         /// operator works in `generate_nonce` via the `From` impl below.
         RngFailure(getrandom::Error),
-        /// Decrypted bytes are not valid UTF-8.
-        Utf8Error(std::string::FromUtf8Error),
+        /// Authenticated plaintext is not valid UTF-8. Carries only the
+        /// byte offset where decoding stopped — never the decrypted bytes,
+        /// which the standard library's conversion error would own.
+        InvalidUtf8 {
+            /// Length of the valid UTF-8 prefix.
+            valid_up_to: usize,
+        },
     }
 
     /// Why a specific ring index failed to load. Carried by
@@ -125,7 +130,10 @@ mod error_types {
                 CodecError::RngFailure(_) => {
                     f.write_str("OS CSPRNG failed while generating nonce")
                 }
-                CodecError::Utf8Error(e) => write!(f, "decoded bytes are not valid UTF-8: {e}"),
+                CodecError::InvalidUtf8 { valid_up_to } => write!(
+                    f,
+                    "decrypted bytes are not valid UTF-8 (valid up to byte {valid_up_to})"
+                ),
             }
         }
     }
@@ -139,8 +147,8 @@ mod error_types {
                 CodecError::AeadError(_) => None,
                 // getrandom::Error implements std::error::Error, so chain it.
                 CodecError::RngFailure(e) => Some(e),
-                CodecError::Utf8Error(e) => Some(e),
                 CodecError::MissingKey { .. }
+                | CodecError::InvalidUtf8 { .. }
                 | CodecError::RingEmpty
                 | CodecError::CiphertextTooShort
                 | CodecError::UnknownVersion(_)
@@ -163,9 +171,13 @@ mod error_types {
             CodecError::RngFailure(e)
         }
     }
+    /// Keeps only the valid-prefix length; the conversion error, and with
+    /// it the decrypted bytes, is dropped here.
     impl From<std::string::FromUtf8Error> for CodecError {
         fn from(e: std::string::FromUtf8Error) -> Self {
-            CodecError::Utf8Error(e)
+            CodecError::InvalidUtf8 {
+                valid_up_to: e.utf8_error().valid_up_to(),
+            }
         }
     }
 

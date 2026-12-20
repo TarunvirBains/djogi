@@ -1587,11 +1587,7 @@ fn decode_left_pair<T: Model + FromPgRow, Row: ValuesRow>(
     let sentinel_idx = model_col_count + Row::ARITY;
     let present: Option<bool> = pg_row
         .try_get::<_, Option<bool>>(sentinel_idx)
-        .map_err(|e| {
-            DjogiError::Decode(format!(
-                "column `__djogi_values_present` at position {sentinel_idx}: {e}"
-            ))
-        })?;
+        .map_err(|e| crate::pg::decode::decode_failure("__djogi_values_present", &e))?;
     let values_row = if present.unwrap_or(false) {
         Some(Row::decode_from(pg_row, model_col_count)?)
     } else {
@@ -1726,7 +1722,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, i64>(0)
-                .map_err(|e| DjogiError::Decode(format!("join_values count: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("join_values count", &e))
         }
     }
 
@@ -1754,7 +1750,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, bool>(0)
-                .map_err(|e| DjogiError::Decode(format!("join_values exists: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("join_values exists", &e))
         }
     }
 }
@@ -1908,7 +1904,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, i64>(0)
-                .map_err(|e| DjogiError::Decode(format!("left_join_values count: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("left_join_values count", &e))
         }
     }
 
@@ -1938,7 +1934,7 @@ where
                 .query_one(&sql, &params)
                 .await?
                 .try_get::<_, bool>(0)
-                .map_err(|e| DjogiError::Decode(format!("left_join_values exists: {e}")))?;
+                .map_err(|e| crate::pg::decode::decode_failure("left_join_values exists", &e))?;
             Ok(exists)
         }
     }
@@ -2074,7 +2070,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, i64>(0)
-                .map_err(|e| DjogiError::Decode(format!("cross_join_values count: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("cross_join_values count", &e))
         }
     }
 
@@ -2103,7 +2099,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, bool>(0)
-                .map_err(|e| DjogiError::Decode(format!("cross_join_values exists: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("cross_join_values exists", &e))
         }
     }
 }

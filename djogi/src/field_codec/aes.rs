@@ -227,32 +227,7 @@ impl FieldCodec for Aes256GcmV1 {
         field: &'static str,
         value: &String,
     ) -> Result<Vec<u8>, CodecError> {
-        load_ring()?; // no-op fast path once cached
-        let ring = CODEC_RING.get().ok_or(CodecError::RingEmpty)?;
-        let active_index = ring.len() - 1; // highest present index
-        let subkey = derive_subkey(&ring[active_index], model, field);
-        let nonce_bytes = generate_nonce()?;
-        let nonce = Nonce::<Aes256Gcm>::from_slice(&nonce_bytes);
-        let aad = format!("{model}\x00{field}");
-        // A 32-byte slice is always a valid AES-256 key, so this is an
-        // infallible-invariant assertion on a framework-controlled input, not a
-        // panic on untrusted data (same posture as the HMAC codec precedent).
-        let aead =
-            Aes256Gcm::new_from_slice(&subkey).expect("32-byte slice is a valid AES-256 key");
-        let ciphertext = aead.encrypt(
-            nonce,
-            Payload {
-                msg: value.as_bytes(),
-                aad: aad.as_bytes(),
-            },
-        )?; // From<aes_gcm::Error> — propagate rather than panic
-        // [version (1 B) | key_index (1 B) | nonce (12 B) | ciphertext + tag]
-        let mut out = Vec::with_capacity(2 + 12 + ciphertext.len());
-        out.push(0x01); // version
-        out.push(active_index as u8); // key_index
-        out.extend_from_slice(&nonce_bytes);
-        out.extend_from_slice(&ciphertext);
-        Ok(out)
+        encrypt_bytes(model, field, value.as_bytes())
     }
 
     fn decode(
@@ -260,40 +235,10 @@ impl FieldCodec for Aes256GcmV1 {
         field: &'static str,
         stored: &Vec<u8>,
     ) -> Result<String, CodecError> {
-        // Minimum valid blob: 30 bytes (1 version + 1 key_index + 12 nonce +
-        // 16 tag, even for empty plaintext).
-        if stored.len() < 30 {
-            return Err(CodecError::CiphertextTooShort);
-        }
-        let version = stored[0];
-        if version != 0x01 {
-            return Err(CodecError::UnknownVersion(version));
-        }
-        load_ring()?; // no-op fast path once cached
-        let ring = CODEC_RING.get().ok_or(CodecError::RingEmpty)?;
-        let key_index = stored[1] as usize;
-        if key_index >= ring.len() {
-            // Capture ring length at decode time so the error distinguishes
-            // "never present" from "retired".
-            return Err(CodecError::UnknownKeyIndex {
-                index: stored[1],
-                ring_len: ring.len() as u8,
-            });
-        }
-        let nonce = Nonce::<Aes256Gcm>::from_slice(&stored[2..14]);
-        let ciphertext = &stored[14..];
-        let subkey = derive_subkey(&ring[key_index], model, field);
-        let aad = format!("{model}\x00{field}");
-        let aead =
-            Aes256Gcm::new_from_slice(&subkey).expect("32-byte slice is a valid AES-256 key");
-        let plaintext = aead.decrypt(
-            nonce,
-            Payload {
-                msg: ciphertext,
-                aad: aad.as_bytes(),
-            },
-        )?; // From<aes_gcm::Error>
-        Ok(String::from_utf8(plaintext)?) // From<FromUtf8Error>
+        let plaintext = decrypt_bytes(model, field, stored)?;
+        // The conversion error owns the decrypted bytes; `From` keeps only
+        // the offset where decoding stopped and drops the bytes.
+        Ok(String::from_utf8(plaintext)?)
     }
 
     fn classify_transition<Other: FieldCodec>() -> OnlineSafetyClassification {
@@ -309,6 +254,82 @@ impl FieldCodec for Aes256GcmV1 {
             OnlineSafetyClassification::ExpandContract
         }
     }
+}
+
+/// Encrypt `plaintext` under the `(model, field)` identity with the active
+/// ring key — the body of [`Aes256GcmV1::encode`], over raw bytes.
+fn encrypt_bytes(
+    model: &'static str,
+    field: &'static str,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CodecError> {
+    load_ring()?; // no-op fast path once cached
+    let ring = CODEC_RING.get().ok_or(CodecError::RingEmpty)?;
+    let active_index = ring.len() - 1; // highest present index
+    let subkey = derive_subkey(&ring[active_index], model, field);
+    let nonce_bytes = generate_nonce()?;
+    let nonce = Nonce::<Aes256Gcm>::from_slice(&nonce_bytes);
+    let aad = format!("{model}\x00{field}");
+    // A 32-byte slice is always a valid AES-256 key, so this is an
+    // infallible-invariant assertion on a framework-controlled input, not a
+    // panic on untrusted data (same posture as the HMAC codec precedent).
+    let aead = Aes256Gcm::new_from_slice(&subkey).expect("32-byte slice is a valid AES-256 key");
+    let ciphertext = aead.encrypt(
+        nonce,
+        Payload {
+            msg: plaintext,
+            aad: aad.as_bytes(),
+        },
+    )?; // From<aes_gcm::Error> — propagate rather than panic
+    // [version (1 B) | key_index (1 B) | nonce (12 B) | ciphertext + tag]
+    let mut out = Vec::with_capacity(2 + 12 + ciphertext.len());
+    out.push(0x01); // version
+    out.push(active_index as u8); // key_index
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+/// Authenticate and decrypt a stored blob under the `(model, field)`
+/// identity — the body of [`Aes256GcmV1::decode`], before UTF-8 decoding.
+fn decrypt_bytes(
+    model: &'static str,
+    field: &'static str,
+    stored: &[u8],
+) -> Result<Vec<u8>, CodecError> {
+    // Minimum valid blob: 30 bytes (1 version + 1 key_index + 12 nonce +
+    // 16 tag, even for empty plaintext).
+    if stored.len() < 30 {
+        return Err(CodecError::CiphertextTooShort);
+    }
+    let version = stored[0];
+    if version != 0x01 {
+        return Err(CodecError::UnknownVersion(version));
+    }
+    load_ring()?; // no-op fast path once cached
+    let ring = CODEC_RING.get().ok_or(CodecError::RingEmpty)?;
+    let key_index = stored[1] as usize;
+    if key_index >= ring.len() {
+        // Capture ring length at decode time so the error distinguishes
+        // "never present" from "retired".
+        return Err(CodecError::UnknownKeyIndex {
+            index: stored[1],
+            ring_len: ring.len() as u8,
+        });
+    }
+    let nonce = Nonce::<Aes256Gcm>::from_slice(&stored[2..14]);
+    let ciphertext = &stored[14..];
+    let subkey = derive_subkey(&ring[key_index], model, field);
+    let aad = format!("{model}\x00{field}");
+    let aead = Aes256Gcm::new_from_slice(&subkey).expect("32-byte slice is a valid AES-256 key");
+    let plaintext = aead.decrypt(
+        nonce,
+        Payload {
+            msg: ciphertext,
+            aad: aad.as_bytes(),
+        },
+    )?; // From<aes_gcm::Error>
+    Ok(plaintext)
 }
 
 /// Run `f` with a specific key ring active. Acquires [`TEST_CODEC_ENV_MUTEX`] to
@@ -522,10 +543,17 @@ mod tests {
 
     #[test]
     fn codec_error_source_chaining() {
-        // Utf8Error and RngFailure chain a source; the structural variants do
-        // not, and the opaque AeadError cannot.
-        let utf8_err = String::from_utf8(vec![0xff]).unwrap_err();
-        assert!(CodecError::Utf8Error(utf8_err).source().is_some());
+        // RngFailure chains a source; the structural variants do not, the
+        // opaque AeadError cannot, and an invalid-UTF-8 plaintext keeps no
+        // source (the conversion error owns the decrypted bytes).
+        let utf8_err: CodecError = String::from_utf8(vec![b'o', b'k', 0xff])
+            .unwrap_err()
+            .into();
+        assert!(matches!(
+            utf8_err,
+            CodecError::InvalidUtf8 { valid_up_to: 2 }
+        ));
+        assert!(utf8_err.source().is_none());
 
         assert!(
             CodecError::AeadError(aes_gcm::aead::Error)
@@ -860,5 +888,32 @@ mod ring_isolation_tests {
                 None => unsafe { std::env::remove_var(&name) },
             }
         }
+    }
+
+    /// An authenticated ciphertext whose plaintext is not UTF-8 fails to
+    /// decode without the plaintext reaching the error's `Display`, `Debug`
+    /// or source chain.
+    #[test]
+    fn authenticated_invalid_utf8_reports_no_plaintext() {
+        use std::error::Error as _;
+        test_with_codec_ring(
+            &["000000000000000000000000000000000000000000000000000000000000000a"],
+            || {
+                let mut plaintext = b"canary-plaintext-".to_vec();
+                plaintext.push(0xff);
+                let stored = encrypt_bytes("Vault", "token", &plaintext).expect("encrypt");
+                let err = <Aes256GcmV1 as FieldCodec>::decode("Vault", "token", &stored)
+                    .expect_err("invalid UTF-8 must not decode");
+                let mut text = format!("{err} {err:?}");
+                let mut source = err.source();
+                while let Some(inner) = source {
+                    text.push_str(&format!(" {inner} {inner:?}"));
+                    source = inner.source();
+                }
+                assert!(!text.contains("canary"), "{text}");
+                assert!(!text.contains("99"), "{text}"); // 'c' = 0x63 = 99 as a byte list
+                assert!(matches!(err, CodecError::InvalidUtf8 { valid_up_to: 17 }));
+            },
+        );
     }
 }

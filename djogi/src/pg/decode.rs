@@ -159,7 +159,42 @@ where
         row.columns()[idx].name(),
     );
     row.try_get::<_, T>(idx)
-        .map_err(|e| DjogiError::Decode(format!("column `{}`: {}", name, e)))
+        .map_err(|e| decode_failure(name, &e))
+}
+
+/// A decode failure for `column`, described by its class only.
+///
+/// The driver's cause text and the stored value can quote row data, so
+/// neither is kept: a Rust/PostgreSQL type mismatch keeps its type names, a
+/// NULL in a non-nullable field says so, and any other conversion failure
+/// (a custom `FromSql` impl rejecting its input) reports only that the
+/// stored value could not be decoded. A driver error without a cause (an
+/// unknown column name) is structural and kept.
+#[doc(hidden)]
+pub fn decode_failure(column: &str, error: &tokio_postgres::Error) -> DjogiError {
+    use std::error::Error as _;
+    let detail = match error.source() {
+        Some(cause) => {
+            if let Some(wrong) = cause.downcast_ref::<postgres_types::WrongType>() {
+                wrong.to_string()
+            } else if cause.downcast_ref::<postgres_types::WasNull>().is_some() {
+                "unexpected NULL".to_owned()
+            } else {
+                "the stored value could not be decoded".to_owned()
+            }
+        }
+        None => error.to_string(),
+    };
+    DjogiError::Decode(format!("column `{column}`: {detail}"))
+}
+
+/// A stored value outside the field type's range, reported without the
+/// value itself.
+#[doc(hidden)]
+pub fn decode_out_of_range(column: &str) -> DjogiError {
+    DjogiError::Decode(format!(
+        "column `{column}`: the stored value is out of range for the field's type"
+    ))
 }
 
 /// Decode a derived visage projection entry at a positional index.
@@ -300,9 +335,7 @@ where
     <N as TryFrom<W>>::Error: std::fmt::Display,
 {
     let wide: W = decode_at(row, idx, name)?;
-    N::try_from(wide).map_err(|e| {
-        DjogiError::Decode(format!("column `{name}`: value {wide} out of range: {e}",))
-    })
+    N::try_from(wide).map_err(|_| decode_out_of_range(name))
 }
 
 /// Decode a nullable column stored as a wider type `W` and narrow to `N`.
@@ -323,12 +356,8 @@ where
     <N as TryFrom<W>>::Error: std::fmt::Display,
 {
     let wide: Option<W> = decode_at(row, idx, name)?;
-    wide.map(|w| {
-        N::try_from(w).map_err(|e| {
-            DjogiError::Decode(format!("column `{name}`: value {w} out of range: {e}",))
-        })
-    })
-    .transpose()
+    wide.map(|w| N::try_from(w).map_err(|_| decode_out_of_range(name)))
+        .transpose()
 }
 
 /// Convert a `rust_decimal::Decimal` to `u64`, rejecting fractional and
@@ -354,12 +383,13 @@ fn decimal_to_u64(
     // fract() returns the fractional part; for integer values it is zero.
     if !dec.fract().is_zero() {
         return Err(DjogiError::Decode(format!(
-            "column `{col}`: Decimal value {dec} has a fractional part and cannot be decoded as u64",
+            "column `{col}`: the stored NUMERIC value has a fractional part and cannot be \
+             decoded as u64",
         )));
     }
     dec.to_u64().ok_or_else(|| {
         DjogiError::Decode(format!(
-            "column `{col}`: Decimal value {dec} out of u64 range",
+            "column `{col}`: the stored NUMERIC value is out of u64 range"
         ))
     })
 }
@@ -418,12 +448,8 @@ where
 {
     let wide: W = row
         .try_get::<_, W>(col_name)
-        .map_err(|e| DjogiError::Decode(format!("column `{col_name}`: {e}")))?;
-    N::try_from(wide).map_err(|e| {
-        DjogiError::Decode(format!(
-            "column `{col_name}`: value {wide} out of range: {e}",
-        ))
-    })
+        .map_err(|e| decode_failure(col_name, &e))?;
+    N::try_from(wide).map_err(|_| decode_out_of_range(col_name))
 }
 
 /// Nullable name-based variant of [`decode_narrowed_by_name`].
@@ -440,13 +466,9 @@ where
 {
     let wide: Option<W> = row
         .try_get::<_, Option<W>>(col_name)
-        .map_err(|e| DjogiError::Decode(format!("column `{col_name}`: {e}")))?;
-    wide.map(|w| {
-        N::try_from(w).map_err(|e| {
-            DjogiError::Decode(format!("column `{col_name}`: value {w} out of range: {e}",))
-        })
-    })
-    .transpose()
+        .map_err(|e| decode_failure(col_name, &e))?;
+    wide.map(|w| N::try_from(w).map_err(|_| decode_out_of_range(col_name)))
+        .transpose()
 }
 
 /// Name-based variant of [`decode_u64_from_decimal`].
@@ -457,7 +479,7 @@ where
 pub fn decode_u64_from_decimal_by_name(row: &Row, col_name: &str) -> Result<u64, DjogiError> {
     let dec: rust_decimal::Decimal = row
         .try_get::<_, rust_decimal::Decimal>(col_name)
-        .map_err(|e| DjogiError::Decode(format!("column `{col_name}`: {e}")))?;
+        .map_err(|e| decode_failure(col_name, &e))?;
     decimal_to_u64(dec, col_name)
 }
 
@@ -472,7 +494,7 @@ pub fn decode_opt_u64_from_decimal_by_name(
 ) -> Result<Option<u64>, DjogiError> {
     let dec: Option<rust_decimal::Decimal> = row
         .try_get::<_, Option<rust_decimal::Decimal>>(col_name)
-        .map_err(|e| DjogiError::Decode(format!("column `{col_name}`: {e}")))?;
+        .map_err(|e| decode_failure(col_name, &e))?;
     dec.map(|d| decimal_to_u64(d, col_name)).transpose()
 }
 
@@ -575,6 +597,7 @@ mod tests {
             msg.contains("out of u64 range"),
             "error for out-of-range value must mention 'out of u64 range': {msg}"
         );
+        assert!(!msg.contains("18446744073709551616"), "{msg}");
     }
 
     #[test]
