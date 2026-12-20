@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `migrate::select_migration_records` for read-only comparison of both checksums and lifecycle state in each app stream (#548).
 - Added `migrate::fetch_seed_record` to check the status and checksum of a seed without running it or bootstrapping the ledger (#546).
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
