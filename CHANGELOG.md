@@ -83,6 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   null-checked through the filter struct. A method whose name matches another
   field's setter is not generated; use
   `|f| f.field_name().explicit_pg_predicate().is_null()` for that column (#318).
+- `outbox::emit_events_batch` writes one outbox row per row for any
+  `OutboxAction` in batched `INSERT`s, and with the `notify` feature sends
+  all of their notifications in one statement. Every bulk write of an
+  events model now publishes through it instead of one round trip per row;
+  `emit_save_events_batch` remains as its `Save` shorthand.
 
 - Added `migrate::select_migration_records` for read-only comparison of both checksums and lifecycle state in each app stream (#548).
 - Added `migrate::fetch_seed_record` to check the status and checksum of a seed without running it or bootstrapping the ledger (#546).
@@ -421,8 +426,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   error — could still commit the mutation without its event. Every write
   method of an events model (`create`, `save`, `delete`,
   `update_returning_pair`, `delete_returning`, `create_or_find`,
-  `bulk_create`, `bulk_upsert` and the single-row `_insecurely` wrappers that
-  delegate to them) now runs in
+  `bulk_create`, `bulk_upsert` and their `_insecurely` variants) now runs
+  in
   a framework-owned transaction on a pool-backed context, or a savepoint
   inside a transaction, so the write and its events commit together or not
   at all; inside a transaction a failed write rolls back to its own
@@ -431,6 +436,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed save keeps its changes and dirty flags for a retry, and on-commit
   callbacks registered by an events model's hooks run when the write's own
   transaction commits instead of being dropped on a pool-backed context
+  (#514).
+
+- **The `_insecurely` bulk writes publish events.** `bulk_create_insecurely`
+  and `bulk_upsert_insecurely` on an events model wrote no outbox rows at
+  all. They now publish exactly what `bulk_create` and `bulk_upsert` do —
+  one `Create` / `Save` event per returned row — in the same event scope
   (#514).
 
 - **`create_with_id` returns the stored row on conflict and publishes its

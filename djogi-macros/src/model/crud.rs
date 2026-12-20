@@ -2190,35 +2190,25 @@ pub fn expand(
         }
     };
 
-    // Outbox-per-row emission for bulk_create / bulk_upsert's
-    // rehydrated result rows. Iterate `&created` so outbox sees the
-    // DB-truth snapshot (post-RETURNING). No-op for non-events models.
-    let emit_outbox_bulk_create = if model_attrs.events {
-        quote! {
-            for __row in &created {
-                ::djogi::outbox::emit_event(
-                    ctx,
-                    __row,
-                    ::djogi::outbox::OutboxAction::Create,
-                ).await?;
+    // Outbox emission for the bulk writes' rehydrated result rows: one event
+    // per returned row, built from `&created` so the payloads are the
+    // DB-truth snapshots (post-RETURNING), and written in batches. No-op for
+    // non-events models.
+    let emit_outbox_bulk = |action: TokenStream| {
+        if model_attrs.events {
+            quote! {
+                {
+                    let __event_rows: ::std::vec::Vec<&Self> = created.iter().collect();
+                    ::djogi::outbox::emit_events_batch(ctx, &__event_rows, #action).await?;
+                }
             }
+        } else {
+            TokenStream::new()
         }
-    } else {
-        quote! {}
     };
-    let emit_outbox_bulk_save = if model_attrs.events {
-        quote! {
-            for __row in &created {
-                ::djogi::outbox::emit_event(
-                    ctx,
-                    __row,
-                    ::djogi::outbox::OutboxAction::Save,
-                ).await?;
-            }
-        }
-    } else {
-        quote! {}
-    };
+    let emit_outbox_bulk_create =
+        emit_outbox_bulk(quote! { ::djogi::outbox::OutboxAction::Create });
+    let emit_outbox_bulk_save = emit_outbox_bulk(quote! { ::djogi::outbox::OutboxAction::Save });
 
     // bulk_update's id bind — HeerId needs `.as_i64()` on each element,
     // RanjId / Serial bind directly. We route through `DjogiField::in_`
@@ -2938,6 +2928,35 @@ pub fn expand(
             format!("INSERT INTO {table} ({bulk_insert_col_list}) VALUES ");
         let insecure_bulk_returning_suffix = format!(" RETURNING {column_list}");
 
+        // The insecure bulk writes publish the same events as their ordinary
+        // counterparts, inside the same event scope.
+        let insecure_bulk_create_statements = quote! {
+                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_bulk_insert_prefix);
+                        {
+                            let mut __first = true;
+                            for row in rows.into_iter() {
+                                if __first { __first = false; } else { __acc.push_sql(", "); }
+                                #per_row_binds
+                            }
+                        }
+                        __acc.push_sql(#insecure_bulk_returning_suffix);
+                        let (__sql, __binds) = __acc.into_parts();
+                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
+                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
+                            ctx, &__sql, &__params,
+                        )
+                        .await?;
+                        let created: ::std::vec::Vec<Self> = __raw_rows
+                            .iter()
+                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
+                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
+                        #emit_outbox_bulk_create
+                        ::std::result::Result::Ok(created)
+        };
+        let insecure_bulk_create_scoped =
+            event_scoped(model_attrs.events, insecure_bulk_create_statements);
+
         // --- bulk_create_insecurely (n_user == 0: error; n_user > 0: real body) ---
         let bulk_create_insecurely_body = if n_user == 0 {
             quote! {
@@ -2976,6 +2995,8 @@ pub fn expand(
                 /// One `INSERT` round trip; framework columns are populated
                 /// by column defaults. The RLS bypass is issued via
                 /// `SET LOCAL row_security = off` before the insert.
+                /// For a `#[model(events)]` model, publishes one `Create`
+                /// event per inserted row, exactly as `bulk_create` does.
                 /// **Bypass only takes effect inside
                 /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
                 /// context the statement still executes but RLS remains active
@@ -3002,27 +3023,7 @@ pub fn expand(
                         if rows.is_empty() {
                             return ::std::result::Result::Ok(::std::vec::Vec::new());
                         }
-                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_bulk_insert_prefix);
-                        {
-                            let mut __first = true;
-                            for row in rows.into_iter() {
-                                if __first { __first = false; } else { __acc.push_sql(", "); }
-                                #per_row_binds
-                            }
-                        }
-                        __acc.push_sql(#insecure_bulk_returning_suffix);
-                        let (__sql, __binds) = __acc.into_parts();
-                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
-                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
-                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
-                            ctx, &__sql, &__params,
-                        )
-                        .await?;
-                        let created: ::std::vec::Vec<Self> = __raw_rows
-                            .iter()
-                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
-                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
-                        ::std::result::Result::Ok(created)
+                        #insecure_bulk_create_scoped
                     }
                 }
             }
@@ -3098,10 +3099,48 @@ pub fn expand(
                 }
             };
 
+            let insecure_bulk_upsert_statements = quote! {
+                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_upsert_prefix);
+                        {
+                            let mut __first = true;
+                            for row in rows.into_iter() {
+                                if __first { __first = false; } else { __acc.push_sql(", "); }
+                                #insecure_upsert_per_row_binds
+                            }
+                        }
+                        __acc.push_sql(" ON CONFLICT (");
+                        {
+                            let mut __first = true;
+                            for col in conflict_cols {
+                                if __first { __first = false; } else { __acc.push_sql(", "); }
+                                __acc.push_sql(*col);
+                            }
+                        }
+                        __acc.push_sql(")");
+                        __acc.push_sql(#insecure_do_update);
+                        let (__sql, __binds) = __acc.into_parts();
+                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
+                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
+                            ctx, &__sql, &__params,
+                        )
+                        .await?;
+                        let created: ::std::vec::Vec<Self> = __raw_rows
+                            .iter()
+                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
+                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
+                        #emit_outbox_bulk_save
+                        ::std::result::Result::Ok(created)
+            };
+            let insecure_bulk_upsert_scoped =
+                event_scoped(model_attrs.events, insecure_bulk_upsert_statements);
+
             quote! {
                 /// Bulk-upsert rows, bypassing the RLS tenant predicate.
-                /// Identical to [`bulk_upsert`] but issues
-                /// `SET LOCAL row_security = off` before the statement.
+                /// Identical to [`bulk_upsert`] — including its `Save`
+                /// event per returned row on a `#[model(events)]` model —
+                /// but issues `SET LOCAL row_security = off` before the
+                /// statement.
                 /// **Bypass only takes effect inside
                 /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
                 /// context the statement still executes but RLS remains active.
@@ -3134,36 +3173,7 @@ pub fn expand(
                         if rows.is_empty() {
                             return ::std::result::Result::Ok(::std::vec::Vec::new());
                         }
-                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_upsert_prefix);
-                        {
-                            let mut __first = true;
-                            for row in rows.into_iter() {
-                                if __first { __first = false; } else { __acc.push_sql(", "); }
-                                #insecure_upsert_per_row_binds
-                            }
-                        }
-                        __acc.push_sql(" ON CONFLICT (");
-                        {
-                            let mut __first = true;
-                            for col in conflict_cols {
-                                if __first { __first = false; } else { __acc.push_sql(", "); }
-                                __acc.push_sql(*col);
-                            }
-                        }
-                        __acc.push_sql(")");
-                        __acc.push_sql(#insecure_do_update);
-                        let (__sql, __binds) = __acc.into_parts();
-                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
-                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
-                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
-                            ctx, &__sql, &__params,
-                        )
-                        .await?;
-                        let created: ::std::vec::Vec<Self> = __raw_rows
-                            .iter()
-                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
-                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
-                        ::std::result::Result::Ok(created)
+                        #insecure_bulk_upsert_scoped
                     }
                 }
             }

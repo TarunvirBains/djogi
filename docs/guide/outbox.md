@@ -79,6 +79,10 @@ primary-key SQL type.
   removed — never the caller's possibly stale copy, nor a `before_delete`
   hook's in-memory changes. A delete that matches no row (it was already
   gone) succeeds and publishes nothing.
+- `bulk_create` / `bulk_upsert` — and their `_insecurely` variants —
+  publish one `Create` / `Save` event per row the statement returned,
+  written in batched `INSERT`s (and, with the `notify` feature, one
+  notification statement for the whole batch).
 - Raw writes that bypass `DjogiContext` (e.g. running a statement
   directly against an underlying `tokio_postgres::Client`) skip the
   outbox path entirely. The outbox is tied to `DjogiContext`, not to

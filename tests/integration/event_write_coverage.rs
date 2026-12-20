@@ -12,6 +12,22 @@ pub struct CoverageEvent {
     pub label: String,
 }
 
+/// A tenant-keyed events model, for the `_insecurely` writes.
+#[model(table = "tenant_coverage_events", pk = HeerId, events, tenant_key = "org")]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TenantCoverageEvent {
+    pub org: String,
+    pub label: String,
+}
+
+fn tenant_event(org: &str, label: &str) -> TenantCoverageEvent {
+    TenantCoverageEvent {
+        org: org.to_owned(),
+        label: label.to_owned(),
+        ..Default::default()
+    }
+}
+
 fn event(label: &str) -> CoverageEvent {
     CoverageEvent {
         label: label.to_owned(),
@@ -121,5 +137,68 @@ async fn create_with_id_returns_the_stored_row_and_publishes_once(mut ctx: Djogi
         outbox_events(&mut ctx).await,
         vec![entry("create", id, "first-submit")],
         "only the insert publishes"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [CoverageEvent])]
+async fn bulk_writes_publish_one_event_per_returned_row(mut ctx: DjogiContext) {
+    let created = CoverageEvent::bulk_create(&mut ctx, vec![event("bulk-a"), event("bulk-b")])
+        .await
+        .expect("bulk_create");
+    let mut upserted: Vec<CoverageEvent> = created.clone();
+    for row in &mut upserted {
+        row.label = format!("{}-upserted", row.label);
+    }
+    let upserted = CoverageEvent::bulk_upsert(&mut ctx, upserted, &["id"])
+        .await
+        .expect("bulk_upsert");
+    assert_eq!(
+        outbox_events(&mut ctx).await,
+        vec![
+            entry("create", created[0].id, "bulk-a"),
+            entry("create", created[1].id, "bulk-b"),
+            entry("save", upserted[0].id, "bulk-a-upserted"),
+            entry("save", upserted[1].id, "bulk-b-upserted"),
+        ]
+    );
+}
+
+#[djogi::djogi_test(sync_models = [TenantCoverageEvent])]
+async fn insecure_bulk_writes_publish_like_their_ordinary_counterparts(mut ctx: DjogiContext) {
+    let created = TenantCoverageEvent::bulk_create_insecurely(
+        &mut ctx,
+        vec![
+            tenant_event("org_a", "insecure-a"),
+            tenant_event("org_b", "insecure-b"),
+        ],
+    )
+    .await
+    .expect("bulk_create_insecurely");
+    let mut changed = created[0].clone();
+    changed.label = "insecure-upserted".to_owned();
+    TenantCoverageEvent::bulk_upsert_insecurely(&mut ctx, vec![changed], &["id"])
+        .await
+        .expect("bulk_upsert_insecurely");
+
+    let events: Vec<(String, String, String)> =
+        djogi::testing::outbox_rows_for_test(&mut ctx, "tenant_coverage_events_outbox")
+            .await
+            .expect("read outbox rows")
+            .into_iter()
+            .map(|row| {
+                let label = row.payload["label"]
+                    .as_str()
+                    .unwrap_or("<missing>")
+                    .to_owned();
+                (row.action, row.row_id, label)
+            })
+            .collect();
+    assert_eq!(
+        events,
+        vec![
+            entry("create", created[0].id, "insecure-a"),
+            entry("create", created[1].id, "insecure-b"),
+            entry("save", created[0].id, "insecure-upserted"),
+        ]
     );
 }

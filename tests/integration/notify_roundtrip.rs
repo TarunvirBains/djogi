@@ -223,6 +223,42 @@ async fn failed_pool_write_sends_no_notification(mut ctx: djogi::DjogiContext) {
     );
 }
 
+// ── Test 4 — a bulk write notifies once per row, in row order ───────────────
+#[djogi::djogi_test(sync_models = [EvtRow])]
+async fn bulk_write_notifies_once_per_row(mut ctx: djogi::DjogiContext) {
+    let pool = ctx
+        .share_pool()
+        .expect("djogi_test context must have a pool");
+    let mut rx = subscribe::<EvtRow>(&pool)
+        .await
+        .expect("subscribe must succeed");
+
+    let rows = EvtRow::bulk_create(
+        &mut ctx,
+        vec![
+            EvtRow {
+                label: "bulk-first".to_string(),
+                ..Default::default()
+            },
+            EvtRow {
+                label: "bulk-second".to_string(),
+                ..Default::default()
+            },
+        ],
+    )
+    .await
+    .expect("bulk_create");
+
+    for row in &rows {
+        let event = timeout(RECV_TIMEOUT, rx.recv())
+            .await
+            .expect("each row's notification arrives")
+            .expect("decode the event");
+        assert_eq!(event.kind, EventKind::Created);
+        assert_eq!(event.id, row.id, "notifications follow the rows' order");
+    }
+}
+
 #[djogi::djogi_test(sync_models = [EvtRow])]
 async fn multiple_subscribers_fan_out(mut ctx: djogi::DjogiContext) {
     let pool = ctx

@@ -63,7 +63,7 @@
 //! *transactional outbox* is Postgres' own ACID guarantee, not a
 //! framework-level two-phase dance.
 //!
-//! [`emit_event`] and [`emit_save_events_batch`] themselves open no scope:
+//! [`emit_event`] and [`emit_events_batch`] themselves open no scope:
 //! application code that calls them directly — to re-emit an event for an
 //! existing row, for example — runs them inside
 //! [`atomic`](crate::transaction::atomic) so the outbox row and its
@@ -71,7 +71,7 @@
 //! # Payload construction
 //! Every payload comes from the row's [`EventPayload`] impl, which
 //! `#[model(events)]` generates; [`emit_event`] and
-//! [`emit_save_events_batch`] both call it, so single-row and batched
+//! [`emit_events_batch`] both call it, so single-row and batched
 //! events share one shape.
 //!
 //! - **A model with no field encrypted at rest** serializes the whole row
@@ -244,15 +244,25 @@ where
     Ok(())
 }
 
-/// Emit one `Save` outbox row per entry in `rows` using a single batched
-/// `INSERT ... VALUES (...), (...), ...` statement.
-/// This is used by bulk `execute_returning_pairs` to preserve per-row outbox
-/// semantics without issuing one INSERT round-trip per updated row. Each
-/// payload is the row's [`EventPayload`], exactly as [`emit_event`] builds
-/// it, and every payload is built before any SQL runs.
-pub async fn emit_save_events_batch<T: EventPayload>(
+/// Emit one outbox row with `action` per entry in `rows`, batched.
+///
+/// The bulk writes — `bulk_create`, `bulk_upsert`, their `_insecurely`
+/// variants, `execute_returning_pairs`, and the queryset `update` /
+/// `delete` terminals of an events model — call this so a write of N rows
+/// issues one `INSERT ... VALUES (...), (...), ...` per chunk of rows and,
+/// with the `notify` feature, one statement for all N notifications,
+/// instead of a round trip per row. Each payload is the row's
+/// [`EventPayload`], exactly as [`emit_event`] builds it, and every payload
+/// is built before any SQL runs, so a payload that fails to build writes
+/// nothing.
+///
+/// # Errors
+/// As [`emit_event`]: [`DjogiError::Serde`] when a payload fails to build,
+/// database errors from the inserts or the notification.
+pub async fn emit_events_batch<T: EventPayload>(
     ctx: &mut DjogiContext,
     rows: &[&T],
+    action: OutboxAction,
 ) -> Result<(), DjogiError>
 where
     T::Pk: std::fmt::Display,
@@ -264,7 +274,7 @@ where
     let outbox_table = crate::migrate::naming::outbox_table_name(T::table_name());
     crate::ident::check_plain_ident(&outbox_table, false).map_err(|e| {
         DjogiError::Db(crate::error::DbError::other(format!(
-            "outbox emit_save_events_batch: invalid outbox table name {outbox_table:?}: {e:?}"
+            "outbox emit_events_batch: invalid outbox table name {outbox_table:?}: {e:?}"
         )))
     })?;
 
@@ -273,7 +283,7 @@ where
         payloads.push(row.event_payload()?);
     }
 
-    let action = OutboxAction::Save.as_sql_str();
+    let action_str = action.as_sql_str();
     for (chunk_idx, chunk) in rows
         .chunks(BULK_SAVE_INSERT_ROWS_PER_CHUNK.max(1))
         .enumerate()
@@ -289,7 +299,7 @@ where
             let base = i * 3;
             let _ = write!(sql, "(${}, ${}, ${})", base + 1, base + 2, base + 3);
             params.push(row.pk_value());
-            params.push(&action);
+            params.push(&action_str);
             params.push(&payloads[payload_base + i]);
         }
 
@@ -305,19 +315,38 @@ where
                 "notify hook: invalid channel name {channel:?}: {e:?}"
             )))
         })?;
-        for row in rows {
-            let id_str = format!("{}", row.pk_value());
-            let notify_payload = build_notify_payload(OutboxAction::Save, &id_str);
-            ctx.execute(
-                "SELECT pg_notify($1, $2)",
-                &[&channel.as_str(), &notify_payload.as_str()],
-            )
+        let notify_payloads: Vec<String> = rows
+            .iter()
+            .map(|row| build_notify_payload(action, &row.pk_value().to_string()))
+            .collect();
+        // One statement for every row's notification, sent in row order.
+        ctx.execute(BATCH_NOTIFY_SQL, &[&channel.as_str(), &notify_payloads])
             .await?;
-        }
     }
 
     Ok(())
 }
+
+/// Emit one `Save` outbox row per entry in `rows`, batched — shorthand for
+/// [`emit_events_batch`] with [`OutboxAction::Save`].
+///
+/// # Errors
+/// As [`emit_events_batch`].
+pub async fn emit_save_events_batch<T: EventPayload>(
+    ctx: &mut DjogiContext,
+    rows: &[&T],
+) -> Result<(), DjogiError>
+where
+    T::Pk: std::fmt::Display,
+{
+    emit_events_batch(ctx, rows, OutboxAction::Save).await
+}
+
+/// Notifies `$1` once per element of `$2`, in array order: the volatile
+/// `pg_notify` call is evaluated after the `ORDER BY`.
+#[cfg(feature = "notify")]
+const BATCH_NOTIFY_SQL: &str = "SELECT pg_notify($1, n.payload) \
+     FROM unnest($2::text[]) WITH ORDINALITY AS n(payload, ord) ORDER BY n.ord";
 
 /// Build the slim `{kind, id}` JSON payload for the notify hook.
 /// `serde_json::json!` (not `format!`) so a future PK type whose
@@ -343,8 +372,8 @@ fn insert_sql(outbox_table: &str) -> String {
 ///
 /// # What
 /// `#[model(events)]` implements this trait, and both outbox emitters —
-/// [`emit_event`] for single-row writes and [`emit_save_events_batch`] for
-/// bulk `execute_returning_pairs` — call it for every row they write, so
+/// [`emit_event`] for single-row writes and [`emit_events_batch`] for the
+/// bulk writes — call it for every row they write, so
 /// single and batched events share one payload shape. Application code does
 /// not normally call it.
 ///
