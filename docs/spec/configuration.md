@@ -184,6 +184,8 @@ For `djogi migrations apply`, drift refusals follow the same matrix:
 
 Djogi is framework-agnostic at the core. HTTP routing, middleware, and extraction belong to whichever Rust web framework the adopter chooses. Djogi ships no per-framework Cargo features today; first-party adapters (Axum first) are planned but not available yet.
 
+Node identity does not depend on the web framework either. `HEER_NODE_ID` and `HEER_RANJ_NODE_ID` are selected via environment and must be provisioned in `heer_nodes` before service startup. The pool does not read them: wire the selected values into the pool's `post_connect` hook (see the [pool guide](../guide/pool.md)).
+
 The rest of this section uses Axum as a concrete example of application code.
 
 Djogi does not wrap Axum in a second routing abstraction. Handlers stay ordinary Axum handlers, and the pool is accessed through standard `State` extraction.
@@ -201,7 +203,6 @@ async fn vehicle_detail(
 ```
 Planned adapter behaviour (not available yet):
 - Merges all registered app `Router`s into the root `axum::Router`
-- `HEER_NODE_ID` and `HEER_RANJ_NODE_ID` are selected via environment and must be provisioned in `heer_nodes` before service startup; wire them into the pool's `post_connect` hook
 - Configures standard `tower` middleware (tracing, request ID, optional auth)
 - Optionally runs pending migrations on boot (configurable; default on in dev, off in production)
 
