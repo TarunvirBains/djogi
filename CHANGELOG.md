@@ -53,11 +53,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `djogi migrations compose` (#493).
 - The crate description, keywords, categories and crate-level documentation
   no longer advertise `axum` / `auth-axum` Cargo features (which have never
-  existed), an admin UI, or shell bindings, and no longer label Djogi a web
-  framework. The `web-framework` keyword is replaced by `postgresql` and the
-  `web-programming` category is dropped, so the published metadata describes a
-  Postgres data engine. Djogi's core is web-framework-agnostic and ships no
-  per-framework features; first-party framework adapters are planned (#553).
+  existed), an admin UI, shell bindings, or an automatic audit trail, and no
+  longer label Djogi a web framework. The `web-framework` keyword is replaced
+  by `postgresql` and the `web-programming` category is dropped, so the
+  published metadata describes a Postgres data engine. Djogi's core is
+  web-framework-agnostic and ships no per-framework features; first-party
+  framework adapters, the shell, the admin console, and automatic CRUD history
+  are planned (#553).
+- Documentation corrections: the README attributes model generation to
+  `#[model(...)]` rather than the no-op `#[derive(Model)]` stub, the adoption
+  matrix lists the shipped `DjogiAuth` / `AuthContext` substrate instead of the
+  nonexistent `EnvAuth` and `SessionStore`, and the specs and guides no longer
+  describe `register_app!`, `App::routes()`, `DjogiAuth::from_request`, or
+  `Polygon::with_rings`, none of which exist (`Polygon::with_holes` is the real
+  constructor) (#553).
 
 ### Fixed
 
@@ -449,6 +458,11 @@ and (opt-in) an admin console. Djogi is Postgres-only by design and targets
 Postgres 18 or later. The HTTP layer is intentionally out of scope; per-framework
 integrations ship behind sub-feature flags so adopters keep whichever Rust web
 framework fits their app.
+
+*Correction (#553): the introduction above overstated this release. Shell
+bindings and the admin console were not shipped, no per-framework Cargo
+features exist, and Djogi is a data engine rather than a web framework.
+Framework adapters, the shell, and the admin console are planned.*
 
 ### Added
 
