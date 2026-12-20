@@ -98,6 +98,9 @@ pub enum OperandUse {
     /// (`UNION`, `INTERSECT`, `EXCEPT`), or carried into the row type of
     /// a cross-model set operation.
     SetOperation,
+    /// A column of a whole-row export (a Mapbox Vector Tile or Geobuf
+    /// encoding of every projected column).
+    RowExport,
 }
 
 impl std::fmt::Display for OperandUse {
@@ -117,6 +120,7 @@ impl std::fmt::Display for OperandUse {
             OperandUse::InsertTarget => "an INSERT target column",
             OperandUse::CopySource => "a value copied into another column",
             OperandUse::SetOperation => "a set-operation column",
+            OperandUse::RowExport => "a column of a whole-row export",
         })
     }
 }

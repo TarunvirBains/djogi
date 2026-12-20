@@ -144,6 +144,29 @@ where
     Ok(outer)
 }
 
+/// Validate a row-shape export against columns encrypted at rest: the
+/// queryset's filter and ordering, every annotation operand, and the
+/// exported row itself. The export encodes every projected model column
+/// into the payload, so a model projecting an encrypted column would ship
+/// its ciphertext; such an export is refused. Both terminals run this
+/// before their `none()` short-circuit and any tenant statement.
+fn check_row_export<T, A>(
+    aqs: &AnnotatedQuerySet<T, A>,
+) -> Result<(), crate::query::ProtectedOperandError>
+where
+    T: Model + FromPgRow,
+    A: IntoAggregateTuple,
+{
+    use crate::query::protected::{OperandScope, OperandUse, check_projection, check_queryset};
+    check_queryset(&aqs.qs)?;
+    aqs.aggregates.__check_operands(&OperandScope::of::<T>())?;
+    check_projection(
+        T::__djogi_table_storage(),
+        <T as FromPgRow>::COLUMNS,
+        OperandUse::RowExport,
+    )
+}
+
 // ── AsMvtTerminal ────────────────────────────────────────────────────────
 
 impl<T: Model, A: IntoAggregateTuple + Send> AsMvtTerminal<T, A>
@@ -165,6 +188,10 @@ where
     /// `Ok(Vec::new())` to keep terminal behavior ergonomic and avoid
     /// a `WasNull` decode error.
     /// # Errors
+    /// - The model projects a column encrypted at rest, or the queryset or
+    ///   an annotation uses one as an operand —
+    ///   [`crate::DjogiError::ProtectedOperand`], before the `none()`
+    ///   short-circuit.
     /// - The annotation tuple fails its `check_legality()` (e.g. an
     ///   illegal aggregate modifier survived earlier validation).
     /// - A window annotation alias collides with a `T` model column name
@@ -192,6 +219,7 @@ where
     {
         async move {
             let AsMvtTerminal { qs, agg } = self;
+            check_row_export(&qs)?;
             if qs.qs.is_empty() {
                 return Ok(Vec::new());
             }
@@ -265,6 +293,10 @@ where
     /// `Ok(Vec::new())` to keep terminal behavior ergonomic and avoid
     /// a `WasNull` decode error.
     /// # Errors
+    /// - The model projects a column encrypted at rest, or the queryset or
+    ///   an annotation uses one as an operand —
+    ///   [`crate::DjogiError::ProtectedOperand`], before the `none()`
+    ///   short-circuit.
     /// - The annotation tuple fails its `check_legality()` (e.g. an
     ///   illegal aggregate modifier survived earlier validation).
     /// - A window annotation alias collides with a `T` model column name
@@ -293,6 +325,7 @@ where
     {
         async move {
             let AsGeobufTerminal { qs, agg } = self;
+            check_row_export(&qs)?;
             if qs.qs.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1050,5 +1083,45 @@ mod tests {
             "AsGeobufTerminal::fetch_one must reject uppercase alias 'GEOM' that case-folds to \
              column 'geom', got: {result:?}"
         );
+    }
+
+    mod encrypted {
+        //! Whole-row exports cannot carry encrypted columns.
+        use super::super::*;
+        use crate::query::ProtectedOperandError;
+        use crate::query::field::FieldRef;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        fn refused(result: Result<(), ProtectedOperandError>, column: &str, usage: OperandUse) {
+            match result {
+                Err(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                }) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn exports_refuse_encrypted_projections_and_operands() {
+            // Even a `none()` queryset is validated: the terminals check
+            // before their short-circuit.
+            let mvt = QuerySet::<Vault>::new().none().as_mvt("layer");
+            refused(check_row_export(&mvt.qs), "token", OperandUse::RowExport);
+            let geobuf = QuerySet::<Vault>::new().as_geobuf("geom");
+            refused(check_row_export(&geobuf.qs), "token", OperandUse::RowExport);
+            // A model without encrypted columns exports.
+            let plain = QuerySet::<Entry>::new()
+                .filter(|_| FieldRef::<Entry, String>::new("note").eq("x".to_string()))
+                .as_mvt("layer");
+            assert_eq!(check_row_export(&plain.qs), Ok(()));
+        }
     }
 }

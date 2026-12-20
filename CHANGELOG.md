@@ -228,6 +228,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decode as the target type, so equal arity could carry ciphertext into
   another type's decoder.
 
+- **Whole-row exports refuse encrypted columns.** `as_mvt` / `as_geobuf`
+  terminals validate the queryset and annotation operands and refuse a model
+  that projects a column encrypted at rest — the export would ship its
+  ciphertext — with `DjogiError::ProtectedOperand` before the `none()`
+  short-circuit. `OperandUse` gains `RowExport`.
+
 - **Closure tables validate their key columns.** `materialize_closure` and
   closure-pair joins refuse a closure key column encrypted at rest — on the
   closure model or on a registered model of the table an overridden

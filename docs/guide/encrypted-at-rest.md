@@ -180,6 +180,9 @@ encrypted column cannot take part in them:
   type, so an arm — a model queryset or a visage queryset — that projects an
   encrypted column is refused: its ciphertext would reach another type's
   decoder.
+- **Whole-row exports** (`as_mvt`, `as_geobuf`) encode every projected
+  column into the payload, so they are refused for a model that projects an
+  encrypted column. Export a proxy that maps only the plain columns.
 
 The terminals refuse before any SQL, tenant statement or `none()`
 short-circuit. To copy rows of an encrypted model, read them and write them
