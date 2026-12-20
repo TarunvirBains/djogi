@@ -332,6 +332,9 @@ pub mod __private {
     ///   generated `{Model}Fields` accessor through.
     pub mod query {
         pub use crate::query::condition::{FilterValue, LookupOp};
+        pub use crate::query::encrypted::__macro_support::{
+            __encrypted_null_clause, __make_encrypted_field, __make_encrypted_outer_ref,
+        };
         pub use crate::query::field::djogi_field_macro_support::__make_djogi_field;
         pub use crate::query::filter::{FilterClauseParts, clauses_into_condition, clauses_into_q};
         pub use crate::query::portable::{PortablePredicateError, SqlEmitContext};
@@ -507,13 +510,14 @@ pub use query::{
     AggregateQuery, AnnotatedQuerySet, ArrayPredicate, BasicPredicate, CachedPortableQuerySet,
     ClosureModel, ConditionExt, ConflictAction, ConflictColumns, ConflictCondition, ConflictExpr,
     ConflictTarget, ConflictUpdate, CrossModelSetOpQuerySet, CteQuerySet, DjogiPortableEq,
-    ExcludedRef, ExplicitPgOrderable, FieldRef, FilterClause, InnerLateral, InsertSelectColumn,
-    InsertSelectSource, InsertSelectStmt, IntoAggregateTuple, IntoConflictColumn,
-    IntoConflictCondition, IntoConflictExpr, IntoConflictUpdates, IntoCrossArm, IntoCteBody,
-    IntoFieldFilterValue, IntoFilterValue, IntoInsertColumns, IntoPortableFieldValue, IntoSetOpArm,
-    JoinedAnnotatedQuerySet, JoinedAnnotatedRow, JoinedQuerySet, LateralQuerySet, LeftLateral,
-    Lookup, MaterializeClosureOptions, MaterializeClosureReport, MergeCounts, MergeStmt,
-    ModelCursorStream, ModelFilter, OnConflictClause, OrderExpr, OuterOrder, PairClosureKinshipSum,
+    EncryptedField, EncryptedNullable, EncryptedOuterRef, ExcludedRef, ExplicitPgOrderable,
+    FieldRef, FilterClause, InnerLateral, InsertSelectColumn, InsertSelectSource, InsertSelectStmt,
+    IntoAggregateTuple, IntoConflictColumn, IntoConflictCondition, IntoConflictExpr,
+    IntoConflictUpdates, IntoCrossArm, IntoCteBody, IntoFieldFilterValue, IntoFilterValue,
+    IntoInsertColumns, IntoPortableFieldValue, IntoSetOpArm, JoinedAnnotatedQuerySet,
+    JoinedAnnotatedRow, JoinedQuerySet, LateralQuerySet, LeftLateral, Lookup,
+    MaterializeClosureOptions, MaterializeClosureReport, MergeCounts, MergeStmt, ModelCursorStream,
+    ModelFilter, NullLookup, OnConflictClause, OrderExpr, OuterOrder, PairClosureKinshipSum,
     PairOrderExpr, PairSide, PairWindowExt, PortableQuerySet, Q, QuerySet, RawCursorStream,
     RecursiveArm, RecursiveDirection, RecursiveQuerySet, SetOpKind, SetOpQuerySet,
     UpdateAssignment, UpdateStmt, VisageExists, VisageQuerySet, except_as, intersect_as,
@@ -704,6 +708,7 @@ pub mod prelude {
         MergeCounts,
         MergeStmt,
         ModelFilter,
+        NullLookup,
         OnConflictClause,
         OrderExpr,
         OuterOrder,

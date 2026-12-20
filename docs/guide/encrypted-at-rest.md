@@ -97,6 +97,37 @@ the read path supplies, so a value written by any of them decrypts on read.
 `Tracked<String>` and `Option<Tracked<String>>` fields encrypt the same way, and
 `save` re-encrypts a dirty field under a fresh nonce.
 
+### Querying an encrypted field
+
+The stored value is randomized ciphertext, so a query cannot compare, order,
+group, aggregate, copy, or assign it — the database never sees the plaintext.
+Every generated handle for an encrypted field is restricted accordingly:
+
+- `{Model}Fields` and `{Model}SqlFields` return
+  [`EncryptedField`](https://docs.rs/djogi/latest/djogi/query/struct.EncryptedField.html),
+  which offers only `is_null()` / `is_not_null()`, and only when the field is
+  nullable. `eq`, `set`, `set_field`, `as_expr`, `asc`, aggregates, grouping
+  and `DISTINCT ON` are compile errors.
+- `{Model}OuterRef` returns `EncryptedOuterRef`, which has no operations: the
+  column cannot be a correlated subquery operand.
+- `{Model}Filter` has a setter taking `NullLookup` for a nullable encrypted
+  field and no setter for a non-nullable one.
+
+```rust
+let with_token = Account::objects()
+    .filter(|f| f.recovery_code().is_not_null())
+    .fetch_all(&mut ctx)
+    .await?;
+let without = Account::objects()
+    .filter_struct(AccountFilter::new().recovery_code(NullLookup::IsNull))
+    .count(&mut ctx)
+    .await?;
+```
+
+Read the value through a model read, and change it with `save` or the other
+model write paths, which encrypt. Plain columns of the same model keep their
+full query surface, including queryset `update`.
+
 ### Proxies share their parent's storage identity
 
 A proxy (`#[model(proxy_for = Parent)]`) reads and writes its parent's table,
@@ -166,7 +197,8 @@ column, exclusion `where` clauses, and `#[computed]` / `#[derived]` SQL are not
 parsed, so the compile-time checks prove nothing about them. Keeping encrypted
 columns out of them is the author's responsibility, as with any raw SQL.
 Queryset filters cannot compare an encrypted column with a plaintext value
-either (see [Non-goals](#non-goals)).
+either (see [Querying an encrypted field](#querying-an-encrypted-field) and
+[Non-goals](#non-goals)).
 
 ## Key management
 

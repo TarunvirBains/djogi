@@ -1,0 +1,46 @@
+error[E0277]: `EncryptedField<Vault, std::string::String>` is a column encrypted at rest; its stored ciphertext cannot be compared, ordered or aggregated
+   --> $DIR/encrypted_field_value_predicates.rs:27:52
+    |
+ 27 |     let _ = Vault::objects().filter(|f| f.secret().eq("plain".to_string()));
+    |                                                    ^^ an encrypted column offers only `is_null` / `is_not_null`
+    |
+    = help: the trait `EncryptedValueOperand` is not implemented for `EncryptedField<Vault, std::string::String>`
+    = note: read and write the value through the model; filter on presence with `is_null()` / `is_not_null()` on a nullable field
+note: required by a bound in `EncryptedField::<M, V>::eq`
+   --> djogi/src/query/encrypted.rs:149:15
+    |
+144 | impl<M: Model, V> EncryptedField<M, V> {
+...
+147 |     pub fn eq<P>(self, value: P) -> Condition
+148 |     where
+149 |         Self: EncryptedValueOperand,
+    |               ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `EncryptedField::<M, V>::eq`
+
+error[E0599]: no method named `in_` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_value_predicates.rs:28:51
+   |
+28 |     let _ = Vault::objects().filter(|f| f.token().in_(vec![Some("a".to_string())]));
+   |                                                   ^^^ method not found in `EncryptedField<Vault, Option<std::string::String>>`
+
+error[E0599]: no method named `some` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_value_predicates.rs:29:51
+   |
+29 |     let _ = Vault::objects().filter(|f| f.token().some().eq("a".to_string()));
+   |                                                   ^^^^ method not found in `EncryptedField<Vault, Option<std::string::String>>`
+
+error[E0599]: no method named `explicit_pg_predicate` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_value_predicates.rs:30:52
+   |
+30 |     let _ = Vault::objects().filter(|f| f.secret().explicit_pg_predicate().contains("a"));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^ method not found in `EncryptedField<Vault, std::string::String>`
+
+error[E0599]: no method named `icontains` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_value_predicates.rs:31:72
+   |
+31 |     let _ = Vault::objects().filter(|_| VaultSqlFields::new().secret().icontains("a"));
+   |                                                                        ^^^^^^^^^ method not found in `EncryptedField<Vault, std::string::String>`
+
+error: aborting due to 5 previous errors
+
+Some errors have detailed explanations: E0277, E0599.
+For more information about an error, try `rustc --explain E0277`.

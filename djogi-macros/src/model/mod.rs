@@ -454,7 +454,12 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // metadata so `{Model}SqlFields`, `{Model}Fields`, and
     // `crud::expand`'s `__djogi_emit_field_predicate` arms agree on
     // column names and Rust types.
-    let stubs = stubs::expand(&struct_item, &model_attrs, &portable_field_info);
+    let stubs = stubs::expand(
+        &struct_item,
+        &model_attrs,
+        &storage_fields,
+        &portable_field_info,
+    );
 
     // 6. {Model}Filter — runtime struct carrying `Vec<FilterClause>` with one
     // setter per user field. Separate codegen path from `{Model}Fields`;
@@ -462,7 +467,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     let filter = filter::expand(
         &struct_item,
         &model_attrs,
-        &field_attrs,
+        &storage_fields,
         &portable_field_info,
     );
 
@@ -476,7 +481,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // associated functions (no receiver) returning `OuterRef<Self, V>`
     // instead of `FieldRef<Self, V>`. Consumed by `Subquery::new` /
     // `Exists::new` when building EXISTS / scalar-subquery predicates.
-    let outer = outer_ref::expand(&struct_item, &model_attrs);
+    let outer = outer_ref::expand(&struct_item, &model_attrs, &storage_fields);
 
     // 9. Visage structs + conversion impls. Emits `{Model}Public` / `SelfView`
     // / `Admin` / `Export` plus scalar `From<&Self>` and relation-nesting

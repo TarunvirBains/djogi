@@ -1,0 +1,32 @@
+error[E0308]: mismatched types
+  --> $DIR/encrypted_field_filter_struct.rs:25:38
+   |
+25 |     let _ = VaultFilter::new().token(Lookup::Eq(Some("a".to_string())));
+   |                                ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `NullLookup`, found `Lookup<Option<String>>`
+   |                                |
+   |                                arguments to this method are incorrect
+   |
+   = note: expected enum `djogi::NullLookup`
+              found enum `djogi::Lookup<Option<std::string::String>>`
+note: method defined here
+  --> $DIR/encrypted_field_filter_struct.rs:15:9
+   |
+ 6 | #[model(table = "restricted_vaults", no_default)]
+   | -------------------------------------------------
+...
+15 |     pub token: Option<String>,
+   |         ^^^^^
+
+error[E0599]: no method named `secret` found for struct `VaultFilter` in the current scope
+  --> $DIR/encrypted_field_filter_struct.rs:26:32
+   |
+ 6 | #[model(table = "restricted_vaults", no_default)]
+   | ------------------------------------------------- method `secret` not found for this struct
+...
+26 |     let _ = VaultFilter::new().secret(NullLookup::IsNull);
+   |                                ^^^^^^ method not found in `VaultFilter`
+
+error: aborting due to 2 previous errors
+
+Some errors have detailed explanations: E0308, E0599.
+For more information about an error, try `rustc --explain E0308`.

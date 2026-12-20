@@ -49,6 +49,7 @@
 
 use crate::model::attrs::{ModelAttrs, PkStrategy};
 use crate::model::portable_field_emit::PortableFieldEmitInfo;
+use crate::model::storage::StorageFields;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::ItemStruct;
@@ -68,9 +69,15 @@ use syn::ItemStruct;
 /// walk the same vector so column-name and Rust-type computation never drift.
 /// `{Model}Filter` is emitted separately by [`crate::model::filter::expand`]
 /// keeping the two in different modules isolates their codegen surfaces.
+///
+/// A field encrypted at rest (classified by its `storage` record) gets a
+/// restricted `EncryptedField<Self, V>` accessor on both structs instead of
+/// the ordinary handle: ciphertext cannot be compared, ordered, copied or
+/// assigned, so the restricted handle offers only SQL null tests.
 pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
+    storage: &StorageFields,
     portable_field_info: &[PortableFieldEmitInfo],
 ) -> TokenStream {
     let name = &struct_item.ident;
@@ -120,6 +127,17 @@ pub fn expand(
                 let ident = &info.rust_ident;
                 let column = info.column_name.as_str();
                 let ty = &info.rust_type;
+                if is_encrypted(storage, info) {
+                    return encrypted_accessor(
+                        name,
+                        ident,
+                        column,
+                        ty,
+                        quote! {
+                            ::core::option::Option::None
+                        },
+                    );
+                }
                 quote! {
                     /// Typed handle for this column.
                     /// Returns a [`DjogiField`] that bundles a portable
@@ -182,6 +200,17 @@ pub fn expand(
                 let ident = &info.rust_ident;
                 let column = info.column_name.as_str();
                 let ty = &info.rust_type;
+                if is_encrypted(storage, info) {
+                    return encrypted_accessor(
+                        name,
+                        ident,
+                        column,
+                        ty,
+                        quote! {
+                            self.__djogi_path
+                        },
+                    );
+                }
                 quote! {
                     /// SQL-only typed handle for this column.
                     /// Returns a [`FieldRef`](::djogi::query::FieldRef)
@@ -327,5 +356,42 @@ pub fn expand(
         #sql_accessor_impl
 
         #fts_accessor_impl
+    }
+}
+
+/// `true` when the field behind `info` is encrypted at rest. The storage
+/// records and the portable metadata both come from the post-injection
+/// struct, so every accessor has a record; a missing one is treated as
+/// encrypted so that an internal mismatch restricts the handle rather than
+/// exposing ciphertext through an ordinary one.
+fn is_encrypted(storage: &StorageFields, info: &PortableFieldEmitInfo) -> bool {
+    storage
+        .all()
+        .iter()
+        .find(|field| field.ident == info.rust_ident)
+        .is_none_or(|field| field.codec().is_some())
+}
+
+/// The restricted accessor of an encrypted field. `path` is the SQL alias
+/// prefix expression (`None` on the root struct, `self.__djogi_path` on the
+/// SQL struct).
+fn encrypted_accessor(
+    model: &syn::Ident,
+    ident: &syn::Ident,
+    column: &str,
+    ty: &syn::Type,
+    path: TokenStream,
+) -> TokenStream {
+    quote! {
+        /// Restricted handle for this column, which is encrypted at rest.
+        /// The stored ciphertext cannot be compared, ordered, grouped,
+        /// copied or assigned in a query, so the handle offers only
+        /// `is_null` / `is_not_null`, and only when the field is nullable.
+        /// Read and write the value through the model instead.
+        /// See [`EncryptedField`](::djogi::query::EncryptedField).
+        #[inline]
+        pub fn #ident(&self) -> ::djogi::query::EncryptedField<#model, #ty> {
+            ::djogi::__private::query::__make_encrypted_field::<#model, #ty>(#path, #column)
+        }
     }
 }

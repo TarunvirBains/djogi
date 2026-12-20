@@ -1298,3 +1298,76 @@ async fn outbox_refuses_payload_keys_that_name_no_column(mut ctx: djogi::DjogiCo
         .expect("read outbox rows");
     assert!(outbox.is_empty(), "{outbox:?}");
 }
+
+/// The restricted handle of a nullable encrypted field filters on presence:
+/// `is_null` / `is_not_null` through the root and SQL-only handles and the
+/// filter builder's `NullLookup` setter match exactly the rows whose value
+/// is absent or present, and a plain column of the same model keeps its
+/// ordinary update surface without disturbing the encrypted columns.
+#[djogi::djogi_test(sync_models = [SecretRequest])]
+async fn encrypted_null_tests_and_plain_updates(mut ctx: djogi::DjogiContext) {
+    let with_note = SecretRequest::create(&mut ctx, secret_request("k-1", "tok-1", Some("n-1")))
+        .await
+        .expect("create with note");
+    let without_note = SecretRequest::create(&mut ctx, secret_request("k-2", "tok-2", None))
+        .await
+        .expect("create without note");
+
+    let absent = SecretRequest::objects()
+        .filter(|f| f.note().is_null())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("is_null filter");
+    assert_eq!(
+        absent.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![without_note.id]
+    );
+
+    let present = SecretRequest::objects()
+        .filter(|f| f.note().is_not_null() & f.request_key().eq("k-1"))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("is_not_null filter");
+    assert_eq!(present.len(), 1);
+    assert_eq!(present[0].note.as_deref(), Some("n-1"));
+
+    let excluded = SecretRequest::objects()
+        .exclude(|f| f.note().is_not_null())
+        .count(&mut ctx)
+        .await
+        .expect("exclude count");
+    assert_eq!(excluded, 1);
+
+    let via_sql_handle = SecretRequest::objects()
+        .filter(|_| SecretRequestSqlFields::new().note().is_null())
+        .count(&mut ctx)
+        .await
+        .expect("SQL-only handle count");
+    assert_eq!(via_sql_handle, 1);
+
+    let via_filter_builder = SecretRequest::objects()
+        .filter_struct(SecretRequestFilter::new().note(NullLookup::IsNotNull))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("filter builder");
+    assert_eq!(
+        via_filter_builder.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![with_note.id]
+    );
+
+    let updated = SecretRequest::objects()
+        .filter(|f| f.note().is_null())
+        .update(|f| f.request_key().set("k-2-renamed".to_string()))
+        .execute(&mut ctx)
+        .await
+        .expect("plain-column update on an encrypted model");
+    assert_eq!(updated, 1);
+
+    let reloaded = SecretRequest::get(&mut ctx, without_note.id)
+        .await
+        .expect("reload");
+    assert_eq!(reloaded.request_key, "k-2-renamed");
+    assert_eq!(reloaded.token, "tok-2");
+    assert_eq!(reloaded.note, None);
+    assert_stored::<SecretRequest>(&mut ctx, &without_note.id, "token", Some("tok-2")).await;
+}

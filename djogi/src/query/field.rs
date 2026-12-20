@@ -180,15 +180,31 @@ pub mod __macro_support {
         prefix: Option<&'static str>,
         column: &'static str,
     ) -> FieldRef<M, V> {
+        FieldRef::new(resolve_column_path(prefix, column))
+    }
+
+    /// Validate `column` (and `prefix`, when `Some`) with
+    /// [`assert_plain_ident`] and return the column reference SQL emits:
+    /// the bare column, or the interned `"{prefix}.{column}"` path.
+    /// Shared by every macro-only handle constructor so ordinary and
+    /// restricted handles resolve a path identically.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `column` or `prefix` violates
+    /// [`assert_plain_ident`].
+    pub(crate) fn resolve_column_path(
+        prefix: Option<&'static str>,
+        column: &'static str,
+    ) -> &'static str {
         assert_plain_ident(column, "field_column");
-        let resolved = match prefix {
+        match prefix {
             Some(p) => {
                 assert_plain_ident(p, "field_path_prefix");
                 intern_composed_path(p, column)
             }
             None => column,
-        };
-        FieldRef::new(resolved)
+        }
     }
 
     /// Intern a freshly-composed `"{prefix}.{column}"` path and return

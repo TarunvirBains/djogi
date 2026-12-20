@@ -38,6 +38,7 @@ pub mod closure;
 // names the module path.
 pub mod condition;
 pub mod cte;
+pub mod encrypted;
 pub mod field;
 pub mod filter;
 pub mod grouped;
@@ -139,6 +140,7 @@ pub use field::{
     IntoPortableFieldValue, IntoSqlField, OptionalRelationRef,
 };
 // Djogi#195 — MirJzSON JSON predicate builder re-exports.
+pub use encrypted::{EncryptedField, EncryptedNullable, EncryptedOuterRef, NullLookup};
 pub use filter::{FilterClause, Lookup, ModelFilter};
 pub use mirjzson::{
     DjogiJSahibONFieldRef, DjogiJSahibONOptionFieldRef, DjogiJSahibONPathRef,

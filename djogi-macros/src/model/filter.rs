@@ -138,8 +138,9 @@
 //! [`QuerySet`]: ::djogi::QuerySet
 //! [`unwrap_option`]: crate::model::attrs::unwrap_option
 
-use crate::model::attrs::{FieldAttrs, ModelAttrs, PkStrategy, unwrap_option};
+use crate::model::attrs::{ModelAttrs, PkStrategy, unwrap_option};
 use crate::model::portable_field_emit::{PortableFieldEmitInfo, PortableFieldKind};
+use crate::model::storage::StorageFields;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::HashSet;
@@ -154,13 +155,14 @@ use syn::ItemStruct;
 /// fields in source order. Skip count is keyed off `model_attrs.pk` the
 /// same way `descriptor::expand` does it, keeping the single
 /// framework-field contract consistent across generated code.
-/// `_field_attrs` is threaded through for forward compatibility
-/// per-field rename hints, validation, or column-override keys may alter
-/// the emitted setter names in a later phase. Unused today.
+/// A field encrypted at rest (per its `storage` record) gets a setter
+/// taking `NullLookup` when it is nullable and no setter otherwise: the
+/// stored ciphertext cannot be compared with a value, so a null test is the
+/// only filter that applies to it.
 pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
-    _field_attrs: &[FieldAttrs],
+    storage: &StorageFields,
     portable_field_info: &[PortableFieldEmitInfo],
 ) -> TokenStream {
     let name = &struct_item.ident;
@@ -244,6 +246,30 @@ pub fn expand(
             // the raw ident for the method name so users can still call
             // `.r#type(...)` on the filter struct.
             let column = crate::syn_util::column_name_from_ident(ident);
+            // A field without a storage record would be an internal
+            // mismatch; treat it as encrypted rather than accept values.
+            let record = storage.all().iter().find(|record| &record.ident == ident);
+            if record.is_none_or(|record| record.codec().is_some()) {
+                let nullable = record.is_some_and(|record| record.shape.is_nullable());
+                if !nullable {
+                    return None;
+                }
+                let doc = format!(
+                    "Append a null test on `{column}`, which is encrypted at rest. The stored \
+                     ciphertext cannot be compared with a value, so `IS NULL` / `IS NOT NULL` \
+                     are the only filters this column accepts."
+                );
+                return Some(quote! {
+                    #[doc = #doc]
+                    #[inline]
+                    pub fn #ident(mut self, lookup: ::djogi::NullLookup) -> Self {
+                        self.clauses.push(
+                            ::djogi::__private::query::__encrypted_null_clause(#column, lookup),
+                        );
+                        self
+                    }
+                });
+            }
             // Read the field type verbatim — `Option<T>` / `Jsonb<T>` /
             // user newtypes propagate without a translation table,
             // same as `stubs.rs` emits into `FieldRef<M, V>`.
@@ -679,6 +705,19 @@ mod tests {
         ModelAttrs::parse(quote::quote!(table = "probe")).expect("valid model attrs")
     }
 
+    /// The storage records `expand` reads for `item`, whose framework
+    /// fields are already in place.
+    fn probe_storage(item: &syn::ItemStruct) -> StorageFields {
+        let field_attrs: Vec<crate::model::attrs::FieldAttrs> = item
+            .fields
+            .iter()
+            .skip(probe_model_attrs().framework_field_count())
+            .map(crate::model::attrs::FieldAttrs::parse)
+            .collect::<syn::Result<_>>()
+            .expect("field attrs parse");
+        StorageFields::build(item, &probe_model_attrs(), &field_attrs).expect("storage records")
+    }
+
     #[test]
     fn expand_emits_null_helpers_for_option_fields() {
         // Three framework fields first (id/created_at/updated_at), then
@@ -695,7 +734,7 @@ mod tests {
             }
         };
 
-        let tokens = expand(&item, &probe_model_attrs(), &[], &[]).to_string();
+        let tokens = expand(&item, &probe_model_attrs(), &probe_storage(&item), &[]).to_string();
 
         assert!(tokens.contains("maybe_count_is_null"));
         assert!(tokens.contains("maybe_count_is_not_null"));
@@ -718,7 +757,7 @@ mod tests {
             }
         };
 
-        let tokens = expand(&item, &probe_model_attrs(), &[], &[]).to_string();
+        let tokens = expand(&item, &probe_model_attrs(), &probe_storage(&item), &[]).to_string();
 
         assert!(!tokens.contains("count_is_null"));
         assert!(!tokens.contains("metadata_is_null"));
@@ -744,7 +783,7 @@ mod tests {
             }
         };
 
-        let tokens = expand(&item, &probe_model_attrs(), &[], &[]).to_string();
+        let tokens = expand(&item, &probe_model_attrs(), &probe_storage(&item), &[]).to_string();
 
         // Exactly one `pub fn maybe_count_is_null` must exist (the user's bool
         // field generic setter). The null helper for the `Option<i32>` field is

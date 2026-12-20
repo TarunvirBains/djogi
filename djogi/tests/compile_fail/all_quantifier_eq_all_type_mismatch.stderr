@@ -9,11 +9,11 @@ error[E0308]: mismatched types
      = note: expected struct `VisageSubquery<_, i64>`
                 found struct `VisageSubquery<AuthorPublic, std::string::String>`
 note: method defined here
-    --> djogi/src/query/field.rs:4738:12
+    --> djogi/src/query/field.rs:4754:12
      |
-4521 | impl<M: Model, V: DjogiVisageScalar> FieldRef<M, V> {
+4537 | impl<M: Model, V: DjogiVisageScalar> FieldRef<M, V> {
 ...
-4738 |     pub fn eq_all<__V>(
+4754 |     pub fn eq_all<__V>(
      |            ^^^^^^
 note: the `eq_all` call is resolved to the method in `djogi::FieldRef<M, V>`, shadowing the method of the same name on the inherent impl for `djogi::FieldRef<M, std::option::Option<U>>`
     --> $DIR/all_quantifier_eq_all_type_mismatch.rs:21:50

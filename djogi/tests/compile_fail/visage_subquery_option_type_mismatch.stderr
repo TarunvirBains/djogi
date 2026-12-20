@@ -9,11 +9,11 @@ error[E0308]: mismatched types
      = note: expected struct `VisageSubquery<_, i64>`
                 found struct `VisageSubquery<ScoreLogPublic, i32>`
 note: method defined here
-    --> djogi/src/query/field.rs:3003:12
+    --> djogi/src/query/field.rs:3019:12
      |
-2977 | impl<M: Model, U: DjogiVisageScalar + Send + Sync + 'static> DjogiField<M, Option<U>> {
+2993 | impl<M: Model, U: DjogiVisageScalar + Send + Sync + 'static> DjogiField<M, Option<U>> {
 ...
-3003 |     pub fn in_visage<__V>(
+3019 |     pub fn in_visage<__V>(
      |            ^^^^^^^^^
 note: the `in_visage` call is resolved to the method in `djogi::query::DjogiField<M, std::option::Option<U>>`, shadowing the method of the same name on the inherent impl for `djogi::query::DjogiField<M, V>`
     --> $DIR/visage_subquery_option_type_mismatch.rs:21:56

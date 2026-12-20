@@ -46,6 +46,7 @@
 //! code never reaches into `heeranjid` / `time` / `uuid` directly.
 
 use crate::model::attrs::{ModelAttrs, PkStrategy};
+use crate::model::storage::StorageFields;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::ItemStruct;
@@ -56,8 +57,15 @@ use syn::ItemStruct;
 /// `updated_at`) at the front in the same order `descriptor::expand`
 /// and `stubs::expand` rely on. The `model_attrs` are consulted solely
 /// to gate the emission on `pk = None`; user-column types otherwise
-/// come from the struct verbatim.
-pub fn expand(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> TokenStream {
+/// come from the struct verbatim. A field encrypted at rest (per its
+/// `storage` record) gets a restricted `EncryptedOuterRef` with no
+/// operations: a correlated subquery would use the outer column as a value
+/// operand, which ciphertext cannot serve as.
+pub fn expand(
+    struct_item: &ItemStruct,
+    model_attrs: &ModelAttrs,
+    storage: &StorageFields,
+) -> TokenStream {
     let name = &struct_item.ident;
     let outer_name = format_ident!("{}OuterRef", name);
 
@@ -83,6 +91,28 @@ pub fn expand(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> TokenStream
                 let ident = field.ident.as_ref()?;
                 let column = crate::syn_util::column_name_from_field(field);
                 let ty = &field.ty;
+                // A field without a storage record would be an internal
+                // mismatch; restrict it rather than expose ciphertext.
+                let encrypted = storage
+                    .all()
+                    .iter()
+                    .find(|record| &record.ident == ident)
+                    .is_none_or(|record| record.codec().is_some());
+                if encrypted {
+                    return Some(quote! {
+                        /// Restricted outer-scope handle for this column,
+                        /// which is encrypted at rest. It has no operations:
+                        /// stored ciphertext cannot serve as a correlated
+                        /// value operand. See
+                        /// [`EncryptedOuterRef`](::djogi::query::EncryptedOuterRef).
+                        #[inline]
+                        pub fn #ident() -> ::djogi::query::EncryptedOuterRef<#name, #ty> {
+                            ::djogi::__private::query::__make_encrypted_outer_ref::<#name, #ty>(
+                                #column,
+                            )
+                        }
+                    });
+                }
                 Some(quote! {
                     /// Typed outer-scope handle for this column — use
                     /// inside a correlated subquery's `filter_expr`
