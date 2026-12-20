@@ -151,8 +151,9 @@ heeranjid.workspace = true
 # sassi — sibling Rust crate providing the universal predicate algebra
 # (`BasicPredicate<T>`), the typed in-memory pool (`Punnu<T>`), and
 # cross-runtime trait queries. Djogi consumes the published beta so local
-# development, CI, and adopters resolve the same registry source. Beta.3
-# contains the JSahibON + WirePortable API surface that `MirJzSON` builds on.
+# development, CI, and adopters resolve the same registry source. Beta.6
+# replaces the unmaintained im snapshot dependencies and retains the
+# JSahibON + WirePortable API surface that MirJzSON builds on.
 # `watermark-time` opts the `time`-crate-backed `MonotonicWatermark`
 # impl in (matches djogi's `time` crate baseline); default features
 # (`serde`, `runtime-tokio`) stay enabled.
@@ -161,7 +162,7 @@ heeranjid.workspace = true
 # routes its `MirJzSON` codec through (#195). Sassi owns the
 # numeric carrier-selection rules and the structural-equality contract;
 # Djogi never reimplements them.
-sassi = { version = "0.1.0-beta.5", features = ["watermark-time", "serde-json-bridge"] }
+sassi = { version = "0.1.0-beta.6", features = ["watermark-time", "serde-json-bridge"] }
 tokio-postgres.workspace = true
 postgres-types.workspace = true
 deadpool-postgres.workspace = true
