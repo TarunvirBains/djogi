@@ -205,9 +205,10 @@ pub enum ProjectionError {
     /// carried error value enumerates every offending pair so adopters
     /// can fix the whole registry in one round.
     RelationAccessorCollisions(crate::relation::registry::RelationRegistryError),
-    /// The registered models disagree about storage identity: a proxy's
-    /// parent is unknown or its chain loops, or a proxy's table or declared
-    /// columns do not match its storage owner. Surfaced before any
+    /// The registered models disagree about storage identity: two non-proxy
+    /// models map one table of the same app, a proxy's parent is unknown or
+    /// its chain loops, or a proxy's table or declared columns do not match
+    /// its storage owner. Surfaced before any
     /// per-bucket projection so an encrypted column's identity is never
     /// projected from an inconsistent registry. See
     /// [`crate::storage_identity::validate_storage_registry`].
@@ -2836,9 +2837,17 @@ mod tests {
             "2026-04-25T00:00:00Z".to_string(),
         )
         .expect_err("must reject");
+        // The registry-wide storage check refuses a second owner of one
+        // table before any bucket is projected.
         match err {
-            ProjectionError::DuplicateTableInBucket { table, .. } => {
-                assert_eq!(table, "widgets");
+            ProjectionError::StorageIdentity(
+                crate::storage_identity::StorageIdentityError::SharedTable {
+                    table,
+                    first,
+                    second,
+                },
+            ) => {
+                assert_eq!((table, first, second), ("widgets", "WidgetA", "WidgetB"));
             }
             other => panic!("wrong variant: {other:?}"),
         }

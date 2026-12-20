@@ -256,6 +256,9 @@ fire alongside in the normal hook sequence.
 
 - The proxy's `table = "..."` MUST match the parent's (compile error
   otherwise).
+- A table has exactly one non-proxy model per app. A second model over the
+  same table MUST be declared with `proxy_for`; building a `DjogiPool` or
+  projecting migrations rejects two independent models on one table.
 - Every column the proxy declares MUST exist on the parent with the same
   at-rest codec, and an encrypted column with the same nullability (compile
   error otherwise). Field types SHOULD match the parent's (mismatched types

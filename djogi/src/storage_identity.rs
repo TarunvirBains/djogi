@@ -24,9 +24,11 @@
 //!
 //! [`validate_storage_registry`] covers what one model's expansion cannot
 //! see: two distinct models registering the same type name (which would
-//! share an owner identity), proxies whose parent is not registered or
-//! whose chain loops, and proxies whose descriptors disagree with their
-//! root's at-rest columns. It runs when a [`crate::DjogiPool`] is built and
+//! share an owner identity), two non-proxy models mapping one table (each
+//! would claim the table's storage, so one could read the other's
+//! encrypted column as plain bytes), proxies whose parent is not
+//! registered or whose chain loops, and proxies whose descriptors disagree
+//! with their root's at-rest columns. It runs when a [`crate::DjogiPool`] is built and
 //! when migrations project the registered models.
 //!
 //! # Where
@@ -197,6 +199,24 @@ pub enum StorageIdentityError {
         /// Table of the second registration.
         second_table: &'static str,
     },
+    /// Two distinct non-proxy models map the same table of the same app.
+    /// Each would claim to own the table's storage, so their encrypted
+    /// columns would authenticate under different identities — and a model
+    /// declaring an encrypted column as a plain field would read and write
+    /// its ciphertext as ordinary bytes.
+    #[error(
+        "`#[model]`s `{first}` and `{second}` both map table `{table}`; a table has \
+         exactly one storage owner — declare the other model with \
+         `#[model(proxy_for = ...)]` so it shares the owner's storage"
+    )]
+    SharedTable {
+        /// The table both models map.
+        table: &'static str,
+        /// The first model's type name.
+        first: &'static str,
+        /// The second model's type name.
+        second: &'static str,
+    },
     /// A proxy names a parent type that is not a registered model.
     #[error(
         "proxy model `{proxy}` names `{parent}` as its parent, which is not a registered model"
@@ -254,15 +274,20 @@ pub enum StorageIdentityError {
 /// Validate the storage identity of every registered model.
 ///
 /// Rejects two distinct descriptors with the same `type_name` (the same
-/// descriptor passed twice is accepted), a proxy whose parent is unknown or
-/// whose chain does not end at a non-proxy model, and a proxy whose table
-/// or declared columns disagree with its storage owner's: every proxy
-/// column must exist on the owner with the same codec, and an encrypted
-/// column must also agree on nullability.
+/// descriptor passed twice is accepted), two distinct non-proxy models that
+/// map the same table of the same app (a table has one storage owner; other
+/// models share it as proxies), a proxy whose parent is unknown or whose
+/// chain does not end at a non-proxy model, and a proxy whose table or
+/// declared columns disagree with its storage owner's: every proxy column
+/// must exist on the owner with the same codec, and an encrypted column
+/// must also agree on nullability. Table names compare as PostgreSQL
+/// compares the unquoted names generated SQL uses; models of different apps
+/// live in different schemas and may reuse a table name.
 ///
 /// # Errors
 ///
-/// Returns the first [`StorageIdentityError`] found, in registration order.
+/// Returns the first [`StorageIdentityError`] found: duplicate type names in
+/// registration order, then the table and proxy checks in type-name order.
 pub fn validate_storage_registry<'a, I>(models: I) -> Result<(), StorageIdentityError>
 where
     I: IntoIterator<Item = &'a ModelDescriptor>,
@@ -281,6 +306,18 @@ where
             continue;
         }
         by_name.insert(m.type_name, m);
+    }
+
+    let mut owners: BTreeMap<(Option<&'static str>, String), &'a ModelDescriptor> = BTreeMap::new();
+    for owner in by_name.values().filter(|m| m.proxy_for.is_none()) {
+        let key = (owner.app, owner.table_name.to_ascii_lowercase());
+        if let Some(first) = owners.insert(key, owner) {
+            return Err(StorageIdentityError::SharedTable {
+                table: owner.table_name,
+                first: first.type_name,
+                second: owner.type_name,
+            });
+        }
     }
 
     for proxy in by_name.values() {
@@ -451,6 +488,39 @@ mod tests {
                 first_table: "secrets",
                 second_table: "secrets",
             })
+        );
+    }
+
+    #[test]
+    fn separate_models_cannot_own_one_table() {
+        let owner = model("Secret", "secrets", None, &OWNER_FIELDS);
+        // A plain model over the encrypted table would read `token` as
+        // ordinary bytes; any second non-proxy owner is refused, whatever
+        // its columns and however its table name is spelled. Models are
+        // checked in type-name order, so `Secret` is reported second.
+        for other in [
+            model("RawSecret", "secrets", None, &RAW_VIEW_FIELDS),
+            model("OtherSecret", "Secrets", None, &VIEW_FIELDS),
+        ] {
+            assert_eq!(
+                validate_storage_registry([&owner, &other]),
+                Err(StorageIdentityError::SharedTable {
+                    table: "secrets",
+                    first: other.type_name,
+                    second: "Secret",
+                }),
+            );
+        }
+        // Proxies share the owner's table by design, and another app's
+        // table of the same name lives in a different schema.
+        let view = model("SecretView", "secrets", Some("Secret"), &VIEW_FIELDS);
+        let elsewhere = ModelDescriptor {
+            app: Some("billing"),
+            ..model("BillingSecret", "secrets", None, &OWNER_FIELDS)
+        };
+        assert_eq!(
+            validate_storage_registry([&owner, &view, &elsewhere]),
+            Ok(())
         );
     }
 

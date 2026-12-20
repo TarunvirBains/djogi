@@ -162,8 +162,12 @@ To inspect stored ciphertext in tests, use the read-only
 rather than a second model.
 
 When the pool is built and when migrations project the registered models,
-Djogi also rejects two distinct models that register the same Rust type name:
-the type name is the owner half of the identity.
+Djogi also rejects two distinct models that register the same Rust type name
+(the type name is the owner half of the identity), and two models that both
+map one table of the same app without one being a proxy of the other: a
+table has exactly one storage owner, so a second, independent model over an
+encrypted table could otherwise read and write the ciphertext as plain
+bytes.
 
 ### Roles an encrypted column cannot play
 
