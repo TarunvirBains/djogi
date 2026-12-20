@@ -31,9 +31,10 @@
 //! Quarantined rows wait for an operator: [`quarantined_rows`] lists them
 //! without their payloads, [`purge_unverified`] deletes every unverified row
 //! of a table, and [`release_quarantined_insecurely`] re-queues the
-//! quarantined rows of a model that stores no field encrypted at rest, whose
-//! payload shape never depended on the release that wrote it. The upgrade
-//! procedure in the outbox guide walks through them.
+//! quarantined rows of a table whose storage owner stores no column
+//! encrypted at rest, once every quarantined payload is an object of the
+//! columns the owner publishes today. The upgrade procedure in the outbox
+//! guide walks through them.
 //! # Failure reasons
 //! `failed_reason` records [`PublishError::failure_reason`] — the failure class
 //! and, for transient and permanent failures, the publisher's static reason —
@@ -541,19 +542,38 @@ pub async fn purge_unverified(
 /// [`PAYLOAD_VERSION`], returning how many were released.
 ///
 /// For a model that stores no field encrypted at rest, an earlier release
-/// serialized its payload exactly as this one does, so its quarantined
-/// events can be published after an operator has reviewed them. The
-/// payloads are re-queued as they are: if a column was excluded from the
-/// payload (`outbox = "ignore"`) or held data you now treat as sensitive
-/// since those rows were written, purge them instead. Every call is logged
-/// at `warn` level with its caller's location, and the `_insecurely` suffix
-/// keeps every call site searchable.
+/// serialized its payload as this one does, so its quarantined events can
+/// be published after an operator has reviewed them. The outbox belongs to
+/// the table, not to one of the models mapping it, so `M` must be the
+/// table's storage owner, and neither `M` nor any column of its table may be
+/// encrypted at rest.
+///
+/// # Payload provenance
+/// The release re-queues payloads as they are, so it first establishes
+/// that each one has the shape the model publishes today: a JSON object
+/// whose every key is a column of the table that `M` stores in plaintext
+/// and does not exclude from its payload (`outbox = "ignore"`). A legacy
+/// payload with any other key — a column the model no longer declares, which
+/// an earlier release may have stored encrypted, a column now excluded from
+/// the payload, or a key the model's serde attributes renamed — or one that
+/// is not an object has a provenance the release cannot establish, so the
+/// whole release is refused and no row changes. The check and the update
+/// run as one statement, so a row quarantined concurrently is never
+/// released unchecked. Rebuild such events from their source rows or purge
+/// them ([`purge_unverified`]); purge as well when a column has come to
+/// hold data you now treat as sensitive.
+///
+/// Every call is logged at `warn` level with its caller's location, and the
+/// `_insecurely` suffix keeps every call site searchable.
 ///
 /// # Errors
-/// [`DjogiError::Validation`] — before any SQL — when `M` declares no
-/// events, or stores a field encrypted at rest: such a model's legacy
-/// payloads may carry decrypted values and must be rebuilt from the source
-/// rows or purged, never released.
+/// [`DjogiError::Validation`] — before any SQL — when `M` is a proxy (the
+/// error names the storage owner), declares no events, or its table has a
+/// column encrypted at rest: such a table's legacy payloads may carry
+/// decrypted values and must be rebuilt from the source rows or purged,
+/// never released. [`DjogiError::Validation`] after the check, with no row
+/// changed, when a quarantined payload's provenance cannot be established;
+/// the message counts the rows and never quotes a payload.
 #[track_caller]
 pub fn release_quarantined_insecurely<M: Model>(
     ctx: &mut DjogiContext,
@@ -561,28 +581,87 @@ pub fn release_quarantined_insecurely<M: Model>(
     let caller = std::panic::Location::caller();
     async move {
         let descriptor = M::descriptor();
-        check_releasable(descriptor)?;
+        let storage = M::__djogi_table_storage();
+        check_releasable(descriptor, &storage)?;
         tracing::warn!(
             target: "djogi::outbox",
             model = descriptor.type_name,
             method = "release_quarantined_insecurely",
             caller = %caller,
-            "quarantined outbox rows released for publication",
+            "releasing quarantined outbox rows for publication",
         );
         let outbox_table = crate::migrate::naming::outbox_table_name(M::table_name());
         validate_table_ident(&outbox_table)?;
-        let sql = format!(
-            "UPDATE {outbox_table} \
-             SET state = 'pending', payload_version = {PAYLOAD_VERSION}, leased_until = NULL \
-             WHERE state = 'quarantined' AND payload_version < {PAYLOAD_VERSION}"
-        );
-        ctx.execute(&sql, &[]).await
+        let published = published_columns(descriptor);
+        let sql = release_sql(&outbox_table);
+        let row = ctx.query_one(&sql, &[&published]).await?;
+        let unproven: i64 = row
+            .try_get(0)
+            .map_err(|e| crate::pg::decode::decode_failure("unproven", &e))?;
+        let released: i64 = row
+            .try_get(1)
+            .map_err(|e| crate::pg::decode::decode_failure("released", &e))?;
+        if unproven > 0 {
+            let rows = if unproven == 1 { "row" } else { "rows" };
+            return Err(DjogiError::Validation(format!(
+                "{unproven} quarantined {rows} of `{outbox_table}` carry a payload that is not an \
+                 object of the columns `{}` publishes, so its provenance cannot be established \
+                 and nothing was released — rebuild those events from their source rows or purge \
+                 them",
+                descriptor.type_name
+            )));
+        }
+        u64::try_from(released).map_err(|_| {
+            DjogiError::Db(DbError::other(
+                "release_quarantined_insecurely: the database returned a negative row count",
+            ))
+        })
     }
 }
 
-/// Refuse [`release_quarantined_insecurely`] for a model without events or
-/// with a field encrypted at rest.
-fn check_releasable(descriptor: &crate::descriptor::ModelDescriptor) -> Result<(), DjogiError> {
+/// The statement [`release_quarantined_insecurely`] runs on `outbox_table`,
+/// with the published column names bound as `$1`.
+///
+/// `unproven` counts the quarantined rows whose payload is not an object of
+/// published columns, and the update runs only when there are none; both
+/// read the statement's single snapshot. The object test guards the key
+/// test through `CASE`, whose branches PostgreSQL evaluates only when
+/// reached: `jsonb_object_keys` raises an error on a scalar or an array,
+/// and the operands of `OR` may be evaluated in any order.
+fn release_sql(outbox_table: &str) -> String {
+    format!(
+        "WITH unproven AS ( \
+            SELECT count(*) AS n FROM {outbox_table} \
+            WHERE state = 'quarantined' AND payload_version < {PAYLOAD_VERSION} \
+              AND CASE WHEN jsonb_typeof(payload) = 'object' \
+                       THEN EXISTS (SELECT 1 FROM jsonb_object_keys(payload) AS k(key) \
+                                    WHERE NOT (k.key = ANY($1::text[]))) \
+                       ELSE true END \
+         ), released AS ( \
+            UPDATE {outbox_table} \
+            SET state = 'pending', payload_version = {PAYLOAD_VERSION}, leased_until = NULL \
+            WHERE state = 'quarantined' AND payload_version < {PAYLOAD_VERSION} \
+              AND (SELECT n FROM unproven) = 0 \
+            RETURNING 1 \
+         ) \
+         SELECT (SELECT n FROM unproven), (SELECT count(*) FROM released)"
+    )
+}
+
+/// Refuse [`release_quarantined_insecurely`] for a model that does not own
+/// its table, declares no events, or whose table holds a column encrypted
+/// at rest.
+fn check_releasable(
+    descriptor: &crate::descriptor::ModelDescriptor,
+    storage: &crate::storage_identity::TableStorage,
+) -> Result<(), DjogiError> {
+    if descriptor.proxy_for.is_some() {
+        return Err(DjogiError::Validation(format!(
+            "model `{}` is a proxy, and its table's outbox belongs to the table's storage owner \
+             `{}`; release the quarantined rows through the storage owner",
+            descriptor.type_name, storage.owner
+        )));
+    }
     if !descriptor.has_outbox {
         return Err(DjogiError::Validation(format!(
             "model `{}` declares no events, so it has no outbox to release",
@@ -593,6 +672,7 @@ fn check_releasable(descriptor: &crate::descriptor::ModelDescriptor) -> Result<(
         .fields
         .iter()
         .any(|field| field.protected.is_some_and(|p| p.codec.is_some()))
+        || crate::storage_identity::any_encrypted(storage.columns)
     {
         return Err(DjogiError::Validation(format!(
             "model `{}` stores fields encrypted at rest; its quarantined outbox rows may carry \
@@ -601,6 +681,18 @@ fn check_releasable(descriptor: &crate::descriptor::ModelDescriptor) -> Result<(
         )));
     }
     Ok(())
+}
+
+/// The columns a payload of `descriptor`'s model may carry: every column it
+/// stores in plaintext and does not exclude with `outbox = "ignore"`, under
+/// its column name.
+fn published_columns(descriptor: &crate::descriptor::ModelDescriptor) -> Vec<&'static str> {
+    descriptor
+        .fields
+        .iter()
+        .filter(|field| field.protected.is_none_or(|p| p.codec.is_none()) && !field.outbox_exclude)
+        .map(|field| field.name)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -713,9 +805,15 @@ mod tests {
             FieldDescriptor, FieldSqlType, ModelDescriptor, PkType, ProtectedFieldMetadata,
             RedactionPolicy, RetentionLabel, Sensitivity, field_descriptor, model_descriptor,
         };
+        use crate::storage_identity::{StorageColumn, TableStorage};
 
-        static PLAIN_FIELDS: [FieldDescriptor; 1] =
-            [field_descriptor("label", FieldSqlType::Text, false)];
+        static PLAIN_FIELDS: [FieldDescriptor; 2] = [
+            field_descriptor("label", FieldSqlType::Text, false),
+            FieldDescriptor {
+                outbox_exclude: true,
+                ..field_descriptor("note", FieldSqlType::Text, false)
+            },
+        ];
         static ENCRYPTED_FIELDS: [FieldDescriptor; 2] = [
             field_descriptor("label", FieldSqlType::Text, false),
             FieldDescriptor {
@@ -728,6 +826,14 @@ mod tests {
                 }),
                 ..field_descriptor("token", FieldSqlType::Bytea, false)
             },
+        ];
+        static PLAIN_COLUMNS: [StorageColumn; 2] = [
+            StorageColumn::new("label", None, false),
+            StorageColumn::new("note", None, false),
+        ];
+        static ENCRYPTED_COLUMNS: [StorageColumn; 2] = [
+            StorageColumn::new("label", None, false),
+            StorageColumn::new("token", Some("aes256_gcm_v1"), false),
         ];
         static PLAIN_EVENTS: ModelDescriptor = ModelDescriptor {
             has_outbox: true,
@@ -742,22 +848,92 @@ mod tests {
                 &ENCRYPTED_FIELDS,
             )
         };
+        static LABEL_FIELD: [FieldDescriptor; 1] =
+            [field_descriptor("label", FieldSqlType::Text, false)];
+        static LABEL_COLUMN: [StorageColumn; 1] = [StorageColumn::new("label", None, false)];
         static NO_EVENTS: ModelDescriptor =
-            model_descriptor("NoEvents", "no_events", PkType::HeerId, &PLAIN_FIELDS);
+            model_descriptor("NoEvents", "no_events", PkType::HeerId, &LABEL_FIELD);
+        /// An events proxy of `EncryptedEvents` mapping only its plain
+        /// column: its own fields are plain, its table is not.
+        static PLAIN_PROXY: ModelDescriptor = ModelDescriptor {
+            has_outbox: true,
+            proxy_for: Some("EncryptedEvents"),
+            ..model_descriptor(
+                "EncryptedLabel",
+                "encrypted_events",
+                PkType::HeerId,
+                &LABEL_FIELD,
+            )
+        };
+
+        const fn owned(model: &'static str, columns: &'static [StorageColumn]) -> TableStorage {
+            TableStorage::new(model, "t", columns)
+        }
 
         #[test]
         fn only_plain_events_models_can_release_quarantined_rows() {
-            assert!(check_releasable(&PLAIN_EVENTS).is_ok());
-            let err = check_releasable(&ENCRYPTED_EVENTS).expect_err("encrypted");
+            assert!(check_releasable(&PLAIN_EVENTS, &owned("PlainEvents", &PLAIN_COLUMNS)).is_ok());
+            let err = check_releasable(
+                &ENCRYPTED_EVENTS,
+                &owned("EncryptedEvents", &ENCRYPTED_COLUMNS),
+            )
+            .expect_err("encrypted");
             assert!(
                 matches!(&err, DjogiError::Validation(msg) if msg.contains("`EncryptedEvents`")),
                 "{err}"
             );
-            let err = check_releasable(&NO_EVENTS).expect_err("no events");
+            let err = check_releasable(&NO_EVENTS, &owned("NoEvents", &LABEL_COLUMN))
+                .expect_err("no events");
             assert!(
                 matches!(&err, DjogiError::Validation(msg) if msg.contains("declares no events")),
                 "{err}"
             );
+        }
+
+        #[test]
+        fn only_the_storage_owner_can_release_its_tables_rows() {
+            // The proxy's own fields are plain, but the outbox is its
+            // encrypted owner's.
+            let storage =
+                TableStorage::new("EncryptedLabel", "encrypted_events", &ENCRYPTED_COLUMNS)
+                    .owned_by("EncryptedEvents");
+            let err = check_releasable(&PLAIN_PROXY, &storage).expect_err("proxy");
+            assert!(
+                matches!(&err, DjogiError::Validation(msg)
+                    if msg.contains("storage owner `EncryptedEvents`")),
+                "{err}"
+            );
+            // An owner is judged by every column of its table, not only the
+            // fields its descriptor lists.
+            let err = check_releasable(&PLAIN_EVENTS, &owned("PlainEvents", &ENCRYPTED_COLUMNS))
+                .expect_err("encrypted table");
+            assert!(
+                matches!(&err, DjogiError::Validation(msg) if msg.contains("encrypted at rest")),
+                "{err}"
+            );
+        }
+
+        #[test]
+        fn a_payload_may_carry_only_published_columns() {
+            assert_eq!(published_columns(&PLAIN_EVENTS), ["label"]);
+            assert_eq!(published_columns(&ENCRYPTED_EVENTS), ["label"]);
+        }
+
+        #[test]
+        fn only_an_object_payload_has_its_keys_read() {
+            // `jsonb_object_keys` fails on a scalar or array payload, so the
+            // key test runs only in the branch an object reaches: `CASE`
+            // fixes that order, `OR` would not.
+            let sql: String = release_sql("gate_outbox").split_whitespace().collect();
+            assert!(
+                sql.contains(
+                    "ANDCASEWHENjsonb_typeof(payload)='object'THENEXISTS(SELECT1FROM\
+                     jsonb_object_keys(payload)"
+                ),
+                "{sql}"
+            );
+            assert!(sql.contains("ELSEtrueEND"), "{sql}");
+            assert!(!sql.contains("OREXISTS"), "{sql}");
         }
     }
 }

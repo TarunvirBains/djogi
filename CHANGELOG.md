@@ -169,7 +169,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one, so a `Publisher` receives verified payloads only) and its `Debug`
   omits the payload. New `worker::quarantine_unverified`,
   `worker::quarantined_rows`, `worker::purge_unverified` and
-  `worker::release_quarantined_insecurely` serve remediation (#514).
+  `worker::release_quarantined_insecurely` serve remediation. A release runs
+  only on the table's storage owner — a proxy is refused, since the outbox
+  belongs to the table — and only when no column of the table is encrypted
+  at rest; it re-queues the quarantined rows only once every one of their
+  payloads is a JSON object keyed by columns the owner publishes today, and
+  otherwise refuses with no row changed (#514).
 
   **Upgrading an existing outbox** (full procedure in the outbox guide,
   "Upgrading an existing outbox"): pause every events-model writer and
@@ -181,7 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every old row — `published` and `failed` included — with
   `purge_unverified`; for a model without encrypted fields, review the
   quarantined rows and release them with `release_quarantined_insecurely`
-  or purge them; inspect `failed_reason`, exported caches, backups, logs
+  on the table's storage owner, or purge them; inspect `failed_reason`, exported caches, backups, logs
   and downstream subscriber storage that old payloads reached, and rotate
   any credential they could have carried; resume with the new writers and
   relay only — an earlier relay publishes without the version gate.

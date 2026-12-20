@@ -248,12 +248,14 @@ async fn remediation_lists_quarantined_rows_and_purges_unverified_ones(mut ctx: 
 
 #[djogi::djogi_test(sync_models = [GateEvent, GatePlain])]
 async fn a_plain_events_model_can_release_its_quarantined_rows(mut ctx: DjogiContext) {
-    let legacy = seed_legacy(&mut ctx, "pending", 0, None).await;
-    let claimed = worker::claim_pending(&mut ctx, OUTBOX, 100, Duration::minutes(5))
-        .await
-        .expect("claim");
-    assert!(claimed.is_empty());
-    assert_eq!(state_of(&mut ctx, legacy).await, "quarantined");
+    // A legacy payload of the current shape: only columns the model
+    // publishes.
+    let legacy = seed_quarantined(
+        &mut ctx,
+        OUTBOX,
+        serde_json::json!({ "id": "4242", "label": "legacy" }),
+    )
+    .await;
 
     let released = worker::release_quarantined_insecurely::<GateEvent>(&mut ctx)
         .await
@@ -270,6 +272,120 @@ async fn a_plain_events_model_can_release_its_quarantined_rows(mut ctx: DjogiCon
     assert!(
         matches!(&refused, Err(DjogiError::Validation(msg)) if msg.contains("declares no events")),
         "{refused:?}"
+    );
+}
+
+/// A plain `events` model with a column it never publishes.
+#[model(table = "gate_noted", pk = HeerId, events)]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GateNoted {
+    pub label: String,
+    #[field(outbox = "ignore", rationale = "operator-only note")]
+    pub note: String,
+}
+
+/// Seed one unverified row of `table` already in quarantine.
+async fn seed_quarantined(
+    ctx: &mut DjogiContext,
+    table: &str,
+    payload: serde_json::Value,
+) -> HeerId {
+    let row_id: i64 = 4_242;
+    insert_outbox_row_for_test(
+        ctx,
+        table,
+        OutboxSeedForTest {
+            row_id: &row_id,
+            action: "save",
+            payload,
+            state: "quarantined",
+            payload_version: 0,
+            retry_count: 0,
+            leased_until: None,
+        },
+    )
+    .await
+    .expect("seed a quarantined outbox row")
+}
+
+/// A release re-queues only payloads whose every key is a column the model
+/// publishes today. A key naming any other column — one the model no longer
+/// has (an earlier release may have encrypted it), or one it excludes with
+/// `outbox = "ignore"` — or a payload that is not an object leaves the
+/// provenance unknown, so the whole release is refused and nothing changes.
+#[djogi::djogi_test(sync_models = [GateNoted])]
+async fn a_release_refuses_payloads_it_cannot_attribute_to_published_columns(
+    mut ctx: DjogiContext,
+) {
+    const NOTED: &str = "gate_noted_outbox";
+    for unattributable in [
+        // A column the model does not declare.
+        serde_json::json!({ "label": "legacy", "token": "legacy-plaintext-canary" }),
+        // A column the model excludes from its payload.
+        serde_json::json!({ "label": "legacy", "note": "operator-only" }),
+        // Not a JSON object at all.
+        serde_json::json!(["legacy-plaintext-canary"]),
+        serde_json::json!("legacy-plaintext-canary"),
+    ] {
+        let releasable = seed_quarantined(
+            &mut ctx,
+            NOTED,
+            serde_json::json!({ "id": "4242", "label": "kept" }),
+        )
+        .await;
+        let seeded = seed_quarantined(&mut ctx, NOTED, unattributable.clone()).await;
+        let refused = worker::release_quarantined_insecurely::<GateNoted>(&mut ctx).await;
+        match &refused {
+            Err(DjogiError::Validation(msg)) => {
+                assert!(msg.contains("1 quarantined row"), "{unattributable}: {msg}");
+                assert!(
+                    !msg.contains("legacy-plaintext-canary"),
+                    "the refusal quotes a payload"
+                );
+            }
+            other => panic!("{unattributable}: expected a refusal, got {other:?}"),
+        }
+        let rows = outbox_rows_for_test(&mut ctx, NOTED).await.expect("outbox");
+        for id in [releasable, seeded] {
+            let row = rows.iter().find(|row| row.id == id).expect("seeded row");
+            assert_eq!(
+                (row.state.as_str(), row.payload_version),
+                ("quarantined", 0),
+                "{unattributable}: a refused release changed a row"
+            );
+        }
+        assert_eq!(
+            worker::purge_unverified(&mut ctx, NOTED)
+                .await
+                .expect("purge"),
+            2
+        );
+    }
+
+    // Only payloads that are not objects — the release must classify them
+    // without ever reading their keys, which PostgreSQL refuses to do for a
+    // scalar or an array.
+    for payload in [
+        serde_json::json!(null),
+        serde_json::json!(42),
+        serde_json::json!(true),
+        serde_json::json!("legacy-plaintext-canary"),
+        serde_json::json!([["nested"], { "label": "inside an array" }]),
+    ] {
+        seed_quarantined(&mut ctx, NOTED, payload).await;
+    }
+    let refused = worker::release_quarantined_insecurely::<GateNoted>(&mut ctx).await;
+    assert!(
+        matches!(&refused, Err(DjogiError::Validation(msg)) if msg.contains("5 quarantined rows")),
+        "{refused:?}"
+    );
+    assert!(
+        outbox_rows_for_test(&mut ctx, NOTED)
+            .await
+            .expect("outbox")
+            .iter()
+            .all(|row| row.state == "quarantined" && row.payload_version == 0),
+        "a refused release changed a row"
     );
 }
 

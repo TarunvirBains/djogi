@@ -225,7 +225,7 @@ Quarantined rows wait for an operator:
 | `worker::quarantine_unverified(ctx, table)` | Moves every unverified `pending` **and** `processing` row to `quarantined`; returns the count. The relay runs it at startup. |
 | `worker::quarantined_rows(ctx, table, limit)` | Lists quarantined rows — id, `row_id`, action, version, time — **without** their payloads. |
 | `worker::purge_unverified(ctx, table)` | Deletes every unverified row in any state, `published` and `failed` included; returns the count. |
-| `worker::release_quarantined_insecurely::<M>(ctx)` | Re-queues `M`'s quarantined rows as verified. Refused for a model without events or with a field encrypted at rest. Logged at `warn` with the caller's location. |
+| `worker::release_quarantined_insecurely::<M>(ctx)` | Re-queues the quarantined rows of `M`'s table as verified, once every quarantined payload is a JSON object keyed only by columns `M` publishes today. Refused for a proxy (the outbox belongs to the table's storage owner), for a model without events, for a table with a column encrypted at rest, and — with no row changed — when any payload carries another key or is not an object. Logged at `warn` with the caller's location. |
 
 ### Upgrading an existing outbox
 
@@ -256,9 +256,14 @@ remediation:
      cannot be rebuilt.
    - For a model **without** encrypted fields, the old payloads have the
      current shape. Review them, then either release them with
-     `release_quarantined_insecurely::<M>` or purge them. Purge instead if
-     a column has since been marked `outbox = "ignore"` or now holds data
-     you treat as sensitive.
+     `release_quarantined_insecurely::<M>` — called on the table's storage
+     owner, not a proxy — or purge them. The release checks every
+     quarantined payload first and refuses, changing nothing, when one is
+     not a JSON object keyed by columns the model publishes today: a key
+     naming a column the model no longer declares (an earlier release may
+     have encrypted it), a column since marked `outbox = "ignore"`, or a key
+     a serde rename produced. Rebuild or purge those rows instead, and purge
+     as well when a column now holds data you treat as sensitive.
 5. **Inspect everything the old payloads reached**: `failed_reason`
    values, exported or restored caches, backups of the outbox tables,
    logs that recorded payloads, and every downstream subscriber's

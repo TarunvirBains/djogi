@@ -737,6 +737,7 @@ pub fn expand(
                 <Self as ::djogi::__private::StorageModel>::STORAGE_TABLE,
                 <Self as ::djogi::__private::StorageModel>::TABLE_COLUMNS,
             )
+            .owned_by(<Self as ::djogi::__private::StorageModel>::STORAGE_OWNER)
         }
     };
 

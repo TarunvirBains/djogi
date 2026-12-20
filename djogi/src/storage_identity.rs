@@ -63,12 +63,14 @@ pub trait StorageModel {
 }
 
 /// The storage a query on one model addresses: the model's Rust type name,
-/// its table, and the at-rest classification of every column of that
-/// table ([`StorageModel::TABLE_COLUMNS`]).
+/// its table, the at-rest classification of every column of that table
+/// ([`StorageModel::TABLE_COLUMNS`]) and the table's storage owner.
 ///
 /// Produced by `Model::__djogi_table_storage`, which `#[model]` overrides;
 /// query validation resolves column references against it so a query value
-/// naming an encrypted column is refused before any SQL is built.
+/// naming an encrypted column is refused before any SQL is built, and
+/// operations on the table as a whole (such as releasing its quarantined
+/// outbox rows) check that they run on the table's storage owner.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableStorage {
@@ -78,10 +80,14 @@ pub struct TableStorage {
     pub table: &'static str,
     /// Every column of the table, with its at-rest classification.
     pub columns: &'static [StorageColumn],
+    /// Rust type name of the table's storage owner
+    /// ([`StorageModel::STORAGE_OWNER`]): `model` itself for a model that
+    /// owns its table, the root of the proxy chain for a proxy.
+    pub owner: &'static str,
 }
 
 impl TableStorage {
-    /// Construct a table storage record.
+    /// Construct the storage record of a model that owns its table.
     #[doc(hidden)]
     pub const fn new(
         model: &'static str,
@@ -92,7 +98,16 @@ impl TableStorage {
             model,
             table,
             columns,
+            owner: model,
         }
+    }
+
+    /// The same record for a model whose table is owned by `owner` — the
+    /// root of a proxy's chain.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn owned_by(self, owner: &'static str) -> Self {
+        Self { owner, ..self }
     }
 
     /// The declared column `name` refers to. Generated SQL names columns

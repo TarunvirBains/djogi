@@ -2203,3 +2203,104 @@ async fn encrypted_models_never_release_quarantined_outbox_rows(mut ctx: djogi::
         "{refused:?}"
     );
 }
+
+/// A proxy of `SecretEventBox` that maps only its plain column. It shares
+/// the owner's table — and with it the owner's outbox.
+#[cfg(feature = "outbox")]
+#[model(
+    table = "secret_event_box",
+    pk = HeerId,
+    no_default,
+    proxy_for = SecretEventBox,
+    events
+)]
+#[derive(Clone, serde::Serialize)]
+pub struct SecretEventLabel {
+    pub label: String,
+}
+
+/// Records every row a relay hands it.
+#[cfg(feature = "outbox")]
+#[derive(Default)]
+struct RecordingPublisher {
+    published: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(feature = "outbox")]
+#[async_trait::async_trait]
+impl djogi::outbox::Publisher for RecordingPublisher {
+    async fn publish(
+        &self,
+        row: &djogi::outbox::worker::OutboxRow,
+    ) -> Result<(), djogi::outbox::PublishError> {
+        self.published
+            .lock()
+            .expect("publisher log")
+            .push(row.payload.to_string());
+        Ok(())
+    }
+}
+
+/// The outbox of an encrypted owner is released through nothing but the
+/// owner itself — which refuses. A proxy that maps only the owner's plain
+/// columns cannot restamp the owner's legacy rows, whose payloads can carry
+/// the values the owner encrypts, as verified.
+#[cfg(feature = "outbox")]
+#[djogi::djogi_test(sync_models = [SecretEventBox])]
+async fn a_plain_proxy_cannot_release_its_encrypted_owners_quarantined_rows(
+    mut ctx: djogi::DjogiContext,
+) {
+    use djogi::outbox::Publisher as _;
+    use djogi::outbox::worker;
+    const OUTBOX: &str = "secret_event_box_outbox";
+    const CANARY: &str = "legacy-decrypted-token-canary";
+    let row_id: i64 = 4_242;
+    let legacy = djogi::testing::insert_outbox_row_for_test(
+        &mut ctx,
+        OUTBOX,
+        djogi::testing::OutboxSeedForTest {
+            row_id: &row_id,
+            action: "save",
+            // What an earlier release's whole-row serializer wrote.
+            payload: serde_json::json!({ "label": "legacy", "token": CANARY }),
+            state: "quarantined",
+            payload_version: 0,
+            retry_count: 0,
+            leased_until: None,
+        },
+    )
+    .await
+    .expect("seed a legacy outbox row");
+
+    let refused = worker::release_quarantined_insecurely::<SecretEventLabel>(&mut ctx).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(DjogiError::Validation(msg)) if msg.contains("storage owner `SecretEventBox`")
+        ),
+        "{refused:?}"
+    );
+
+    // The row is still quarantined and unverified …
+    let rows = djogi::testing::outbox_rows_for_test(&mut ctx, OUTBOX)
+        .await
+        .expect("outbox rows");
+    let row = rows
+        .iter()
+        .find(|row| row.id == legacy)
+        .expect("the legacy row");
+    assert_eq!(row.state, "quarantined");
+    assert_eq!(row.payload_version, 0);
+
+    // … so a relay publishes nothing.
+    let publisher = RecordingPublisher::default();
+    let claimed = worker::claim_pending(&mut ctx, OUTBOX, 100, time::Duration::minutes(5))
+        .await
+        .expect("claim");
+    for row in &claimed {
+        publisher.publish(row).await.expect("publish");
+    }
+    assert!(claimed.is_empty());
+    let published = publisher.published.lock().expect("publisher log");
+    assert!(published.is_empty(), "{} publications", published.len());
+}
