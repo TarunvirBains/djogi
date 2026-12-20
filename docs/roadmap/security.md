@@ -121,10 +121,10 @@ SET LOCAL app.tenant_id = '8312847293';
 
 ### Using `DjogiContext::set_tenant(...)` in middleware
 
-The standard pattern is a web-framework middleware layer that extracts the tenant from the authenticated session and injects it into the request. The example below uses Axum (enabled via the opt-in `axum` feature flag); the same pattern works for any other Rust web framework adopters wire in through its own per-framework feature flag (one flag per framework) or manual middleware.
+The standard pattern is a web-framework middleware layer that extracts the tenant from the authenticated session and injects it into the request. The example below uses Axum; the same pattern works with any other Rust web framework. Djogi ships no per-framework Cargo features, so you wire the middleware yourself.
 
 ```rust
-// auth/middleware.rs — Axum example (requires the `axum` feature)
+// auth/middleware.rs — Axum example (application code; add `axum` to your own dependencies)
 use axum::{extract::State, middleware::Next, response::Response};
 use axum::http::Request;
 
@@ -274,58 +274,7 @@ In production mode, the framework performs additional startup checks:
 
 ## 7. `DjogiAuth` Trait
 
-`DjogiAuth` is the extension point for swapping credential sources — database users, API keys, JWT claims, session tokens. Implement it on your application's credential type and register it with Djogi at startup.
-
-The example below wires `DjogiAuth` against Axum's request type — enabled via the opt-in `axum` feature flag. Other Rust web frameworks integrate through their own per-framework feature flags (one flag per framework) and surface an equivalent `from_request` entry point against that framework's request type.
-
-```rust
-// DjogiAuth implementation — Axum example (requires the `axum` feature)
-use djogi::auth::{DjogiAuth, Credentials, AuthError};
-use axum::http::Request;
-
-pub struct JwtCredentials {
-    pub user_id: HeerId,
-    pub org_id: HeerId,
-    pub roles: Vec<String>,
-}
-
-impl DjogiAuth for JwtCredentials {
-    fn from_request(req: &axum::http::Request<axum::body::Body>) -> Result<Self, AuthError> {
-        let token = req
-            .headers()
-            .get("Authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(AuthError::MissingCredentials)?;
-
-        // Validate and decode your JWT here
-        let claims = decode_jwt(token).map_err(|_| AuthError::InvalidCredentials)?;
-
-        Ok(JwtCredentials {
-            user_id: claims.sub,
-            org_id: claims.org_id,
-            roles: claims.roles,
-        })
-    }
-
-    fn tenant_id(&self) -> Option<HeerId> {
-        Some(self.org_id)
-    }
-
-    fn is_admin(&self) -> bool {
-        self.roles.contains(&"admin".to_string())
-    }
-}
-```
-
-Register the implementation at startup:
-
-```rust
-// main.rs
-djogi::auth::register::<JwtCredentials>();
-```
-
-With `DjogiAuth` registered, Djogi's middleware can automatically extract credentials from requests and enforce tenant context — without per-handler boilerplate.
+`DjogiAuth` is the extension point for swapping credential sources — database users, API keys, JWT claims, session tokens. Applications extract credentials through their HTTP framework and pass the token to `DjogiAuth::authenticate`, which resolves it to an `AuthContext`; providers implement `authenticate` and `verify`. Djogi does not supply automatic HTTP credential extraction or per-framework adapters. See the [authentication guide](../guide/auth.md).
 
 ---
 

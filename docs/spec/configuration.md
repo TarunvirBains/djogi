@@ -5,25 +5,9 @@
 ---
 
 ## 11. App Registration
-```rust
-djogi::register_app!(VehiclesApp);
 
-struct VehiclesApp;
-impl App for VehiclesApp {
-    fn models() -> &'static [ModelDescriptor] {
-        &[Vehicle::descriptor(), PersonGroup::descriptor()]
-    }
-    fn routes() -> Router { vehicles_router() }
-}
-```
-Apps are registered at link time via `inventory`. At startup Djogi collects all registered apps, merges their `Router`s when a web-framework feature flag is active (for example `axum`), and makes all `ModelDescriptor`s available to the differ and shell. With no web-framework flag enabled, Djogi still registers app models and descriptors — only the router-merge step is skipped, letting adopters wire HTTP manually.
+Declare application ownership through `djogi::apps!` (see [Apps & Database Domains](./apps-and-database-domains.md)). Apps and every `ModelDescriptor` are collected at link time through `inventory` and made available to the migration differ. Djogi does not register HTTP routes: applications register their routes separately, with their own web framework.
 
-This runtime registration surface is separate from the schema-ownership domain surface described in [Apps & Database Domains](./apps-and-database-domains.md):
-
-- `djogi::register_app!` = runtime registration of models/routes/descriptors
-- `djogi::apps!` = compile-time schema ownership domains and database-target grouping
-
-They are complementary, not competing APIs.
 ---
 
 ## 12. Configuration
@@ -198,13 +182,9 @@ For `djogi migrations apply`, drift refusals follow the same matrix:
 
 ## 16. Web Framework Integration
 
-Djogi is framework-agnostic at the core. HTTP routing, middleware, and extraction belong to whichever Rust web framework the adopter chooses, enabled through a single per-framework feature flag (one flag per framework, never per-feature×framework sub-flags). Today `axum` is the best-covered option; future flags (`warp`, `actix`, etc.) follow the same pattern.
+Djogi is framework-agnostic at the core. HTTP routing, middleware, and extraction belong to whichever Rust web framework the adopter chooses. Djogi ships no per-framework Cargo features today; first-party adapters (Axum first) are planned but not available yet.
 
-The rest of this section uses Axum as a concrete example. Enable it with:
-
-```toml
-djogi = { version = "0.1", features = ["axum"] }
-```
+The rest of this section uses Axum as a concrete example of application code.
 
 Djogi does not wrap Axum in a second routing abstraction. Handlers stay ordinary Axum handlers, and the pool is accessed through standard `State` extraction.
 ```rust
@@ -219,10 +199,10 @@ async fn vehicle_detail(
     }
 }
 ```
-Djogi contributes at startup (under the `axum` feature):
+Planned adapter behaviour (not available yet):
 - Merges all registered app `Router`s into the root `axum::Router`
 - `HEER_NODE_ID` and `HEER_RANJ_NODE_ID` are selected via environment and must be provisioned in `heer_nodes` before service startup; wire them into the pool's `post_connect` hook
 - Configures standard `tower` middleware (tracing, request ID, optional auth)
 - Optionally runs pending migrations on boot (configurable; default on in dev, off in production)
 
-Migration-on-boot behavior is framework-agnostic — they run whether or not a web-framework flag is enabled. Only the router-merging glue is Axum-specific here; equivalent glue ships under each future framework flag.
+Migration-on-boot behavior is framework-agnostic. Only the router-merging glue is Axum-specific here; equivalent glue is planned for other frameworks.

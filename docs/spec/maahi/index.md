@@ -4,12 +4,7 @@
 
 Maahi is Djogi's planned optional admin console: an opt-in, descriptor-driven, role-aware UI that is auto-generated from registered models. The intended design is a Dioxus full-stack application running on Axum, but Maahi is a Phase 10 surface and is not shipped in the current `djogi` crate or `djogi` CLI. Every list view, form, filter, validation pass, and audit surface derives from `ModelDescriptor` plus the compile-time visage registry already defined in [Visages](../visages.md) — adopters write zero per-model UI code and zero hand-rolled permission tables.
 
-The name names the planned surface; the feature flag stays generic for discoverability once Maahi ships:
-
-```toml
-# Cargo.toml — planned Maahi opt-in, not available in the current release
-djogi = { version = "0.1", features = ["admin", "axum"] }
-```
+Maahi is planned as a Dioxus application using Axum. It is unavailable in the current release.
 
 | Surface          | Path                                                          |
 |------------------|---------------------------------------------------------------|

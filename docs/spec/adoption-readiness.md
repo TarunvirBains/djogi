@@ -34,7 +34,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Full-text search | 5 | `#[model(fts = { source, dictionary })]` + `TsVector` / `TsQuery`; GIN index emitted for the tsvector column |
 | Authentication + session management | 5.5 | `DjogiAuth` + `EnvAuth` + `SessionStore` |
 | Password hashing (Argon2) | 5.5 | `PasswordHash` (feature `auth-argon2`) |
-| Axum integration | 5.5 | `FromRequestParts` (feature `auth-axum`) |
+| Axum integration | Planned | Per-framework adapters (for example `FromRequestParts` for Axum) are planned; today adopters wire `DjogiContext` into their handlers directly |
 | Spatial (GeoPoint + ST_DWithin + GIST auto-index) | 6 | PostGIS-backed |
 | Production migrations | 7 | Descriptor differ + `djogi migrations apply`/`compose`/`status`/`attune`/`verify`/`repair`/`baseline`/`rollback`, and target-scoped ledger/snapshot |
 | Protected-data metadata + field codecs | 7.5 | `#[field(sensitive, codec)]` |
