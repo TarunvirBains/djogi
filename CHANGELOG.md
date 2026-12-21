@@ -67,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   describe `register_app!`, `App::routes()`, `DjogiAuth::from_request`, or
   `Polygon::with_rings`, none of which exist (`Polygon::with_holes` is the real
   constructor) (#553).
+- `djogi shell` is hidden from `djogi --help` and now refuses with exit code 2
+  and the message "djogi shell: not available in this release" instead of
+  printing a notice and exiting 0. The README and the `djogi-cli` package
+  description now identify the interactive shell as unavailable in this
+  release (#551).
 
 ### Fixed
 

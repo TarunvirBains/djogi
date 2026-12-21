@@ -58,7 +58,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum TopCommand {
-    /// Launch interactive Rhai shell.
+    /// The interactive shell is not available in this release: the subcommand
+    /// is hidden from help and refuses with exit code 2.
+    #[command(hide = true)]
     Shell,
     /// Database management.
     Db {
@@ -886,8 +888,8 @@ fn dispatch_command(
 ) -> ExitCode {
     match command {
         TopCommand::Shell => {
-            eprintln!("djogi shell: not yet implemented");
-            ExitCode::from(0)
+            eprintln!("djogi shell: not available in this release");
+            ExitCode::from(2)
         }
         TopCommand::Db { command } => match command {
             DbCommand::Reset {

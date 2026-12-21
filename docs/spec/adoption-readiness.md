@@ -43,7 +43,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Online-safe staged live migrations | Deferred | Not safe to adopt until `djogi live run/resume/finalize` and daemon-mode resume are implemented, tested, and released |
 | Lifecycle hooks + computed properties + composition | 8 | `#[abstract_model]` + `SoftDeletable` / `Auditable` |
 | Partition-aware QuerySet | 8 | `#[model(partition_by)]` |
-| Shell + analyzer + djqry | 9 | Rhai REPL + static query analyzer + `djqry` SQL override registry |
+| Shell + analyzer + djqry | 9 | Rhai REPL (planned; `djogi shell` is not available in this release) + static query analyzer + `djqry` SQL override registry |
 | Lifecycle governance + data purge / anonymize / archive | 9.5 | `djogi plan` → `show` → `apply` |
 | Maahi (admin console) | 10 | Visage-RBAC, Dioxus full-stack, multi-tenancy, M2M with bulk threshold |
 | CRUD log + observability + optional Redis cache | 11 | Three-DB architecture + `#[model(cache_ttl)]` |

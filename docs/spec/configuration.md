@@ -46,6 +46,8 @@ submodule = "migrations"
 allow_destructive = false
 lock_timeout_secs = 30
 
+# Planned: settings for the interactive shell, which is not available in this
+# release. These keys are not read yet.
 [shell]
 history_file = ".djogi_history"                # gitignored — personal and noisy
 transaction_timeout_default = "30m"            # pre-fills the begin() prompt; developer can clear it
@@ -127,8 +129,8 @@ djogi db seed --allow-non-localhost    # opt in to remote DBs (CI integration su
 # Documentation
 djogi docs                             # render Markdown reference pages from descriptor inventory
 
-# Shell — Phase 9 (deferred)
-# djogi shell  # target command is planned for Phase 9; not registered in v0.1.0 CLI
+# Shell — planned, not available in this release
+# djogi shell  # the subcommand is hidden and refuses with exit code 2
 
 # Project scaffolding — Phase 7+ follow-up
 djogi new my-project                   # scaffold project + init migrations submodule
