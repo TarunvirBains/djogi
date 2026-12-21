@@ -57,7 +57,11 @@
 //!   most 63 bytes. An unquoted part folds to lowercase; a quoted part
 //!   compares exactly, so `"token"` names `token` while `"TOKEN"` names no
 //!   column generated SQL creates. A schema-qualified relation is a table
-//!   the statement reads under its own name, never an alias or a CTE.
+//!   the statement reads under its own name, never an alias (even one that
+//!   spells the table's name) or a CTE; the schema and catalog parts
+//!   themselves are verified by PostgreSQL, since the builder does not know
+//!   which schema or database a table is in, and PostgreSQL refuses a
+//!   reference whose schema or catalog does not hold the relation.
 //!   Anything else (whitespace, an expression, a cast, a comment, a longer
 //!   name PostgreSQL would truncate) is SQL text, not a column name, and
 //!   fails closed with [`ProtectedOperandError::InvalidReference`]:
@@ -385,6 +389,12 @@ enum Columns {
 pub(crate) struct Relation {
     name: RelationName,
     columns: Columns,
+    /// Whether this is a table the statement reads under its own name —
+    /// `FROM <table>` with no alias — the only kind of relation a
+    /// schema-qualified name can reach. An alias hides the table's name even
+    /// when it spells it (`FROM t AS t`), so this is recorded, not inferred
+    /// from the spelling.
+    own_table: bool,
 }
 
 /// How a column name resolves in one relation.
@@ -412,6 +422,18 @@ impl Relation {
         Self {
             name: RelationName::Fixed(name),
             columns: Columns::Table(storage),
+            own_table: true,
+        }
+    }
+
+    /// The physical table `storage` describes under `alias` — `FROM <table>
+    /// AS <alias>`, or a pseudo-relation such as `excluded` — which hides
+    /// the table's own name, even when the alias spells it.
+    pub(crate) fn table_as(alias: &'static str, storage: TableStorage) -> Self {
+        Self {
+            name: RelationName::Fixed(alias),
+            columns: Columns::Table(storage),
+            own_table: false,
         }
     }
 
@@ -423,7 +445,7 @@ impl Relation {
     /// `M`'s physical table under `alias` — `FROM <table> AS <alias>`,
     /// which hides the table name.
     pub(crate) fn model_as<M: Model>(alias: &'static str) -> Self {
-        Self::table(alias, M::__djogi_table_storage())
+        Self::table_as(alias, M::__djogi_table_storage())
     }
 
     /// The physical table `storage` describes under `prefix` followed by
@@ -436,6 +458,7 @@ impl Relation {
         Self {
             name: RelationName::Prefixed { prefix, stem },
             columns: Columns::Table(storage),
+            own_table: false,
         }
     }
 
@@ -454,6 +477,7 @@ impl Relation {
                 projected,
                 added,
             },
+            own_table: false,
         }
     }
 
@@ -467,6 +491,7 @@ impl Relation {
                 projected,
                 added: Vec::new(),
             },
+            own_table: false,
         }
     }
 
@@ -481,6 +506,7 @@ impl Relation {
                 projected: &[],
                 added: columns,
             },
+            own_table: false,
         }
     }
 
@@ -495,6 +521,7 @@ impl Relation {
         Self {
             name: RelationName::Fixed(name),
             columns: Columns::Widened { storage, added },
+            own_table: false,
         }
     }
 
@@ -503,13 +530,14 @@ impl Relation {
         Self {
             name: RelationName::Fixed(name),
             columns: Columns::Opaque,
+            own_table: false,
         }
     }
 
     /// Whether this is a table the statement reads under its own name, the
     /// only kind of relation a schema-qualified name can reach.
     fn is_own_table(&self) -> bool {
-        matches!(&self.columns, Columns::Table(storage) if self.name.spells(storage.table))
+        self.own_table
     }
 
     fn find(&self, column: &str) -> Found {
@@ -2235,6 +2263,39 @@ mod tests {
             check_column(&aliased, "public.l.label", OperandUse::Grouping),
             Err(ProtectedOperandError::UnresolvedColumn { .. })
         ));
+        // … even an alias that spells the table's own name: `FROM vaults AS
+        // vaults` hides `public.vaults` as any alias does.
+        let same_spelling = OperandScope::new(
+            Vault::__djogi_table_storage(),
+            vec![Relation::model_as::<Vault>("vaults")],
+            FieldNames::Bare,
+        );
+        assert_eq!(
+            check_column(&same_spelling, "vaults.label", OperandUse::Grouping),
+            Ok(())
+        );
+        assert!(matches!(
+            check_column(&same_spelling, "public.vaults.label", OperandUse::Grouping),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
+        // The builder does not know which schema or database a table is in,
+        // so it resolves the relation part and leaves the schema and catalog
+        // parts to PostgreSQL, which refuses a reference they do not hold.
+        for left_to_postgres in [
+            "missing_schema.vaults.label",
+            "other_database.public.vaults.label",
+        ] {
+            assert_eq!(
+                check_column(&scope, left_to_postgres, OperandUse::Grouping),
+                Ok(()),
+                "{left_to_postgres}"
+            );
+        }
+        assert_encrypted(
+            check_column(&scope, "missing_schema.vaults.token", OperandUse::Grouping),
+            "token",
+            OperandUse::Grouping,
+        );
     }
 
     /// Every spelling PostgreSQL could resolve to a column without matching

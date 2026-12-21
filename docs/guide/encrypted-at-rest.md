@@ -193,16 +193,23 @@ A reference that cannot be classified is refused rather than trusted:
   to `token`, so it fails with `ProtectedOperandError::InvalidReference`,
   which does not repeat the text. A column name may be double-quoted and
   qualified by its relation, schema and catalog, as in SQL
-  (`"\"token\""`, `"accounts.token"`, `"public.accounts.token"` all name
-  `token`): an unquoted part folds to lowercase and a quoted part compares
-  exactly, and a schema-qualified relation is a table the statement reads
-  under its own name.
+  (`"\"api_token\""`, `"accounts.api_token"` and
+  `"public.accounts.api_token"` all name `api_token`): an unquoted part folds
+  to lowercase and a quoted part compares exactly. A schema-qualified
+  relation must be a table the statement reads under its own name — never an
+  alias, even one that spells the table's name, and never a CTE — or the
+  qualifier is unresolved. The schema and
+  catalog parts themselves are verified by PostgreSQL, not here: the builder
+  does not know which schema or database a table is in, so
+  `"missing_schema.accounts.email"` is classified as the plain `email` and
+  PostgreSQL then refuses the statement.
   The hidden ordering constructor refuses such text when it is built, as the
   hidden field-handle constructors do;
 - a name no relation in scope exposes, bare or qualified, fails with
   `ProtectedOperandError::UnknownColumn` (the tsvector column
   `#[model(fts = ...)]` generates counts as one of the table's columns);
-- a qualifier naming no relation visible there fails with
+- a qualifier naming no relation visible there — or, schema-qualified, no
+  table the statement reads under its own name — fails with
   `ProtectedOperandError::UnresolvedColumn`;
 - a bare name two relations of the same query level expose — which
   PostgreSQL rejects as ambiguous, whatever an outer level declares — fails

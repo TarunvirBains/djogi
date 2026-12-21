@@ -82,7 +82,7 @@ impl SpatialJoinSpec {
             T::__djogi_table_storage(),
             vec![
                 Relation::model_as::<T>(DATA_ALIAS),
-                Relation::table(REGION_ALIAS, self.r_storage),
+                Relation::table_as(REGION_ALIAS, self.r_storage),
             ],
             FieldNames::Qualified(DATA_ALIAS),
         )

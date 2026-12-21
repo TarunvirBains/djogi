@@ -2052,7 +2052,7 @@ pub(crate) fn conflict_update_scope<T: Model>() -> crate::query::protected::Oper
         T::__djogi_table_storage(),
         vec![
             Relation::model::<T>(),
-            Relation::table(EXCLUDED, T::__djogi_table_storage()),
+            Relation::table_as(EXCLUDED, T::__djogi_table_storage()),
         ],
         FieldNames::Qualified(T::table_name()),
     )

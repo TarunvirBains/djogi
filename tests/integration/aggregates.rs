@@ -341,6 +341,35 @@ async fn grouping_sets_accept_quoted_and_qualified_column_names(mut ctx: djogi::
     assert_eq!(sums, vec![10, 20, 100, 130]);
 }
 
+/// The schema and catalog parts of a qualified grouping-set column are
+/// PostgreSQL's to verify: the builder resolves the relation and column
+/// parts and leaves the rest to PostgreSQL, which refuses a schema or a
+/// database that does not hold the table.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn grouping_sets_leave_schema_and_catalog_to_postgres(mut ctx: djogi::DjogiContext) {
+    Order::create(&mut ctx, order(1, 10, "ok", 10))
+        .await
+        .expect("create order");
+    for (spelling, sqlstate) in [
+        // invalid reference to FROM-clause entry
+        ("missing_schema.orders_aggregate.status", "42P01"),
+        // cross-database references are not implemented
+        ("other_database.public.orders_aggregate.status", "0A000"),
+    ] {
+        let refused = Order::objects()
+            .group_by_sets(move |_| [spelling])
+            .annotate(|f| f.amount().sum())
+            .fetch_all(&mut ctx)
+            .await;
+        match &refused {
+            Err(DjogiError::Db(err)) if err.code().map(|code| code.code()) == Some(sqlstate) => {}
+            other => {
+                panic!("{spelling}: expected PostgreSQL to refuse it ({sqlstate}), got {other:?}")
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Scenario 6 — windowed aggregate (running total)
 // ---------------------------------------------------------------------------

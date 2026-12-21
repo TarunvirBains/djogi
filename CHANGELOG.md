@@ -155,7 +155,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column. A column name may be double-quoted and qualified by its relation,
   schema and catalog (`"region"`, `sales.region`, `public.sales.region`):
   an unquoted part folds to lowercase and a quoted part compares exactly,
-  so grouping-set columns keep the spellings PostgreSQL accepts. The hidden `OrderExpr::__from_macro_column` constructor
+  so grouping-set columns keep the spellings PostgreSQL accepts. A
+  schema-qualified relation must be a table the statement reads under its
+  own name, never an alias even when it spells the table's name; the schema
+  and catalog parts are verified by PostgreSQL, which the builder leaves
+  them to because it does not know which schema or database a table is in. The hidden `OrderExpr::__from_macro_column` constructor
   now panics on such text, like the hidden field-handle constructors.
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`

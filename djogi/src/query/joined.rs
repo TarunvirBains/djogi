@@ -238,7 +238,7 @@ impl ClosurePairJoin {
     fn relation(&self, alias: &'static str) -> crate::query::protected::Relation {
         use crate::query::protected::Relation;
         match self.storage {
-            Some(storage) => Relation::table(alias, storage),
+            Some(storage) => Relation::table_as(alias, storage),
             None => Relation::opaque(alias),
         }
     }
