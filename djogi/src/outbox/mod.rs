@@ -635,7 +635,7 @@ pub mod __macro_support {
     /// serialized row minus its `outbox = "ignore"` columns.
     ///
     /// # Errors
-    /// See [`super::serialized_row_payload`].
+    /// `Validation` for a model with an encrypted field; `Serde` on a failure.
     pub fn serialized_row<T: Model + Serialize>(row: &T) -> Result<serde_json::Value, DjogiError> {
         super::serialized_row_payload(row, T::descriptor())
     }
