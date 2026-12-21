@@ -187,12 +187,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The SQL inspection helpers require `testing`.** The hidden
-  `__sql_for_test` / `__count_sql_for_test` methods of `QuerySet`,
-  `VisageQuerySet`, `SetOpQuerySet`, `CrossModelSetOpQuerySet`,
+- **The SQL inspection helpers require `testing` and check what they
+  render.** The hidden `__sql_for_test` / `__count_sql_for_test` methods of
+  `QuerySet`, `VisageQuerySet`, `SetOpQuerySet`, `CrossModelSetOpQuerySet`,
   `CteQuerySet` and the lateral querysets now exist only with the `testing`
   feature, like the other test-only hooks; `#[doc(hidden)]` alone left
-  them callable from production code (#514).
+  them callable from production code (#514). They and the
+  `render_*_sql_for_testing` helpers run the operand check of the
+  statement's terminals before rendering, so they return the error a
+  terminal would — `DjogiError::ProtectedOperand` for a statement that
+  sorts, keys or compares rows by a column encrypted at rest — rather than
+  its SQL; `VisageQuerySet::__sql_for_test` now returns a `Result` like the
+  others.
 
 - **Snapshots without recorded encrypted-column identities must adopt
   them explicitly.** A migration snapshot written before encrypted-column
