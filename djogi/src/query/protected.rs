@@ -1776,9 +1776,17 @@ mod tests {
                     .eq(__make_outer_ref::<Vault, String>(column).as_lateral_outer_expr()),
             )
         };
-        // Outside a lateral body the renderer refuses the reference with its
-        // own out-of-scope error, so no rendered name remains to resolve …
+        // Outside a lateral body no rendered name remains to resolve: the
+        // check admits the reference, and the builder refuses it with the
+        // renderer's own out-of-scope error …
         assert_eq!(check_queryset(&vault_qs(compared("label"))), Ok(()));
+        match crate::query::sql::build_select(&vault_qs(compared("label"))).map(|_| ()) {
+            Err(crate::query::PortablePredicateError::LateralOuterRefOutOfScope {
+                column: "label",
+                ..
+            }) => {}
+            other => panic!("expected the out-of-scope refusal from the builder, got {other:?}"),
+        }
         // … while its column is still classified against the model it names.
         assert_encrypted(
             check_queryset(&vault_qs(compared("token"))),
