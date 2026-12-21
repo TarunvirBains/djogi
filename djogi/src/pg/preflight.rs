@@ -35,22 +35,29 @@ pub const MINIMUM_PG_MAJOR: u32 = 18;
 #[derive(Debug, Clone, Copy)]
 pub struct PreflightReport {
     /// Raw `server_version_num` value from `SHOW server_version_num`.
-    /// Format: `XXYYZZ` where `XX` = major, `YY` = minor, `ZZ` = patch.
+    /// For PostgreSQL 10 and later this is `major * 10000 + minor`
+    /// (18.6 is `180006`).
     pub server_version_num: u32,
     /// Parsed major version (e.g. 18).
     pub major: u32,
-    /// Parsed minor version (e.g. 0).
+    /// Parsed minor release number (e.g. 6 for 18.6).
     pub minor: u32,
 }
 
 /// Parse `server_version_num` into `(major, minor)`.
-/// The format is `XXYYZZ`: `major = num / 10000`, `minor = (num %
-/// 10000) / 100`. For PG 10+, minor releases increment the `YY`
-/// digits (e.g. PG 18.3 = `180300`, PG 17.4 = `170400`). The `ZZ`
-/// digits are zero for release builds. This is the same decomposition
-/// `pg_dump`, `psql`, and every Postgres client library uses.
+/// PostgreSQL 10 and later encode the value as `major * 10000 + minor`
+/// (18.6 is `180006`, 19.0 is `190000`), so the minor release is everything
+/// below the ten-thousands digit. Releases before 10 used three-part numbers
+/// encoded as `AABBCC` (9.1.5 is `90105`); for those the tuple is the
+/// two-part release series, e.g. `(9, 1)`. Every pre-10 number is below
+/// `100_000`, the value for PostgreSQL 10.0, so that boundary tells the two
+/// encodings apart.
 fn parse_version_num(num: u32) -> (u32, u32) {
-    (num / 10000, (num % 10000) / 100)
+    if num >= 100_000 {
+        (num / 10_000, num % 10_000)
+    } else {
+        (num / 10_000, (num % 10_000) / 100)
+    }
 }
 
 /// Evaluate a parsed version number against the minimum requirement.
@@ -135,10 +142,9 @@ mod tests {
     // ---------------------------------------------------------------
     // parse_version_num — arithmetic correctness
     // ---------------------------------------------------------------
-    // All values use real PostgreSQL XXYY00 encoding:
-    // XX = major (2 digits), YY = minor (2 digits), ZZ = 00 (release)
-    // Examples from `pg_config --version` / `SHOW server_version_num`:
-    // PG 18.0 → 180000, PG 18.3 → 180300, PG 17.4 → 170400
+    // PostgreSQL 10 and later encode `server_version_num` as
+    // `major * 10000 + minor`, exactly as `SHOW server_version_num`
+    // reports it: PG 18.0 → 180000, PG 18.3 → 180003, PG 17.4 → 170004.
 
     #[test]
     fn parse_version_num_pg18_0() {
@@ -149,22 +155,22 @@ mod tests {
 
     #[test]
     fn parse_version_num_pg18_3() {
-        // PG 18.3 = 180300 (XXYY00: XX=18, YY=03, CC=00)
-        let (major, minor) = parse_version_num(180300);
+        // PG 18.3 = 180003 (major * 10000 + minor)
+        let (major, minor) = parse_version_num(180003);
         assert_eq!(major, 18);
         assert_eq!(minor, 3);
     }
 
     #[test]
     fn parse_version_num_pg17_4() {
-        let (major, minor) = parse_version_num(170400);
+        let (major, minor) = parse_version_num(170004);
         assert_eq!(major, 17);
         assert_eq!(minor, 4);
     }
 
     #[test]
     fn parse_version_num_pg16_1() {
-        let (major, minor) = parse_version_num(160100);
+        let (major, minor) = parse_version_num(160001);
         assert_eq!(major, 16);
         assert_eq!(minor, 1);
     }
@@ -178,16 +184,50 @@ mod tests {
 
     #[test]
     fn parse_version_num_pg15_8() {
-        let (major, minor) = parse_version_num(150800);
+        let (major, minor) = parse_version_num(150008);
         assert_eq!(major, 15);
         assert_eq!(minor, 8);
     }
 
     #[test]
     fn parse_version_num_pg19_1() {
-        let (major, minor) = parse_version_num(190100);
+        let (major, minor) = parse_version_num(190001);
         assert_eq!(major, 19);
         assert_eq!(minor, 1);
+    }
+
+    #[test]
+    fn parse_version_num_reads_minor_from_the_last_four_digits() {
+        // PostgreSQL 10 and later: `major * 10000 + minor`. 10.1 and 11.0
+        // are the examples libpq documents for `PQserverVersion`; 180006
+        // is what a live 18.6 server reports for `SHOW server_version_num`;
+        // 190000 is the 19.0 release; 17.12 covers a two-digit minor.
+        for &(num, major, minor) in &[
+            (100_000u32, 10u32, 0u32),
+            (100_001, 10, 1),
+            (110_000, 11, 0),
+            (170_012, 17, 12),
+            (180_000, 18, 0),
+            (180_006, 18, 6),
+            (180_007, 18, 7),
+            (190_000, 19, 0),
+            (190_001, 19, 1),
+        ] {
+            assert_eq!(
+                parse_version_num(num),
+                (major, minor),
+                "server_version_num {num} should parse as {major}.{minor}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_version_num_before_10_reports_the_two_part_series() {
+        // Releases before 10 use three-part numbers encoded as `AABBCC`
+        // (libpq documents 9.1.5 as 90105 and 9.2.0 as 90200); the reported
+        // pair is the release series, not the patch level.
+        assert_eq!(parse_version_num(90_105), (9, 1));
+        assert_eq!(parse_version_num(90_200), (9, 2));
     }
 
     // ---------------------------------------------------------------
@@ -196,11 +236,12 @@ mod tests {
 
     #[test]
     fn evaluate_version_below_minimum_returns_unsupported_error() {
-        // Real XXYY00 encodings for sub-18 versions.
+        // Real `server_version_num` encodings (`major * 10000 + minor`) of
+        // releases below the minimum.
         for &(num, expected_major, expected_minor) in &[
-            (170400u32, 17, 4),
-            (160100, 16, 1),
-            (150800, 15, 8),
+            (170004u32, 17, 4),
+            (160001, 16, 1),
+            (150008, 15, 8),
             (140000, 14, 0),
             (100000, 10, 0),
         ] {
@@ -236,6 +277,38 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_version_rejection_reports_the_actual_minor_release() {
+        let err = evaluate_version(170_012).expect_err("17.12 is below the minimum");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "PostgreSQL 17.12 is below the minimum supported version \
+                 {MINIMUM_PG_MAJOR}. Upgrade to PostgreSQL {MINIMUM_PG_MAJOR} or later"
+            ),
+        );
+        assert!(
+            matches!(
+                err,
+                DjogiError::UnsupportedPostgresVersion {
+                    detected_major: 17,
+                    detected_minor: 12,
+                    ..
+                }
+            ),
+            "expected UnsupportedPostgresVersion for 17.12, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn evaluate_version_report_carries_the_minor_release() {
+        let num = MINIMUM_PG_MAJOR * 10_000 + 6;
+        let report = evaluate_version(num).expect("a release at the minimum should be accepted");
+        assert_eq!(report.major, MINIMUM_PG_MAJOR);
+        assert_eq!(report.minor, 6);
+        assert_eq!(report.server_version_num, num);
+    }
+
+    #[test]
     fn evaluate_version_at_minimum_returns_report() {
         let report = evaluate_version(180000).expect("PG 18.0 should be accepted");
         assert_eq!(report.major, 18);
@@ -245,7 +318,7 @@ mod tests {
 
     #[test]
     fn evaluate_version_above_minimum_returns_report() {
-        for &num in &[180300u32, 190000, 190100, 200000] {
+        for &num in &[180003u32, 190000, 190001, 200000] {
             let report = evaluate_version(num)
                 .unwrap_or_else(|_| panic!("version_num {num} should be accepted"));
             assert!(
@@ -265,7 +338,7 @@ mod tests {
 
     #[test]
     fn version_below_minimum_is_rejected() {
-        for &num in &[170400u32, 160100, 150800, 140000, 100000] {
+        for &num in &[170004u32, 160001, 150008, 140000, 100000] {
             let (major, _minor) = parse_version_num(num);
             assert!(
                 major < MINIMUM_PG_MAJOR,
@@ -282,7 +355,7 @@ mod tests {
 
     #[test]
     fn version_above_minimum_is_accepted() {
-        for &num in &[180300u32, 190000, 190100, 200000] {
+        for &num in &[180003u32, 190000, 190001, 200000] {
             let (major, _) = parse_version_num(num);
             assert!(
                 major >= MINIMUM_PG_MAJOR,

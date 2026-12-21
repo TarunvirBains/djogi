@@ -28,10 +28,12 @@ async fn live_database_passes_version_preflight() {
         .expect("dev database should be PG 18+");
 
     assert!(
-        report.major >= 18,
-        "dev database major version should be >= 18, got {}",
+        report.major >= djogi::pg::preflight::MINIMUM_PG_MAJOR,
+        "dev database major version should be >= {}, got {}",
+        djogi::pg::preflight::MINIMUM_PG_MAJOR,
         report.major,
     );
+    // PostgreSQL 10+: server_version_num = major * 10000 + minor.
     assert_eq!(
         report.major,
         report.server_version_num / 10000,
@@ -39,7 +41,7 @@ async fn live_database_passes_version_preflight() {
     );
     assert_eq!(
         report.minor,
-        (report.server_version_num % 10000) / 100,
+        report.server_version_num % 10000,
         "minor should match server_version_num decomposition"
     );
 }
@@ -57,19 +59,13 @@ async fn preflight_report_fields_are_consistent() {
         .await
         .expect("preflight should pass");
 
-    // Verify round-trip: major * 10000 + minor * 100 + patch =
-    // server_version_num (within the patch range).
-    let reconstructed = report.major * 10000 + report.minor * 100;
-    assert!(
-        report.server_version_num >= reconstructed
-            && report.server_version_num < reconstructed + 100,
-        "version_num {} should reconstruct to major={} minor={} \
-         (expected range [{}, {})), got reconstructed={}",
+    // PostgreSQL 10+: server_version_num = major * 10000 + minor.
+    assert_eq!(
+        report.major * 10000 + report.minor,
+        report.server_version_num,
+        "version_num {} should reconstruct from major={} minor={}",
         report.server_version_num,
         report.major,
         report.minor,
-        reconstructed,
-        reconstructed + 100,
-        reconstructed,
     );
 }

@@ -86,6 +86,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `PreflightReport::minor`, the `detected_minor` field of
+  `DjogiError::UnsupportedPostgresVersion` and that error's message now report
+  the real minor release. PostgreSQL 10 and later encode `server_version_num`
+  as `major * 10000 + minor`, but the preflight discarded the two lowest
+  digits, which hold the minor, so it was always reported as `.0`: an 18.7
+  server was described as "PostgreSQL 18.0" (#523).
 - Field-level indexes on geography columns, such as
   `#[field(index = "spgist")]`, now carry the PostGIS extension dependency and
   are built outside a transaction (`CREATE INDEX CONCURRENTLY`), exactly like
