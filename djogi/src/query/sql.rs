@@ -20,6 +20,14 @@
 //! empty lists short-circuit to `FALSE` (IN) / `TRUE` (NOT IN) rather than
 //! emitting the syntactically invalid `col IN ()`. This matches the contract
 //! documented on `FieldRef::in_list` / `not_in_list`.
+//! # Operand checks
+//! Every builder checks the operands of the statement it renders before it
+//! renders any of them — a queryset's filter, ordering and `DISTINCT ON`
+//! keys, and whatever else the statement compares, orders, groups or
+//! copies — with the same check its terminals run. Terminals, enclosing
+//! statements that splice a builder's output in, and the `testing` SQL
+//! hooks all reach the builders, so none of them gets SQL a terminal would
+//! refuse.
 //! # Where
 //! Consumed by [`crate::query::terminal`], which wraps each accumulator in the
 //! appropriate execution call against the caller-provided `DjogiContext`. The
@@ -1257,6 +1265,7 @@ pub(crate) fn build_in_bulk_select<T: Model + FromPgRow>(
 where
     T::Pk: Clone,
 {
+    crate::query::protected::check_queryset(qs)?;
     let mut acc = SqlAccumulator::new("SELECT ");
     acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
     acc.push_sql(" FROM ");
@@ -1366,12 +1375,14 @@ pub(crate) fn build_select<T: Model + FromPgRow>(
 
 /// [`build_select`] rendered inside another statement whose namespace
 /// `scope` describes — a CTE body, among the CTE names its `WITH` clause
-/// makes visible to the body's subqueries. The statement validates the
-/// body in that same scope.
+/// makes visible to the body's subqueries. It checks the queryset — its
+/// filter, ordering and `DISTINCT ON` keys — in that scope before rendering
+/// any of it; the enclosing statement validates the body in the same scope.
 pub(crate) fn build_select_in<T: Model + FromPgRow>(
     qs: &QuerySet<T>,
     scope: &OperandScope,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    crate::query::protected::check_queryset_in(scope, qs)?;
     let mut acc = SqlAccumulator::new("");
     // Emit the canonical `FromPgRow::COLUMN_LIST` rather than `*`. Ordinal
     // decode relies on wire column order matching struct-field order;
@@ -1439,8 +1450,9 @@ pub(crate) fn build_select_joined<T: Model>(
     // also appears on a joined child (most commonly `id`,
     // `created_at`, `updated_at`). The qualifier comes from the
     // statement's operand scope, the one the joined terminal validated
-    // these clauses in.
+    // these clauses in, and the one this builder checks them in first.
     let scope = crate::relation::select_related::operand_scope::<T>(&qs.select_related_paths);
+    crate::query::protected::check_queryset_in(&scope, qs)?;
     let ctx = scope.emit_context();
     match &qs.distinct {
         DistinctMode::None => {
@@ -1752,12 +1764,13 @@ pub(crate) fn build_aggregate_select<T: Model>(
     agg: &crate::expr::node::ExprNode,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
     // The aggregate — its argument, `FILTER` and ordering — renders before
-    // the filter; check it where it renders first.
+    // the filter; check it, and the queryset, before either renders.
     crate::query::protected::check_expr(
         &OperandScope::of::<T>(),
         agg,
         crate::query::OperandUse::Aggregate,
     )?;
+    crate::query::protected::check_queryset(qs)?;
     let mut acc = SqlAccumulator::new("SELECT ");
     emit_aggregate_with_cast(&mut acc, agg)?;
     acc.push_sql(" FROM ");
@@ -1811,6 +1824,8 @@ where
     T: Model + FromPgRow,
     F: FnOnce(&mut SqlAccumulator),
 {
+    let scope = annotated_scope::<T>();
+    crate::query::protected::check_queryset_in(&scope, qs)?;
     let mut acc = SqlAccumulator::new("");
     // `SELECT t.<c1>, t.<c2>, ...` prefix — the `t` alias is what the
     // FROM clause below names the table as. Explicit `t.<col>` for
@@ -1836,7 +1851,6 @@ where
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(ANNOTATED_ALIAS);
-    let scope = annotated_scope::<T>();
     push_tail_in(&mut acc, qs, &scope)?;
     Ok(acc)
 }
@@ -1924,6 +1938,8 @@ where
     T: Model + FromPgRow,
     F: FnOnce(&mut SqlAccumulator),
 {
+    let scope = annotated_scope::<T>();
+    crate::query::protected::check_queryset_in(&scope, qs)?;
     let mut acc = SqlAccumulator::new("SELECT ");
     let desc = T::descriptor();
 
@@ -1950,7 +1966,6 @@ where
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(ANNOTATED_ALIAS);
-    let scope = annotated_scope::<T>();
     push_tail_in(&mut acc, qs, &scope)?;
     Ok(acc)
 }
@@ -2366,6 +2381,8 @@ where
 pub(crate) fn build_count<T: Model>(
     qs: &QuerySet<T>,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    // The `DISTINCT ON` form renders the keys and the ordering too.
+    crate::query::protected::check_queryset(qs)?;
     match &qs.distinct {
         DistinctMode::None => {
             // Fast path — plain row count, no subquery wrap.
@@ -2420,6 +2437,7 @@ pub(crate) fn build_count<T: Model>(
 pub(crate) fn build_exists<T: Model>(
     qs: &QuerySet<T>,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    crate::query::protected::check_queryset(qs)?;
     let mut acc = SqlAccumulator::new("SELECT EXISTS(SELECT 1 FROM ");
     acc.push_sql(T::table_name());
     push_where(&mut acc, qs)?;
@@ -2453,8 +2471,9 @@ pub(crate) fn build_update<T: Model>(
     assignments: &[crate::query::update::UpdateAssignment<T>],
 ) -> Result<SqlAccumulator, PortablePredicateError> {
     // The assignments' targets and values — a subquery in a value included
-    // — render below; check them before any of it.
+    // — render below; check them, and the queryset, before any of it.
     crate::query::protected::check_assignments(&OperandScope::of::<T>(), assignments)?;
+    crate::query::protected::check_queryset(qs)?;
     let mut acc = SqlAccumulator::new("UPDATE ");
     acc.push_sql(T::table_name());
     acc.push_sql(" SET ");
@@ -2506,6 +2525,7 @@ pub(crate) fn build_update<T: Model>(
 pub(crate) fn build_delete<T: Model>(
     qs: &QuerySet<T>,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    crate::query::protected::check_queryset(qs)?;
     let mut acc = SqlAccumulator::new("DELETE FROM ");
     acc.push_sql(T::table_name());
     push_where(&mut acc, qs)?;
@@ -5998,5 +6018,109 @@ mod checked_rendering_tests {
         refused(build_visage_count(&view("token")));
         refused(build_visage_exists(&view("token")));
         renders(build_visage_select(&view("label")), " WHERE label = $1");
+    }
+
+    /// Whether `result` is the refusal of the encrypted `token`.
+    fn refuses_token<T, E: Into<crate::DjogiError>>(result: Result<T, E>) -> bool {
+        matches!(
+            result.map_err(Into::into),
+            Err(crate::DjogiError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                }
+            ))
+        )
+    }
+
+    /// `<column> ASC`.
+    fn ascending(column: &'static str) -> crate::query::order::OrderExpr {
+        crate::query::field::FieldRef::<Vault, String>::new(column).asc()
+    }
+
+    /// The two operands a queryset renders besides its filter: vaults
+    /// sorted by `column`, and vaults whose `DISTINCT ON` key is `column`.
+    fn sorted_and_keyed(column: &'static str) -> [(&'static str, QuerySet<Vault>); 2] {
+        let sorted = QuerySet::<Vault>::new().order_by(move |_| vec![ascending(column)]);
+        let mut keyed = QuerySet::<Vault>::new();
+        keyed.distinct = DistinctMode::On(vec![column]);
+        [("ordering", sorted), ("DISTINCT ON key", keyed)]
+    }
+
+    /// Every statement built over a queryset checks its ordering and
+    /// `DISTINCT ON` keys, not only its filter, whichever caller reached it
+    /// — the SQL hooks among them.
+    #[test]
+    fn queryset_statements_check_the_orderings_and_keys_they_carry() {
+        use crate::query::annotate::IntoAggregateTuple;
+        use crate::query::field::FieldRef;
+        let count = FieldRef::<Vault, i64>::new("label").count();
+        let label = FieldRef::<Vault, String>::new("label");
+        let mut failures = Vec::new();
+        for (shape, qs) in sorted_and_keyed("token") {
+            #[allow(unused_mut)]
+            let mut paths = vec![
+                ("select", refuses_token(build_select(&qs))),
+                ("SQL hook", refuses_token(qs.__sql_for_test())),
+                (
+                    "rendering hook",
+                    refuses_token(qs.render_select_sql_for_testing()),
+                ),
+                ("select_related", refuses_token(build_select_joined(&qs))),
+                (
+                    "in_bulk",
+                    refuses_token(build_in_bulk_select(&qs, vec![1_i64])),
+                ),
+                ("count", refuses_token(build_count(&qs))),
+                ("exists", refuses_token(build_exists(&qs))),
+                (
+                    "aggregate",
+                    refuses_token(build_aggregate_select(
+                        &qs,
+                        &FieldRef::<Vault, i64>::new("id").sum().node,
+                    )),
+                ),
+                ("delete", refuses_token(build_delete(&qs))),
+                (
+                    "update",
+                    refuses_token(build_update(&qs, &[label.set("x".to_string())])),
+                ),
+                (
+                    "annotated",
+                    refuses_token(build_annotated_select_for_fetch(
+                        &qs,
+                        &count,
+                        |a, acc| a.push_columns(acc),
+                        None,
+                    )),
+                ),
+            ];
+            #[cfg(feature = "spatial")]
+            paths.push((
+                "spatial annotated",
+                refuses_token(build_spatial_row_select_with_annotations_for_fetch(
+                    &qs,
+                    &count,
+                    |a, acc| a.push_columns(acc),
+                    None,
+                )),
+            ));
+            failures.extend(
+                paths
+                    .into_iter()
+                    .filter(|(_, refused)| !refused)
+                    .map(|(path, _)| format!("{shape}: {path}")),
+            );
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+        let [(_, sorted), (_, keyed)] = sorted_and_keyed("label");
+        renders(build_select(&sorted), " ORDER BY label ASC");
+        renders(build_select(&keyed), "SELECT DISTINCT ON (label) ");
+        renders(build_count(&keyed), "DISTINCT ON (label)");
+        renders(build_select_joined(&sorted), " ORDER BY vaults.label ASC");
+        renders(
+            build_annotated_select_for_fetch(&sorted, &count, |a, acc| a.push_columns(acc), None),
+            " ORDER BY label ASC",
+        );
     }
 }
