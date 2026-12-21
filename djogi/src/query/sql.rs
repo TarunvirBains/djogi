@@ -1361,6 +1361,17 @@ fn push_grouped_tail(
 pub(crate) fn build_select<T: Model + FromPgRow>(
     qs: &QuerySet<T>,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    build_select_in(qs, &OperandScope::of::<T>())
+}
+
+/// [`build_select`] rendered inside another statement whose namespace
+/// `scope` describes — a CTE body, among the CTE names its `WITH` clause
+/// makes visible to the body's subqueries. The statement validates the
+/// body in that same scope.
+pub(crate) fn build_select_in<T: Model + FromPgRow>(
+    qs: &QuerySet<T>,
+    scope: &OperandScope,
+) -> Result<SqlAccumulator, PortablePredicateError> {
     let mut acc = SqlAccumulator::new("");
     // Emit the canonical `FromPgRow::COLUMN_LIST` rather than `*`. Ordinal
     // decode relies on wire column order matching struct-field order;
@@ -1388,7 +1399,7 @@ pub(crate) fn build_select<T: Model + FromPgRow>(
         }
     }
     acc.push_sql(T::table_name());
-    push_tail(&mut acc, qs)?;
+    push_tail_in(&mut acc, qs, scope)?;
     Ok(acc)
 }
 

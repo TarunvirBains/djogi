@@ -518,10 +518,13 @@ pub(crate) fn validate_arm<T: Model>(
 /// [`QuerySet::none`](crate::query::QuerySet::none)-derived arms
 /// produce zero rows from this side without inheriting the parent
 /// queryset's accumulated condition tree.
+/// `ctes` are the CTE declarations visible to the arm when the set
+/// operation is a CTE body; its filter renders, and is checked, among them.
 fn emit_arm<T: Model + FromPgRow>(
     acc: &mut SqlAccumulator,
     arm: &SetOpArm<T>,
     side: &'static str,
+    ctes: &[crate::query::protected::CteDeclaration],
 ) -> Result<(), DjogiError> {
     acc.push_sql("(");
     match arm {
@@ -543,14 +546,17 @@ fn emit_arm<T: Model + FromPgRow>(
                 // `build_select` builds into a fresh accumulator and we
                 // splice with `extend_with`, which renumbers `$N`
                 // placeholders to continue the outer bind sequence.
-                let inner = crate::query::sql::build_select(qs)?;
+                let inner = crate::query::sql::build_select_in(
+                    qs,
+                    &crate::query::protected::OperandScope::of::<T>().with_ctes(ctes.to_vec()),
+                )?;
                 acc.extend_with(inner);
             }
         }
         SetOpArm::Nested(nested) => {
             // Recurse — the inner set-op also wraps its own arms in
             // parens, so the resulting SQL is well-nested.
-            build_set_op_select_inner(acc, nested)?;
+            build_set_op_select_inner(acc, nested, ctes)?;
         }
     }
     acc.push_sql(")");
@@ -570,17 +576,18 @@ fn emit_arm<T: Model + FromPgRow>(
 fn build_set_op_select_inner<T: Model + FromPgRow>(
     acc: &mut SqlAccumulator,
     sop: &SetOpQuerySet<T>,
+    ctes: &[crate::query::protected::CteDeclaration],
 ) -> Result<(), DjogiError> {
     // Front-load the outer-ordering validation so the error is reported
     // without us having emitted the arm SQL into `acc` first. Same
     // before-the-round-trip contract `validate_arm` already follows.
     validate_outer_ordering::<T>(&sop.ordering)?;
 
-    emit_arm(acc, &sop.left, "left")?;
+    emit_arm(acc, &sop.left, "left", ctes)?;
     acc.push_sql(" ");
     acc.push_sql(sop.op.keyword());
     acc.push_sql(" ");
-    emit_arm(acc, &sop.right, "right")?;
+    emit_arm(acc, &sop.right, "right", ctes)?;
 
     // Outer modifiers — Postgres binds these to the combined result
     // because each arm is parenthesised. Order matters: ORDER BY before
@@ -619,8 +626,18 @@ fn build_set_op_select_inner<T: Model + FromPgRow>(
 pub(crate) fn build_set_op_select<T: Model + FromPgRow>(
     sop: &SetOpQuerySet<T>,
 ) -> Result<SqlAccumulator, DjogiError> {
+    build_set_op_select_with_ctes(sop, &[])
+}
+
+/// [`build_set_op_select`] for a set operation used as a CTE body: its arms
+/// render, and are checked, among the CTE declarations `ctes` visible to
+/// the body — the ones the statement validates it with.
+pub(crate) fn build_set_op_select_with_ctes<T: Model + FromPgRow>(
+    sop: &SetOpQuerySet<T>,
+    ctes: &[crate::query::protected::CteDeclaration],
+) -> Result<SqlAccumulator, DjogiError> {
     let mut acc = SqlAccumulator::new("");
-    build_set_op_select_inner(&mut acc, sop)?;
+    build_set_op_select_inner(&mut acc, sop, ctes)?;
     Ok(acc)
 }
 
@@ -661,7 +678,7 @@ pub(crate) fn build_set_op_count<T: Model + FromPgRow>(
         offset: None,
         _model: PhantomData,
     };
-    build_set_op_select_inner(&mut acc, &stripped)?;
+    build_set_op_select_inner(&mut acc, &stripped, &[])?;
     acc.push_sql(") AS sub");
     Ok(acc)
 }
