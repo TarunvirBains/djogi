@@ -59,6 +59,11 @@ pub(crate) const DATA_ALIAS: &str = "t";
 /// r`).
 pub(crate) const REGION_ALIAS: &str = "r";
 
+/// The column DBSCAN clustering materialises in its inner query
+/// (`ST_ClusterDBSCAN(...) OVER () AS cluster_id`), which the outer grouped
+/// clauses read and group by.
+pub(crate) const CLUSTER_ID_COLUMN: &str = "cluster_id";
+
 impl SpatialJoinSpec {
     /// The operand scope the grouped query's filter on `T` renders into
     /// under this region join: the data table under [`DATA_ALIAS`], whose
@@ -412,7 +417,7 @@ impl IntoGroupKeyTuple for ClusterId {
     type Decoded = ClusterId;
 
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
-        acc.push_sql("cluster_id");
+        acc.push_sql(CLUSTER_ID_COLUMN);
     }
 
     fn push_select_columns(&self, _acc: &mut SqlAccumulator) {

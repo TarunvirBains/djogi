@@ -2229,9 +2229,11 @@ where
     K: crate::query::grouped::IntoGroupKeyTuple,
     A: crate::query::annotate::IntoAggregateTuple,
 {
+    use crate::query::spatial_grouping::CLUSTER_ID_COLUMN;
     gaq.check_operands()?;
     // Outer SELECT: cluster_id key + aggregates.
-    let mut acc = SqlAccumulator::new("SELECT cluster_id");
+    let mut acc = SqlAccumulator::new("SELECT ");
+    acc.push_sql(CLUSTER_ID_COLUMN);
     gaq.aggregates.push_columns_bare(&mut acc);
 
     // Inner subquery materialises cluster_id so the outer GROUP BY sees a
@@ -2242,7 +2244,9 @@ where
     acc.push_bind(spec.eps_degrees);
     acc.push_sql(", ");
     acc.push_bind(spec.minpoints);
-    acc.push_sql(") OVER () AS cluster_id FROM ");
+    acc.push_sql(") OVER () AS ");
+    acc.push_sql(CLUSTER_ID_COLUMN);
+    acc.push_sql(" FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(crate::query::spatial_grouping::DATA_ALIAS);
@@ -2254,7 +2258,8 @@ where
     acc.push_sql(") AS t");
 
     // Outer GROUP BY on the materialised cluster_id column — now valid.
-    acc.push_sql(" GROUP BY cluster_id");
+    acc.push_sql(" GROUP BY ");
+    acc.push_sql(CLUSTER_ID_COLUMN);
 
     // Outer-scope tail: HAVING / ORDER BY / LIMIT / OFFSET filter the
     // aggregated groups, not the inner pre-cluster rows.

@@ -695,6 +695,89 @@ async fn cluster_by_proximity_dbscan_three_clusters_plus_noise(mut ctx: djogi::D
     );
 }
 
+/// A model with a `cluster_id` column, used only for its outer reference:
+/// the reference renders the bare name, which DBSCAN's outer query reads
+/// from the column it materialises. Its table is never created.
+#[model(table = "cluster_labels_polish", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct ClusterLabel {
+    pub cluster_id: i32,
+}
+
+/// DBSCAN's grouped clauses read the derived table that materialises
+/// `cluster_id`, so `HAVING` may name it; the filter runs before
+/// clustering, over the table itself, where the name is unknown.
+#[djogi::djogi_test(extensions = ["postgis"], sync_models = [Store])]
+async fn cluster_by_proximity_having_reads_the_materialised_cluster_id(
+    mut ctx: djogi::DjogiContext,
+) {
+    for (i, (lon, lat)) in [(-122.4_f64, 37.8), (-122.3, 37.8), (-122.2, 37.8)]
+        .iter()
+        .enumerate()
+    {
+        for k in 0..5 {
+            let jitter = 0.0001 * (k as f64);
+            Store::create(
+                &mut ctx,
+                store(&format!("c{i}_p{k}"), lat + jitter, lon + jitter),
+            )
+            .await
+            .unwrap();
+        }
+    }
+    Store::create(&mut ctx, store("outlier", 40.0, -125.0))
+        .await
+        .unwrap();
+
+    // `HAVING cluster_id >= 0` drops the noise bucket, whose id is NULL.
+    let rows: Vec<(ClusterId, i64)> = Store::objects()
+        .cluster_by_proximity(
+            |f| f.location(),
+            ClusterRadius::meters(5_000.0).min_points(3),
+        )
+        .annotate(|f| f.id().count_star())
+        .having(|_, _| {
+            ClusterLabelOuterRef::cluster_id()
+                .as_expr()
+                .gte(djogi::expr::Expr::literal(0_i32))
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("HAVING may read the materialised cluster id");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows.iter().all(|(ClusterId(id), _)| id.is_some()),
+        "{rows:?}"
+    );
+    assert_eq!(rows.iter().map(|(_, count)| count).sum::<i64>(), 15);
+
+    let filtered = Store::objects()
+        .filter_expr(|_| {
+            ClusterLabelOuterRef::cluster_id()
+                .as_expr()
+                .gte(djogi::expr::Expr::literal(0_i32))
+        })
+        .cluster_by_proximity(
+            |f| f.location(),
+            ClusterRadius::meters(5_000.0).min_points(3),
+        )
+        .annotate(|f| f.id().count_star())
+        .fetch_all(&mut ctx)
+        .await;
+    assert!(
+        matches!(
+            filtered,
+            Err(DjogiError::ProtectedOperand(
+                djogi::query::ProtectedOperandError::UnknownColumn {
+                    reference: "cluster_id",
+                    ..
+                }
+            ))
+        ),
+        "{filtered:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Scenario 10 — bucket_by_cell (geohash)
 // ---------------------------------------------------------------------------

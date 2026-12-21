@@ -356,6 +356,14 @@ enum Columns {
         projected: &'static [&'static str],
         added: Vec<&'static str>,
     },
+    /// A derived relation that selects every column of a physical table —
+    /// `SELECT t.*, ...` — classified by `storage`, and adds plain columns
+    /// of its own, such as DBSCAN's materialised `cluster_id`.
+    #[cfg(feature = "spatial")]
+    Widened {
+        storage: TableStorage,
+        added: Vec<&'static str>,
+    },
     /// A relation whose columns cannot be classified, which may declare any
     /// name.
     Opaque,
@@ -379,6 +387,11 @@ enum Found {
     Unrecorded,
     /// The relation may declare the name but cannot classify it.
     Opaque,
+    /// Two columns of the relation share the name — a table column and one
+    /// the relation adds — so PostgreSQL refuses a reference to it as
+    /// ambiguous.
+    #[cfg(feature = "spatial")]
+    Twice,
     Missing,
 }
 
@@ -461,6 +474,20 @@ impl Relation {
         }
     }
 
+    /// A derived relation named `name` that selects every column of the
+    /// table `storage` describes and adds the plain columns `added`.
+    #[cfg(feature = "spatial")]
+    pub(crate) fn widened_table(
+        name: &'static str,
+        storage: TableStorage,
+        added: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            name: RelationName::Fixed(name),
+            columns: Columns::Widened { storage, added },
+        }
+    }
+
     /// A relation named `name` whose columns cannot be classified.
     pub(crate) fn opaque(name: &'static str) -> Self {
         Self {
@@ -506,6 +533,17 @@ impl Relation {
                     Found::Plain
                 } else {
                     Found::Missing
+                }
+            }
+            #[cfg(feature = "spatial")]
+            Columns::Widened { storage, added } => {
+                let adds = added.iter().any(|name| name.eq_ignore_ascii_case(column));
+                match (storage.column(column), adds) {
+                    (Some(_), true) => Found::Twice,
+                    (Some(declared), false) => Found::Column(*storage, declared),
+                    (None, true) => Found::Plain,
+                    (None, false) if !storage.classified => Found::Unrecorded,
+                    (None, false) => Found::Missing,
                 }
             }
             Columns::Opaque => Found::Opaque,
@@ -781,6 +819,8 @@ impl OperandScope {
                 Found::Column(storage, declared) => Resolution::Column(storage, declared),
                 Found::Plain | Found::Unrecorded => Resolution::Plain,
                 Found::Opaque => Resolution::Unclassifiable,
+                #[cfg(feature = "spatial")]
+                Found::Twice => Resolution::Ambiguous,
                 Found::Missing => Resolution::Unknown,
             };
         }
@@ -806,6 +846,9 @@ impl OperandScope {
                         declared = Some(Resolution::Plain);
                     }
                     Found::Opaque => opaque += 1,
+                    // Two declarations in one relation: ambiguous below.
+                    #[cfg(feature = "spatial")]
+                    Found::Twice => declaring += 2,
                     Found::Unrecorded => unrecorded = true,
                     Found::Missing => {}
                 }
@@ -1073,6 +1116,14 @@ fn check_owner_column(
     match Relation::table(owner.table, owner).find(column) {
         Found::Column(storage, declared) => encrypted(storage, declared, usage, null_test),
         Found::Plain | Found::Unrecorded => Ok(()),
+        // A physical table declares each column once; kept for completeness.
+        #[cfg(feature = "spatial")]
+        Found::Twice => Err(ProtectedOperandError::AmbiguousColumn {
+            model: owner.model,
+            table: owner.table,
+            reference: column,
+            usage,
+        }),
         Found::Opaque | Found::Missing => Err(ProtectedOperandError::UnknownColumn {
             model: owner.model,
             table: owner.table,
