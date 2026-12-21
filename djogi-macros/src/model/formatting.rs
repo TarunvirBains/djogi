@@ -12,19 +12,28 @@
 //!   `<redacted>` and every other field through its own `Debug`;
 //! - rejects `#[derive(Debug)]`, which would print the plaintext (and would
 //!   conflict with the generated impl);
-//! - accepts `#[derive(Serialize)]` only when every encrypted field opts out
-//!   of serialization with an unconditional `#[serde(skip)]` or
-//!   `#[serde(skip_serializing)]`, so the derived impl — and any structure
-//!   that serializes the model nested inside it — never carries the
-//!   plaintext. Intentional plaintext export goes through an explicit DTO or
-//!   a visage with a revealing presentation codec.
+//! - owns the model's serialization. With `#[model(serialize)]` it derives
+//!   serde's `Serialize` itself, through `::djogi::__private::serde`, with
+//!   `#[serde(skip_serializing)]` on every encrypted field, so the derived
+//!   impl — and any structure that serializes the model nested inside it —
+//!   never carries the plaintext, and any other `Serialize` impl conflicts
+//!   with it. Without the flag the model may not implement `Serialize` at
+//!   all: a constant evaluated at compile time fails the build when it
+//!   does, whatever produced the impl — a derive under any name, placed
+//!   before or after `#[model]`, or a hand-written impl. A proc macro
+//!   cannot tell which derive a path names, so the exclusion is decided by
+//!   the type's impls, not by spelling. `#[model(serialize_insecurely)]`
+//!   lifts the exclusion for a hand-written impl the adopter vouches for.
+//!   Intentional plaintext export goes through an explicit DTO or a visage
+//!   with a revealing presentation codec.
 //!
 //! Containers that format a model — `ReturningPair`, `JoinedRow`,
 //! `PrefetchedRow`, resolved relation wrappers — delegate to the model's
 //! `Debug`, so they inherit the redaction.
 //!
 //! Models with no encrypted field are untouched: no `Debug` impl is
-//! generated and their derives are not inspected.
+//! generated and their derives are not inspected. `#[model(serialize)]`
+//! derives `Serialize` for them too.
 //!
 //! # Attribute order
 //!
@@ -33,32 +42,30 @@
 //! injected `id` / `created_at` / `updated_at` columns — which is why
 //! `#[model]` comes first everywhere in Djogi's documentation. A `Debug`
 //! derive placed there conflicts with the generated impl and fails to
-//! compile; a `Serialize` derive placed there is outside this check.
+//! compile; a `Serialize` derive placed there trips the compile-time
+//! exclusion (or, with `serialize`, conflicts with the derived impl).
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Attribute, ItemStruct, Meta, Path, Token};
+use syn::{Attribute, ItemStruct, Meta, Path, Token, parse_quote};
 
+use super::attrs::{FieldAttrs, ModelAttrs};
 use super::storage::StorageFields;
 
 /// The marker printed in place of an encrypted field's value.
 const REDACTED: &str = "<redacted>";
 
-/// Reject the derives that would format or serialize a decrypted value of
-/// a model that maps a field encrypted at rest. A no-op for other models.
+/// Reject a `Debug` derive on a model that maps a field encrypted at rest.
+/// A no-op for other models.
 ///
 /// # Errors
 ///
-/// Every violation is reported, combined into one error:
-///
-/// - a `Debug` derive (spanned on the `Debug` path);
-/// - for a `Serialize` derive, each encrypted field without an
-///   unconditional `#[serde(skip)]` / `#[serde(skip_serializing)]`
-///   (spanned on the field);
-/// - a malformed `derive` or `cfg_attr` attribute (spanned on it).
+/// Every violation is reported, combined into one error: a `Debug` derive
+/// (spanned on the `Debug` path) and a malformed `derive` or `cfg_attr`
+/// attribute (spanned on it).
 ///
 /// `struct_item` must be the post-injection struct `storage` was built
 /// from, so the two are aligned field for field.
@@ -67,21 +74,10 @@ pub fn validate_derives(struct_item: &ItemStruct, storage: &StorageFields) -> sy
         return Ok(());
     }
     let model = &struct_item.ident;
-    let mut errors: Option<syn::Error> = None;
-    let mut push = |error: syn::Error| match &mut errors {
-        Some(all) => all.combine(error),
-        None => errors = Some(error),
-    };
-
-    let mut derives = Vec::new();
-    for attr in &struct_item.attrs {
-        if let Err(error) = collect_derives(attr, &mut derives) {
-            push(error);
-        }
-    }
-
+    let mut errors = Errors::default();
+    let derives = errors.derives(&struct_item.attrs);
     for path in derives.iter().filter(|path| last_segment_is(path, "Debug")) {
-        push(syn::Error::new_spanned(
+        errors.push(syn::Error::new_spanned(
             path,
             format!(
                 "`{model}` stores a field encrypted at rest, so `#[model]` implements \
@@ -90,31 +86,224 @@ pub fn validate_derives(struct_item: &ItemStruct, storage: &StorageFields) -> sy
             ),
         ));
     }
+    errors.finish()
+}
 
-    if derives
+/// Settle how the model may be serialized, before the framework columns are
+/// injected, and return the compile-time check that excludes independent
+/// `Serialize` impls (empty when no check applies).
+///
+/// - `#[model(serialize)]` adds `#[derive(::djogi::__private::serde::Serialize)]`
+///   and `#[serde(crate = "::djogi::__private::serde")]` ahead of the
+///   struct's other attributes, and `#[serde(skip_serializing)]` to every
+///   encrypted field that does not already skip serialization
+///   unconditionally. Any other `Serialize` impl then conflicts with the
+///   derived one.
+/// - A model with an encrypted field and neither flag may not implement
+///   `Serialize`: the returned constant fails the build if it does.
+/// - `#[model(serialize_insecurely)]` adds and checks nothing.
+///
+/// `field_attrs` is aligned with the struct's (user) fields.
+///
+/// # Errors
+///
+/// Every violation, combined:
+///
+/// - `serialize_insecurely` on a model with no encrypted field;
+/// - a visible `Serialize` derive (any spelling whose last segment is
+///   `Serialize`) on a model with an encrypted field and without
+///   `serialize_insecurely`, or on any model with `serialize`;
+/// - with `serialize`, a container `#[serde(into = ...)]` (it serializes a
+///   converted value the field skips do not shape), `remote` (it targets
+///   another type) or `crate` (`#[model]` sets the path itself);
+/// - a malformed `derive`, `cfg_attr` or container `serde` attribute.
+pub fn prepare_serialization(
+    struct_item: &mut ItemStruct,
+    model_attrs: &ModelAttrs,
+    field_attrs: &[FieldAttrs],
+    model_attr_tokens: &TokenStream,
+) -> syn::Result<TokenStream> {
+    let model = struct_item.ident.clone();
+    let encrypted: Vec<bool> = field_attrs
         .iter()
-        .any(|path| last_segment_is(path, "Serialize"))
-    {
-        for (field, record) in struct_item.fields.iter().zip(storage.all()) {
-            if record.codec().is_none() || skips_serialization(&field.attrs) {
-                continue;
-            }
-            let name = crate::syn_util::column_name_from_ident(&record.ident);
-            push(syn::Error::new_spanned(
-                &record.ident,
+        .map(|fa| fa.protected.as_ref().is_some_and(|p| p.codec.is_some()))
+        .collect();
+    let has_encrypted = encrypted.iter().any(|e| *e);
+    let mut errors = Errors::default();
+
+    if model_attrs.serialize_insecurely && !has_encrypted {
+        errors.push(syn::Error::new(
+            model_attr_key_span(model_attr_tokens, "serialize_insecurely")
+                .unwrap_or_else(|| model.span()),
+            format!(
+                "`serialize_insecurely` lifts the `Serialize` exclusion for a model that stores \
+                 a field encrypted at rest, and `{model}` stores none; remove it"
+            ),
+        ));
+    }
+
+    let derives = errors.derives(&struct_item.attrs);
+    let serialize_derives = derives
+        .iter()
+        .filter(|path| last_segment_is(path, "Serialize"));
+    if model_attrs.serialize {
+        for path in serialize_derives {
+            errors.push(syn::Error::new_spanned(
+                path,
                 format!(
-                    "`{name}` is encrypted at rest, and `{model}` derives `Serialize`, which \
-                     would serialize its decrypted value; add `#[serde(skip_serializing)]` to \
-                     the field, or serialize an explicit DTO or a visage instead"
+                    "`#[model(serialize)]` derives `Serialize` for `{model}`; remove `Serialize` \
+                     from this derive"
+                ),
+            ));
+        }
+        for (key, why) in [
+            (
+                "into",
+                "serializes a converted value the skipped fields do not shape",
+            ),
+            ("remote", "derives the impl of another type"),
+            ("crate", "is set by `#[model(serialize)]` itself"),
+        ] {
+            for span in errors.container_serde_keys(&struct_item.attrs, key) {
+                errors.push(syn::Error::new(
+                    span,
+                    format!(
+                        "`#[serde({key} = ...)]` cannot be combined with `#[model(serialize)]`: \
+                         it {why}"
+                    ),
+                ));
+            }
+        }
+    } else if has_encrypted && !model_attrs.serialize_insecurely {
+        for path in serialize_derives {
+            errors.push(syn::Error::new_spanned(
+                path,
+                format!(
+                    "`{model}` stores a field encrypted at rest, so its `Serialize` impl comes \
+                     from `#[model(serialize)]`, which derives it with the encrypted fields \
+                     skipped; remove `Serialize` from this derive and add `serialize` to \
+                     `#[model(...)]`"
                 ),
             ));
         }
     }
+    errors.finish()?;
 
-    match errors {
-        Some(errors) => Err(errors),
-        None => Ok(()),
+    if model_attrs.serialize {
+        struct_item.attrs.insert(
+            0,
+            parse_quote!(#[serde(crate = "::djogi::__private::serde")]),
+        );
+        struct_item.attrs.insert(
+            0,
+            parse_quote!(#[derive(::djogi::__private::serde::Serialize)]),
+        );
+        for (field, encrypted) in struct_item.fields.iter_mut().zip(&encrypted) {
+            if *encrypted && !skips_serialization(&field.attrs) {
+                field.attrs.push(parse_quote!(#[serde(skip_serializing)]));
+            }
+        }
+        return Ok(TokenStream::new());
     }
+    if !has_encrypted || model_attrs.serialize_insecurely {
+        return Ok(TokenStream::new());
+    }
+    let message = format!(
+        "`{model}` stores a field encrypted at rest and implements `Serialize`, which could \
+         serialize the decrypted values; derive it with `#[model(serialize)]`, which skips the \
+         encrypted fields, or — for a hand-written impl that excludes them — declare \
+         `#[model(serialize_insecurely)]`"
+    );
+    Ok(quote_spanned! {model.span()=>
+        const _: () = {
+            #[allow(unused_imports)]
+            use ::djogi::__private::serialize_probe::Fallback as _;
+            if ::djogi::__private::serialize_probe::Probe::<#model>::IMPLEMENTS {
+                ::core::panic!(#message);
+            }
+        };
+    })
+}
+
+/// Accumulates every diagnostic of a validation pass.
+#[derive(Default)]
+struct Errors(Option<syn::Error>);
+
+impl Errors {
+    fn push(&mut self, error: syn::Error) {
+        match &mut self.0 {
+            Some(all) => all.combine(error),
+            None => self.0 = Some(error),
+        }
+    }
+
+    /// The paths every `derive` among `attrs` lists, reporting a malformed
+    /// attribute instead.
+    fn derives(&mut self, attrs: &[Attribute]) -> Vec<Path> {
+        let mut out = Vec::new();
+        for attr in attrs {
+            if let Err(error) = collect_derives(attr, &mut out) {
+                self.push(error);
+            }
+        }
+        out
+    }
+
+    /// The spans of every container `#[serde(key ...)]` entry among `attrs`
+    /// — including one nested in `cfg_attr` — reporting a malformed list.
+    fn container_serde_keys(&mut self, attrs: &[Attribute], key: &str) -> Vec<Span> {
+        let mut out = Vec::new();
+        for attr in attrs {
+            let metas = if attr.path().is_ident("serde") {
+                attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                    .map(|metas| metas.into_iter().collect::<Vec<_>>())
+            } else if attr.path().is_ident("cfg_attr") {
+                attr.parse_args_with(cfg_attr_metas).map(|metas| {
+                    metas
+                        .iter()
+                        .filter_map(|meta| match meta {
+                            Meta::List(list) if list.path.is_ident("serde") => list
+                                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                                .ok(),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect()
+                })
+            } else {
+                continue;
+            };
+            match metas {
+                Ok(metas) => out.extend(
+                    metas
+                        .iter()
+                        .filter(|meta| meta.path().is_ident(key))
+                        .map(|meta| meta.path().span()),
+                ),
+                Err(error) => self.push(error),
+            }
+        }
+        out
+    }
+
+    fn finish(self) -> syn::Result<()> {
+        match self.0 {
+            Some(errors) => Err(errors),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The span of the bare `key` flag inside the `#[model(...)]` arguments.
+fn model_attr_key_span(model_attr_tokens: &TokenStream, key: &str) -> Option<Span> {
+    syn::parse::Parser::parse2(
+        Punctuated::<Meta, Token![,]>::parse_terminated,
+        model_attr_tokens.clone(),
+    )
+    .ok()?
+    .into_iter()
+    .find(|meta| meta.path().is_ident(key))
+    .map(|meta| meta.path().span())
 }
 
 /// `impl Debug` for a model that maps a field encrypted at rest — the
@@ -322,73 +511,176 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_serialize_derive_needs_every_encrypted_field_skipped() {
-        let unskipped = errors(encrypted(
-            quote! { #[derive(Clone, serde::Serialize)] },
-            quote! {},
-        ));
-        assert_eq!(unskipped.len(), 2, "one per encrypted field: {unskipped:?}");
-        assert!(
-            unskipped[0].contains("`token` is encrypted at rest"),
-            "{unskipped:?}"
-        );
-        assert!(
-            unskipped[1].contains("`ref` is encrypted at rest"),
-            "{unskipped:?}"
-        );
+    /// The expansion under `attr` with whitespace removed.
+    fn expand_with(attr: TokenStream, item: TokenStream) -> String {
+        crate::model::expand(attr, item)
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
 
-        // A conditional skip does not cover an unconditional derive; an
-        // unconditional one on the other field does.
-        let conditional = errors(quote! {
-            #[derive(Clone, Serialize)]
-            pub struct Vault {
-                pub label: String,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                #[field(protected(
-                    sensitivity = "secret",
-                    rationale = "encrypted",
-                    codec = "aes256_gcm_v1"
-                ))]
-                pub token: Option<String>,
-                #[serde(skip)]
-                #[field(protected(
-                    sensitivity = "secret",
-                    rationale = "encrypted",
-                    codec = "aes256_gcm_v1"
-                ))]
-                pub r#ref: String,
-            }
-        });
-        assert_eq!(conditional.len(), 1, "{conditional:?}");
-        assert!(
-            conditional[0].contains("`token` is encrypted at rest"),
-            "{conditional:?}"
-        );
+    /// The diagnostics of an expansion under `attr`.
+    fn errors_with(attr: TokenStream, item: TokenStream) -> Vec<String> {
+        crate::model::expand(attr, item)
+            .to_string()
+            .split("compile_error !")
+            .skip(1)
+            .map(|chunk| chunk.to_string())
+            .collect()
+    }
+
+    const PROBE: &str = "::djogi::__private::serialize_probe::Probe::<Vault>::IMPLEMENTS";
+
+    #[test]
+    fn a_visible_serialize_derive_is_rejected_on_an_encrypted_model_in_every_spelling() {
+        for derive in [
+            quote! { #[derive(Clone, Serialize)] },
+            quote! { #[derive(Clone, serde::Serialize)] },
+            quote! { #[derive(Clone, ::djogi::__private::serde::Serialize)] },
+            quote! { #[cfg_attr(test, derive(Serialize))] },
+        ] {
+            // Skipping the encrypted fields does not make a derive of
+            // unknown identity acceptable.
+            let rejected = errors(encrypted(derive.clone(), quote! { #[serde(skip)] }));
+            assert_eq!(
+                rejected.len(),
+                1,
+                "one per derive path: {derive}: {rejected:?}"
+            );
+            assert!(
+                rejected[0].contains("its `Serialize` impl comes from `#[model(serialize)]`"),
+                "{derive}: {rejected:?}"
+            );
+        }
     }
 
     #[test]
-    fn skipped_encrypted_fields_satisfy_a_serialize_derive() {
-        for skip in [
-            quote! { #[serde(skip)] },
-            quote! { #[serde(rename = "t", skip_serializing)] },
-        ] {
-            let out = expand(quote! {
-                #[derive(Clone, Serialize, Deserialize)]
+    fn an_encrypted_model_without_a_serialize_flag_refuses_every_serialize_impl() {
+        let out = expand(encrypted(quote! { #[derive(Clone)] }, quote! {}));
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(out.contains(PROBE), "the compile-time exclusion: {out}");
+        assert!(
+            out.contains("use::djogi::__private::serialize_probe::Fallbackas_;"),
+            "{out}"
+        );
+        assert!(
+            out.contains("implements`Serialize`,whichcouldserializethedecryptedvalues"),
+            "{out}"
+        );
+        // Plain models are not checked.
+        let plain = expand(quote! {
+            #[derive(Clone, Serialize)]
+            pub struct Vault { pub label: String }
+        });
+        assert!(!plain.contains(PROBE), "{plain}");
+        assert!(!plain.contains("compile_error"), "{plain}");
+    }
+
+    #[test]
+    fn model_serialize_derives_serialize_and_skips_every_encrypted_field() {
+        let out = expand_with(
+            quote! { table = "vaults", no_default, serialize },
+            quote! {
+                #[derive(Clone, Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 pub struct Vault {
+                    // An ordinary field the adopter skips keeps its skip.
+                    #[serde(skip)]
+                    pub scratch: String,
                     pub label: String,
-                    #skip
                     #[field(protected(
                         sensitivity = "secret",
                         rationale = "encrypted",
                         codec = "aes256_gcm_v1"
                     ))]
                     pub token: Option<String>,
+                    #[serde(rename = "r", skip_serializing)]
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub r#ref: String,
                 }
-            });
-            assert!(!out.contains("compile_error"), "{skip}: {out}");
-            assert!(out.contains("impl::core::fmt::DebugforVault"), "{out}");
-        }
+            },
+        );
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(
+            out.contains(
+                "#[derive(::djogi::__private::serde::Serialize)]\
+                 #[serde(crate=\"::djogi::__private::serde\")]"
+            ),
+            "the derive, with Djogi's serde path, leads the attributes: {out}"
+        );
+        assert!(
+            out.contains("#[serde(skip_serializing)]pubtoken:Option<String>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("#[serde(rename=\"r\",skip_serializing)]pubr#ref:String"),
+            "an existing skip is not repeated: {out}"
+        );
+        assert_eq!(
+            out.matches("skip_serializing").count(),
+            2,
+            "exactly one skip per encrypted field: {out}"
+        );
+        assert!(!out.contains(PROBE), "{out}");
+    }
+
+    #[test]
+    fn model_serialize_rejects_another_derive_and_conversions() {
+        let rejected = errors_with(
+            quote! { table = "vaults", no_default, serialize },
+            quote! {
+                #[derive(Clone, serde::Serialize)]
+                #[serde(into = "VaultDto", crate = "serde")]
+                #[cfg_attr(test, serde(remote = "Other"))]
+                pub struct Vault { pub label: String }
+            },
+        );
+        assert_eq!(rejected.len(), 4, "{rejected:?}");
+        assert!(
+            rejected[0].contains("remove `Serialize` from this derive"),
+            "{rejected:?}"
+        );
+        assert!(
+            rejected[1].contains("`#[serde(into = ...)]`"),
+            "{rejected:?}"
+        );
+        assert!(
+            rejected[2].contains("`#[serde(remote = ...)]`"),
+            "{rejected:?}"
+        );
+        assert!(
+            rejected[3].contains("`#[serde(crate = ...)]`"),
+            "{rejected:?}"
+        );
+    }
+
+    #[test]
+    fn serialize_insecurely_lifts_the_exclusion_only_where_there_is_one() {
+        let out = expand_with(
+            quote! { table = "vaults", no_default, serialize_insecurely },
+            encrypted(quote! { #[derive(Clone, Serialize)] }, quote! {}),
+        );
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(!out.contains(PROBE), "{out}");
+        let rejected = errors_with(
+            quote! { table = "vaults", no_default, serialize_insecurely },
+            quote! { pub struct Vault { pub label: String } },
+        );
+        assert_eq!(rejected.len(), 1, "{rejected:?}");
+        assert!(
+            rejected[0].contains("`Vault` stores none; remove it"),
+            "{rejected:?}"
+        );
+        let both = errors_with(
+            quote! { table = "vaults", no_default, serialize, serialize_insecurely },
+            quote! { pub struct Vault { pub label: String } },
+        );
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert!(both[0].contains("cannot both be declared"), "{both:?}");
     }
 }

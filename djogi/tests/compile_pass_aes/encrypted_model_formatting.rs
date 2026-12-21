@@ -1,19 +1,21 @@
 // A model with fields encrypted at rest implements `Debug` without deriving
 // it — `#[model]` generates a redacting impl — so every framework container
-// that formats a model does too. It may derive `Serialize` (and keep serde
-// container attributes such as `rename_all`) once its encrypted fields are
-// skipped.
+// that formats a model does too. `#[model(serialize)]` derives its
+// `Serialize`, skipping every encrypted field (an explicit skip is kept
+// as written), while serde container attributes such as `rename_all`,
+// ordinary skipped fields and a `Deserialize` derive keep working.
 
 use djogi::__private::serde::{Deserialize, Serialize};
 use djogi::prelude::*;
 use djogi::relation::{JoinedRow, PrefetchedRow};
 
-#[model(table = "formatted_vaults", no_default)]
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(crate = "::djogi::__private::serde", rename_all = "camelCase")]
+#[model(table = "formatted_vaults", no_default, serialize)]
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FormattedVault {
     pub display_label: String,
-    #[serde(skip_serializing)]
+    #[serde(skip)]
+    pub scratch: String,
     #[field(protected(
         sensitivity = "secret",
         rationale = "encrypted token",

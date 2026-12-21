@@ -254,32 +254,45 @@ with an encrypted field, `#[model]` therefore:
   (`ReturningPair`, `JoinedRow`, `PrefetchedRow`, resolved relation wrappers)
   delegate to this impl, so `{:?}` / `{:#?}` of a returning pair or a
   `delete_returning` snapshot redacts too.
-- **accepts `#[derive(Serialize)]` only when every encrypted field opts out**
-  with an unconditional `#[serde(skip_serializing)]` (or `#[serde(skip)]`);
-  `skip_serializing_if` is not enough. The derived impl — and any value that
-  serializes the model nested inside it — then never carries the plaintext.
-  Serde container attributes such as `rename_all` keep working.
+- **owns its serialization.** Declare `#[model(serialize)]` and `#[model]`
+  derives serde's `Serialize` for the model itself — through Djogi's own
+  serde path — with `#[serde(skip_serializing)]` on every encrypted field,
+  so the derived impl, and any value that serializes the model nested inside
+  it, never carries the plaintext. Serde container attributes such as
+  `rename_all`, skips on ordinary fields, and a `Deserialize` derive keep
+  working; a container `into`, `remote` or `crate` attribute is a compile
+  error next to the flag, since it would bypass or redirect the skips.
+- **refuses every other `Serialize` impl.** Without `serialize`, the model
+  may not implement `Serialize` at all: a constant evaluated at compile time
+  fails the build when it does, however the impl arose — `#[derive(Serialize)]`
+  in any spelling, a derive renamed by an import, a derive placed before
+  `#[model]`, or a hand-written impl. A macro cannot tell which derive a
+  path names, so the check reads the type's impls rather than the derive
+  list (a visible `Serialize` derive is also rejected directly, with a
+  pointer to the flag). With `serialize`, any other impl conflicts with the
+  derived one.
 
 ```rust
-#[model(table = "accounts")]
-#[derive(Clone, Serialize)]
+#[model(table = "accounts", serialize)]
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Account {
     pub email: String,
-    #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
         rationale = "API token — encrypted at rest",
         codec = "aes256_gcm_v1"
     ))]
-    pub api_token: String,
+    pub api_token: String, // never serialized
 }
 ```
 
-To hand the plaintext to a client deliberately, serialize an explicit DTO or
-a visage whose presentation codec reveals it (`Identity`). Keep `#[model]`
-above `#[derive(...)]`, as everywhere in Djogi: a derive placed before
-`#[model]` expands on the struct without its injected columns and is not
-checked.
+A hand-written `Serialize` impl that you vouch for — one that writes only
+plain fields, say — needs `#[model(serialize_insecurely)]`, which lifts the
+exclusion and checks nothing; the suffix keeps every such model searchable.
+It is a compile error on a model without encrypted fields, and together with
+`serialize`. To hand the plaintext to a client deliberately, serialize an
+explicit DTO or a visage whose presentation codec reveals it (`Identity`).
 
 ### Models with encrypted fields are never cached
 

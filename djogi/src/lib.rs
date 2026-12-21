@@ -245,6 +245,36 @@ pub mod __private {
     /// [`CacheEligible`](crate::cache::CacheEligible) follows from them.
     pub use crate::cache::classification as cache_classification;
 
+    /// Compile-time test for a `serde::Serialize` impl on a concrete type.
+    ///
+    /// `#[model]` evaluates `Probe::<Model>::IMPLEMENTS` in a constant for a
+    /// model that stores a field encrypted at rest and declares neither
+    /// `serialize` nor `serialize_insecurely`, and fails the build when it
+    /// is `true`: whatever derive (under any name, before or after
+    /// `#[model]`) or hand-written impl produced it, that `Serialize` impl
+    /// could write the decrypted values. Path resolution prefers the
+    /// inherent constant, which exists only when the type implements
+    /// `Serialize`; otherwise the [`Fallback`](serialize_probe::Fallback)
+    /// trait's `false` applies.
+    pub mod serialize_probe {
+        /// Carries the type under test.
+        pub struct Probe<T: ?Sized>(::core::marker::PhantomData<T>);
+
+        /// `IMPLEMENTS = false`, for a type without a `Serialize` impl.
+        /// Must be in scope where the constant is read.
+        pub trait Fallback {
+            /// `false`: the type does not implement `Serialize`.
+            const IMPLEMENTS: bool = false;
+        }
+
+        impl<T: ?Sized> Fallback for Probe<T> {}
+
+        impl<T: ?Sized + ::serde::Serialize> Probe<T> {
+            /// `true`: the type implements `Serialize`.
+            pub const IMPLEMENTS: bool = true;
+        }
+    }
+
     /// Seal for macro-emitted [`DerivedParity`](crate::testing::DerivedParity)
     /// trait impls — #231 reconciliation. Adopters do
     /// not impl `DerivedParity` themselves; the bound is satisfied

@@ -329,6 +329,17 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         }
     }
 
+    // Serialization of a model that stores a field encrypted at rest is
+    // framework-owned: `#[model(serialize)]` adds the derive (with the
+    // encrypted fields skipped) to the struct before it is emitted, and
+    // without it the returned constant refuses any `Serialize` impl.
+    let serialization_check = formatting::prepare_serialization(
+        &mut struct_item,
+        &model_attrs,
+        &field_attrs,
+        &model_attr_tokens,
+    )?;
+
     // 1. Inject framework fields (`id`, `created_at`, `updated_at`) and emit
     // the `Default` impl. Returns `syn::Error` for tuple/unit structs and
     // for user fields that collide with reserved framework names.
@@ -565,6 +576,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         #expanded
         #storage_model
         #redacting_debug
+        #serialization_check
         #hooks_impl
         #auditable_impl
         #soft_deletable_impl

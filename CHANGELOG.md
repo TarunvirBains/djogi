@@ -247,10 +247,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[field(protected(codec = "..."))]` field, `#[model]` now implements
   `Debug` itself, printing encrypted fields as `<redacted>`, and
   `#[derive(Debug)]` on such a model is a compile error (also behind
-  `cfg_attr`). `#[derive(Serialize)]` is accepted only when every encrypted
-  field carries an unconditional `#[serde(skip)]` or
-  `#[serde(skip_serializing)]`, so neither the model nor a value nesting it
-  serializes the plaintext. Models without encrypted fields are unaffected.
+  `cfg_attr`). Serialization is framework-owned: the new
+  `#[model(serialize)]` flag derives `Serialize` through Djogi's serde path
+  with `#[serde(skip_serializing)]` on every encrypted field (container
+  `into`, `remote` and `crate` attributes are rejected beside it), and
+  without the flag such a model may not implement `Serialize` at all — a
+  compile-time check refuses the impl whatever produced it: a
+  `#[derive(Serialize)]` in any spelling (a visible one is also rejected
+  directly), a derive renamed by an import or placed before `#[model]`, or a
+  hand-written impl. `#[model(serialize_insecurely)]` admits a hand-written
+  impl the adopter vouches for. Neither the model nor a value nesting it
+  serializes the plaintext. A model with encrypted fields that derived
+  `Serialize` with its encrypted fields skipped moves to
+  `#[model(serialize)]`. Models without encrypted fields are unaffected
+  (`serialize` derives `Serialize` for them too).
 
 - **Encrypted-at-rest fields get restricted query handles.** For a
   `#[field(protected(codec = "..."))]` field, the generated `{Model}Fields` and

@@ -1,0 +1,9 @@
+error[E0080]: evaluation panicked: `Vault` stores a field encrypted at rest and implements `Serialize`, which could serialize the decrypted values; derive it with `#[model(serialize)]`, which skips the encrypted fields, or — for a hand-written impl that excludes them — declare `#[model(serialize_insecurely)]`
+ --> $DIR/encrypted_model_hand_written_serialize.rs:9:12
+  |
+9 | pub struct Vault {
+  |            ^^^^^ evaluation of `_` failed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0080`.

@@ -1,0 +1,13 @@
+error: `SerializedVault` stores a field encrypted at rest, so its `Serialize` impl comes from `#[model(serialize)]`, which derives it with the encrypted fields skipped; remove `Serialize` from this derive and add `serialize` to `#[model(...)]`
+  --> $DIR/encrypted_model_derives_serialize.rs:10:17
+   |
+10 | #[derive(Clone, Serialize)]
+   |                 ^^^^^^^^^
+
+error: `SerializedVault` stores a field encrypted at rest, so its `Serialize` impl comes from `#[model(serialize)]`, which derives it with the encrypted fields skipped; remove `Serialize` from this derive and add `serialize` to `#[model(...)]`
+  --> $DIR/encrypted_model_derives_serialize.rs:11:26
+   |
+11 | #[cfg_attr(all(), derive(djogi::__private::serde::Serialize))]
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors

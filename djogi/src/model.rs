@@ -118,9 +118,12 @@ pub mod __sealed {
 /// fields encrypted at rest (`#[field(protected(codec = "..."))]`). For a
 /// model with such a field, `#[model]` implements `Debug` itself — encrypted
 /// fields print as `<redacted>`, every other field through its own `Debug`
-/// — and rejects `#[derive(Debug)]`; a `#[derive(Serialize)]` is accepted
-/// only when each encrypted field carries `#[serde(skip)]` or
-/// `#[serde(skip_serializing)]`. Containers that format a model
+/// — and rejects `#[derive(Debug)]`. Its serialization is framework-owned:
+/// `#[model(serialize)]` derives `Serialize` with every encrypted field
+/// skipped, and without the flag the model may not implement `Serialize`
+/// at all — a compile-time check refuses any impl, derived under any name
+/// or written by hand, unless `#[model(serialize_insecurely)]` admits a
+/// hand-written one. Containers that format a model
 /// ([`ReturningPair`](crate::query::ReturningPair),
 /// [`JoinedRow`](crate::relation::JoinedRow),
 /// [`PrefetchedRow`](crate::relation::PrefetchedRow), resolved relation
@@ -369,7 +372,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// field decoded, including the plaintext of fields encrypted at rest.
     /// Their `Debug` output prints those fields as `<redacted>` (see
     /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
-    /// and a derived `Serialize` must skip them; what the application does
+    /// and `#[model(serialize)]` skips them; what the application does
     /// with the decrypted values themselves is its own responsibility.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
@@ -415,7 +418,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// field decoded, including the plaintext of fields encrypted at rest.
     /// Its `Debug` output prints those fields as `<redacted>` (see
     /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
-    /// and a derived `Serialize` must skip them; what the application does
+    /// and `#[model(serialize)]` skips them; what the application does
     /// with the decrypted values themselves is its own responsibility.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is

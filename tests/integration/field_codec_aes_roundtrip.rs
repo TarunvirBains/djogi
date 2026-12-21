@@ -405,18 +405,17 @@ async fn assert_shapes_stored(
 }
 
 /// `events` model with encrypted fields: the outbox must never carry them.
-#[model(table = "secret_event_box", pk = HeerId, no_default, events)]
-#[derive(Clone, serde::Serialize)]
+/// `#[model(serialize)]` derives its `Serialize` with those fields skipped.
+#[model(table = "secret_event_box", pk = HeerId, no_default, events, serialize)]
+#[derive(Clone)]
 pub struct SecretEventBox {
     pub label: String,
-    #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
         rationale = "encrypted token on an events model",
         codec = "aes256_gcm_v1"
     ))]
     pub token: String,
-    #[serde(skip_serializing)]
     #[field(protected(
         sensitivity = "secret",
         rationale = "nullable encrypted value on an events model",
@@ -440,8 +439,14 @@ fn secret_event(label: &str, token: &str, recovery: Option<&str>) -> SecretEvent
 /// still keyed by canonical column name: the payload is projected column by
 /// column and never runs the model's serializer. It also carries a nullable
 /// encrypted field, an `outbox = "ignore"` column and a relation key.
-#[model(table = "renamed_secret_event_box", pk = HeerId, no_default, events)]
-#[derive(Clone, serde::Serialize)]
+#[model(
+    table = "renamed_secret_event_box",
+    pk = HeerId,
+    no_default,
+    events,
+    serialize
+)]
+#[derive(Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RenamedSecretEventBox {
     pub display_label: String,
@@ -465,12 +470,13 @@ pub struct RenamedSecretEventBox {
 }
 
 /// Declares an `events` model with an encrypted field and a hostile,
-/// hand-written `Serialize` impl (`$body`, with the row bound to `$row`).
-/// The outbox payload is built column by column and must never run it.
+/// hand-written `Serialize` impl (`$body`, with the row bound to `$row`),
+/// which `serialize_insecurely` admits. The outbox payload is built column
+/// by column and must never run it.
 macro_rules! hostile_event_model {
     ($(#[$doc:meta])* $name:ident, $table:tt, |$row:ident, $serializer:ident| $body:block) => {
         $(#[$doc])*
-        #[model(table = $table, pk = HeerId, no_default, events)]
+        #[model(table = $table, pk = HeerId, no_default, events, serialize_insecurely)]
         #[derive(Clone)]
         pub struct $name {
             pub label: String,
@@ -1536,9 +1542,9 @@ async fn debug_output_never_carries_decrypted_values(mut ctx: djogi::DjogiContex
     assert_debug_redacted("PrefetchedRow", &prefetched, &["fmt-membership-note"]);
 }
 
-/// A model with encrypted fields can derive `Serialize` only by skipping
-/// them, so serializing it — on its own or nested in another value — never
-/// carries their plaintext.
+/// A model with encrypted fields derives `Serialize` through
+/// `#[model(serialize)]`, which skips them, so serializing it — on its own
+/// or nested in another value — never carries their plaintext.
 #[djogi::djogi_test(sync_models = [SecretEventBox])]
 async fn derived_serialization_omits_encrypted_fields(mut ctx: djogi::DjogiContext) {
     let row = SecretEventBox::create(

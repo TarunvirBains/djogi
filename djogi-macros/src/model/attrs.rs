@@ -213,6 +213,18 @@ pub struct ModelAttrs {
     /// `no_default` already follow.
     pub hooks: bool,
 
+    /// `#[model(serialize)]` — `#[model]` derives serde's `Serialize` for
+    /// the model itself, through `::djogi::__private::serde`, with every
+    /// field encrypted at rest skipped. The only way to serialize a model
+    /// that stores an encrypted field short of `serialize_insecurely`.
+    pub serialize: bool,
+
+    /// `#[model(serialize_insecurely)]` — lift the exclusion of independent
+    /// `Serialize` impls on a model that stores an encrypted field, for a
+    /// hand-written impl the adopter vouches for. Rejected on a model
+    /// without encrypted fields and together with `serialize`.
+    pub serialize_insecurely: bool,
+
     /// When `true`, this model opts into the [`Auditable`] composition
     /// 4.
     /// Set via `#[model(auditable)]`. The macro emits both:
@@ -715,6 +727,8 @@ impl ModelAttrs {
         let mut seen_hooks = false;
         let mut auditable = false;
         let mut seen_auditable = false;
+        let mut serialize: Option<proc_macro2::Span> = None;
+        let mut serialize_insecurely: Option<proc_macro2::Span> = None;
         let mut soft_deletable = false;
         let mut seen_soft_deletable = false;
         // `#[model(strict_ids)]` flag accumulator.
@@ -827,6 +841,25 @@ impl ModelAttrs {
                     }
                     seen_auditable = true;
                     auditable = true;
+                }
+                // Flag-only attributes: `serialize` / `serialize_insecurely`
+                // — serialization of a model that stores a field encrypted
+                // at rest (see `model::formatting`).
+                Meta::Path(path) if path.is_ident("serialize") => {
+                    if serialize.replace(path.span()).is_some() {
+                        return Err(syn::Error::new_spanned(
+                            path,
+                            "duplicate `serialize` flag in #[model(...)]",
+                        ));
+                    }
+                }
+                Meta::Path(path) if path.is_ident("serialize_insecurely") => {
+                    if serialize_insecurely.replace(path.span()).is_some() {
+                        return Err(syn::Error::new_spanned(
+                            path,
+                            "duplicate `serialize_insecurely` flag in #[model(...)]",
+                        ));
+                    }
                 }
                 // Flag-only attribute: `soft_deletable`.
                 // Standalone keyword only; supersedes the
@@ -1143,7 +1176,8 @@ impl ModelAttrs {
                                  `table_comment`, \
                                  `storage_params`, `tablespace`, \
                                  `no_default`, `through`, `events`, `hooks`, `auditable`, \
-                                 `soft_deletable`, `strict_ids`, `proxy_for`, `default_order`, \
+                                 `soft_deletable`, `strict_ids`, `serialize`, \
+                                 `serialize_insecurely`, `proxy_for`, `default_order`, \
                                  `default_filter`, `visage_scopes`, or `visage_names`",
                                 path.get_ident().map(|i| i.to_string()).unwrap_or_default()
                             ),
@@ -1356,7 +1390,8 @@ impl ModelAttrs {
                         other,
                         "expected `key = \"value\"` or `key = TypePath` attribute, \
                          or bare flag (`no_default`, `through`, `events`, `hooks`, \
-                         `auditable`, `soft_deletable`); proxy keys take \
+                         `auditable`, `soft_deletable`, `serialize`, \
+                         `serialize_insecurely`); proxy keys take \
                          `proxy_for = TypePath`, `default_order = […]`, and \
                          `default_filter = |f| …`",
                     ));
@@ -1407,6 +1442,14 @@ impl ModelAttrs {
         // the owner's table and outbox, and cannot build the owner's event
         // from its own columns, so it neither declares events of its own
         // nor writes the table of an owner that publishes them.
+        if let (Some(_), Some(span)) = (serialize, serialize_insecurely) {
+            return Err(syn::Error::new(
+                span,
+                "`serialize_insecurely` and `serialize` cannot both be declared: `serialize` \
+                 derives the model's `Serialize` impl, `serialize_insecurely` lets you write \
+                 your own — choose one",
+            ));
+        }
         if proxy_for.is_some() && events {
             return Err(syn::Error::new(
                 events_span.unwrap_or_else(proc_macro2::Span::call_site),
@@ -1484,6 +1527,8 @@ impl ModelAttrs {
             renamed_from,
             tree_edge,
             hooks,
+            serialize: serialize.is_some(),
+            serialize_insecurely: serialize_insecurely.is_some(),
             auditable,
             soft_deletable,
             proxy_for,
