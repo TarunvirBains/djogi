@@ -78,18 +78,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Cargo features `outbox-redis`, `outbox-kafka` and `outbox-nats` are no
   longer part of the public feature set. They enabled placeholder publishers
   whose `publish` panicked (`unimplemented!`); the placeholders are now private
-  and reachable only through internal, unsupported features. Dependents that
-  list the old features now fail at dependency resolution; remove the feature.
-  `NotifyPublisher` and the `Publisher` trait are unchanged; implement
-  `Publisher` to deliver rows to other transports (#551).
+  and compiled only under internal, unsupported features, so downstream crates
+  cannot call them. Dependents that list the old features now fail at
+  dependency resolution; remove the feature. `NotifyPublisher` and the
+  `Publisher` trait are unchanged; implement `Publisher` to deliver rows to
+  other transports (#551).
 
 ### Fixed
 
 - `cargo djogi <subcommand>` no longer forwards the subcommand name that Cargo
   inserts when it runs `cargo-djogi`. The adopter-linked `djogi` binary
   previously received a leading `djogi` argument and refused every invocation
-  as an unknown subcommand; invoking `cargo-djogi` directly is unchanged
-  (#551).
+  as an unknown subcommand. Supported direct invocations of `cargo-djogi`
+  remain unchanged (#551).
 
 - Schema verification and migration preflight report D610 when a column is
   missing its inline UNIQUE constraint. PostgreSQL-generated alternate names
