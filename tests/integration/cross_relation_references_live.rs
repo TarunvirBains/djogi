@@ -446,3 +446,321 @@ async fn values_join_filter_subquery_compares_with_its_outer_column(mut ctx: Djo
         vec![(1, "lamp".to_string()), (2, "chair".to_string())]
     );
 }
+
+// ── Relations visible under the names their statement gives them ────────
+//
+// The statements below involve tables named like the aliases Djogi gives
+// other relations (`l`, `rel_auction_id`), a proxy whose lateral outer
+// relation projects fewer columns than its table holds, a bare name two
+// joined relations both declare, and an inline VALUES list named like a
+// table. Each runs and returns the rows PostgreSQL's resolution implies, or
+// is refused before any SQL where PostgreSQL could not resolve the
+// reference.
+
+/// A table named like the alias a pair join gives its left side, and a
+/// lateral join its outer relation.
+#[model(table = "l", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct Letter {
+    pub reserve: i64,
+}
+
+/// A table named like the alias `select_related` gives the auction a ticket
+/// joins through `auction_id`.
+#[model(table = "rel_auction_id", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct Holder {
+    pub reserve: i64,
+}
+
+#[model(table = "xrel_tickets", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct Ticket {
+    pub auction_id: ForeignKey<Auction>,
+    pub holder_id: ForeignKey<Holder>,
+}
+
+/// A proxy of `Auction` that maps only its title: a relation projected from
+/// it exposes no `reserve`.
+#[model(table = "xrel_auctions", pk = HeerId, proxy_for = Auction)]
+#[derive(Debug, Clone)]
+pub struct AuctionTitle {
+    pub title: String,
+}
+
+/// A model named like the inline VALUES list joined below; only its
+/// `rank` handle is used, never its table.
+#[model(table = "ranked", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct Ranked {
+    pub rank: i64,
+}
+
+/// Two letters, reserves 50 and 500.
+async fn seed_letters(ctx: &mut DjogiContext) {
+    for reserve in [50, 500] {
+        Letter::create(
+            ctx,
+            Letter {
+                reserve,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create letter");
+    }
+}
+
+fn refused_as(result: Result<impl std::fmt::Debug, DjogiError>, expected: &str) {
+    match result {
+        Err(DjogiError::ProtectedOperand(error)) => {
+            let shown = format!("{error:?}");
+            assert!(shown.starts_with(expected), "{shown}");
+        }
+        other => panic!("expected a {expected} refusal before any SQL, got {other:?}"),
+    }
+}
+
+#[djogi::djogi_test(sync_models = [Auction, Bid, Watcher, Letter])]
+async fn a_pair_alias_hides_the_table_named_like_it(mut ctx: DjogiContext) {
+    seed(&mut ctx).await;
+    seed_letters(&mut ctx).await;
+
+    // `FROM xrel_auctions AS l CROSS JOIN l AS r WHERE l.reserve >= 300`:
+    // `l` is the auction side — the table `l` is visible only as `r` — so
+    // the filter keeps the chair and the desk, each with both letters.
+    let pairs = Auction::objects()
+        .cross_join_with(Letter::objects())
+        .filter_left(|_| {
+            LetterOuterRef::reserve()
+                .as_qualified_expr()
+                .gte(Expr::literal(300_i64))
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("`l.reserve` names the left side's column");
+    let mut seen: Vec<(String, i64)> = pairs
+        .into_iter()
+        .map(|(auction, letter)| (auction.title, letter.reserve))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        pairs_of(&[("chair", 50), ("chair", 500), ("desk", 50), ("desk", 500)])
+    );
+}
+
+#[djogi::djogi_test(sync_models = [Auction, Bid, Watcher, Letter])]
+async fn a_lateral_subquerys_own_table_named_l_wins_over_the_outer_alias(mut ctx: DjogiContext) {
+    seed(&mut ctx).await;
+    seed_letters(&mut ctx).await;
+
+    // `... JOIN LATERAL (SELECT ... FROM l WHERE l.reserve >= 300) AS r`:
+    // the subquery's own table `l` is the nearer `l`, so the filter reads
+    // the letters' reserve, not the auctions' — every auction pairs with
+    // the 500 letter.
+    let pairs = Auction::objects()
+        .join_lateral(Letter::objects().filter_expr(|_| {
+            AuctionOuterRef::reserve()
+                .as_lateral_outer_expr()
+                .gte(Expr::literal(300_i64))
+        }))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("`l.reserve` names the subquery's own table");
+    let mut seen: Vec<(String, i64)> = pairs
+        .into_iter()
+        .map(|(auction, letter)| (auction.title, letter.reserve))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        pairs_of(&[("chair", 500), ("desk", 500), ("lamp", 500)])
+    );
+}
+
+#[djogi::djogi_test(sync_models = [Auction, Bid, Watcher, Holder, Ticket])]
+async fn a_select_related_alias_hides_the_child_named_like_it(mut ctx: DjogiContext) {
+    let seed = seed(&mut ctx).await;
+    let mut holder = async |reserve: i64| {
+        Holder::create(
+            &mut ctx,
+            Holder {
+                reserve,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create holder")
+    };
+    let generous = holder(500).await;
+    let frugal = holder(0).await;
+    for (auction, holder) in [(&seed.lamp, &generous), (&seed.chair, &frugal)] {
+        Ticket::create(
+            &mut ctx,
+            Ticket {
+                id: <HeerId as djogi::PrimaryKey>::sentinel(),
+                created_at: djogi::types::DateTime::UNIX_EPOCH,
+                updated_at: djogi::types::DateTime::UNIX_EPOCH,
+                auction_id: ForeignKey::new(auction.id),
+                holder_id: ForeignKey::new(holder.id),
+            },
+        )
+        .await
+        .expect("create ticket");
+    }
+
+    // `LEFT JOIN xrel_auctions rel_auction_id ... LEFT JOIN rel_auction_id
+    // rel_holder_id`: `rel_auction_id.reserve` is the joined auction's
+    // reserve — the table `rel_auction_id` is visible only as
+    // `rel_holder_id` — so only the chair's ticket qualifies, though its
+    // holder's reserve is 0.
+    let rows = Ticket::objects()
+        .select_related(TicketRelated::auction())
+        .select_related(TicketRelated::holder())
+        .filter_expr(|_| {
+            HolderOuterRef::reserve()
+                .as_qualified_expr()
+                .gte(Expr::literal(300_i64))
+        })
+        .fetch_all_joined(&mut ctx)
+        .await
+        .expect("`rel_auction_id.reserve` names the joined auction's column");
+    let titles: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            row.get(TicketRelated::auction())
+                .expect("auction joined")
+                .title
+                .clone()
+        })
+        .collect();
+    assert_eq!(titles, vec!["chair".to_string()]);
+}
+
+#[djogi::djogi_test(sync_models = [Auction, Bid, Watcher])]
+async fn a_projected_outer_relation_exposes_only_its_projection(mut ctx: DjogiContext) {
+    seed(&mut ctx).await;
+
+    // The lateral outer relation is `(SELECT <AuctionTitle columns> FROM
+    // xrel_auctions)`: it exposes `id`, so the bids correlate, …
+    let correlated = || {
+        Bid::objects().filter_expr(|f| {
+            f.auction_id()
+                .as_pk_expr()
+                .eq(AuctionTitleOuterRef::id().as_lateral_outer_expr())
+        })
+    };
+    let pairs = AuctionTitle::objects()
+        .join_lateral(correlated())
+        .count(&mut ctx)
+        .await
+        .expect("`l.id` is projected");
+    assert_eq!(pairs, 6);
+    // … but not `reserve`: neither the bids nor that relation expose it, so
+    // PostgreSQL could not resolve the bare name there.
+    refused_as(
+        AuctionTitle::objects()
+            .join_lateral(correlated().filter_expr(|f| {
+                f.amount()
+                    .as_expr()
+                    .gte(AuctionOuterRef::reserve().as_expr())
+            }))
+            .fetch_all(&mut ctx)
+            .await,
+        "UnknownColumn",
+    );
+    // A query on the proxy's own table sees every column the table holds.
+    let mut titles: Vec<String> = AuctionTitle::objects()
+        .filter_expr(|_| {
+            AuctionOuterRef::reserve()
+                .as_expr()
+                .gte(Expr::literal(300_i64))
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("the physical table has `reserve`")
+        .into_iter()
+        .map(|auction| auction.title)
+        .collect();
+    titles.sort();
+    assert_eq!(titles, vec!["chair", "desk"]);
+}
+
+#[djogi::djogi_test(sync_models = [Auction, Bid, Watcher])]
+async fn a_bare_name_both_pair_sides_declare_is_refused(mut ctx: DjogiContext) {
+    seed(&mut ctx).await;
+
+    // Both sides of a self-pair declare `reserve`: PostgreSQL would refuse
+    // the bare name as ambiguous, so it is refused before any SQL …
+    refused_as(
+        Auction::objects()
+            .self_pairs()
+            .filter_left(|_| {
+                AuctionOuterRef::reserve()
+                    .as_expr()
+                    .gte(Expr::literal(300_i64))
+            })
+            .count(&mut ctx)
+            .await,
+        "AmbiguousColumn",
+    );
+    // … while the side's own handle renders `l.reserve` and runs.
+    let count = Auction::objects()
+        .self_pairs()
+        .filter_left(|f| f.reserve().as_expr().gte(Expr::literal(300_i64)))
+        .count(&mut ctx)
+        .await
+        .expect("`l.reserve` names one side");
+    assert_eq!(count, 4, "the chair and the desk, each with the two others");
+}
+
+#[djogi::djogi_test(sync_models = [Auction, Bid, Watcher])]
+async fn a_values_list_hides_the_table_named_like_it(mut ctx: DjogiContext) {
+    let seed = seed(&mut ctx).await;
+
+    let ranks = || {
+        InlineValues::<(HeerId, i64)>::new(
+            vec![(seed.lamp.id, 1), (seed.chair.id, 2), (seed.desk.id, 3)],
+            "ranked",
+            ("auction_id", "rank"),
+        )
+        .expect("valid InlineValues")
+    };
+    // `... JOIN (VALUES ...) AS ranked(auction_id, rank) ... WHERE
+    // ranked.rank <= 2`: `ranked` is the VALUES list, so its plain `rank`
+    // keeps the lamp and the chair.
+    let pairs = Auction::objects()
+        .filter_expr(|_| {
+            RankedOuterRef::rank()
+                .as_qualified_expr()
+                .lte(Expr::literal(2_i64))
+        })
+        .join_values(ranks(), |a, v| a.id().eq_values(v.col0()))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("`ranked.rank` names the VALUES column");
+    let mut ranked: Vec<(i64, String)> = pairs
+        .into_iter()
+        .map(|(auction, (_, rank))| (rank, auction.title))
+        .collect();
+    ranked.sort();
+    assert_eq!(
+        ranked,
+        vec![(1, "lamp".to_string()), (2, "chair".to_string())]
+    );
+    // The model's own table name is hidden by its alias: `xrel_auctions`
+    // reaches nothing in this statement.
+    refused_as(
+        Auction::objects()
+            .filter_expr(|_| {
+                AuctionOuterRef::reserve()
+                    .as_qualified_expr()
+                    .gte(Expr::literal(0_i64))
+            })
+            .join_values(ranks(), |a, v| a.id().eq_values(v.col0()))
+            .count(&mut ctx)
+            .await,
+        "UnresolvedColumn",
+    );
+}

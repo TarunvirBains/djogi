@@ -1109,3 +1109,90 @@ mod tests {
         let _ = build_grouped_annotated_select(&gaq);
     }
 }
+
+/// A region-grouped statement renders its `HAVING`, aggregates and ordering
+/// over the same join as its filter: `FROM <data> AS t LEFT JOIN <region>
+/// AS r`, with column names bare.
+#[cfg(all(test, feature = "spatial"))]
+mod region_namespace_tests {
+    use super::*;
+    use crate::expr::node::{CmpOp, ExprNode};
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::FilterValue;
+    use crate::query::field::FieldRef;
+    use crate::query::protected::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+    use crate::query::spatial_grouping::{RegionKey, SpatialJoinSpec};
+    use std::marker::PhantomData;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+    /// `entries` grouped by `vaults` regions, with `having` and the count
+    /// of `aggregated`.
+    fn grouped(
+        having: Option<ExprNode>,
+        aggregated: &'static str,
+    ) -> GroupedAnnotatedQuerySet<Entry, RegionKey<Vault>, crate::expr::AggregateExpr<i64>> {
+        GroupedAnnotatedQuerySet {
+            qs: QuerySet::new(),
+            keys: RegionKey::<Vault> {
+                region_pk: None,
+                r_pk_col: Some("id"),
+                _phantom: PhantomData,
+            },
+            grouping: GroupingMode::Plain,
+            aggregates: FieldRef::<Entry, i64>::new(aggregated).count(),
+            having,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Join(SpatialJoinSpec {
+                t_geo_col: "note",
+                r_table: "vaults",
+                r_geo_col: "label",
+                r_pk_col: "id",
+                r_storage: <Vault as Model>::__djogi_table_storage(),
+            })),
+            _k: PhantomData,
+            _a: PhantomData,
+        }
+    }
+
+    /// `COUNT(<column>) > 0`.
+    fn count_positive(column: &'static str) -> ExprNode {
+        ExprNode::Cmp {
+            op: CmpOp::Gt,
+            lhs: Box::new(FieldRef::<Entry, i64>::new(column).count().node),
+            rhs: Box::new(ExprNode::Literal(FilterValue::I64(0))),
+        }
+    }
+
+    #[test]
+    fn having_and_aggregates_resolve_among_the_data_and_the_region() {
+        // `label` is a column only the region declares: plain there.
+        assert_eq!(
+            grouped(Some(count_positive("label")), "label").check_operands(),
+            Ok(())
+        );
+        // `note` is the data table's own.
+        assert_eq!(
+            grouped(Some(count_positive("note")), "note").check_operands(),
+            Ok(())
+        );
+        // `token` is the region's encrypted column, in `HAVING` or as the
+        // aggregated column.
+        assert!(matches!(
+            grouped(Some(count_positive("token")), "note").check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        assert!(matches!(
+            grouped(None, "token").check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        // `id` is declared by both, so the bare name is ambiguous there.
+        assert!(matches!(
+            grouped(Some(count_positive("id")), "note").check_operands(),
+            Err(ProtectedOperandError::AmbiguousColumn { .. })
+        ));
+    }
+}
