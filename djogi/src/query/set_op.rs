@@ -212,15 +212,10 @@ impl<T: Model + FromPgRow> SetOpArm<T> {
 
 impl<T: Model + FromPgRow> SetOpQuerySet<T> {
     /// Validate every arm's column operands and the outer ordering against
-    /// columns encrypted at rest.
-    pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
-        self.check_operands_with_ctes(&[])
-    }
-
-    /// [`Self::check_operands`] for a set operation rendered inside a `WITH`
-    /// clause, where the CTEs `ctes` are visible to the arms' subqueries.
-    /// The outer ordering renders bare over the operation's result, which
-    /// exposes `T`'s columns under no name.
+    /// columns encrypted at rest, with the CTEs `ctes` visible to the arms'
+    /// subqueries (none outside a `WITH` clause). Each arm is a query level
+    /// of its own; the outer ordering renders bare over the operation's
+    /// result, which exposes `T`'s columns under no name.
     pub(crate) fn check_operands_with_ctes(
         &self,
         ctes: &[crate::query::protected::CteDeclaration],
@@ -250,14 +245,25 @@ impl<T: Model + FromPgRow> SetOpQuerySet<T> {
     }
 
     /// The validation every terminal runs before building SQL or setting
-    /// the tenant: [`Self::check_operands`], plus a refusal of a
+    /// the tenant: [`Self::check_operands_with_ctes`], plus a refusal of a
     /// deduplicating operator (`UNION`, `INTERSECT`, `EXCEPT`, at any
     /// nesting level) when `T` projects a column encrypted at rest — the
     /// operator compares whole rows, and randomized ciphertext makes the
     /// comparison meaningless. `UNION ALL` compares nothing and decodes
     /// every row as `T`, so it stays available.
     pub(crate) fn check_terminal(&self) -> Result<(), crate::query::ProtectedOperandError> {
-        self.check_operands()?;
+        self.check_terminal_with_ctes(&[])
+    }
+
+    /// [`Self::check_terminal`] for a set operation rendered as a CTE body,
+    /// where the CTEs `ctes` are visible to the arms' subqueries: the same
+    /// operand checks and the same refusal of a deduplicating operator over
+    /// an encrypted projection.
+    pub(crate) fn check_terminal_with_ctes(
+        &self,
+        ctes: &[crate::query::protected::CteDeclaration],
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        self.check_operands_with_ctes(ctes)?;
         if self.deduplicates() {
             crate::query::protected::check_projection(
                 T::__djogi_table_storage(),

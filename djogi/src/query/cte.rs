@@ -285,7 +285,9 @@ impl<M: Model + FromPgRow> IntoCteBody<M> for SetOpQuerySet<M> {
         let checked = std::sync::Arc::clone(&body);
         CteBodyRecipe {
             render: Box::new(move || build_set_op_select(&body)),
-            check: Box::new(move |ctes| checked.check_operands_with_ctes(ctes)),
+            // A body gets the set operation's whole terminal validation,
+            // including its refusal to deduplicate an encrypted projection.
+            check: Box::new(move |ctes| checked.check_terminal_with_ctes(ctes)),
         }
     }
 }
@@ -2550,6 +2552,30 @@ mod namespace_tests {
                 ProtectedOperandError::AmbiguousColumn { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn a_deduplicating_set_operation_body_refuses_an_encrypted_projection() {
+        let vaults = QuerySet::<Vault>::new;
+        let refused = |result: Result<CteQuerySet<Vault>, DjogiError>| match result {
+            Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                usage: crate::query::OperandUse::SetOperation,
+                ..
+            })) => {}
+            other => panic!("expected the deduplicated `token` refused, got {other:?}"),
+        };
+        // `UNION` compares whole rows, randomized ciphertext included, in a
+        // CTE body as at a set operation's own terminal …
+        refused(vaults().with("u", vaults().union(vaults())));
+        refused(
+            vaults()
+                .with("first", vaults())
+                .expect("first term")
+                .with("u", vaults().union_all(vaults().except(vaults()))),
+        );
+        // … while `UNION ALL` compares nothing.
+        assert!(vaults().with("u", vaults().union_all(vaults())).is_ok());
     }
 
     #[test]
