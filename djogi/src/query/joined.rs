@@ -1202,6 +1202,9 @@ where
     L: Model + crate::pg::decode::FromPgRow,
     R: Model + crate::pg::decode::FromPgRow,
 {
+    // Both sides, the closure-pair columns and the pair ordering render
+    // below; run the terminals' check before any of it.
+    jqs.check_operands(PairShape::Rows)?;
     let mut acc = SqlAccumulator::new("SELECT ");
     push_aliased_columns::<L>(&mut acc, PairSide::Left, true);
     push_aliased_columns::<R>(&mut acc, PairSide::Right, false);
@@ -1248,6 +1251,7 @@ pub(crate) fn build_joined_count<L: Model, R: Model>(
     l_pk: Option<&'static str>,
     r_pk: Option<&'static str>,
 ) -> Result<SqlAccumulator, crate::query::PortablePredicateError> {
+    jqs.check_operands(PairShape::Count)?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(L::table_name());
     acc.push_sql(" AS ");

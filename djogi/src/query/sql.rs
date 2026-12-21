@@ -6123,4 +6123,26 @@ mod checked_rendering_tests {
             " ORDER BY label ASC",
         );
     }
+
+    #[test]
+    fn pair_builders_check_the_pair_ordering() {
+        use crate::query::joined::{PairOrderExpr, build_joined_count, build_joined_select};
+        let pair = |order: PairOrderExpr| {
+            let mut pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
+            pair.ordering.push(order);
+            pair
+        };
+        let sorted = || pair(PairOrderExpr::left(ascending("token")));
+        assert!(refuses_token(build_joined_select(&sorted(), None, None)));
+        assert!(refuses_token(build_joined_count(&sorted(), None, None)));
+        // A side's own ordering is the terminal's to refuse as well.
+        let side_sorted = QuerySet::<Vault>::new()
+            .order_by(|_| vec![ascending("token")])
+            .cross_join_with(QuerySet::<Entry>::new());
+        assert!(refuses_token(build_joined_select(&side_sorted, None, None)));
+        renders(
+            build_joined_select(&pair(PairOrderExpr::left(ascending("label"))), None, None),
+            " ORDER BY l.label ASC",
+        );
+    }
 }
