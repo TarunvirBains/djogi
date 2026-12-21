@@ -22,7 +22,7 @@
 //! ```ignore
 //! let through_rows = PersonGroup::objects()
 //!     .filter(|f| f.person_id().eq(::djogi::relation::ForeignKey::new(self.id.clone())))
-//!     .fetch_all(&pool).await?;
+//!     .fetch_all(&mut ctx).await?;
 //! ```
 //! but only with a compile-time-known column identifier on the `{Through}Fields`
 //! handle. The trait cannot synthesise that identifier generically without

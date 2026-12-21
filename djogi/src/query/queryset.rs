@@ -969,11 +969,11 @@ impl<T: Model> QuerySet<T> {
     /// let filter = PostFilter::new()
     ///     .published(Lookup::Eq(true))
     ///     .view_count(Lookup::Gte(50i32));
-    /// let rows = Post::objects().filter_struct(filter).fetch_all(&pool).await?;
+    /// let rows = Post::objects().filter_struct(filter).fetch_all(&mut ctx).await?;
     ///
     /// // Q<T> — public algebra
     /// let q: Q<Post> = Q::Ilike(Post::fields().title, "rust%".into());
-    /// let rows = Post::objects().filter_struct(q).fetch_all(&pool).await?;
+    /// let rows = Post::objects().filter_struct(q).fetch_all(&mut ctx).await?;
     /// ```
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn filter_struct<F: crate::query::IntoQ<T>>(mut self, filter: F) -> Self {
@@ -1307,7 +1307,7 @@ impl<T: Model> QuerySet<T> {
     /// let rows: Vec<PrefetchedRow<Vehicle>> = Vehicle::objects()
     ///     .filter(|f| f.make.eq("Toyota"))
     ///     .prefetch(VehicleRelated::owner())
-    ///     .fetch_all_prefetched(&pool).await?;
+    ///     .fetch_all_prefetched(&mut ctx).await?;
     ///
     /// for row in &rows {
     ///     let owner: &Owner = row.get(VehicleRelated::owner()).unwrap();
@@ -1388,7 +1388,7 @@ impl<T: Model> QuerySet<T> {
     /// let rows: Vec<JoinedRow<Vehicle>> = Vehicle::objects()
     ///     .filter(|f| f.make.eq("Tesla"))
     ///     .select_related(VehicleRelated::owner())
-    ///     .fetch_all_joined(&pool).await?;
+    ///     .fetch_all_joined(&mut ctx).await?;
     ///
     /// for row in &rows {
     ///     let owner: &Owner = row.get(VehicleRelated::owner()).unwrap();

@@ -83,7 +83,7 @@ let high_score_authors = AuthorPublic::filter(|a| a.score().gte(100))
 // Find all Posts whose author_id is in the high-score subquery.
 let posts = Post::objects()
     .filter(|p| p.author_id().in_visage(high_score_authors))
-    .fetch_all(&ctx)
+    .fetch_all(&mut ctx)
     .await?;
 ```
 
@@ -106,7 +106,7 @@ let logged_scores = ScoreLogPublic::filter(|s| s.score().gte(0_i32))
 // The nullable field `user.score: Option<i32>` accepts a VisageSubquery<_, i32>.
 let users = User::objects()
     .filter(|u| u.score().in_visage(logged_scores))
-    .fetch_all(&ctx)
+    .fetch_all(&mut ctx)
     .await?;
 ```
 
@@ -118,7 +118,7 @@ The same nullable predicates also work inside a **visage filter closure**, not j
 // `in_visage` (and `not_in_visage` / `*_any` / `*_all`) family is available
 // on the nullable field, accepting a VisageSubquery<_, i32>.
 let public_users = UserPublic::filter(|u| u.score().in_visage(logged_scores))
-    .fetch_all(&ctx)
+    .fetch_all(&mut ctx)
     .await?;
 ```
 

@@ -43,7 +43,7 @@
 //!     .published(Lookup::Eq(true))
 //!     .view_count(Lookup::Gte(50i32));
 //!
-//! let rows = Post::objects().filter_struct(filter).fetch_all(&pool).await?;
+//! let rows = Post::objects().filter_struct(filter).fetch_all(&mut ctx).await?;
 //! ```
 //! # Where
 //! - `Condition` / `Leaf` / `FilterValue` / `LookupOp` — [`crate::query::condition`].
