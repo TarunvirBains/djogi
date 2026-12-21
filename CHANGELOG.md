@@ -110,11 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   projections, `MERGE` values) it renders, a subquery's predicate and
   projected column included, and the terminals also refuse an encrypted
   column a deduplicating set operation would compare or a row export would
-  encode. A plain `distinct()` is not classified: it compares every
-  projected column, encrypted ones included, which cannot change the result
-  on a model with a primary key, but leaves rows of a keyless model whose
-  encrypted values are equal unmerged. A portable filter (a cache boundary
-  or delta refresh) and a delta refresh's watermark are classified too, a
+  encode. A plain `distinct()` is not covered by operand validation: it
+  compares every projected column, encrypted ones included; every compared
+  row carries its model's primary key, so it never merges two rows. A
+  portable filter (a cache boundary or delta refresh) and a delta
+  refresh's watermark are classified too, a
   deduplicating set operation used as a CTE body is refused over an
   encrypted projection as at its own terminal, a `qualify` condition whose
   alias names a column of the rows it filters is refused by the terminal

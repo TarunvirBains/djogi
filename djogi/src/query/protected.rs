@@ -33,12 +33,11 @@
 //! it, refusing a collision with
 //! [`DjogiError::Validation`](crate::DjogiError::Validation).
 //!
-//! A plain `distinct()` is not classified: `SELECT DISTINCT` compares every
-//! column the query projects, encrypted ones included (`distinct().count()`
-//! compares every column of the table). On a model with a primary key every
-//! row is distinct already, so the comparison cannot change the result; on
-//! a model without one, rows whose encrypted values are equal are not
-//! merged, because their stored ciphertexts differ.
+//! A plain `distinct()` is not covered by operand validation: `SELECT
+//! DISTINCT` compares every column the query projects, encrypted ones
+//! included (`distinct().count()` compares every column of the table).
+//! Every compared row carries its model's primary key, so the comparison
+//! never merges two rows.
 //!
 //! # Resolving a reference
 //!

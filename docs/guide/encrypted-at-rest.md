@@ -163,13 +163,11 @@ refuses an encrypted tracking column when it is attached. A refusal is
 `DjogiError::ProtectedOperand`, which names the model, table, column and use,
 never a value; nothing reaches the database.
 
-A plain `distinct()` is the exception: it is not classified. `SELECT
-DISTINCT` compares every column the query projects, encrypted ones included
-(`distinct().count()` compares every column of the table). On a model with a
-primary key every row is distinct already, so the comparison cannot change
-the result; on a model without one, rows whose encrypted values are equal are
-not merged, because their stored ciphertexts differ. Deduplicate such rows
-on their plain columns, or after reading them.
+A plain `distinct()` is the exception: it is not covered by operand
+validation. `SELECT DISTINCT` compares every column the query projects,
+encrypted ones included (`distinct().count()` compares every column of the
+table). Every compared row carries its model's primary key, so the comparison
+never merges two rows.
 
 Column references resolve the way PostgreSQL resolves the SQL they are
 rendered into. Each query level — the statement's own, and one per subquery
