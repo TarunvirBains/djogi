@@ -1478,28 +1478,17 @@ pub fn diff_bucket_maps(
                         from_app: src_bucket.app.clone(),
                         to_app: dest_bucket.app.clone(),
                     });
-                // A moved table is not diffed column by column, so check
-                // its encrypted columns' identities here: moving the model
-                // between apps keeps them, but a rename made in the same
-                // change would not.
+                // The move suppressed the table's drop and add, so diff the
+                // source table against the destination table exactly as a
+                // table that stayed in its bucket is diffed: every column
+                // change, `renamed_from` resolved, reaches this delta, and
+                // an encrypted column whose identity a rename (of the column
+                // or of the owning model) would change is refused.
                 if let (Some(from), Some(to)) = (
                     before.get(src_bucket).and_then(|s| s.models.get(model)),
                     after.get(dest_bucket).and_then(|s| s.models.get(model)),
                 ) {
-                    for after_col in &to.columns {
-                        let Some(before_col) =
-                            from.columns.iter().find(|c| c.name == after_col.name)
-                        else {
-                            continue;
-                        };
-                        if let Some(reason) =
-                            encrypted_identity_refusal(model, before_col, after_col)
-                        {
-                            delta
-                                .operations
-                                .push(SchemaOperation::Unsupported { reason });
-                        }
-                    }
+                    diff_moved_table(from, to, &mut delta.operations);
                 }
             }
         }
@@ -2041,6 +2030,18 @@ fn diff_tables(
         diff_exclusion_constraints_in_table(before_table, after_table, ops);
         diff_table_metadata_in_table(before_table, after_table, ops);
     }
+}
+
+/// Diff a table that moved between buckets (`moved_from_app`): every
+/// change [`diff_tables`] reports for a table that kept its bucket —
+/// columns (with renames resolved and encrypted identities checked), the
+/// primary key, exclusion constraints and table metadata. The move itself
+/// is recorded by the caller as [`SchemaOperation::MoveModelBetweenApps`].
+fn diff_moved_table(before: &TableSchema, after: &TableSchema, ops: &mut Vec<SchemaOperation>) {
+    let column_renames = diff_columns_in_table(before, after, ops);
+    diff_pk_in_table(before, after, &column_renames, ops);
+    diff_exclusion_constraints_in_table(before, after, ops);
+    diff_table_metadata_in_table(before, after, ops);
 }
 
 /// Detect changes to table-level DDL metadata between two snapshots of
@@ -5628,6 +5629,184 @@ mod tests {
             reason.contains("(`Secret`, `token`) to (`Vault`, `token`)"),
             "{reason}"
         );
+    }
+
+    /// The before/after maps of a move of table `vault` from `billing` to
+    /// `payments`: `before` as given, `after` with `moved_from_app` set.
+    fn moved_maps(
+        before: crate::migrate::schema::AppliedSchema,
+        mut after: crate::migrate::schema::AppliedSchema,
+    ) -> (
+        BTreeMap<BucketKey, crate::migrate::schema::AppliedSchema>,
+        BTreeMap<BucketKey, crate::migrate::schema::AppliedSchema>,
+    ) {
+        let billing = BucketKey {
+            database: "main".to_string(),
+            app: "billing".to_string(),
+        };
+        let payments = BucketKey {
+            database: "main".to_string(),
+            app: "payments".to_string(),
+        };
+        after.models.get_mut("vault").unwrap().moved_from_app = Some("billing".to_string());
+        (
+            BTreeMap::from([(billing, before)]),
+            BTreeMap::from([(payments, after)]),
+        )
+    }
+
+    /// The destination bucket's delta of a move.
+    fn moved_delta(
+        before: crate::migrate::schema::AppliedSchema,
+        after: crate::migrate::schema::AppliedSchema,
+    ) -> SchemaDelta {
+        let (before, after) = moved_maps(before, after);
+        diff_bucket_maps(&before, &after)
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket.app == "payments")
+            .expect("destination delta")
+    }
+
+    /// `schema` with its `token` column renamed to `secret_token`
+    /// (`renamed_from = "token"`), recording `identity`.
+    fn with_renamed_token(
+        schema: crate::migrate::schema::AppliedSchema,
+        identity: Option<(&str, &str)>,
+    ) -> crate::migrate::schema::AppliedSchema {
+        let mut schema = with_identity(schema, identity);
+        let token = schema
+            .models
+            .get_mut("vault")
+            .unwrap()
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "token")
+            .unwrap();
+        token.name = "secret_token".to_string();
+        token.renamed_from = Some("token".to_string());
+        schema
+    }
+
+    /// A move is checked like any other change to the table: the moved
+    /// table is diffed column by column, `renamed_from` resolved, so a
+    /// rename of an encrypted column — alone, or together with a rename of
+    /// its owning model — is refused instead of disappearing behind the
+    /// move.
+    #[test]
+    fn moving_a_model_and_renaming_an_encrypted_column_is_unsupported() {
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        for owner in ["Secret", "Vault"] {
+            let after = with_renamed_token(
+                build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+                Some((owner, "secret_token")),
+            );
+            let delta = moved_delta(before.clone(), after);
+            let reason = unsupported_reason(&delta)
+                .unwrap_or_else(|| panic!("{owner}: a moved encrypted rename: {delta:?}"));
+            assert!(
+                reason.contains("renaming encrypted column `token` to `secret_token`"),
+                "{owner}: {reason}"
+            );
+            assert!(
+                !delta.operations.iter().any(|op| matches!(
+                    op,
+                    SchemaOperation::RenameColumn { .. } | SchemaOperation::AddColumn { .. }
+                )),
+                "{owner}: no column SQL accompanies the refusal: {:?}",
+                delta.operations
+            );
+        }
+    }
+
+    #[test]
+    fn moving_a_model_with_an_unrecorded_identity_is_refused_until_adopted() {
+        // The source snapshot predates recorded identities.
+        let before = build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let delta = moved_delta(before, after);
+        let reason = unsupported_reason(&delta).expect("unrecorded identity on a move");
+        assert!(
+            reason.contains("records no storage identity for encrypted column `token`"),
+            "{reason}"
+        );
+    }
+
+    /// The moved table's other changes reach the migration as they would
+    /// without the move, instead of being skipped while the snapshot
+    /// records them.
+    #[test]
+    fn a_moved_table_is_diffed_column_by_column() {
+        let identity = Some(("Secret", "token"));
+        let before = with_identity(build_codec_table("BYTEA", Some("aes256_gcm_v1")), identity);
+        let mut after = before.clone();
+        let mut note = after.models["vault"].columns[0].clone();
+        note.name = "note".to_string();
+        note.default_sql = None;
+        note.sql_type = "TEXT".to_string();
+        note.nullable = true;
+        after.models.get_mut("vault").unwrap().columns.push(note);
+        let delta = moved_delta(before.clone(), after);
+        assert!(unsupported_reason(&delta).is_none(), "{delta:?}");
+        assert!(
+            delta.operations.iter().any(|op| matches!(
+                op,
+                SchemaOperation::AddColumn { table, column } if table == "vault" && column.name == "note"
+            )),
+            "{:?}",
+            delta.operations
+        );
+        assert!(
+            delta
+                .operations
+                .iter()
+                .any(|op| matches!(op, SchemaOperation::MoveModelBetweenApps { .. })),
+            "{:?}",
+            delta.operations
+        );
+
+        // Dropping the encrypted column in the same change is an explicit,
+        // destructive drop — not a silently skipped one.
+        let mut after = before.clone();
+        after
+            .models
+            .get_mut("vault")
+            .unwrap()
+            .columns
+            .retain(|c| c.name != "token");
+        let delta = moved_delta(before.clone(), after);
+        assert!(
+            delta.operations.iter().any(|op| matches!(
+                op,
+                SchemaOperation::DropColumn { table, column } if table == "vault" && column == "token"
+            )),
+            "{:?}",
+            delta.operations
+        );
+        assert!(
+            matches!(
+                delta.classification,
+                Classification::Destructive | Classification::Lossy
+            ),
+            "{:?}",
+            delta.classification
+        );
+
+        // An unchanged table moves with the move operation alone.
+        let delta = moved_delta(before.clone(), before);
+        assert_eq!(
+            delta.operations.len(),
+            1,
+            "only the move: {:?}",
+            delta.operations
+        );
+        assert!(unsupported_reason(&delta).is_none());
     }
 
     #[test]

@@ -2905,11 +2905,12 @@ pub struct ModelDescriptor {
 
     /// Historical-metadata pointer to this model's prior app.
     /// Set by `#[model(moved_from_app = OldBilling)]` when a model
-    /// has been moved between apps. Enables the migration
-    /// differ to emit correct move-table-across-schemas operations
-    /// without forcing the old app to stay declared. The pointed-at
-    /// app may be tombstoned — that's the expected retirement flow
-    /// (see `docs/guide/apps.md`).
+    /// has been moved between apps. Lets the migration differ record the
+    /// move — a metadata-only change, since apps do not namespace tables —
+    /// and diff the moved table against its prior bucket's copy, without
+    /// forcing the old app to stay declared. The pointed-at app may be
+    /// tombstoned — that's the expected retirement flow (see
+    /// `docs/guide/apps.md`).
     pub moved_from_app: Option<&'static str>,
 
     /// Prior table name when the model has been renamed via

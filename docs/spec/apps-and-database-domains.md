@@ -146,7 +146,7 @@ Validation contract:
 
 Apps carry optional markers for the retirement flow:
 
-- `#[app(renamed_from = "old_label")]` — declares the app is the continuation of a prior label. Phase 7's differ generates an `ALTER SCHEMA ... RENAME`.
+- `#[app(renamed_from = "old_label")]` — declares the app is the continuation of a prior label. The differ records a metadata-only rename (migration directory and ledger label); apps own no schema, so no table moves.
 - `#[app(tombstone)]` — flags the app for retirement in this compose cycle. Phase 7 gates destructive migration generation behind `--allow-destructive`.
 - `#[model(moved_from_app = OldBilling)]` — historical-metadata pointer on a model whose prior app is being retired.
 

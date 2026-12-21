@@ -677,7 +677,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rename an encrypted column or to change the identity of one, which is what
   renaming the owning struct does even when no SQL changes. Either would leave
   every stored value undecryptable — including for a model moved between
-  apps in the same change. A table rename alone is still allowed.
+  apps in the same change: a moved table is now diffed column by column
+  against its prior bucket's copy, `renamed_from` resolved, exactly as a
+  table that kept its bucket, so a move combined with a rename of an
+  encrypted column or of its owning model is refused, and the moved
+  table's other column changes reach the migration instead of being
+  skipped while the snapshot recorded them. A table rename alone is still
+  allowed.
   Live-migration classification sees the same refusal (`OfflineOnly`).
   Snapshots written by earlier releases record the identity at the next
   compose; the field is omitted from plaintext columns, so their serialized
