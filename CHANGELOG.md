@@ -260,7 +260,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `outbox::emit_event` / `emit_save_events_batch` take `T: EventPayload`
   instead of `T: Model + Serialize`, so single-row and batched events build
   each payload the same way. The payload of a model without encrypted
-  fields is unchanged.
+  fields is unchanged. `EventPayload` is sealed: only `#[model(events)]`
+  implements it, for the storage owner that declares `events`, so a
+  hand-written impl — on a proxy, on a model without `events`, or in place
+  of the generated one — does not compile, and both emitters refuse a proxy
+  or a model without events before building a payload.
 
 - **Models encrypted at rest format and serialize without plaintext.** A
   model value holds its encrypted fields decrypted, and the derived `Debug`

@@ -73,7 +73,12 @@
 //! Every payload comes from the row's [`EventPayload`] impl, which
 //! `#[model(events)]` generates; [`emit_event`] and
 //! [`emit_events_batch`] both call it, so single-row and batched
-//! events share one shape.
+//! events share one shape. The trait is sealed: only the storage owner
+//! that declares `#[model(events)]` implements it, so no hand-written
+//! impl — on a proxy, on a model without events, or in place of the
+//! generated one — can put a value of its choosing into an outbox, and
+//! both emitters refuse a proxy or a model without events before building
+//! any payload.
 //!
 //! - **A model with no field encrypted at rest** serializes the whole row
 //!   via `serde_json::to_value` and then walks `T::descriptor().fields` to
@@ -187,10 +192,15 @@ impl OutboxAction {
 /// Emit a transactional outbox row for `row` through `ctx`.
 /// Called from macro-generated CRUD bodies exactly when
 /// `T::descriptor().has_outbox` is `true` — i.e. the model opted into
-/// `#[model(events)]`, which also implements [`EventPayload`] for it. The
-/// caller holds the responsibility of gating the call: `emit_event`
-/// itself always writes, so it must not be invoked for non-events models.
+/// `#[model(events)]`, which also implements [`EventPayload`] for it.
+/// Application code may call it too, to re-emit an event for an existing
+/// row (inside [`atomic`](crate::transaction::atomic), see the module docs).
 /// # Error flow
+/// - `T` is a proxy, or a model that does not declare `#[model(events)]`
+///   (which the sealed [`EventPayload`] bound already rules out for every
+///   `#[model]` type) → [`DjogiError::ProxyEventWrite`] for a proxy of an
+///   events owner, [`DjogiError::Validation`] otherwise; refused before the
+///   payload is built or any SQL runs.
 /// - Payload construction failure (a column's — or, for a model without
 ///   encrypted fields, the row's — serializer failed) →
 ///   `DjogiError::Serde`, carrying the failure category, never the value.
@@ -209,6 +219,7 @@ pub async fn emit_event<T: EventPayload>(
 where
     T::Pk: std::fmt::Display,
 {
+    refuse_non_owner::<T>("emit_event")?;
     let payload = row.event_payload()?;
     // Validate the **derived** outbox table identifier (not the source
     // table alone). The 7-byte `_outbox` suffix can push an otherwise-
@@ -272,8 +283,10 @@ where
 /// nothing.
 ///
 /// # Errors
-/// As [`emit_event`]: [`DjogiError::Serde`] when a payload fails to build,
-/// database errors from the inserts or the notification.
+/// As [`emit_event`]: the refusal of a proxy or a model without events —
+/// before the empty-input return, a payload or any SQL —
+/// [`DjogiError::Serde`] when a payload fails to build, database errors
+/// from the inserts or the notification.
 pub async fn emit_events_batch<T: EventPayload>(
     ctx: &mut DjogiContext,
     rows: &[&T],
@@ -282,6 +295,7 @@ pub async fn emit_events_batch<T: EventPayload>(
 where
     T::Pk: std::fmt::Display,
 {
+    refuse_non_owner::<T>("emit_events_batch")?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -421,13 +435,94 @@ fn insert_sql(outbox_table: &str) -> String {
 ///   is a compile error at its declaration; mark it `outbox = "ignore"` or
 ///   give the type a `Serialize` impl.
 ///
+/// # Sealed
+/// Only `#[model(events)]` implements this trait, for the storage owner
+/// that declares `events`: the trait has a supertrait that no path outside
+/// Djogi names, satisfied only by a model whose generated storage
+/// classification publishes events. A hand-written impl therefore does not
+/// compile — on a proxy (which publishes no events of its own: every write
+/// through a proxy of an events owner is refused), on a model without
+/// `events`, or alongside the generated impl, which it would conflict with
+/// — so no application code can hand the emitters a payload of its own,
+/// such as the decrypted value of an encrypted column.
+///
 /// # Errors
 /// [`DjogiError::Serde`] when a column's serializer (or, for a model
 /// without encrypted fields, the row's) fails. The error carries the
 /// failure category, never the value.
-pub trait EventPayload: Model {
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` builds no outbox events of its own",
+    label = "`{Self}` is not a `#[model(events)]` storage owner",
+    note = "`#[model(events)]` implements `EventPayload` for the storage owner that declares \
+            `events`; a proxy or a model without events has no payload, and a hand-written impl \
+            cannot give it one"
+)]
+pub trait EventPayload: Model + sealed::Sealed {
     /// Build this row's outbox payload.
     fn event_payload(&self) -> Result<serde_json::Value, DjogiError>;
+}
+
+/// The event classifications `#[model]` gives a model's storage through
+/// [`StorageModel::EventClassification`](crate::storage_identity::StorageModel::EventClassification).
+/// Generated code names them through `::djogi::__private`; they carry no
+/// values.
+#[doc(hidden)]
+pub mod classification {
+    /// A storage owner with a primary key that declares `#[model(events)]`:
+    /// `#[model]` implements [`super::EventPayload`] for it.
+    #[derive(Debug)]
+    pub enum Publishes {}
+    /// Every other model — one without `events` or a primary key, and every
+    /// proxy: it builds no outbox events of its own.
+    #[derive(Debug)]
+    pub enum Silent {}
+}
+
+/// The seal of [`EventPayload`]. The module is private, so no path outside
+/// this crate names its traits: `Sealed`'s only impl is the one below, for
+/// models whose generated classification is [`classification::Publishes`]
+/// — the only type implementing `PublishesEvents`.
+mod sealed {
+    use crate::storage_identity::StorageModel;
+
+    pub trait Sealed {}
+
+    impl<T> Sealed for T
+    where
+        T: StorageModel,
+        T::EventClassification: PublishesEvents,
+    {
+    }
+
+    #[diagnostic::on_unimplemented(
+        message = "the model builds no outbox events: `#[model]` classified its storage as \
+                   `{Self}`",
+        label = "classified `{Self}`",
+        note = "only `#[model(events)]` implements `EventPayload`, for the storage owner that \
+                declares `events`; a proxy, or a model without events, has no payload of its \
+                own, and a hand-written impl cannot give it one"
+    )]
+    pub trait PublishesEvents {}
+
+    impl PublishesEvents for super::classification::Publishes {}
+}
+
+/// Refuse an emitter call for a model that publishes no events of its own,
+/// before its payload is built or any SQL runs: a proxy of an events owner
+/// ([`DjogiError::ProxyEventWrite`]) or any model without
+/// `#[model(events)]` ([`DjogiError::Validation`]). The sealed
+/// [`EventPayload`] bound already excludes both for every `#[model]` type;
+/// this keeps the emitters from writing such a model's outbox should a
+/// payload impl ever reach them.
+fn refuse_non_owner<T: Model>(operation: &'static str) -> Result<(), DjogiError> {
+    if write_publishes_events::<T>(operation)? {
+        return Ok(());
+    }
+    Err(DjogiError::Validation(format!(
+        "{operation}: `{}` does not declare `#[model(events)]`, so it has no outbox events to \
+         emit",
+        T::descriptor().type_name,
+    )))
 }
 
 /// Whether a write to `M`'s table publishes outbox events.
@@ -782,6 +877,122 @@ mod tests {
             "the payload error formats the serializer's message"
         );
         assert!(matches!(err, DjogiError::Serde(_)), "{err:?}");
+    }
+
+    /// Models that satisfy `EventPayload`'s seal by hand without being
+    /// events owners — possible only inside this crate. The emitters must
+    /// refuse them before their payload is built or any SQL runs.
+    mod forged {
+        use super::super::*;
+        use crate::descriptor::{ModelDescriptor, PkType, model_descriptor};
+        use crate::query::protected::test_models::fake_storage_model;
+        use crate::storage_identity::StorageColumn;
+
+        static COLUMNS: [StorageColumn; 2] = [
+            StorageColumn::new("id", None, false),
+            StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+        ];
+        /// A proxy of an events owner (its descriptor claims the owner's
+        /// outbox).
+        static PROXY: ModelDescriptor = ModelDescriptor {
+            proxy_for: Some("Ledger"),
+            has_outbox: true,
+            ..model_descriptor("LedgerView", "ledgers", PkType::HeerId, &[])
+        };
+        /// A model without events.
+        static QUIET: ModelDescriptor =
+            model_descriptor("QuietRow", "quiet_rows", PkType::HeerId, &[]);
+
+        fake_storage_model!(LedgerView, "ledgers", COLUMNS, descriptor = &PROXY);
+        fake_storage_model!(QuietRow, "quiet_rows", COLUMNS, descriptor = &QUIET);
+
+        /// Give `$name` the publishing classification and a payload that
+        /// must never be built.
+        macro_rules! forge_payload {
+            ($name:ident) => {
+                impl crate::storage_identity::StorageModel for $name {
+                    const STORAGE_OWNER: &'static str = stringify!($name);
+                    const STORAGE_TABLE: &'static str = "forged_rows";
+                    const STORAGE_COLUMNS: &'static [StorageColumn] = &COLUMNS;
+                    const STORAGE_EVENTS: bool = false;
+                    type CacheClassification = crate::cache::classification::Ineligible;
+                    type EventClassification = classification::Publishes;
+                }
+                impl EventPayload for $name {
+                    fn event_payload(&self) -> Result<serde_json::Value, DjogiError> {
+                        panic!("a refused emitter call must not build the payload")
+                    }
+                }
+            };
+        }
+        forge_payload!(LedgerView);
+        forge_payload!(QuietRow);
+
+        /// A context whose pool never connects: a refusal must come first.
+        async fn unconnected_context() -> DjogiContext {
+            let pool =
+                crate::pg::pool::DjogiPool::builder("postgres://localhost/_djogi_unreachable")
+                    .max_size(1)
+                    .build()
+                    .await
+                    .expect("pool construction should not connect until checkout");
+            DjogiContext::from_pool(pool)
+        }
+
+        fn assert_proxy_refused(err: DjogiError, operation: &str) {
+            match err {
+                DjogiError::ProxyEventWrite {
+                    proxy: "LedgerView",
+                    operation: refused,
+                    ..
+                } => assert_eq!(refused, operation),
+                other => panic!("expected the proxy refused by {operation}, got {other:?}"),
+            }
+        }
+
+        fn assert_silent_refused(err: DjogiError, operation: &str) {
+            let DjogiError::Validation(message) = &err else {
+                panic!("expected a validation refusal from {operation}, got {err:?}");
+            };
+            assert!(message.starts_with(operation), "{message}");
+            assert!(message.contains("`QuietRow`"), "{message}");
+            assert!(message.contains("#[model(events)]"), "{message}");
+        }
+
+        #[tokio::test]
+        async fn emitters_refuse_a_proxy_before_building_its_payload() {
+            let mut ctx = unconnected_context().await;
+            let err = emit_event(&mut ctx, &LedgerView, OutboxAction::Create)
+                .await
+                .expect_err("a proxy builds no event of its own");
+            assert_proxy_refused(err, "emit_event");
+            let err = emit_events_batch(&mut ctx, &[&LedgerView], OutboxAction::Save)
+                .await
+                .expect_err("a proxy builds no event of its own");
+            assert_proxy_refused(err, "emit_events_batch");
+            // Also when there is nothing to emit.
+            let err = emit_save_events_batch::<LedgerView>(&mut ctx, &[])
+                .await
+                .expect_err("refused before the empty-input return");
+            assert_proxy_refused(err, "emit_events_batch");
+        }
+
+        #[tokio::test]
+        async fn emitters_refuse_a_model_without_events_before_building_its_payload() {
+            let mut ctx = unconnected_context().await;
+            let err = emit_event(&mut ctx, &QuietRow, OutboxAction::Delete)
+                .await
+                .expect_err("a model without events has no outbox");
+            assert_silent_refused(err, "emit_event");
+            let err = emit_save_events_batch(&mut ctx, &[&QuietRow])
+                .await
+                .expect_err("a model without events has no outbox");
+            assert_silent_refused(err, "emit_events_batch");
+            let err = emit_events_batch::<QuietRow>(&mut ctx, &[], OutboxAction::Create)
+                .await
+                .expect_err("refused before the empty-input return");
+            assert_silent_refused(err, "emit_events_batch");
+        }
     }
 
     #[test]

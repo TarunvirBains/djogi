@@ -245,6 +245,12 @@ pub mod __private {
     /// [`CacheEligible`](crate::cache::CacheEligible) follows from them.
     pub use crate::cache::classification as cache_classification;
 
+    /// The event classifications `#[model]` assigns through
+    /// `StorageModel::EventClassification`;
+    /// [`EventPayload`](crate::outbox::EventPayload) is implementable only
+    /// for a model classified as publishing.
+    pub use crate::outbox::classification as event_classification;
+
     /// Compile-time test for a `serde::Serialize` impl on a concrete type.
     ///
     /// `#[model]` evaluates `Probe::<Model>::IMPLEMENTS` in a constant for a

@@ -1,0 +1,14 @@
+error[E0119]: conflicting implementations of trait `EventPayload` for type `PublishedNote`
+  --> $DIR/events_model_reimplements_event_payload.rs:10:1
+   |
+10 | #[model(table = "published_notes", no_default, events)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `PublishedNote`
+...
+17 | impl EventPayload for PublishedNote {
+   | ----------------------------------- first implementation here
+   |
+   = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0119`.

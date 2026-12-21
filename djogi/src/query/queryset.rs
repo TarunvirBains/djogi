@@ -3096,6 +3096,7 @@ mod tests {
         const STORAGE_COLUMNS: &'static [crate::storage_identity::StorageColumn] = &[];
         const STORAGE_EVENTS: bool = false;
         type CacheClassification = crate::cache::classification::Eligible;
+        type EventClassification = crate::outbox::classification::Silent;
     }
 
     impl FromPgRow for FakeProxy {

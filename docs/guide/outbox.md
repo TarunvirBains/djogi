@@ -298,7 +298,13 @@ remediation:
 Both outbox emitters — `emit_event` for single-row writes and
 `emit_events_batch` for the bulk and queryset writes — build each payload
 through the model's `djogi::outbox::EventPayload` impl, which
-`#[model(events)]` generates, so every action shares one shape.
+`#[model(events)]` generates, so every action shares one shape. The trait
+is sealed: `#[model(events)]` is its only implementor, for the storage owner
+that declares `events`, so application code cannot hand the emitters a
+payload of its own — a hand-written impl on a proxy, on a model without
+`events`, or in place of the generated one does not compile — and both
+emitters refuse a proxy or a model without events before building a
+payload.
 
 For a model with no field encrypted at rest, the payload is the row
 serialized to JSON minus any `#[field(outbox = "ignore")]` columns.

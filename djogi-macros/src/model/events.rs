@@ -185,6 +185,59 @@ mod tests {
         assert!(!body.contains("__djogi_payload"), "{body}");
     }
 
+    /// The event classification the expansion's `StorageModel` impl
+    /// carries, which `EventPayload`'s seal follows from.
+    fn event_classification(attr: TokenStream, item: TokenStream) -> &'static str {
+        let out: String = crate::model::expand(attr, item)
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(!out.contains("compile_error"), "{out}");
+        ["Publishes", "Silent"]
+            .into_iter()
+            .find(|class| {
+                out.contains(&format!(
+                    "typeEventClassification=::djogi::__private::event_classification::{class};"
+                ))
+            })
+            .unwrap_or_else(|| panic!("no event classification: {out}"))
+    }
+
+    #[test]
+    fn only_an_events_storage_owner_with_a_key_is_classified_as_publishing() {
+        assert_eq!(
+            event_classification(
+                quote! { table = "loud_rows", events },
+                quote! { pub struct LoudRows { pub label: String } },
+            ),
+            "Publishes"
+        );
+        assert_eq!(
+            event_classification(
+                quote! { table = "quiet_rows" },
+                quote! { pub struct QuietRows { pub label: String } },
+            ),
+            "Silent"
+        );
+        // A proxy of an events owner publishes nothing of its own.
+        assert_eq!(
+            event_classification(
+                quote! { table = "loud_rows", proxy_for = LoudRows },
+                quote! { pub struct LoudRowsView { pub label: String } },
+            ),
+            "Silent"
+        );
+        // Without a primary key there is no `Model` impl and no payload.
+        assert_eq!(
+            event_classification(
+                quote! { table = "keyless_rows", pk = None, events },
+                quote! { pub struct KeylessRows { pub label: String } },
+            ),
+            "Silent"
+        );
+    }
+
     #[test]
     fn a_model_without_events_has_no_payload_impl() {
         assert!(

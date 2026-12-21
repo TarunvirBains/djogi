@@ -74,6 +74,14 @@ pub trait StorageModel {
     /// [`crate::cache::classification::Ineligible`] otherwise.
     /// [`CacheEligible`](crate::cache::CacheEligible) follows from it.
     type CacheClassification;
+    /// Whether the model builds outbox events of its own:
+    /// [`crate::outbox::classification::Publishes`] for a storage owner with
+    /// a primary key that declares `#[model(events)]`,
+    /// [`crate::outbox::classification::Silent`] otherwise — every proxy
+    /// included, since a proxy cannot build its owner's event. Only a
+    /// `Publishes` model can implement
+    /// [`EventPayload`](crate::outbox::EventPayload).
+    type EventClassification;
 }
 
 /// The storage a query on one model addresses: the model's Rust type name,

@@ -308,6 +308,19 @@ impl StorageFields {
             } else {
                 quote! { ::djogi::__private::cache_classification::Ineligible }
             };
+        // The event classification `EventPayload`'s seal follows from:
+        // publishing for a storage owner with a primary key that declares
+        // `events` (the condition under which `events::expand` emits the
+        // impl), silent for every other model — a proxy included, whose
+        // owner's policy is `STORAGE_EVENTS` below.
+        let event_classification = if model_attrs.events
+            && model_attrs.proxy_for.is_none()
+            && !matches!(model_attrs.pk, PkStrategy::None)
+        {
+            quote! { ::djogi::__private::event_classification::Publishes }
+        } else {
+            quote! { ::djogi::__private::event_classification::Silent }
+        };
         // Event policy is the storage owner's: a proxy inherits it (it
         // cannot declare `events` itself).
         let events = match &model_attrs.proxy_for {
@@ -333,6 +346,7 @@ impl StorageFields {
                 #table_columns
                 const STORAGE_EVENTS: bool = #events;
                 type CacheClassification = #cache_classification;
+                type EventClassification = #event_classification;
             }
             #parity
         }
