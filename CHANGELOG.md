@@ -161,7 +161,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bind it to) until the operator confirms it and reruns with the new
   `djogi migrations compose --adopt-codec-identities`, which prints each
   adopted identity and writes it into the bucket's snapshot. The new
-  `migrate::adopt_codec_identities` implements the step (#514).
+  `migrate::adopt_codec_identities` implements the step. Adoption matches a
+  snapshot column to the current model within the same app bucket, so adopt
+  — and apply — before moving the model to another app: compose refuses a
+  move whose source columns hold no identity, and adoption cannot resolve
+  one made in the same change (#514).
+
+- **Two public types gained a field.** `migrate::schema::ColumnSchema` has
+  the new `codec_identity: Option<CodecIdentitySchema>` field, and the CLI's
+  `MigrationsCommand::Compose` variant the new `adopt_codec_identities: bool`
+  field. Code that builds either with a struct literal must set the field
+  (`codec_identity: None` describes a plaintext column, or an encrypted one
+  whose identity is not yet recorded; `adopt_codec_identities: false` keeps
+  the previous behaviour), and a pattern that destructures
+  `MigrationsCommand::Compose` without `..` must name it (#514).
 
 - **Outbox rows record a payload version, and the worker publishes only
   verified payloads.** Outbox tables gain `payload_version SMALLINT NOT NULL
@@ -708,9 +721,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skipped while the snapshot recorded them. A table rename alone is still
   allowed.
   Live-migration classification sees the same refusal (`OfflineOnly`).
-  Snapshots written by earlier releases record the identity at the next
-  compose; the field is omitted from plaintext columns, so their serialized
-  form is unchanged (#514).
+  A snapshot written by an earlier release holds no identity and must adopt
+  it explicitly before the next compose (see "Snapshots without recorded
+  encrypted-column identities must adopt them explicitly"); the field is
+  omitted from plaintext columns, so their serialized form is unchanged
+  (#514).
 
 - Test support: `djogi::testing::stored_ciphertext_for_test` reads the stored
   bytes of an encrypted column without decoding them, so tests can

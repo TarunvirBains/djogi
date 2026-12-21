@@ -151,13 +151,16 @@ that catches the error can still commit its other writes, each with
 exactly its own events. Rollback of the enclosing `atomic()` scope removes
 everything it contains.
 
-A failed `save` leaves the caller's value untouched — its fields and the
-dirty flags of its `Tracked` fields — so a retry sends the same changes;
-the value is rehydrated from the database only once the whole write
-commits. On-commit callbacks a hook registers follow the write: on a
-pool-backed context they run when the write's own transaction commits;
-inside a transaction they wait for the enclosing commit, and a write that
-rolls back discards them.
+A failed `save` does not rehydrate the caller's value: it is replaced by
+the stored row only once the whole write commits, and the dirty flags of
+its `Tracked` fields are cleared only then, so a retry sends the same
+changes again. The one exception is a `before_save` hook, which receives
+the caller's value itself: a change it makes stays on the value even when
+the write then fails, so a hook that is not idempotent (one that increments
+a counter, say) runs again on the retry. On-commit callbacks a hook
+registers follow the write: on a pool-backed context they run when the
+write's own transaction commits; inside a transaction they wait for the
+enclosing commit, and a write that rolls back discards them.
 
 ## Consumer pattern
 

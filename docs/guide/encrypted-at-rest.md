@@ -580,6 +580,13 @@ refuses such a column until its identity is established explicitly:
    (review the diff), then composes as usual; later composes check
    renames against the recorded identity.
 
+Adopt before you move. Adoption matches each snapshot column to the
+current model within the same app bucket, so a model moved to another app
+in the same change leaves its old columns unadopted, and compose keeps
+refusing the move. Adopt and apply while the model is still in its app,
+then make the move in a later compose; the moved table is then checked
+against the recorded identities like any other.
+
 ## Ciphertext layout
 
 Each stored value is:
