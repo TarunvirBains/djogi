@@ -240,10 +240,10 @@ pub mod __private {
     /// without notice.
     pub use crate::visage::private::Sealed as DjogiVisageSealed;
 
-    /// Seal for [`CacheEligible`](crate::cache::CacheEligible), which
-    /// `#[model]` implements only for models that store no column encrypted
-    /// at rest. Same convention-only boundary as `DjogiVisageSealed`.
-    pub use crate::cache::private::Sealed as CacheEligibleSealed;
+    /// The cache classifications `#[model]` assigns through
+    /// `StorageModel::CacheClassification`;
+    /// [`CacheEligible`](crate::cache::CacheEligible) follows from them.
+    pub use crate::cache::classification as cache_classification;
 
     /// Seal for macro-emitted [`DerivedParity`](crate::testing::DerivedParity)
     /// trait impls — #231 reconciliation. Adopters do

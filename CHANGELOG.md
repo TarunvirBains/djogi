@@ -224,7 +224,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   columns stays cacheable). `DjogiContext::punnu` / `use_punnu`,
   `QuerySet::cache`, `PortableQuerySet::cache` and both `refresh_into`
   methods require `CacheEligible` instead of `Cacheable`, so a hand-written
-  `Cacheable` impl cannot re-enable caching for an encrypted model. Such a
+  `Cacheable` impl cannot re-enable caching for an encrypted model.
+  `CacheEligible` is sealed: Djogi implements it for every `Cacheable` model
+  whose generated `StorageModel::CacheClassification` is eligible, through a
+  supertrait no path outside Djogi names, so a hand-written
+  `impl CacheEligible` does not compile either. Such a
   model emits no cache invalidation on `save` / `delete`, gets an inherent
   `fields()` constructor in place of `Cacheable::fields()`, and rejects
   `#[model(watermark_field = "...")]` (#515).

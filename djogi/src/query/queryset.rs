@@ -3089,8 +3089,14 @@ mod tests {
         fn fields() -> Self::Fields {}
     }
 
-    impl crate::cache::private::Sealed for FakeProxy {}
-    impl crate::cache::CacheEligible for FakeProxy {}
+    // `CacheEligible` follows from an eligible storage classification.
+    impl crate::storage_identity::StorageModel for FakeProxy {
+        const STORAGE_OWNER: &'static str = "FakeProxy";
+        const STORAGE_TABLE: &'static str = "fake_proxy";
+        const STORAGE_COLUMNS: &'static [crate::storage_identity::StorageColumn] = &[];
+        const STORAGE_EVENTS: bool = false;
+        type CacheClassification = crate::cache::classification::Eligible;
+    }
 
     impl FromPgRow for FakeProxy {
         const COLUMNS: &'static [&'static str] = &[];

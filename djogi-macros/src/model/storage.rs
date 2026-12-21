@@ -278,6 +278,15 @@ impl StorageFields {
             },
             None => TokenStream::new(),
         };
+        // The cache classification `CacheEligible` follows from: eligible
+        // for a model with a primary key that maps no encrypted field (the
+        // condition under which `cacheable::expand` emits the Sassi impls).
+        let cache_classification =
+            if !matches!(model_attrs.pk, PkStrategy::None) && !self.has_encrypted() {
+                quote! { ::djogi::__private::cache_classification::Eligible }
+            } else {
+                quote! { ::djogi::__private::cache_classification::Ineligible }
+            };
         // Event policy is the storage owner's: a proxy inherits it (it
         // cannot declare `events` itself).
         let events = match &model_attrs.proxy_for {
@@ -302,6 +311,7 @@ impl StorageFields {
                 ];
                 #table_columns
                 const STORAGE_EVENTS: bool = #events;
+                type CacheClassification = #cache_classification;
             }
             #parity
         }

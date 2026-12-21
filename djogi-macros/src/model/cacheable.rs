@@ -75,13 +75,14 @@
 //! `DeltaSyncCacheable` does NOT depend on `{Model}Fields`, so
 //! `generate_delta_sync_cacheable_impl` is called as-is.
 //! # `CacheEligible` and models encrypted at rest
-//! Alongside the impls above, a cacheable model gets
-//! `impl ::djogi::cache::CacheEligible` (plus its seal), the bound every
-//! Djogi cache entry point requires. A model that maps any field encrypted
-//! at rest — a proxy mapping an encrypted column included — gets none of
-//! this: a cached row is a decoded model, so it would hold the field's
-//! plaintext, and Sassi can write entries to an L2 backend, export and
-//! restore them. Such a model instead gets an inherent `fields()`
+//! Djogi implements `::djogi::cache::CacheEligible`, the bound every Djogi
+//! cache entry point requires, for every `Cacheable` model whose generated
+//! `StorageModel::CacheClassification` is eligible — no impl is emitted
+//! here, and the trait's seal cannot be named downstream. A model that maps
+//! any field encrypted at rest — a proxy mapping an encrypted column
+//! included — is classified ineligible and gets none of the impls above: a
+//! cached row is a decoded model, so it would hold the field's plaintext,
+//! and Sassi can write entries to an L2 backend, export and restore them. Such a model instead gets an inherent `fields()`
 //! constructor so `Model::fields()` keeps returning its field handles, and
 //! `#[model(watermark_field = "...")]`, which only configures cache
 //! refresh, is rejected on it.
@@ -94,8 +95,8 @@ use super::attrs::{ModelAttrs, PkStrategy};
 use super::storage::StorageFields;
 
 /// Emit `impl Cacheable for {Model}`, `impl DeltaSyncCacheable for
-/// {Model}`, the delta-sync watermark metadata, the boot-time `Punnu`
-/// registration and `impl CacheEligible for {Model}`.
+/// {Model}`, the delta-sync watermark metadata and the boot-time `Punnu`
+/// registration.
 /// Returns an empty `TokenStream` for `pk = None` models, and only an
 /// inherent `fields()` constructor for a model that maps a field encrypted
 /// at rest — see the module docs for the rationale.
@@ -277,19 +278,14 @@ fn expand_inner(
         }
     };
 
-    // The bound every Djogi cache entry point requires; emitted only here,
-    // for models that store no column encrypted at rest.
-    let cache_eligible = quote! {
-        impl ::djogi::__private::CacheEligibleSealed for #struct_name {}
-        impl ::djogi::cache::CacheEligible for #struct_name {}
-    };
-
+    // `CacheEligible` is not emitted: Djogi implements it for every
+    // `Cacheable` model whose `StorageModel::CacheClassification` is
+    // eligible (see `storage::emit_storage_model`).
     Ok(quote! {
         #cacheable_impl
         #delta_sync_impl
         #delta_sync_meta_impl
         #boot_hook
-        #cache_eligible
     })
 }
 
@@ -354,10 +350,13 @@ mod tests {
         "::djogi::types::DeltaSyncCacheablefor",
         "::djogi::cache::DjogiDeltaSyncMetafor",
         "SassiBootHook",
-        "::djogi::cache::CacheEligiblefor",
-        "::djogi::__private::CacheEligibleSealedfor",
+        "typeCacheClassification=::djogi::__private::cache_classification::Eligible;",
         "punnu::<Self>",
     ];
+
+    /// The classification an ineligible model's storage carries.
+    const INELIGIBLE: &str =
+        "typeCacheClassification=::djogi::__private::cache_classification::Ineligible;";
 
     fn encrypted_vault() -> TokenStream {
         quote! {
@@ -391,6 +390,10 @@ mod tests {
         for piece in CACHE_SURFACE {
             assert!(!out.contains(piece), "unexpected `{piece}`: {out}");
         }
+        assert!(out.contains(INELIGIBLE), "{out}");
+        // No impl of the eligibility marker is ever emitted: Djogi
+        // implements it from the classification.
+        assert!(!out.contains("CacheEligiblefor"), "{out}");
         // `Model::fields()` stays available as an inherent constructor.
         assert!(
             out.contains("pubconstfnfields()->VaultFields{VaultFields::new()}"),
@@ -416,6 +419,16 @@ mod tests {
         for piece in CACHE_SURFACE {
             assert!(!out.contains(piece), "unexpected `{piece}`: {out}");
         }
+        assert!(out.contains(INELIGIBLE), "{out}");
+    }
+
+    #[test]
+    fn a_model_without_a_primary_key_is_not_cache_eligible() {
+        let out = expand(
+            quote! { table = "pk_less", pk = None },
+            quote! { pub struct PkLess { pub label: String } },
+        );
+        assert!(out.contains(INELIGIBLE), "{out}");
     }
 
     #[test]

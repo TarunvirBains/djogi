@@ -9,7 +9,7 @@ help: the trait `djogi::__private::DjogiVisageSealed` is not implemented for `Pl
     |
  32 | pub struct PlainModel {
     | ^^^^^^^^^^^^^^^^^^^^^
-    = note: `PlainModel` implements similarly named trait `djogi::__private::CacheEligibleSealed`, but not `djogi::__private::DjogiVisageSealed`
+    = note: `PlainModel` implements similarly named trait `cache::sealed::Sealed`, but not `djogi::__private::DjogiVisageSealed`
 help: the following other types implement trait `djogi::__private::DjogiVisageSealed`
    --> $DIR/visage_seal_downstream_impl_rejected.rs:30:1
     |

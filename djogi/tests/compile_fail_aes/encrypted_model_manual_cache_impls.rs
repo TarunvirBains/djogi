@@ -1,7 +1,10 @@
 // Hand-written Sassi impls on a model with a field encrypted at rest do not
 // re-enable Djogi's cache: registry lookup, queryset attachment and delta
-// refresh all require `CacheEligible`, which only `#[model]` implements, and
-// only for models that store no encrypted column.
+// refresh all require `CacheEligible`, which follows from the cache
+// classification `#[model]` gives the model — eligible only when it stores
+// no encrypted column. Implementing `CacheEligible` or its seal by hand
+// fails as well (`encrypted_model_implements_cache_eligible.rs`,
+// `encrypted_model_names_the_cache_seal.rs`).
 
 use djogi::cache::{Cacheable, DeltaSyncCacheable, DjogiDeltaSyncMeta, Punnu};
 use djogi::prelude::*;

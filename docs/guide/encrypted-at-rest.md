@@ -288,13 +288,17 @@ encrypted field — and a Sassi `Punnu` can write its entries to an L2 backend,
 export them and restore them. Djogi therefore never caches a model that maps
 an encrypted column:
 
-- `#[model]` emits no `Cacheable`, `DeltaSyncCacheable` or
-  [`CacheEligible`](https://docs.rs/djogi/latest/djogi/cache/trait.CacheEligible.html)
-  impl for it, and no `Punnu` is registered for it when a context is built.
+- `#[model]` classifies its storage as ineligible for the cache and emits no
+  `Cacheable` or `DeltaSyncCacheable` impl for it, so it does not implement
+  [`CacheEligible`](https://docs.rs/djogi/latest/djogi/cache/trait.CacheEligible.html),
+  and no `Punnu` is registered for it when a context is built.
 - Every cache entry point requires `CacheEligible`, so `ctx.punnu::<Account>()`,
   `ctx.use_punnu(...)`, `Account::objects().cache(&punnu)` and
   `refresh_into(...)` are compile errors — even if you write a `Cacheable`
-  impl by hand.
+  impl by hand. `CacheEligible` is sealed: Djogi implements it from the
+  classification `#[model]` generated, its seal cannot be named outside
+  Djogi, and a hand-written `impl CacheEligible for Account {}` does not
+  compile.
 - `save` and `delete` enqueue no cache invalidation for it.
 - `#[model(watermark_field = "...")]`, which only configures cache refresh,
   is a compile error on it.

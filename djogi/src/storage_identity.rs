@@ -68,6 +68,12 @@ pub trait StorageModel {
     /// proxy cannot declare events itself, and refuses every write when
     /// this is `true`: it could not build the owner's event.
     const STORAGE_EVENTS: bool;
+    /// Whether Djogi may cache the model's decoded rows:
+    /// [`crate::cache::classification::Eligible`] for a model with a primary
+    /// key that maps no field encrypted at rest,
+    /// [`crate::cache::classification::Ineligible`] otherwise.
+    /// [`CacheEligible`](crate::cache::CacheEligible) follows from it.
+    type CacheClassification;
 }
 
 /// The storage a query on one model addresses: the model's Rust type name,
