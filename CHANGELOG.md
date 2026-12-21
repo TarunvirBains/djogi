@@ -107,13 +107,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry point `djogi::migrate::rollback_plan` (#494).
 - `djogi migrations compose` now refuses a delta that drops and re-adds an
   index of the same name when the new index builds outside a transaction. The
-  create is planned before the drop, so it would fail on the existing name
-  after earlier steps had already committed. Compose the change as two
-  migrations (remove the index and apply, then add it back) or give the new
-  index a different name. Replacements that build inside a transaction are
-  unchanged, and the check runs before any file, including the bootstrap
-  migration, is written. Ordering of same-name replacements in general is
-  tracked in #567.
+  create is planned before the drop, so it would fail on the existing name,
+  and the steps that ran before it may already have committed. Compose the
+  change as two migrations (remove the index and apply, then add it back) or
+  give the new index a different name. Replacements that build inside a
+  transaction are unchanged, and the check runs before any file, including
+  the bootstrap migration, is written. Ordering of same-name replacements in
+  general is tracked in #567.
 - `cargo djogi <subcommand>` no longer forwards the subcommand name that Cargo
   inserts when it runs `cargo-djogi`. The adopter-linked `djogi` binary
   previously received a leading `djogi` argument and refused every invocation

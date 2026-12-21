@@ -6579,11 +6579,10 @@ mod tests {
     // geography field) AND, before the suppression below, a synthetic
     // field-level `_idx`. The two name distinctly (`_gix` vs `_idx`), so
     // the explicit-wins de-dup guard never fired and both survived into the
-    // projected `AppliedSchema`. The synthetic `_idx` is metadata-poor
-    // (`extension_dependency: None`, `requires_out_of_transaction: false`),
-    // so the surviving duplicate is a migration hazard. These tests fence
-    // the suppression on both axes it discriminates — `sql_type` (geography
-    // vs not) and `index_type` (default-GiST vs explicit non-GiST).
+    // projected `AppliedSchema`, leaving two GiST indexes on one column.
+    // These tests fence the suppression on both axes it discriminates —
+    // `sql_type` (geography vs not) and `index_type` (default-GiST vs
+    // explicit non-GiST).
 
     /// Returns every projected `IndexSchema` in the global bucket that
     /// targets exactly the single column `column` on `table`.
@@ -6625,8 +6624,8 @@ mod tests {
 
     /// 4.2.1 (djogi#468) — PRIMARY regression guard. A geography field with
     /// `#[field(index)]` (default GiST) must project to exactly ONE index
-    /// on its column: the metadata-bearing implicit `_gix`. The synthetic
-    /// field-level `_idx`, a metadata-poor GiST duplicate, is suppressed.
+    /// on its column: the implicit `_gix`. The synthetic field-level
+    /// `_idx`, a redundant GiST duplicate, is suppressed.
     ///
     /// RED on the pre-fix tree: the synthesis loop pushes the `_idx`
     /// alongside the projected `_gix`, so the column carries TWO indexes and
@@ -6666,7 +6665,7 @@ mod tests {
             location.len(),
             1,
             "a geography field with #[field(index)] must project exactly ONE \
-             index on its column (the implicit _gix); the metadata-poor \
+             index on its column (the implicit _gix); the redundant \
              synthetic _idx must be suppressed. Found: {:?}",
             location.iter().map(|i| &i.name).collect::<Vec<_>>(),
         );

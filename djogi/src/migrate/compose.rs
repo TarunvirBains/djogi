@@ -281,6 +281,9 @@ pub enum ComposeError {
     /// least one bucket — a non-flip PK transition, an enum variant
     /// removal, etc. The operator hand-writes the migration. Compose stops
     /// before any file is written.
+    /// Also returned when compose refuses a delta that drops and re-adds an
+    /// index under the same name while the new index builds outside a
+    /// transaction; `reason` says how to split the change.
     UnsupportedDelta { bucket: BucketKey, reason: String },
     /// SQL emission failed (e.g. a `PkTypeFlip` reached the standard
     /// path).
@@ -1385,9 +1388,9 @@ fn refuse_concurrent_same_name_index_replacement(
                     "index \"{name}\" {replacement}, and the new index builds outside a \
                      transaction (CREATE INDEX CONCURRENTLY). Migrations create new indexes \
                      before dropping old ones, so the create would fail on the existing index \
-                     of the same name after earlier steps had already committed. Compose it as \
-                     two migrations (remove the index and apply, then add it back) or give the \
-                     new index a different name",
+                     of the same name, and the steps that ran before it may already have \
+                     committed. Compose it as two migrations (remove the index and apply, then \
+                     add it back) or give the new index a different name",
                     name = added.name,
                 ),
             });
@@ -1411,6 +1414,9 @@ fn refuse_concurrent_same_name_index_replacement(
 /// `snapshots`, `apps`, `name`, `allow_destructive` AND the same
 /// `now` produce byte-identical output. Production callers pass
 /// `OffsetDateTime::now_utc()`; tests pin a fixed instant.
+/// **Bootstrap ordering.** The framework bootstrap migration is emitted
+/// after the delta is computed and checked for a same-name concurrent
+/// index replacement, so that refusal leaves the workspace untouched.
 pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
     let workspace_root =
         common::canonicalize_base(req.workspace_root).map_err(|source| ComposeError::Io {

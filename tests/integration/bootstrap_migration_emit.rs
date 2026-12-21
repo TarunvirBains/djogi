@@ -27,7 +27,7 @@
 //! The unit tests in `bootstrap::tests` cover the pure composition
 //! functions and the in-isolation `ensure_phase_zero_emitted` driver.
 //! This integration test exercises the full `compose()` entry point —
-//! including the wiring between `compose`'s pre-flight call to
+//! including the wiring between `compose`'s call to
 //! `ensure_phase_zero_emitted` and the rest of the regular delta-based
 //! work. It catches regressions where `compose` could skip the
 //! auto-emit (e.g. a future refactor that gates on `models.is_empty()`).

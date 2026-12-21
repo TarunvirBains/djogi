@@ -226,7 +226,7 @@ fn tracked_geopoint_field_classifies_as_gist_not_btree() {
     // Exactly one IndexSpec may target `location` at the descriptor level
     // (the implicit `_gix`). This is a DESCRIPTOR-level guard: the macro
     // emits one `_gix` per geography field and no descriptor duplicate.
-    // The projection-layer dual-emission (the metadata-poor synthetic `_idx`
+    // The projection-layer dual-emission (the redundant synthetic `_idx`
     // that previously appeared alongside the `_gix` in the projected
     // `AppliedSchema`) is a SEPARATE concern, guarded by the projection unit
     // test `geography_field_index_emits_single_gist_not_duplicate` in
