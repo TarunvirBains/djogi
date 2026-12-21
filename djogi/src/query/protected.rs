@@ -1576,6 +1576,14 @@ pub(crate) mod test_models {
         (@model $name:ident, $table:literal, $columns:expr $(, descriptor = $descriptor:expr)?) => {
             #[derive(Clone)]
             struct $name;
+            impl crate::pg::decode::FromJoinedPgRow for $name {
+                fn from_joined_pg_row(
+                    _row: &tokio_postgres::Row,
+                    _prefix: &str,
+                ) -> ::core::result::Result<Self, crate::DjogiError> {
+                    unreachable!()
+                }
+            }
             impl crate::model::__sealed::Sealed for $name {}
             #[allow(clippy::manual_async_fn)]
             impl crate::model::Model for $name {

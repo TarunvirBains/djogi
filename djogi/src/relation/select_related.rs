@@ -110,8 +110,10 @@ pub(crate) struct ErasedSelectRelated {
     /// [`JoinedRow::relations`](crate::relation::JoinedRow), matching
     /// the prefetch wrapper's keying convention.
     pub source_column: &'static str,
-    /// Child table name (e.g. `"owners_p3"`). Used in the `LEFT JOIN`
-    /// clause.
+    /// Child table name (e.g. `"owners_p3"`), used in the `LEFT JOIN`
+    /// clause: the child model's own `Model::table_name()`, the table its
+    /// descriptor and storage record describe, so the relation the
+    /// statement joins is the one its operands are validated against.
     pub child_table: &'static str,
     /// Monomorphised decoder that knows how to read one aliased row
     /// into a `Box<dyn Any>` of the concrete child type.
@@ -212,6 +214,41 @@ pub(crate) fn operand_scope<T: Model>(
         relations,
         FieldNames::Qualified(T::table_name()),
     )
+}
+
+/// Refuse a `select_related` statement whose relations PostgreSQL could
+/// not tell apart: a child alias, `rel_<source column>`, longer than the
+/// 63 bytes PostgreSQL keeps of an identifier — two such aliases can
+/// truncate to one name — or one spelling the same name as the parent's
+/// table, which the statement also makes visible, or as another child's
+/// alias. Generated relations produce neither. The joined terminal runs
+/// this before any operand validation or SQL.
+///
+/// # Errors
+///
+/// [`DjogiError::Validation`] naming the alias.
+pub(crate) fn validate_aliases<T: Model>(paths: &[ErasedSelectRelated]) -> Result<(), DjogiError> {
+    let mut visible: Vec<String> = vec![T::table_name().to_ascii_lowercase()];
+    for path in paths {
+        let alias = format!("{CHILD_ALIAS_PREFIX}{}", path.source_column);
+        if alias.len() > crate::ident::MAX_IDENT_LEN {
+            return Err(DjogiError::Validation(format!(
+                "select_related alias `{alias}` is longer than the {} bytes PostgreSQL keeps of \
+                 an identifier, so it could not be told apart from another alias",
+                crate::ident::MAX_IDENT_LEN
+            )));
+        }
+        let folded = alias.to_ascii_lowercase();
+        if visible.contains(&folded) {
+            return Err(DjogiError::Validation(format!(
+                "select_related alias `{alias}` names another relation of the query on `{}` — \
+                 its table or another joined child",
+                T::table_name()
+            )));
+        }
+        visible.push(folded);
+    }
+    Ok(())
 }
 
 /// Append the `LEFT JOIN` clauses for every registered select_related
@@ -632,5 +669,64 @@ mod tests {
         // unconditionally.
         let cols = select_columns::<Src>(&[]);
         assert_eq!(cols, "srcs.*");
+    }
+}
+
+/// The names a `select_related` statement makes visible must be distinct
+/// and survive PostgreSQL's identifier length.
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+    use crate::query::protected::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+    use crate::query::queryset::QuerySet;
+    use crate::relation::__macro_support::__make_relation_path;
+    use crate::relation::RelationKind;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+    // A parent whose table is named like the alias of the child it joins.
+    fake_storage_model!(RelVaultId, "rel_vault_id", ENTRY_COLUMNS);
+
+    fn validation_message(result: Result<(), DjogiError>) -> String {
+        match result {
+            Err(DjogiError::Validation(message)) => message,
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_parent_named_like_a_child_alias_is_refused() {
+        let qs = QuerySet::<RelVaultId>::new().select_related(__make_relation_path::<
+            RelVaultId,
+            Vault,
+        >(
+            "vault_id",
+            "vaults",
+            RelationKind::ForeignKey,
+        ));
+        let message = validation_message(validate_aliases::<RelVaultId>(&qs.select_related_paths));
+        assert!(message.contains("rel_vault_id"), "{message}");
+    }
+
+    #[test]
+    fn an_alias_longer_than_postgresql_keeps_is_refused() {
+        // `rel_` and a 60-byte column make a 64-byte alias, one byte more
+        // than PostgreSQL keeps; two such aliases could truncate to one name.
+        const LONG: &str = "vault_id_with_a_column_name_long_enough_to_need_truncation_x";
+        assert_eq!(LONG.len(), 60);
+        let qs = QuerySet::<Entry>::new().select_related(__make_relation_path::<Entry, Vault>(
+            LONG,
+            "vaults",
+            RelationKind::ForeignKey,
+        ));
+        let message = validation_message(validate_aliases::<Entry>(&qs.select_related_paths));
+        assert!(message.contains("63"), "{message}");
+        // The longest alias PostgreSQL keeps is accepted.
+        let fits = QuerySet::<Entry>::new().select_related(__make_relation_path::<Entry, Vault>(
+            &LONG[1..],
+            "vaults",
+            RelationKind::ForeignKey,
+        ));
+        assert!(validate_aliases::<Entry>(&fits.select_related_paths).is_ok());
     }
 }

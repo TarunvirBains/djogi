@@ -567,6 +567,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enum or primary-key type still needs the standard `Box` in scope, since
   its `ToSql` impl comes from the driver's `to_sql_checked!` macro (#514).
 
+- **`select_related` joins the child's own table.** The `LEFT JOIN` named
+  the table string carried by the relation path while the joined child's
+  columns were classified from the child model's storage, so a path whose
+  string disagreed with its target type was validated against one relation
+  and rendered against another. The join now names the child model's
+  table. A joined terminal also refuses — with `DjogiError::Validation`,
+  before any SQL — a child alias (`rel_<source column>`) longer than the 63
+  bytes PostgreSQL keeps of an identifier, or one spelled like the parent's
+  table, which PostgreSQL could not tell apart.
+
 - **Writes of `#[model(events)]` models commit with their events.** A write
   ran the mutation, the outbox insert, the notification and its hooks'
   statements as separate commits on a pool-backed context, and inside a

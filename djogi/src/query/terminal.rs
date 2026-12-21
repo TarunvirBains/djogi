@@ -418,6 +418,7 @@ where
         T::Pk: Clone + Send + Sync + 'static,
     {
         async move {
+            crate::relation::select_related::validate_aliases::<T>(&self.select_related_paths)?;
             // The filter, ordering and distinct keys render next to the joined
             // children, so they are validated in the statement's scope, the
             // one `build_select_joined` renders them from.

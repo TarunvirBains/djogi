@@ -1423,7 +1423,7 @@ impl<T: Model> QuerySet<T> {
 
         self.select_related_paths.push(ErasedSelectRelated {
             source_column: path.source_column(),
-            child_table: path.target_table(),
+            child_table: <Child as Model>::table_name(),
             decoder: join_decoder::<Child>,
             // Plain `fn` pointers to the child's descriptor — the
             // SELECT-list emitter reads every child column name from it,

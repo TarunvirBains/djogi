@@ -5321,6 +5321,22 @@ mod joined_filter_scope_tests {
     }
 
     #[test]
+    fn a_joined_child_renders_the_table_its_metadata_describes() {
+        // A path built with a table string other than its target's: the
+        // join renders the target type's table, the one its storage and
+        // descriptor describe, so validation and SQL agree on the child.
+        let path = crate::relation::__macro_support::__make_relation_path::<Entry, Vault>(
+            "vault_id",
+            "elsewhere",
+            crate::relation::RelationKind::ForeignKey,
+        );
+        let qs = QuerySet::<Entry>::new().select_related(path);
+        let sql = build_select_joined(&qs).expect("renders").into_parts().0;
+        assert!(sql.contains(" LEFT JOIN vaults rel_vault_id ON "), "{sql}");
+        assert!(!sql.contains("elsewhere"), "{sql}");
+    }
+
+    #[test]
     fn keys_already_naming_their_relation_render_as_written() {
         use crate::query::order::{Direction, NullsOrder, OrderExpr};
         let mut qs = with_vault_joined(QuerySet::new());
