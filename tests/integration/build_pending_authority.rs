@@ -891,6 +891,15 @@ fn location_index(geography_metadata: bool) -> IndexSchema {
     places_index("location", IndexTypeSchema::Spgist, geography_metadata)
 }
 
+/// The implicit spatial index the macro emits for a geography column, as
+/// recorded by an older snapshot or projected now.
+fn spatial_index(geography_metadata: bool) -> IndexSchema {
+    IndexSchema {
+        name: "places_location_gix".to_string(),
+        ..places_index("location", IndexTypeSchema::Gist, geography_metadata)
+    }
+}
+
 fn global_bucket() -> BucketKey {
     BucketKey {
         database: "main".to_string(),
@@ -1028,6 +1037,13 @@ fn geography_index_scenarios() -> Vec<Scenario> {
             pending: Some(current()),
             snapshot: places_schema(Vec::new()),
             expected: Outcome::ComposedNotApplied,
+        },
+        Scenario {
+            label: "metadata-only difference on the spatial and field-level indexes",
+            models: places_schema(vec![spatial_index(true), location_index(true)]),
+            pending: None,
+            snapshot: places_schema(vec![spatial_index(false), location_index(false)]),
+            expected: Outcome::Synced,
         },
         Scenario {
             label: "metadata recorded in the current form on both sides",

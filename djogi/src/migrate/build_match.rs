@@ -1183,11 +1183,31 @@ mod tests {
         places_index("location", IndexTypeSchema::Spgist, geography_metadata)
     }
 
+    /// The implicit spatial index the macro emits for a geography column,
+    /// as it appears in a snapshot rebuilt from the live catalog (older
+    /// metadata) or in the projection (current metadata).
+    fn spatial_index(geography_metadata: bool) -> IndexSchema {
+        IndexSchema {
+            name: "places_location_gix".to_string(),
+            ..places_index("location", IndexTypeSchema::Gist, geography_metadata)
+        }
+    }
+
     #[test]
     fn metadata_only_difference_without_pending_is_synced() {
         let models = places_schema(vec![location_index(true)]);
         let snapshot = places_schema(vec![location_index(false)]);
         assert_ne!(models, snapshot, "fixture must differ in the metadata pair");
+        assert_eq!(
+            classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot)),
+            None
+        );
+    }
+
+    #[test]
+    fn metadata_only_difference_on_the_spatial_index_is_synced() {
+        let models = places_schema(vec![spatial_index(true), location_index(true)]);
+        let snapshot = places_schema(vec![spatial_index(false), location_index(false)]);
         assert_eq!(
             classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot)),
             None
