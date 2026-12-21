@@ -193,9 +193,10 @@ A reference that cannot be classified is refused rather than trusted:
   to `token`, so it fails with `ProtectedOperandError::InvalidReference`,
   which does not repeat the text. A column name may be double-quoted and
   qualified by its relation, schema and catalog, as in SQL
-  (`"\"api_token\""`, `"accounts.api_token"` and
-  `"public.accounts.api_token"` all name `api_token`): an unquoted part folds
-  to lowercase and a quoted part compares exactly. A schema-qualified
+  (`"\"api_token\""`, `"accounts.api_token"`, `"accounts . api_token"` and
+  `"public.accounts.api_token"` all name `api_token`; whitespace may surround
+  a dot, not begin or end the name): an unquoted part folds to lowercase and
+  a quoted part compares exactly. A schema-qualified
   relation must be a table the statement reads under its own name — never an
   alias, even one that spells the table's name, and never a CTE — or the
   qualifier is unresolved. The schema and

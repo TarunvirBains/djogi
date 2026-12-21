@@ -2219,7 +2219,6 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
         "token::text",
         "(token)",
         "token -- trailing comment",
-        "secret_box_371 . token",
     ] {
         for qs in [SecretBox::objects(), SecretBox::objects().none()] {
             invalid(
@@ -2250,6 +2249,7 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
         "\"token\"",
         "secret_box_371.\"token\"",
         "public.secret_box_371.token",
+        "secret_box_371 . token",
     ] {
         for qs in [SecretBox::objects(), SecretBox::objects().none()] {
             encrypted(

@@ -317,6 +317,10 @@ async fn grouping_sets_accept_quoted_and_qualified_column_names(mut ctx: djogi::
             "\"orders_aggregate\".org_id",
             "public.\"orders_aggregate\".\"status\"",
         ],
+        [
+            "orders_aggregate . org_id",
+            "public .orders_aggregate. status",
+        ],
     ] {
         let rows: Vec<((), i64)> = Order::objects()
             .group_by_sets(move |_| spelling)

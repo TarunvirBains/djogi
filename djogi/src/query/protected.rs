@@ -50,11 +50,12 @@
 //! compares ASCII case-insensitively: `TOKEN` refers to the column `token`.
 //!
 //! - Every reference must be a column name as PostgreSQL reads one: up to
-//!   four parts joined by `.` with nothing between them —
+//!   four parts joined by `.`, which whitespace may surround —
 //!   `[[catalog.]schema.]relation.column` — each an unquoted identifier (an
 //!   ASCII letter or underscore followed by ASCII letters, digits or
 //!   underscores, at most 63 bytes) or a non-empty double-quoted one of at
-//!   most 63 bytes. An unquoted part folds to lowercase; a quoted part
+//!   most 63 bytes, a doubled `""` counting as the one `"` it stands for.
+//!   An unquoted part folds to lowercase; a quoted part
 //!   compares exactly, so `"token"` names `token` while `"TOKEN"` names no
 //!   column generated SQL creates. A schema-qualified relation is a table
 //!   the statement reads under its own name, never an alias (even one that
@@ -62,8 +63,9 @@
 //!   themselves are verified by PostgreSQL, since the builder does not know
 //!   which schema or database a table is in, and PostgreSQL refuses a
 //!   reference whose schema or catalog does not hold the relation.
-//!   Anything else (whitespace, an expression, a cast, a comment, a longer
-//!   name PostgreSQL would truncate) is SQL text, not a column name, and
+//!   Anything else (leading or trailing whitespace, an expression, a cast,
+//!   a comment, a longer name PostgreSQL would truncate) is SQL text, not a
+//!   column name, and
 //!   fails closed with [`ProtectedOperandError::InvalidReference`]:
 //!   PostgreSQL could resolve it to a column the comparison below never
 //!   saw. Arbitrary SQL belongs on the raw SQL surface.
@@ -284,9 +286,10 @@ pub enum ProtectedOperandError {
     /// not repeated: it can carry anything.
     #[error(
         "a column reference used as {usage} in a query on `{model}` (table `{table}`) is not \
-         a column name — up to four parts joined by `.`, each an ASCII letter or underscore \
-         followed by ASCII letters, digits or underscores, or a double-quoted name, at most 63 \
-         bytes — so it cannot be classified; SQL text belongs on the raw SQL surface"
+         a column name — up to four parts joined by `.` (whitespace may surround it), each an \
+         ASCII letter or underscore followed by ASCII letters, digits or underscores, or a \
+         double-quoted name, at most 63 bytes — so it cannot be classified; SQL text belongs on \
+         the raw SQL surface"
     )]
     #[non_exhaustive]
     InvalidReference {
@@ -929,12 +932,18 @@ struct Reference<'a> {
     schema_qualified: bool,
 }
 
+/// Whether PostgreSQL's lexer reads `byte` as whitespace between tokens.
+fn is_sql_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c')
+}
+
 /// Read `reference` part by part, a byte at a time: at most four parts
-/// joined by `.` with nothing between them, each an unquoted identifier —
-/// an ASCII letter or underscore followed by ASCII letters, digits or
-/// underscores, at most 63 bytes — or a non-empty double-quoted identifier
-/// of at most 63 bytes, in which `""` stands for one `"`. `None` for
-/// anything else (see the module docs).
+/// joined by `.`, which whitespace may surround, each an unquoted
+/// identifier — an ASCII letter or underscore followed by ASCII letters,
+/// digits or underscores, at most 63 bytes — or a non-empty double-quoted
+/// identifier of at most 63 bytes once each `""` is read as the one `"` it
+/// stands for. The reference itself may not begin or end with whitespace.
+/// `None` for anything else (see the module docs).
 fn parse_reference(reference: &str) -> Option<Reference<'_>> {
     let plain = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
     let bytes = reference.as_bytes();
@@ -947,11 +956,11 @@ fn parse_reference(reference: &str) -> Option<Reference<'_>> {
         let part = if bytes.get(at) == Some(&b'"') {
             let start = at + 1;
             let mut end = start;
-            let mut escaped = false;
+            let mut escapes = 0usize;
             loop {
                 match bytes.get(end)? {
                     b'"' if bytes.get(end + 1) == Some(&b'"') => {
-                        escaped = true;
+                        escapes += 1;
                         end += 2;
                     }
                     b'"' => break,
@@ -961,18 +970,19 @@ fn parse_reference(reference: &str) -> Option<Reference<'_>> {
             let content = &reference[start..end];
             at = end + 1;
             // PostgreSQL refuses an empty quoted name and truncates a long
-            // one, which could then match a name it did not spell.
-            if content.is_empty() || content.len() > 63 {
+            // one, which could then match a name it did not spell. A doubled
+            // quote is one byte of the name.
+            if content.is_empty() || content.len() - escapes > 63 {
                 return None;
             }
-            if !escaped && plain(content) && !content.bytes().any(|b| b.is_ascii_uppercase()) {
+            if escapes == 0 && plain(content) && !content.bytes().any(|b| b.is_ascii_uppercase()) {
                 Part::Name(content)
             } else {
                 Part::Foreign
             }
         } else {
             let start = at;
-            while at < bytes.len() && bytes[at] != b'.' {
+            while at < bytes.len() && bytes[at] != b'.' && !is_sql_space(bytes[at]) {
                 at += 1;
             }
             let name = &reference[start..at];
@@ -982,10 +992,20 @@ fn parse_reference(reference: &str) -> Option<Reference<'_>> {
             Part::Name(name)
         };
         parts.push(part);
+        let after_part = at;
+        while bytes.get(at).copied().is_some_and(is_sql_space) {
+            at += 1;
+        }
         match bytes.get(at) {
-            None => break,
-            Some(b'.') => at += 1,
-            Some(_) => return None,
+            // Whitespace may surround a dot, but not end the reference.
+            None if at == after_part => break,
+            Some(b'.') => {
+                at += 1;
+                while bytes.get(at).copied().is_some_and(is_sql_space) {
+                    at += 1;
+                }
+            }
+            _ => return None,
         }
     }
     let column = parts.pop()?;
@@ -2296,6 +2316,27 @@ mod tests {
             "token",
             OperandUse::Grouping,
         );
+        // Whitespace may surround a qualification dot, as between any two
+        // SQL tokens; a doubled quote counts as the one byte it stands for.
+        for plain in [
+            "vaults . label",
+            "vaults\t.\n\"label\"",
+            "public .vaults. label",
+        ] {
+            assert_eq!(grouping(plain), Ok(()), "{plain:?}");
+        }
+        assert_encrypted(
+            grouping("public . vaults . token"),
+            "token",
+            OperandUse::Grouping,
+        );
+        let long_schema: &'static str =
+            Box::leak(format!("\"{}\"\"\".vaults.label", "a".repeat(62)).into_boxed_str());
+        assert_eq!(
+            grouping(long_schema),
+            Ok(()),
+            "a 63-byte quoted schema name"
+        );
     }
 
     /// Every spelling PostgreSQL could resolve to a column without matching
@@ -2318,7 +2359,8 @@ mod tests {
             "(token)",
             "token -- comment",
             "token/**/",
-            "vaults . token",
+            "vaults .",
+            "vaults ..token",
             "vaults.",
             ".token",
             "a.b.public.vaults.token",
