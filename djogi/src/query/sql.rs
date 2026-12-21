@@ -1856,7 +1856,7 @@ pub(crate) fn build_annotated_select_for_fetch<T, A, F>(
     annotations: &A,
     push_columns: F,
     qualify: Option<&crate::expr::QualifyCondition>,
-) -> Result<SqlAccumulator, PortablePredicateError>
+) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
     A: crate::query::annotate::IntoAggregateTuple,
@@ -1867,6 +1867,9 @@ where
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
+    // The outer `WHERE` names the alias bare over the model's columns, as
+    // the terminal checked before building SQL.
+    qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
 
     let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
     wrapped.extend_with(inner);
@@ -1889,7 +1892,7 @@ pub(crate) fn build_spatial_row_select_with_annotations_for_fetch<T, A, F>(
     annotations: &A,
     push_columns: F,
     qualify: Option<&crate::expr::QualifyCondition>,
-) -> Result<SqlAccumulator, PortablePredicateError>
+) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
     A: crate::query::annotate::IntoAggregateTuple,
@@ -1901,6 +1904,9 @@ where
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
+    // As in the ordinary annotated select: the alias must not name a model
+    // column the outer `WHERE` would read instead.
+    qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
 
     let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
     wrapped.extend_with(inner);
@@ -5808,6 +5814,78 @@ mod checked_rendering_tests {
                 &pair, &encrypted, None, None, None,
             ),
         );
+    }
+
+    /// The builder refused `alias`, a column of the queried rows, as a
+    /// qualify alias.
+    fn refused_qualify_alias<E: std::fmt::Debug + Into<crate::DjogiError>>(
+        result: Result<SqlAccumulator, E>,
+        alias: &str,
+    ) {
+        match result.map_err(Into::into) {
+            Err(crate::DjogiError::Validation(message)) if message.contains(alias) => {}
+            Err(other) => panic!("expected the qualify alias `{alias}` refused, got {other:?}"),
+            Ok(acc) => panic!(
+                "expected the qualify alias `{alias}` refused, rendered {}",
+                acc.sql()
+            ),
+        }
+    }
+
+    #[test]
+    fn annotated_builders_check_the_qualify_alias_they_render() {
+        use crate::query::annotate::IntoAggregateTuple;
+        use crate::query::field::FieldRef;
+        // A condition built from a window function outside the annotation
+        // tuple can carry any alias; the outer `WHERE` names it bare.
+        let qualify = |alias| crate::expr::Rank::new().alias(alias).lte(3);
+        let plain = FieldRef::<Vault, i64>::new("label").count();
+        let annotated = |condition: &crate::expr::QualifyCondition| {
+            build_annotated_select_for_fetch(
+                &QuerySet::<Vault>::new(),
+                &plain,
+                |a, acc| a.push_columns(acc),
+                Some(condition),
+            )
+        };
+        refused_qualify_alias(annotated(&qualify("token")), "token");
+        renders(
+            annotated(&qualify("ranked")),
+            ") AS __djogi_q WHERE ranked <= $",
+        );
+        // A pair's rows name each side's columns `l_<column>` / `r_<column>`.
+        let pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
+        let joined = |condition: &crate::expr::QualifyCondition| {
+            crate::query::joined::build_joined_annotated_select_for_fetch(
+                &pair,
+                &plain,
+                Some(condition),
+                None,
+                None,
+            )
+        };
+        refused_qualify_alias(joined(&qualify("l_token")), "l_token");
+        refused_qualify_alias(joined(&qualify("r_note")), "r_note");
+        renders(
+            joined(&qualify("ranked")),
+            ") AS __djogi_q WHERE ranked <= $",
+        );
+        #[cfg(feature = "spatial")]
+        {
+            let exported = |condition: &crate::expr::QualifyCondition| {
+                build_spatial_row_select_with_annotations_for_fetch(
+                    &QuerySet::<Vault>::new(),
+                    &plain,
+                    |a, acc| a.push_columns(acc),
+                    Some(condition),
+                )
+            };
+            refused_qualify_alias(exported(&qualify("token")), "token");
+            renders(
+                exported(&qualify("ranked")),
+                ") AS __djogi_q WHERE ranked <= $",
+            );
+        }
     }
 
     #[test]

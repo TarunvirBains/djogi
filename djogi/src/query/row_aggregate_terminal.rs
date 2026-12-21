@@ -105,7 +105,7 @@ pub struct AsGeobufTerminal<T: Model, A: IntoAggregateTuple> {
 fn build_row_aggregate_select<T, A>(
     aqs: &AnnotatedQuerySet<T, A>,
     agg: &RowAggregate<Vec<u8>, BinaryRowAgg>,
-) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError>
+) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
     A: IntoAggregateTuple + crate::query::annotate::PlainAnnotationTuple,
@@ -117,10 +117,10 @@ where
     // calling this builder so that validation errors surface before SQL
     // emission. These terminals consume qualify via the wrapped
     // AnnotatedQuerySet; `build_spatial_row_select_with_annotations_for_fetch`
-    // (djogi/src/query/sql.rs:1804-1813) emits the same
-    // `SELECT * FROM (…) AS __djogi_q WHERE <alias> …` outer qualify wrap
-    // as `AnnotatedQuerySet::fetch_all`, so a window alias shadowing a
-    // model column must be rejected at the terminal level.
+    // emits the same `SELECT * FROM (…) AS __djogi_q WHERE <alias> …`
+    // outer qualify wrap as `AnnotatedQuerySet::fetch_all`, so a window
+    // alias shadowing a model column is refused by the terminal and again
+    // by that builder.
     let inner = build_spatial_row_select_with_annotations_for_fetch(
         &aqs.qs,
         &aqs.aggregates,
@@ -265,7 +265,7 @@ where
 
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
 
-            let acc = build_row_aggregate_select(&qs, &agg).map_err(DjogiError::from)?;
+            let acc = build_row_aggregate_select(&qs, &agg)?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
@@ -361,7 +361,7 @@ where
 
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
 
-            let acc = build_row_aggregate_select(&qs, &agg).map_err(DjogiError::from)?;
+            let acc = build_row_aggregate_select(&qs, &agg)?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;

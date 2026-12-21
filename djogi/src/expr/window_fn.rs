@@ -90,7 +90,8 @@ impl QualifyCondition {
     /// instead of a window annotation. A condition built from a window
     /// function outside the annotation tuple can carry any alias, so the
     /// tuple's own alias checks do not cover it. Every terminal that
-    /// renders a qualify wrap runs this before any SQL.
+    /// renders a qualify wrap runs this before any SQL, and the builder that
+    /// renders the wrap runs it again.
     ///
     /// # Errors
     ///
@@ -376,12 +377,14 @@ macro_rules! define_window_rank_fn {
             /// prefix (e.g. `__djogi_q` would shadow the derived-table name
             /// used by qualify lowering; `__djogi_agg_N` would collide with
             /// the aggregate-tuple slot aliases used by row decode).
-            /// User-chosen aliases SHOULD also avoid colliding with the
-            /// model's own column names — the outer `WHERE <alias>` would
-            /// then reference the underlying column instead of the window
-            /// output. The framework cannot enforce this here because
-            /// [`alias`](Self::alias) does not know the eventual `T`; it is
-            /// the caller's responsibility to pick a non-colliding alias.
+            /// An alias must not name a column of the queried rows either —
+            /// the outer `WHERE <alias>` would then read that column instead
+            /// of the window output. [`alias`](Self::alias) cannot check that,
+            /// because it does not know the eventual model; a `qualify`
+            /// condition carrying such an alias is refused with
+            /// [`DjogiError::Validation`](crate::DjogiError::Validation) when
+            /// the query runs, by its terminal and again by the builder that
+            /// renders the outer `WHERE`.
             #[must_use = "window functions are immutable builders - use the returned value"]
             pub fn alias(mut self, alias: &'static str) -> Self {
                 crate::ident::assert_user_supplied_ident(alias, "window_alias");

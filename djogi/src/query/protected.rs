@@ -27,7 +27,11 @@
 //! expression that carries it — whichever path reached it. A rejected
 //! operation fails with
 //! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
-//! sends nothing to the database.
+//! sends nothing to the database. A `qualify` condition's alias, which the
+//! outer `WHERE` names bare, is likewise checked against the columns of the
+//! rows it filters by the terminal and again by the builder that renders
+//! it, refusing a collision with
+//! [`DjogiError::Validation`](crate::DjogiError::Validation).
 //!
 //! A plain `distinct()` is not classified: `SELECT DISTINCT` compares every
 //! column the query projects, encrypted ones included (`distinct().count()`

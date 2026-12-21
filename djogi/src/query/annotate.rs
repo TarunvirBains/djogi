@@ -1250,8 +1250,7 @@ where
                 &aggregates,
                 |aggregates, acc| aggregates.push_plain_columns(acc),
                 qualify.as_ref(),
-            )
-            .map_err(DjogiError::from)?;
+            )?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;

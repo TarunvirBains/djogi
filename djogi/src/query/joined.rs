@@ -1155,8 +1155,7 @@ where
                 qualify.as_ref(),
                 l_pk,
                 r_pk,
-            )
-            .map_err(DjogiError::from)?;
+            )?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;
@@ -1273,7 +1272,7 @@ pub(crate) fn build_joined_annotated_select_for_fetch<L, R, A>(
     qualify: Option<&crate::expr::QualifyCondition>,
     l_pk: Option<&'static str>,
     r_pk: Option<&'static str>,
-) -> Result<SqlAccumulator, crate::query::PortablePredicateError>
+) -> Result<SqlAccumulator, crate::DjogiError>
 where
     L: Model + crate::pg::decode::FromPgRow,
     R: Model + crate::pg::decode::FromPgRow,
@@ -1287,6 +1286,10 @@ where
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
+    // The outer `WHERE` names the alias bare over each side's prefixed
+    // columns, as the terminal checked before building SQL.
+    qualify.check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
+    qualify.check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
 
     // Derived-table wrap: the outer SELECT references the aggregate
     // alias by name (e.g. `rank`). Reuses the existing
@@ -2583,7 +2586,7 @@ mod tests {
         jqs: &JoinedQuerySet<L, R>,
         aggregates: &A,
         qualify: Option<&crate::expr::QualifyCondition>,
-    ) -> Result<SqlAccumulator, crate::query::PortablePredicateError>
+    ) -> Result<SqlAccumulator, crate::DjogiError>
     where
         L: Model + crate::pg::decode::FromPgRow,
         R: Model + crate::pg::decode::FromPgRow,

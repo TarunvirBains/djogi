@@ -154,7 +154,9 @@ before it builds SQL, sets the tenant, or returns early for empty input or a
 clauses and relations they can reference: every SQL builder repeats the check
 for the filters, expression clauses, assignments and copied columns it
 renders, a subquery's predicate and projected column included, whichever
-path reached it. A portable
+path reached it; a `qualify` condition whose alias names a column of the
+rows it filters is refused (`DjogiError::Validation`) by the terminal and
+again by the builder that renders its outer `WHERE`. A portable
 filter — a cache boundary or a delta refresh — and a delta refresh's
 watermark are classified the same way, and a recursive CTE's `CYCLE` clause
 refuses an encrypted tracking column when it is attached. A refusal is
