@@ -52,6 +52,19 @@ pub(crate) struct SpatialJoinSpec {
 }
 
 impl SpatialJoinSpec {
+    /// The operand scope the grouped query's filter on `T` renders into
+    /// under this region join: the data table (alias `t`), whose column
+    /// names the statement qualifies with `t`, and the region table (alias
+    /// `r`) — the aliases `build_spatial_join_grouped_select` gives them. A
+    /// bare outer reference to a column only the region declares resolves
+    /// there. The grouped terminal validates the filter in this scope and
+    /// the `WHERE` emitter re-checks it in the same one.
+    pub(crate) fn filter_scope<T: crate::model::Model>(
+        &self,
+    ) -> crate::query::protected::OperandScope {
+        crate::query::protected::OperandScope::region_join::<T>("t", self.r_storage, "r")
+    }
+
     /// Validate the region model's geometry and key columns against its
     /// encrypted columns.
     pub(crate) fn check_region_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {

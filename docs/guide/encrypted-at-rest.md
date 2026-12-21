@@ -151,10 +151,16 @@ assignments, grouping, aggregates, windows, join keys and subqueries — before
 it builds SQL, sets the tenant, or returns early for empty input or a
 `none()` queryset. A refusal is `DjogiError::ProtectedOperand`, which names the
 model, table, column and use, never a value; nothing reaches the database.
-Column references resolve the way PostgreSQL resolves them (a subquery's own
-columns shadow the enclosing query's, and unquoted names fold case, so
-`TOKEN` names `token`), and a reference that cannot be classified is refused
-rather than trusted:
+Column references resolve the way PostgreSQL resolves them, against every
+table of the statement they are rendered into (a subquery's own columns
+shadow the enclosing query's; a bare outer reference, `OuterRef::as_expr()`,
+reaches a column only another table of the statement declares — the outer
+relation of a lateral join, the other side of a pair join, a child joined by
+`select_related`, the region `group_by_region` joins — and is refused only if
+that column is encrypted; unquoted names fold case, so `TOKEN` names
+`token`). The `WHERE` emitter re-checks each filter against the same tables
+as it renders it. A reference that cannot be classified is refused rather
+than trusted:
 
 - a string that is not a plain, optionally qualified identifier — padded
   (`"token "`), quoted (`"\"token\""`), an expression (`"lower(token)"`), a

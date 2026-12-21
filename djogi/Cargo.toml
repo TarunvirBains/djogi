@@ -1000,6 +1000,17 @@ name = "lateral_join_live"
 path = "../tests/integration/lateral_join_live.rs"
 harness = true
 
+# Filters that name a column of another relation in their statement — the
+# outer relation of a lateral join, the other side of a pair join, a child
+# joined by `select_related`, the query enclosing a correlated subquery —
+# over models without encrypted fields: the operand validation classifies
+# each reference against the relations the statement contains and refuses
+# nothing PostgreSQL resolves.
+[[test]]
+name = "cross_relation_references_live"
+path = "../tests/integration/cross_relation_references_live.rs"
+harness = true
+
 # Issue #106 — typed INSERT...SELECT live coverage.
 # Pins the row-copy round trip end-to-end against a real database:
 # projection alignment, framework-column defaults, WHERE composition,

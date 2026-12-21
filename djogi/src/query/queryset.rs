@@ -1425,13 +1425,13 @@ impl<T: Model> QuerySet<T> {
             source_column: path.source_column(),
             child_table: path.target_table(),
             decoder: join_decoder::<Child>,
-            // `child_descriptor::<Child>` coerces to a plain `fn` pointer
-            // that the SELECT-list emitter uses to read every child
-            // column name. Going through the descriptor (rather than a
-            // pre-projected `Vec<&'static str>`) avoids an allocation
-            // per `.select_related(...)` call and lets later phases
-            // pull richer metadata off the same hook.
+            // Plain `fn` pointers to the child's descriptor — the
+            // SELECT-list emitter reads every child column name from it,
+            // with no per-call allocation — and to its storage record,
+            // which classifies the child's columns when the query's
+            // operands are validated.
             child_descriptor: child_descriptor::<Child>,
+            child_storage: <Child as Model>::__djogi_table_storage,
         });
         self
     }

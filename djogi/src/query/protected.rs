@@ -26,11 +26,18 @@
 //! # Resolving a reference
 //!
 //! Column references are resolved the way PostgreSQL resolves the SQL they
-//! are emitted into, against the query's scope: the model the query runs on
-//! and, inside a subquery, the subquery's model nested within it. Generated
-//! SQL names columns, tables and aliases unquoted, and PostgreSQL folds an
-//! unquoted identifier's ASCII letters to lowercase, so every name compares
-//! ASCII case-insensitively: `TOKEN` refers to the column `token`.
+//! are emitted into, against the query's scope: every table of the statement
+//! the reference is rendered into — the model the query runs on and,
+//! depending on the statement, the outer relation of a lateral join, the
+//! other side of a pair join, the children `select_related` joins, the
+//! region `group_by_region` joins or a `MERGE` source — and, inside a
+//! subquery, the subquery's model nested within them. A terminal validates
+//! its operation in that scope, and the `WHERE` emitter re-checks the filter
+//! in the same scope as it renders it, so the two accept exactly the same
+//! references. Generated SQL names columns, tables and aliases unquoted, and
+//! PostgreSQL folds an unquoted identifier's ASCII letters to lowercase, so
+//! every name compares ASCII case-insensitively: `TOKEN` refers to the
+//! column `token`.
 //!
 //! - Every reference must have the shape generated SQL addresses unquoted:
 //!   a name — an ASCII letter or underscore followed by ASCII letters,
@@ -41,13 +48,19 @@
 //!   [`ProtectedOperandError::InvalidReference`]: PostgreSQL could resolve
 //!   it to a column the comparison below never saw. Arbitrary SQL belongs
 //!   on the raw SQL surface.
-//! - A bare name resolves innermost-first: the first table in scope that
-//!   declares the column decides its classification. A name no table in
-//!   scope declares fails closed with
-//!   [`ProtectedOperandError::UnknownColumn`]: every operand the typed
-//!   surface builds names a declared column, and a synthetic column a table
-//!   physically holds — the tsvector `#[model(fts = ...)]` generates — is
-//!   listed among the table's columns.
+//! - A bare name resolves as the statement renders it. A column name of the
+//!   query's own model that the statement qualifies with its table or alias
+//!   (a pair side, a query rendered with `select_related` or
+//!   `group_by_region` joins, a `MERGE` target) resolves there only. Any
+//!   other bare name resolves innermost-first — the first table in scope
+//!   that declares the column decides its classification — and among tables
+//!   joined at one level, where PostgreSQL requires a single declaring
+//!   table, it is checked against every table that declares it, an
+//!   encrypted declaration first. A name no table in scope declares fails
+//!   closed with [`ProtectedOperandError::UnknownColumn`]: every operand the
+//!   typed surface builds names a declared column, and a synthetic column a
+//!   table physically holds — the tsvector `#[model(fts = ...)]` generates —
+//!   is listed among the table's columns.
 //! - A qualified name (`table.column`, or `alias.column`) resolves through
 //!   the table or alias it names, and the column must be one that table
 //!   declares. A qualifier naming nothing in scope fails closed with
@@ -55,7 +68,10 @@
 //!   classified, so it is not trusted.
 //! - An outer reference carries the model it was built for and is
 //!   classified against that model's table as well; it must name a column
-//!   of that table.
+//!   of that table. Its name is rendered bare, so it is also classified
+//!   where PostgreSQL resolves it, which can be any table in scope — the
+//!   outer relation of a lateral join, the other side of a pair join, a
+//!   joined child or region.
 //!
 //! A table's classification comes from its `#[model]` storage record —
 //! for a proxy, its storage owner's full column set — so a column the
@@ -246,43 +262,113 @@ pub enum ProtectedOperandError {
 #[derive(Debug, Clone, Copy)]
 struct Frame {
     storage: TableStorage,
-    /// An alias the SQL names the table by, besides its table name.
-    alias: Option<&'static str>,
+    /// The alias the statement names the table by, besides its table name.
+    alias: Option<Alias>,
 }
 
 impl Frame {
+    /// A table the statement names by its table name only.
+    const fn table(storage: TableStorage) -> Self {
+        Self {
+            storage,
+            alias: None,
+        }
+    }
+
+    /// A table the statement names by `alias`.
+    const fn aliased(storage: TableStorage, alias: Alias) -> Self {
+        Self {
+            storage,
+            alias: Some(alias),
+        }
+    }
+
     /// Whether `qualifier` names this table or its alias. Qualifiers are
     /// emitted unquoted, so they compare ASCII case-insensitively.
     fn is_named(&self, qualifier: &str) -> bool {
-        self.storage.is_named(qualifier)
-            || self
-                .alias
-                .is_some_and(|alias| alias.eq_ignore_ascii_case(qualifier))
+        self.storage.is_named(qualifier) || self.alias.is_some_and(|alias| alias.spells(qualifier))
     }
 }
 
-/// How a bare (unqualified) column name resolves in a scope.
+/// The alias a statement gives a table: a fixed name (`l`, `tgt`), or a
+/// fixed prefix followed by a column name (`rel_<column>`, the alias of a
+/// child `select_related` joins).
+#[derive(Debug, Clone, Copy)]
+struct Alias {
+    prefix: &'static str,
+    name: &'static str,
+}
+
+impl Alias {
+    const fn named(name: &'static str) -> Self {
+        Self { prefix: "", name }
+    }
+
+    /// Whether `qualifier` spells this alias, compared the way PostgreSQL
+    /// folds an unquoted identifier.
+    fn spells(&self, qualifier: &str) -> bool {
+        let (qualifier, prefix, name) = (
+            qualifier.as_bytes(),
+            self.prefix.as_bytes(),
+            self.name.as_bytes(),
+        );
+        qualifier.len() == prefix.len() + name.len()
+            && qualifier[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && qualifier[prefix.len()..].eq_ignore_ascii_case(name)
+    }
+}
+
+/// How a name the statement renders unqualified resolves among the tables
+/// in scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bare {
     /// Innermost table first, as PostgreSQL resolves names in nested
     /// queries.
     InnermostFirst,
-    /// A pair query renders each side's columns qualified by its alias,
-    /// but an expression built from either side's fields carries only bare
-    /// names; such a name is checked against every side rather than
-    /// resolved to one.
+    /// The tables are joined at one level — the two sides of a pair join,
+    /// a query and the children `select_related` joins to it, a query and
+    /// the region `group_by_region` joins to it, a `MERGE` target and its
+    /// source — where PostgreSQL resolves an unqualified name to the one
+    /// table that declares it. The name is checked against every table
+    /// that declares it, an encrypted declaration first.
     EverySide,
-    /// The statement qualifies every bare name with the outermost table's
-    /// alias (a `MERGE` renders a target field as `tgt.column`), so a bare
-    /// name resolves only there.
-    Root,
 }
 
-/// The tables a query's column references can resolve to, outermost first.
+/// The kind of column name a reference carries, which decides how the
+/// statement renders it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameKind {
+    /// A column of the query's own model — a field handle, a filter
+    /// clause, an ordering, grouping or distinct key. A statement that
+    /// qualifies these names renders `<table or alias>.<column>`, so the
+    /// name resolves only in that table ([`OperandScope::fields_in`]).
+    Field,
+    /// The name of an outer reference (`OuterRef::as_expr`), which every
+    /// statement renders unqualified, so PostgreSQL resolves it among all
+    /// the tables in scope.
+    Unqualified,
+}
+
+/// The tables a query's column references can resolve to, outermost first:
+/// every table of the statement the query's filter, ordering and keys are
+/// rendered into, and inside a subquery the subquery's table nested within
+/// them.
+///
+/// A terminal validates its operation in the scope of the statement it
+/// builds, and the `WHERE` emitter re-checks the filter in that same scope
+/// as it renders it, so the two accept exactly the same references.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct OperandScope {
     frames: Vec<Frame>,
+    /// The table the statement qualifies the query's own column names with,
+    /// when it qualifies them — a pair side's alias, a joined query's table,
+    /// a `MERGE` target's alias. Such a name resolves only there. `None`
+    /// when the statement renders them bare.
+    fields_in: Option<usize>,
+    /// The table of the model the query runs on, which an error that cannot
+    /// name the column's own table names.
+    subject: usize,
     bare: Bare,
 }
 
@@ -295,55 +381,79 @@ impl OperandScope {
     /// The scope of a query on the table `storage` describes.
     pub(crate) fn root(storage: TableStorage) -> Self {
         Self {
-            frames: vec![Frame {
-                storage,
-                alias: None,
-            }],
+            frames: vec![Frame::table(storage)],
+            fields_in: None,
+            subject: 0,
             bare: Bare::InnermostFirst,
         }
     }
 
-    /// The scope of a pair query joining `L` (alias `left_alias`) with `R`
+    /// The two sides of a pair join of `L` (alias `left_alias`) with `R`
     /// (alias `right_alias`).
+    fn pair_frames<L: Model, R: Model>(
+        left_alias: &'static str,
+        right_alias: &'static str,
+    ) -> Vec<Frame> {
+        vec![
+            Frame::aliased(L::__djogi_table_storage(), Alias::named(left_alias)),
+            Frame::aliased(R::__djogi_table_storage(), Alias::named(right_alias)),
+        ]
+    }
+
+    /// The scope of an expression over a pair join of `L` (alias
+    /// `left_alias`) with `R` (alias `right_alias`) — a pair aggregate or
+    /// annotation built from either side's fields, whose names the
+    /// statement renders bare, so each is checked against every side.
     pub(crate) fn pair<L: Model, R: Model>(
         left_alias: &'static str,
         right_alias: &'static str,
     ) -> Self {
         Self {
-            frames: vec![
-                Frame {
-                    storage: L::__djogi_table_storage(),
-                    alias: Some(left_alias),
-                },
-                Frame {
-                    storage: R::__djogi_table_storage(),
-                    alias: Some(right_alias),
-                },
-            ],
+            frames: Self::pair_frames::<L, R>(left_alias, right_alias),
+            fields_in: None,
+            subject: 0,
+            bare: Bare::EverySide,
+        }
+    }
+
+    /// The scope of one side's queryset in a pair join of `L` (alias
+    /// `left_alias`) with `R` (alias `right_alias`). The statement renders
+    /// the side's own column names qualified by its alias, so they resolve
+    /// on that side only; an outer reference's name is rendered bare and
+    /// resolves to whichever side declares it.
+    pub(crate) fn pair_side<L: Model, R: Model>(
+        left_alias: &'static str,
+        right_alias: &'static str,
+        side: crate::query::joined::PairSide,
+    ) -> Self {
+        let at = match side {
+            crate::query::joined::PairSide::Left => 0,
+            crate::query::joined::PairSide::Right => 1,
+        };
+        Self {
+            frames: Self::pair_frames::<L, R>(left_alias, right_alias),
+            fields_in: Some(at),
+            subject: at,
             bare: Bare::EverySide,
         }
     }
 
     /// The scope of a `MERGE` into `T` (alias `target_alias`) from a
-    /// source relation over `S` (alias `source_alias`). Every bare name
-    /// is rendered qualified by the target alias, and source columns are
-    /// referenced only through `source_alias`.
+    /// source relation over `S` (alias `source_alias`). The statement
+    /// renders a target field as `<target_alias>.<column>`, and source
+    /// columns are referenced only through `source_alias`.
     pub(crate) fn merge<T: Model, S: Model>(
         target_alias: &'static str,
         source_alias: &'static str,
     ) -> Self {
         Self {
             frames: vec![
-                Frame {
-                    storage: T::__djogi_table_storage(),
-                    alias: Some(target_alias),
-                },
-                Frame {
-                    storage: S::__djogi_table_storage(),
-                    alias: Some(source_alias),
-                },
+                Frame::aliased(T::__djogi_table_storage(), Alias::named(target_alias)),
+                Frame::aliased(S::__djogi_table_storage(), Alias::named(source_alias)),
             ],
-            bare: Bare::Root,
+            fields_in: Some(0),
+            subject: 0,
+            bare: Bare::EverySide,
         }
     }
 
@@ -354,38 +464,90 @@ impl OperandScope {
     pub(crate) fn lateral<L: Model, R: Model>(outer_alias: &'static str) -> Self {
         Self {
             frames: vec![
-                Frame {
-                    storage: L::__djogi_table_storage(),
-                    alias: Some(outer_alias),
-                },
-                Frame {
-                    storage: R::__djogi_table_storage(),
-                    alias: None,
-                },
+                Frame::aliased(L::__djogi_table_storage(), Alias::named(outer_alias)),
+                Frame::table(R::__djogi_table_storage()),
             ],
+            fields_in: None,
+            subject: 0,
             bare: Bare::InnermostFirst,
         }
     }
 
-    /// The scope inside a subquery on `storage`.
-    fn nested(&self, storage: TableStorage) -> Self {
-        let mut frames = self.frames.clone();
-        frames.push(Frame {
-            storage,
-            alias: None,
-        });
+    /// The scope of a query on `T` rendered with the children `paths`
+    /// joins (`QuerySet::select_related`): `T` named by its table, which
+    /// the statement qualifies `T`'s column names with, and each child by
+    /// the alias its join gives it. An outer reference's name resolves to
+    /// whichever of them declares it.
+    pub(crate) fn select_related<T: Model>(
+        paths: &[crate::relation::select_related::ErasedSelectRelated],
+    ) -> Self {
+        let mut frames = Vec::with_capacity(1 + paths.len());
+        frames.push(Frame::table(T::__djogi_table_storage()));
+        frames.extend(paths.iter().map(|path| {
+            Frame::aliased(
+                (path.child_storage)(),
+                Alias {
+                    prefix: crate::relation::select_related::CHILD_ALIAS_PREFIX,
+                    name: path.source_column,
+                },
+            )
+        }));
         Self {
             frames,
+            fields_in: Some(0),
+            subject: 0,
+            bare: Bare::EverySide,
+        }
+    }
+
+    /// The scope of a query on `T` (alias `data_alias`) rendered joined
+    /// with the region table `region` describes (alias `region_alias`), as
+    /// `QuerySet::group_by_region` renders it. The statement qualifies
+    /// `T`'s column names with `data_alias`; an outer reference's name
+    /// resolves to whichever of the two declares it.
+    #[cfg(feature = "spatial")]
+    pub(crate) fn region_join<T: Model>(
+        data_alias: &'static str,
+        region: TableStorage,
+        region_alias: &'static str,
+    ) -> Self {
+        Self {
+            frames: vec![
+                Frame::aliased(T::__djogi_table_storage(), Alias::named(data_alias)),
+                Frame::aliased(region, Alias::named(region_alias)),
+            ],
+            fields_in: Some(0),
+            subject: 0,
+            bare: Bare::EverySide,
+        }
+    }
+
+    /// The scope inside a subquery on `storage`, whose own column names the
+    /// statement renders bare.
+    fn nested(&self, storage: TableStorage) -> Self {
+        let mut frames = self.frames.clone();
+        frames.push(Frame::table(storage));
+        Self {
+            frames,
+            fields_in: None,
+            subject: self.subject,
             bare: Bare::InnermostFirst,
         }
     }
 
+    /// The outermost table: the target of the statement.
     fn root_storage(&self) -> TableStorage {
         self.frames[0].storage
     }
 
-    /// Resolve `reference` as PostgreSQL would resolve it in this scope.
-    fn resolve(&self, reference: &'static str) -> Resolution {
+    /// The table of the model the query runs on.
+    fn subject_storage(&self) -> TableStorage {
+        self.frames[self.subject].storage
+    }
+
+    /// Resolve `reference`, a name of the given kind, as PostgreSQL would
+    /// resolve it where the statement renders it.
+    fn resolve(&self, reference: &'static str, kind: NameKind) -> Resolution {
         let Some((qualifier, column)) = parse_reference(reference) else {
             return Resolution::Invalid;
         };
@@ -400,9 +562,9 @@ impl OperandScope {
             };
             return frame_column(&frame.storage, column);
         }
-        let frames = match self.bare {
-            Bare::Root => &self.frames[..1],
-            Bare::InnermostFirst | Bare::EverySide => &self.frames[..],
+        let frames = match (kind, self.fields_in) {
+            (NameKind::Field, Some(at)) => &self.frames[at..=at],
+            _ => &self.frames[..],
         };
         let mut declaring =
             frames
@@ -488,31 +650,42 @@ fn encrypted(
     Ok(())
 }
 
+/// Check a column name of the query's own model (see [`NameKind::Field`]).
 fn check_reference(
     scope: &OperandScope,
     reference: &'static str,
     usage: OperandUse,
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
-    let root = scope.root_storage();
-    match scope.resolve(reference) {
+    check_resolved(scope, reference, NameKind::Field, usage, null_test)
+}
+
+fn check_resolved(
+    scope: &OperandScope,
+    reference: &'static str,
+    kind: NameKind,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    let subject = scope.subject_storage();
+    match scope.resolve(reference, kind) {
         Resolution::Column(storage, column) => encrypted(storage, column, usage, null_test),
         Resolution::Unclassified => Ok(()),
         Resolution::Unknown => Err(ProtectedOperandError::UnknownColumn {
-            model: root.model,
-            table: root.table,
+            model: subject.model,
+            table: subject.table,
             reference,
             usage,
         }),
         Resolution::Unresolved => Err(ProtectedOperandError::UnresolvedColumn {
-            model: root.model,
-            table: root.table,
+            model: subject.model,
+            table: subject.table,
             reference,
             usage,
         }),
         Resolution::Invalid => Err(ProtectedOperandError::InvalidReference {
-            model: root.model,
-            table: root.table,
+            model: subject.model,
+            table: subject.table,
             usage,
         }),
     }
@@ -546,9 +719,10 @@ fn check_owner_column(
     }
 }
 
-/// An unqualified outer reference: PostgreSQL resolves the bare name
-/// innermost-first, so check it in scope as well as against the model it
-/// was built for.
+/// An unqualified outer reference: every statement renders its name bare,
+/// and PostgreSQL resolves that name among all the tables in scope — not
+/// necessarily the one the reference was built for — so check it against
+/// that model and as PostgreSQL resolves it.
 fn check_outer_reference(
     scope: &OperandScope,
     owner: TableStorage,
@@ -557,7 +731,7 @@ fn check_outer_reference(
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
     check_owner_column(owner, column, usage, null_test)?;
-    check_reference(scope, column, usage, null_test)
+    check_resolved(scope, column, NameKind::Unqualified, usage, null_test)
 }
 
 /// Validate a queryset's filter, ordering and distinct keys against `T`.
@@ -845,10 +1019,10 @@ fn check_qualified(
         .rev()
         .find(|frame| frame.is_named(table))
     else {
-        let root = scope.root_storage();
+        let subject = scope.subject_storage();
         return Err(ProtectedOperandError::UnresolvedColumn {
-            model: root.model,
-            table: root.table,
+            model: subject.model,
+            table: subject.table,
             reference: column,
             usage,
         });
@@ -1637,6 +1811,98 @@ mod tests {
             check_column(&scope, "l.note", OperandUse::Aggregate),
             Ok(())
         );
+    }
+
+    /// A queryset on `M` comparing its `note` with the bare outer reference
+    /// `column` of `Vault`.
+    fn note_compared_with_outer_vault<M: Model>(column: &'static str) -> QuerySet<M> {
+        QuerySet::new().filter_expr(move |_| {
+            crate::expr::subquery::__macro_support::__make_outer_ref::<Vault, String>(column)
+                .as_expr()
+                .eq(field::<M, String>("note").as_expr())
+        })
+    }
+
+    #[test]
+    fn pair_sides_keep_their_own_names_and_resolve_outer_names_on_either_side() {
+        use crate::query::joined::PairSide;
+        let right = OperandScope::pair_side::<Vault, Entry>("l", "r", PairSide::Right);
+        // The statement qualifies a side's own names with its alias, so they
+        // resolve on that side only — and an error names that side.
+        assert_eq!(check_column(&right, "note", OperandUse::Predicate), Ok(()));
+        match check_column(&right, "label", OperandUse::Predicate) {
+            Err(ProtectedOperandError::UnknownColumn {
+                model: "Entry",
+                reference: "label",
+                ..
+            }) => {}
+            other => panic!("a left-only name is not a right-side column: {other:?}"),
+        }
+        // An outer reference's bare name resolves to the side declaring it:
+        // a plain left column is accepted, an encrypted one refused.
+        assert_eq!(
+            check_queryset_in(&right, &note_compared_with_outer_vault::<Entry>("label")),
+            Ok(())
+        );
+        assert_encrypted(
+            check_queryset_in(&right, &note_compared_with_outer_vault::<Entry>("token")),
+            "token",
+            OperandUse::Predicate,
+        );
+        // Qualified names resolve through either alias.
+        assert_eq!(
+            check_column(&right, "L.label", OperandUse::Predicate),
+            Ok(())
+        );
+        assert_encrypted(
+            check_column(&right, "l.secret", OperandUse::Predicate),
+            "secret",
+            OperandUse::Predicate,
+        );
+        // The left side mirrors it.
+        let left = OperandScope::pair_side::<Vault, Entry>("l", "r", PairSide::Left);
+        assert_encrypted(
+            check_column(&left, "token", OperandUse::Predicate),
+            "token",
+            OperandUse::Predicate,
+        );
+        match check_column(&left, "note", OperandUse::Predicate) {
+            Err(ProtectedOperandError::UnknownColumn {
+                model: "Vault",
+                reference: "note",
+                ..
+            }) => {}
+            other => panic!("a right-only name is not a left-side column: {other:?}"),
+        }
+    }
+
+    /// `plain_tokens`: a `token` column stored as plain bytes.
+    static PLAIN_TOKEN_COLUMNS: [StorageColumn; 2] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("token", None, true),
+    ];
+    fake_storage_model!(PlainToken, "plain_tokens", PLAIN_TOKEN_COLUMNS);
+
+    #[test]
+    fn an_outer_name_declared_on_both_joined_sides_is_checked_against_each() {
+        use crate::query::joined::PairSide;
+        // The outer reference is built for `PlainToken`, whose `token` is
+        // plain, but the other side declares `token` encrypted: PostgreSQL
+        // would find the bare name on both sides, so the encrypted
+        // declaration decides and the reference is refused.
+        let right = OperandScope::pair_side::<Vault, PlainToken>("l", "r", PairSide::Right);
+        let qs: QuerySet<PlainToken> = QuerySet::new().filter_expr(|_| {
+            crate::expr::subquery::__macro_support::__make_outer_ref::<PlainToken, Vec<u8>>("token")
+                .as_expr()
+                .eq(field::<PlainToken, Vec<u8>>("id").as_expr())
+        });
+        assert_encrypted(
+            check_queryset_in(&right, &qs),
+            "token",
+            OperandUse::Predicate,
+        );
+        // Alone, the same reference names a plain column.
+        assert_eq!(check_queryset(&qs), Ok(()));
     }
 
     #[test]

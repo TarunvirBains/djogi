@@ -524,8 +524,20 @@ impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTup
     /// columns encrypted at rest.
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::OperandUse;
-        use crate::query::protected::{OperandScope, check_column, check_expr, check_orderings};
-        crate::query::protected::check_queryset(&self.qs)?;
+        use crate::query::protected::{
+            OperandScope, check_column, check_expr, check_orderings, check_queryset_in,
+        };
+        // The filter renders into the statement's `WHERE`, next to the region
+        // a region join adds; the `WHERE` emitter re-checks it in the same
+        // scope.
+        #[cfg(feature = "spatial")]
+        let filter_scope = match &self.spatial_source {
+            Some(SpatialGroupSource::Join(spec)) => spec.filter_scope::<T>(),
+            _ => OperandScope::of::<T>(),
+        };
+        #[cfg(not(feature = "spatial"))]
+        let filter_scope = OperandScope::of::<T>();
+        check_queryset_in(&filter_scope, &self.qs)?;
         let scope = OperandScope::of::<T>();
         self.keys.__check_operands(&scope)?;
         if let GroupingMode::Sets(sets) = &self.grouping {

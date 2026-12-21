@@ -81,6 +81,17 @@ pub(crate) type JoinDecoderFn =
 /// Delegates to `<Child as Model>::descriptor()` via [`child_descriptor`].
 pub(crate) type ChildDescriptorFn = fn() -> &'static crate::descriptor::ModelDescriptor;
 
+/// Accessor type for the child's storage record
+/// (`<Child as Model>::__djogi_table_storage`), stored as a plain `fn`
+/// pointer on [`ErasedSelectRelated`] so the query's operand validation can
+/// classify the joined child's columns without naming the concrete type.
+pub(crate) type ChildStorageFn = fn() -> crate::storage_identity::TableStorage;
+
+/// The prefix of a joined child's alias: the child joined through the
+/// source column `owner_id` is `rel_owner_id`, and its columns surface as
+/// `"rel_owner_id.<column>"`.
+pub(crate) const CHILD_ALIAS_PREFIX: &str = "rel_";
+
 /// A single registered select_related path on a
 /// [`QuerySet<T>`](crate::query::QuerySet).
 /// Built by
@@ -116,6 +127,10 @@ pub(crate) struct ErasedSelectRelated {
     /// per-column codec selection) can lean on this hook without
     /// reshaping the struct.
     pub child_descriptor: ChildDescriptorFn,
+    /// Monomorphised accessor for the child's storage record. A filter on
+    /// the parent is rendered next to the joined child, so the operand
+    /// validation classifies a reference the child declares against it.
+    pub child_storage: ChildStorageFn,
 }
 
 /// Monomorphised accessor for `<Child as Model>::descriptor()`. Stored
@@ -186,13 +201,15 @@ pub(crate) fn push_joins<T: Model>(acc: &mut SqlAccumulator, paths: &[ErasedSele
     for path in paths {
         acc.push_sql(" LEFT JOIN ");
         acc.push_sql(path.child_table);
-        acc.push_sql(" rel_");
+        acc.push_sql(" ");
+        acc.push_sql(CHILD_ALIAS_PREFIX);
         acc.push_sql(path.source_column);
         acc.push_sql(" ON ");
         acc.push_sql(T::table_name());
         acc.push_sql(".");
         acc.push_sql(path.source_column);
-        acc.push_sql(" = rel_");
+        acc.push_sql(" = ");
+        acc.push_sql(CHILD_ALIAS_PREFIX);
         acc.push_sql(path.source_column);
         acc.push_sql(".id");
         // Soft-delete composition: scope the join to live child rows when
@@ -203,7 +220,8 @@ pub(crate) fn push_joins<T: Model>(acc: &mut SqlAccumulator, paths: &[ErasedSele
         // override flows through automatically.
         if let Some(sd_col) = (path.child_descriptor)().soft_delete_column {
             crate::ident::debug_assert_ident!(sd_col, "soft_delete_column");
-            acc.push_sql(" AND rel_");
+            acc.push_sql(" AND ");
+            acc.push_sql(CHILD_ALIAS_PREFIX);
             acc.push_sql(path.source_column);
             acc.push_sql(".");
             acc.push_sql(sd_col);
@@ -233,7 +251,7 @@ pub(crate) fn select_columns<T: Model>(paths: &[ErasedSelectRelated]) -> String 
     out.push_str(T::table_name());
     out.push_str(".*");
     for path in paths {
-        let alias = format!("rel_{}", path.source_column);
+        let alias = format!("{CHILD_ALIAS_PREFIX}{}", path.source_column);
         let desc = (path.child_descriptor)();
         for field in desc.fields {
             // The Model trait is sealed, so `desc.fields` comes from a
@@ -283,7 +301,7 @@ pub(crate) fn decode_joined_row<T: Model + FromJoinedPgRow>(
     let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> =
         HashMap::with_capacity(paths.len());
     for path in paths {
-        let prefix = format!("rel_{}.", path.source_column);
+        let prefix = format!("{CHILD_ALIAS_PREFIX}{}.", path.source_column);
         if let Some(child_box) = (path.decoder)(row, &prefix)? {
             relations.insert(path.source_column, child_box);
         }
@@ -494,6 +512,11 @@ mod tests {
     fn fuel_types_descriptor() -> &'static ModelDescriptor {
         &FUEL_TYPES_DESC
     }
+    /// A child storage record for SQL-emission tests that classify no
+    /// child column.
+    fn unclassified_child_storage() -> crate::storage_identity::TableStorage {
+        crate::storage_identity::TableStorage::unclassified("Child", "children")
+    }
 
     #[test]
     fn push_joins_emits_left_join_with_aliased_table() {
@@ -506,6 +529,7 @@ mod tests {
             child_table: "owners",
             decoder: dummy_decoder,
             child_descriptor: owners_descriptor,
+            child_storage: unclassified_child_storage,
         };
         let mut acc = SqlAccumulator::new("SELECT * FROM srcs");
         push_joins::<Src>(&mut acc, &[path]);
@@ -527,12 +551,14 @@ mod tests {
                 child_table: "owners",
                 decoder: dummy_decoder,
                 child_descriptor: owners_descriptor,
+                child_storage: unclassified_child_storage,
             },
             ErasedSelectRelated {
                 source_column: "fuel_type_id",
                 child_table: "fuel_types",
                 decoder: dummy_decoder,
                 child_descriptor: fuel_types_descriptor,
+                child_storage: unclassified_child_storage,
             },
         ];
         let mut acc = SqlAccumulator::new("SELECT * FROM srcs");
@@ -555,6 +581,7 @@ mod tests {
             child_table: "owners",
             decoder: dummy_decoder,
             child_descriptor: owners_descriptor,
+            child_storage: unclassified_child_storage,
         };
         let cols = select_columns::<Src>(&[path]);
         // Parent star comes through unqualified — the child columns

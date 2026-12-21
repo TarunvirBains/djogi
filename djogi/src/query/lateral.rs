@@ -30,16 +30,24 @@ pub struct LateralQuerySet<L: Model, R: Model, M = InnerLateral> {
 }
 
 impl<L: Model + FromPgRow, R: Model + FromPgRow, M> LateralQuerySet<L, R, M> {
+    /// The operand scope of the lateral subquery: a bare name resolves to
+    /// `R` first and then to the outer relation (alias `l`), which the
+    /// subquery can reference. [`Self::validate`] checks the subquery in
+    /// it, and the `WHERE` emitter re-checks the subquery's filter in it
+    /// as it renders it, so both accept exactly the same references.
+    fn inner_scope() -> crate::query::protected::OperandScope {
+        crate::query::protected::OperandScope::lateral::<L, R>(LEFT_ALIAS)
+    }
+
     /// Validate both querysets, then their compatibility with a lateral
     /// join. Column operands are checked against columns encrypted at rest
-    /// first: the outer queryset against `L`, the lateral subquery in its
-    /// own scope, where a bare name resolves to `R` before the outer
-    /// relation. Every terminal runs this before its empty-input return
-    /// and before any tenant statement.
+    /// first: the outer queryset against `L`, the lateral subquery in
+    /// [`Self::inner_scope`]. Every terminal runs this before its
+    /// empty-input return and before any tenant statement.
     fn validate(&self) -> Result<()> {
-        use crate::query::protected::{OperandScope, check_queryset, check_queryset_in};
+        use crate::query::protected::{check_queryset, check_queryset_in};
         check_queryset(&self.outer)?;
-        check_queryset_in(&OperandScope::lateral::<L, R>(LEFT_ALIAS), &self.inner)?;
+        check_queryset_in(&Self::inner_scope(), &self.inner)?;
         if !self.outer.prefetch_paths.is_empty() || !self.inner.prefetch_paths.is_empty() {
             return Err(DjogiError::Validation(
                 "Lateral queries do not support prefetch paths".into(),
@@ -113,6 +121,7 @@ impl<L: Model + FromPgRow, R: Model + FromPgRow, M> LateralQuerySet<L, R, M> {
             &mut inner_acc,
             inner,
             SqlEmitContext::lateral_inner_scope::<L>(LEFT_ALIAS),
+            &Self::inner_scope(),
         )?;
 
         Ok(inner_acc)
@@ -551,6 +560,45 @@ mod tests {
             let plain = QuerySet::<Entry>::new()
                 .filter(|_| FieldRef::<Entry, String>::new("note").eq("x".to_string()));
             assert!(lateral(QuerySet::new(), plain).validate().is_ok());
+        }
+
+        /// The inner queryset comparing `note` with the bare outer reference
+        /// `column` of `Vault`.
+        fn note_compared_with_outer(column: &'static str) -> QuerySet<Entry> {
+            QuerySet::<Entry>::new().filter_expr(move |_| {
+                crate::expr::subquery::__macro_support::__make_outer_ref::<Vault, String>(column)
+                    .as_expr()
+                    .eq(FieldRef::<Entry, String>::new("note").as_expr())
+            })
+        }
+
+        #[test]
+        fn the_rendered_filter_is_rechecked_in_the_lateral_scope() {
+            // `label` is not an `entries` column, so the bare outer name
+            // resolves to the outer relation's plain column, where the
+            // terminal accepted it — and so does the statement it renders.
+            let accepted = lateral(QuerySet::new(), note_compared_with_outer("label"));
+            assert!(accepted.validate().is_ok());
+            let (sql, _) = accepted
+                .build_sql(false, false, None)
+                .expect("rendered in the scope the terminal validated it in")
+                .into_parts();
+            assert!(sql.contains("FROM entries WHERE label = note"), "{sql}");
+            // Built without the terminal's validation, the statement still
+            // refuses an encrypted outer column as it renders the filter.
+            for is_left in [false, true] {
+                match lateral(QuerySet::new(), note_compared_with_outer("secret"))
+                    .build_sql(is_left, false, None)
+                {
+                    Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                        column: "secret",
+                        usage: OperandUse::Predicate,
+                        ..
+                    })) => {}
+                    Err(other) => panic!("expected `secret` refused as it renders, got {other:?}"),
+                    Ok(acc) => panic!("expected `secret` refused, rendered {}", acc.sql()),
+                }
+            }
         }
     }
 }

@@ -423,20 +423,28 @@ impl<L: Model, R: Model> Clone for JoinedQuerySet<L, R> {
 impl<L: Model, R: Model> JoinedQuerySet<L, R> {
     /// Validate both sides' filters, orderings and distinct keys, and the
     /// pair ordering, against columns encrypted at rest.
+    ///
+    /// Both sides' filters render into one `WHERE` over
+    /// `<left> AS l CROSS JOIN <right> AS r`, each side's own column names
+    /// qualified by its alias, so each side is checked in
+    /// [`OperandScope::pair_side`]: its own names resolve on that side, and
+    /// an outer reference's bare name resolves to whichever side declares
+    /// it.
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::OperandUse;
-        use crate::query::protected::{OperandScope, check_order, check_queryset};
-        check_queryset(&self.left)?;
-        check_queryset(&self.right)?;
+        use crate::query::protected::{OperandScope, check_order, check_queryset_in};
+        let side = |side| OperandScope::pair_side::<L, R>(LEFT_ALIAS, RIGHT_ALIAS, side);
+        check_queryset_in(&side(PairSide::Left), &self.left)?;
+        check_queryset_in(&side(PairSide::Right), &self.right)?;
         if let Some(check) = self.closure_columns_check {
             check()?;
         }
         for pair_order in &self.ordering {
-            let scope = match pair_order.side {
-                PairSide::Left => OperandScope::of::<L>(),
-                PairSide::Right => OperandScope::of::<R>(),
-            };
-            check_order(&scope, &pair_order.order, OperandUse::Ordering)?;
+            check_order(
+                &side(pair_order.side),
+                &pair_order.order,
+                OperandUse::Ordering,
+            )?;
         }
         Ok(())
     }

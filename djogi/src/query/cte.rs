@@ -765,8 +765,15 @@ fn push_consumer_where<M: Model>(
             acc.push_sql(mark);
         }
         (None, true) => {
-            crate::query::sql::push_where_with_ctx(acc, &cte.consumer, SqlEmitContext::root())
-                .map_err(DjogiError::from)?;
+            // The consumer reads one relation projecting `M`'s columns, the
+            // scope its terminal validated the filter in.
+            crate::query::sql::push_where_with_ctx(
+                acc,
+                &cte.consumer,
+                SqlEmitContext::root(),
+                &crate::query::protected::OperandScope::of::<M>(),
+            )
+            .map_err(DjogiError::from)?;
         }
         (None, false) => {}
     }
@@ -837,8 +844,16 @@ pub(crate) fn build_recursive_cte_body<M: Model + FromPgRow>(
     acc.push_sql(table_col);
     acc.push_sql(" = cte.");
     acc.push_sql(cte_col);
-    crate::query::sql::push_where_with_ctx(&mut acc, &arm.arm_filter, SqlEmitContext::joined("t"))
-        .map_err(DjogiError::from)?;
+    // The arm's filter renders next to `cte`, which projects the same
+    // columns as `t`, so a bare outer name of `M` is ambiguous there and the
+    // arm validates in `M`'s scope, as its terminal did.
+    crate::query::sql::push_where_with_ctx(
+        &mut acc,
+        &arm.arm_filter,
+        SqlEmitContext::joined("t"),
+        &crate::query::protected::OperandScope::of::<M>(),
+    )
+    .map_err(DjogiError::from)?;
     Ok(acc)
 }
 

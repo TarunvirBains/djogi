@@ -418,7 +418,15 @@ where
         T::Pk: Clone + Send + Sync + 'static,
     {
         async move {
-            crate::query::protected::check_queryset(&self)?;
+            // The filter renders next to the joined children, so a bare outer
+            // reference to a child's column resolves there; `build_select_joined`
+            // re-checks the filter in this same scope.
+            crate::query::protected::check_queryset_in(
+                &crate::query::protected::OperandScope::select_related::<T>(
+                    &self.select_related_paths,
+                ),
+                &self,
+            )?;
             // TASK6:empty_contract — structural-none queryset returns
             // `Vec::new()` without touching the DB. Mirrors every other
             // terminal.

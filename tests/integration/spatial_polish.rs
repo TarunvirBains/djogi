@@ -750,3 +750,112 @@ async fn bucket_by_cell_tight_cluster_single_bucket(mut ctx: djogi::DjogiContext
     assert_eq!(max_count, 5, "the SFO cluster bucket must hold 5 stores");
     assert_eq!(min_count, 1, "the NYC bucket must hold 1 store");
 }
+
+// ---------------------------------------------------------------------------
+// Scenario — a group_by_region filter that names the region's column
+// ---------------------------------------------------------------------------
+
+/// A store graded by `rating` — the data side of the region-correlated
+/// filter scenario.
+#[model(table = "rated_stores_polish", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct RatedStore {
+    pub name: String,
+    pub location: GeoPoint,
+    pub rating: i64,
+}
+
+/// A zone admitting stores rated at least `min_rating`, a column only the
+/// region side declares.
+#[model(table = "rating_zones_polish", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct RatingZone {
+    pub name: String,
+    pub boundary: Polygon,
+    pub min_rating: i64,
+}
+
+fn rated_store(name: &str, lat: f64, lon: f64, rating: i64) -> RatedStore {
+    RatedStore {
+        id: djogi::HeerId::from_i64(0).expect("HeerId sentinel"),
+        created_at: djogi::DateTime::UNIX_EPOCH,
+        updated_at: djogi::DateTime::UNIX_EPOCH,
+        name: name.to_string(),
+        location: GeoPoint::new(lat, lon).expect("valid coord"),
+        rating,
+    }
+}
+
+fn rating_zone(name: &str, center: GeoPoint, min_rating: i64) -> RatingZone {
+    RatingZone {
+        id: djogi::HeerId::from_i64(0).expect("HeerId sentinel"),
+        created_at: djogi::DateTime::UNIX_EPOCH,
+        updated_at: djogi::DateTime::UNIX_EPOCH,
+        name: name.to_string(),
+        boundary: square_polygon(center, 0.1),
+        min_rating,
+    }
+}
+
+/// The store filter compares `rating` with `min_rating`, a bare name only
+/// the joined region declares, so PostgreSQL resolves it to the zone each
+/// store falls in: a store counts toward its zone only when its rating
+/// reaches the zone's minimum, and a store outside every zone (no zone
+/// joined, so the comparison is unknown) counts nowhere. The operand
+/// validation classifies the name against the zone the statement joins.
+#[djogi::djogi_test(extensions = ["postgis"], sync_models = [RatedStore, RatingZone])]
+async fn group_by_region_filter_compares_with_the_region(mut ctx: djogi::DjogiContext) {
+    let strict = RatingZone::create(
+        &mut ctx,
+        rating_zone("strict", GeoPoint::new(37.7, -122.4).unwrap(), 5),
+    )
+    .await
+    .unwrap();
+    let lenient = RatingZone::create(
+        &mut ctx,
+        rating_zone("lenient", GeoPoint::new(40.6, -73.8).unwrap(), 3),
+    )
+    .await
+    .unwrap();
+    for (name, lat, lon, rating) in [
+        ("strict_low", 37.70, -122.40, 4),
+        ("strict_high", 37.71, -122.40, 6),
+        ("lenient_low", 40.60, -73.80, 2),
+        ("lenient_mid", 40.61, -73.80, 4),
+        ("lenient_high", 40.62, -73.80, 5),
+        ("nowhere", 10.0, 10.0, 9),
+    ] {
+        RatedStore::create(&mut ctx, rated_store(name, lat, lon, rating))
+            .await
+            .unwrap();
+    }
+
+    let reaches_zone_minimum = || {
+        RatedStore::objects().filter_expr(|f| {
+            f.rating()
+                .as_expr()
+                .gte(RatingZoneOuterRef::min_rating().as_expr())
+        })
+    };
+    let rows: Vec<(RegionKey<RatingZone>, i64)> = reaches_zone_minimum()
+        .group_by_region(|f| f.location(), RatingZone::objects())
+        .annotate(|f| f.id().count_star())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("a group_by_region filter may name a column of the region");
+    let counts: std::collections::BTreeMap<Option<djogi::HeerId>, i64> =
+        rows.into_iter().map(|(k, c)| (k.region_pk, c)).collect();
+    assert_eq!(
+        counts,
+        std::collections::BTreeMap::from([(Some(strict.id), 1), (Some(lenient.id), 2)]),
+    );
+
+    let counted: Vec<(RegionKey<RatingZone>, i64)> = reaches_zone_minimum()
+        .count_by_region(|f| f.location(), RatingZone::objects())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("count_by_region with the same filter");
+    let counted: std::collections::BTreeMap<Option<djogi::HeerId>, i64> =
+        counted.into_iter().map(|(k, c)| (k.region_pk, c)).collect();
+    assert_eq!(counted, counts);
+}

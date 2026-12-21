@@ -30,6 +30,7 @@ use crate::pg::accumulator::SqlAccumulator;
 use crate::pg::decode::{FromPgRow, joined_alias_for_prefix};
 use crate::query::condition::{Condition, FilterValue, Leaf, LookupOp};
 use crate::query::portable::{PortablePredicateError, SqlEmitContext};
+use crate::query::protected::OperandScope;
 use crate::query::q::{ArrayPredicate, CompoundOp, Q};
 use crate::query::queryset::{DistinctMode, QuerySet};
 // Typed MERGE types.
@@ -1175,27 +1176,32 @@ fn push_where<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
 ) -> Result<(), PortablePredicateError> {
-    push_where_qualified(acc, qs, None)
+    push_where_qualified(acc, qs, None, &OperandScope::of::<T>())
 }
 
 /// Lowest-level WHERE helper — caller supplies the full SQL emission
 /// context, including joined-table qualification and any optional
-/// lateral scope metadata.
+/// lateral scope metadata, and the operand scope of the statement the
+/// filter renders into: every table the filter's references can resolve
+/// to there, with `ctx`'s qualification of the model's own column names.
+/// A terminal validates its operation in that same scope
+/// ([`OperandScope`]) before it builds SQL.
 pub(crate) fn push_where_with_ctx<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
     ctx: SqlEmitContext,
+    scope: &OperandScope,
 ) -> Result<(), PortablePredicateError> {
     if q_is_vacuously_true(&qs.condition) {
         return Ok(());
     }
     // Terminals validate the whole operation before they build SQL; this
     // re-check keeps every statement that renders a model filter — from any
-    // builder — from binding a value against an encrypted column.
-    crate::query::protected::check_q(
-        &crate::query::protected::OperandScope::of::<T>(),
-        &qs.condition,
-    )?;
+    // builder — from binding a value against an encrypted column. It runs
+    // in the statement's scope, so it accepts exactly what the terminal
+    // accepted: a reference to a column of another table the statement
+    // renders the filter next to resolves there.
+    crate::query::protected::check_q(scope, &qs.condition)?;
     acc.push_sql(" WHERE ");
     emit_q::<T>(acc, &qs.condition, ctx)
 }
@@ -1214,12 +1220,13 @@ fn push_where_qualified<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
     parent_table: Option<&'static str>,
+    scope: &OperandScope,
 ) -> Result<(), PortablePredicateError> {
     let ctx = match parent_table {
         Some(t) => SqlEmitContext::joined(t),
         None => SqlEmitContext::root(),
     };
-    push_where_with_ctx(acc, qs, ctx)
+    push_where_with_ctx(acc, qs, ctx, scope)
 }
 
 /// Shared tail emitted by SELECT variants: `ORDER BY ...`, `LIMIT $n`,
@@ -1234,7 +1241,7 @@ fn push_tail<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
 ) -> Result<(), PortablePredicateError> {
-    push_tail_qualified(acc, qs, None)
+    push_tail_qualified(acc, qs, None, &OperandScope::of::<T>())
 }
 
 fn push_order_limit_offset<T: Model>(
@@ -1287,13 +1294,15 @@ pub(crate) fn push_consumer_order_limit_offset<T: Model>(
 /// Row locks are intentionally excluded from the CTE consumer surface.
 /// Lowest-level tail helper — caller supplies the full SQL emission
 /// context, including joined-table qualification and any optional
-/// lateral scope metadata.
+/// lateral scope metadata, and the statement's operand scope (see
+/// [`push_where_with_ctx`]).
 pub(crate) fn push_tail_with_ctx<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
     ctx: SqlEmitContext,
+    scope: &OperandScope,
 ) -> Result<(), PortablePredicateError> {
-    push_where_with_ctx(acc, qs, ctx)?;
+    push_where_with_ctx(acc, qs, ctx, scope)?;
     push_order_limit_offset(acc, qs, ctx);
     // Row-lock tail — `FOR UPDATE [NOWAIT|SKIP LOCKED]` — is the last
     // thing Postgres accepts on a SELECT, after `LIMIT`/`OFFSET`.
@@ -1313,12 +1322,13 @@ pub(crate) fn push_tail_qualified<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
     parent_table: Option<&'static str>,
+    scope: &OperandScope,
 ) -> Result<(), PortablePredicateError> {
     let ctx = match parent_table {
         Some(t) => SqlEmitContext::joined(t),
         None => SqlEmitContext::root(),
     };
-    push_tail_with_ctx(acc, qs, ctx)
+    push_tail_with_ctx(acc, qs, ctx, scope)
 }
 
 /// Emit the shared HAVING / ORDER BY / LIMIT / OFFSET tail for grouped-aggregate
@@ -1481,7 +1491,10 @@ pub(crate) fn build_select_joined<T: Model>(
     }
     acc.push_sql(T::table_name());
     crate::relation::select_related::push_joins::<T>(&mut acc, &qs.select_related_paths);
-    push_tail_qualified(&mut acc, qs, parent_table)?;
+    // The filter renders next to the joined children, so it is re-checked
+    // in the scope the joined terminal validated it in.
+    let scope = OperandScope::select_related::<T>(&qs.select_related_paths);
+    push_tail_qualified(&mut acc, qs, parent_table, &scope)?;
     Ok(acc)
 }
 
@@ -2097,8 +2110,10 @@ where
     acc.push_sql(")");
 
     // WHERE from the upstream queryset — qualifies t.<col> references so
-    // they don't collide with r.<col> under the JOIN.
-    push_where_qualified(&mut acc, &gaq.qs, Some("t"))?;
+    // they don't collide with r.<col> under the JOIN. The filter renders next
+    // to the region, so it is re-checked in the scope the grouped terminal
+    // validated it in.
+    push_where_qualified(&mut acc, &gaq.qs, Some("t"), &spec.filter_scope::<T>())?;
 
     // GROUP BY r.<pk-col>
     acc.push_sql(" GROUP BY ");
@@ -4020,6 +4035,17 @@ mod tests {
         &OWNERS_JOIN_DESC
     }
 
+    /// `owners`: an id, a plain `name` and an encrypted `token`.
+    static OWNERS_JOIN_COLUMNS: [crate::storage_identity::StorageColumn; 3] = [
+        crate::storage_identity::StorageColumn::new("id", None, false),
+        crate::storage_identity::StorageColumn::new("name", None, false),
+        crate::storage_identity::StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+    ];
+
+    fn owners_join_storage() -> crate::storage_identity::TableStorage {
+        crate::storage_identity::TableStorage::new("Owner", "owners", &OWNERS_JOIN_COLUMNS)
+    }
+
     fn dummy_join_decoder(
         _row: &tokio_postgres::Row,
         _prefix: &str,
@@ -4034,6 +4060,7 @@ mod tests {
             child_table: "owners",
             decoder: dummy_join_decoder,
             child_descriptor: owners_join_descriptor,
+            child_storage: owners_join_storage,
         }
     }
 
@@ -5081,6 +5108,191 @@ mod tests {
         assert!(
             set_pos < where_pos && where_pos < returning_pos,
             "expected SET ... WHERE ... RETURNING order, got: {sql}"
+        );
+    }
+}
+
+/// The `WHERE` of a statement that joins other tables to the queried one is
+/// re-checked, as it renders, in the scope of every table it renders next
+/// to: a bare outer reference to a column only a joined table declares
+/// resolves there, plain or encrypted.
+#[cfg(test)]
+mod joined_filter_scope_tests {
+    use super::*;
+    use crate::expr::subquery::__macro_support::__make_outer_ref;
+    use crate::query::ProtectedOperandError;
+    use crate::query::field::FieldRef;
+    use crate::query::protected::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+    use crate::query::protected::{OperandUse, check_queryset_in};
+    use crate::relation::select_related::ErasedSelectRelated;
+    use crate::storage_identity::StorageColumn;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+    /// `plain_tokens`: a `token` column stored as plain bytes.
+    static PLAIN_TOKEN_COLUMNS: [StorageColumn; 2] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("token", None, true),
+    ];
+    fake_storage_model!(PlainToken, "plain_tokens", PLAIN_TOKEN_COLUMNS);
+
+    /// `entries` comparing `note` with the bare outer reference `column` of
+    /// `M`.
+    fn note_compared_with<M: Model>(column: &'static str) -> QuerySet<Entry> {
+        QuerySet::new().filter_expr(move |_| {
+            __make_outer_ref::<M, String>(column)
+                .as_expr()
+                .eq(FieldRef::<Entry, String>::new("note").as_expr())
+        })
+    }
+
+    fn assert_refused(result: Result<SqlAccumulator, PortablePredicateError>, column: &str) {
+        match result {
+            Err(PortablePredicateError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn {
+                    column: refused,
+                    usage: OperandUse::Predicate,
+                    ..
+                },
+            )) => assert_eq!(refused, column),
+            Err(other) => panic!("expected `{column}` refused as it renders, got {other:?}"),
+            Ok(acc) => panic!("expected `{column}` refused, rendered {}", acc.sql()),
+        }
+    }
+
+    fn no_child_row(
+        _row: &tokio_postgres::Row,
+        _prefix: &str,
+    ) -> Result<Option<Box<dyn std::any::Any + Send + Sync>>, crate::DjogiError> {
+        unreachable!("these tests only render SQL")
+    }
+
+    fn vault_descriptor() -> &'static crate::descriptor::ModelDescriptor {
+        static DESCRIPTOR: crate::descriptor::ModelDescriptor = crate::descriptor::model_descriptor(
+            "Vault",
+            "vaults",
+            crate::descriptor::PkType::HeerId,
+            &[],
+        );
+        &DESCRIPTOR
+    }
+
+    /// `entries` with its vault joined through `vault_id`.
+    fn with_vault_joined(mut qs: QuerySet<Entry>) -> QuerySet<Entry> {
+        qs.select_related_paths.push(ErasedSelectRelated {
+            source_column: "vault_id",
+            child_table: "vaults",
+            decoder: no_child_row,
+            child_descriptor: vault_descriptor,
+            child_storage: <Vault as Model>::__djogi_table_storage,
+        });
+        qs
+    }
+
+    #[test]
+    fn select_related_filters_resolve_outer_names_on_the_joined_child() {
+        let qs = with_vault_joined(note_compared_with::<Vault>("label"));
+        let scope = OperandScope::select_related::<Entry>(&qs.select_related_paths);
+        assert_eq!(check_queryset_in(&scope, &qs), Ok(()));
+        let sql = build_select_joined(&qs)
+            .expect("rendered in the scope the joined terminal validated it in")
+            .into_parts()
+            .0;
+        assert!(sql.contains("LEFT JOIN vaults rel_vault_id"), "{sql}");
+        assert!(sql.contains("label"), "{sql}");
+
+        // A name the child declares encrypted is refused as it renders, also
+        // when the reference was built for a model that stores it plain.
+        assert_refused(
+            build_select_joined(&with_vault_joined(note_compared_with::<PlainToken>(
+                "token",
+            ))),
+            "token",
+        );
+
+        // The parent's own names are rendered qualified by its table, so a
+        // name only the child declares is not one of them; through the
+        // child's alias it resolves to the child.
+        let own = with_vault_joined(
+            QuerySet::new().filter(|_| FieldRef::<Entry, String>::new("label").eq("x".to_string())),
+        );
+        match build_select_joined(&own) {
+            Err(PortablePredicateError::ProtectedOperand(
+                ProtectedOperandError::UnknownColumn {
+                    model: "Entry",
+                    reference: "label",
+                    ..
+                },
+            )) => {}
+            Err(other) => panic!("expected `label` unknown on `entries`, got {other:?}"),
+            Ok(acc) => panic!(
+                "expected `label` unknown on `entries`, rendered {}",
+                acc.sql()
+            ),
+        }
+        let through_alias =
+            with_vault_joined(QuerySet::new().filter(|_| {
+                FieldRef::<Entry, Option<String>>::new("REL_VAULT_ID.token").is_null()
+            }));
+        assert!(build_select_joined(&through_alias).is_ok());
+        let compared_through_alias =
+            with_vault_joined(QuerySet::new().filter(|_| {
+                FieldRef::<Entry, String>::new("rel_vault_id.secret").eq("x".to_string())
+            }));
+        assert_refused(build_select_joined(&compared_through_alias), "secret");
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn region_join_filters_resolve_outer_names_on_the_region() {
+        use crate::query::grouped::{GroupedAnnotatedQuerySet, GroupingMode, SpatialGroupSource};
+        use crate::query::spatial_grouping::{RegionKey, SpatialJoinSpec};
+        use std::marker::PhantomData;
+
+        let spec = SpatialJoinSpec {
+            t_geo_col: "note",
+            r_table: "vaults",
+            r_geo_col: "label",
+            r_pk_col: "id",
+            r_storage: <Vault as Model>::__djogi_table_storage(),
+        };
+        let grouped = |qs: QuerySet<Entry>| GroupedAnnotatedQuerySet {
+            qs,
+            keys: RegionKey::<Vault> {
+                region_pk: None,
+                r_pk_col: Some("id"),
+                _phantom: PhantomData,
+            },
+            grouping: GroupingMode::Plain,
+            aggregates: FieldRef::<Entry, i64>::new("id").count_star(),
+            having: None,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Join(spec.clone())),
+            _k: PhantomData,
+            _a: PhantomData,
+        };
+
+        let accepted = note_compared_with::<Vault>("label");
+        assert_eq!(
+            check_queryset_in(&spec.filter_scope::<Entry>(), &accepted),
+            Ok(())
+        );
+        let sql = build_spatial_join_grouped_select(&grouped(accepted), &spec)
+            .expect("rendered in the scope the grouped terminal validated it in")
+            .into_parts()
+            .0;
+        assert!(sql.contains("LEFT JOIN vaults AS r"), "{sql}");
+        assert!(sql.contains("label"), "{sql}");
+
+        assert_refused(
+            build_spatial_join_grouped_select(
+                &grouped(note_compared_with::<PlainToken>("token")),
+                &spec,
+            ),
+            "token",
         );
     }
 }
