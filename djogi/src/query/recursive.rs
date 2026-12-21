@@ -327,11 +327,37 @@ impl<T: Model + FromPgRow> RecursiveQuerySet<T> {
         )
     }
 
-    /// Validate the walk's filter and ordering against columns encrypted
-    /// at rest, each in the scope it renders in. The edges are foreign
-    /// keys, which an encrypted column can never be.
+    /// The scope a `SEARCH ... FIRST BY` key resolves in: the recursive
+    /// query's own rows — `T`'s columns plus `depth` and `path` — without
+    /// the columns the `CYCLE` and `SEARCH` clauses add.
+    fn search_scope() -> crate::query::protected::OperandScope {
+        use crate::query::protected::{FieldNames, OperandScope, Relation};
+        let storage = T::__djogi_table_storage();
+        OperandScope::new(
+            storage,
+            vec![Relation::derived(
+                TREE_ALIAS,
+                storage,
+                <T as FromPgRow>::COLUMNS,
+                vec!["depth", "path"],
+            )],
+            FieldNames::Bare,
+        )
+    }
+
+    /// Validate the walk's filter, search key and ordering against columns
+    /// encrypted at rest, each in the scope it renders in. The edges are
+    /// foreign keys, which an encrypted column can never be.
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
         crate::query::protected::check_q(&Self::filter_scope(), &self.condition)?;
+        // `SEARCH ... FIRST BY <key>` orders the walk's rows by `key`.
+        if let Some(mode) = self.search_mode {
+            crate::query::protected::check_column(
+                &Self::search_scope(),
+                mode.column(),
+                crate::query::OperandUse::Ordering,
+            )?;
+        }
         crate::query::protected::check_orderings(
             &Self::output_scope(self.search_mode.is_some()),
             &self.ordering,
@@ -548,11 +574,15 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// is framework-reserved (see
     /// `docs/spec/reserved-identifiers.md`), so a model field cannot
     /// collide with the synthetic search column.
-    /// PR3: accepts both legacy `FieldRef<T, V>` and the post-flip root
-    /// accessor return type `DjogiField<T, V>` through the sealed
+    /// Accepts both `FieldRef<T, V>` and the root accessor return type
+    /// `DjogiField<T, V>` through the sealed
     /// [`IntoSqlField`](crate::query::field::IntoSqlField) bridge.
     /// Recursive search ordering is a SQL-only emission boundary; the
     /// wrapper's column metadata flows through unchanged.
+    /// A key naming a column encrypted at rest — reachable only through a
+    /// handle built outside the generated `{Model}Fields`, which return no
+    /// orderable handle for one — is refused when the walk runs, with
+    /// [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand).
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn search_breadth_first_by<V, S>(mut self, field: S) -> Self
     where
@@ -566,7 +596,8 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// the CTE — DFS sibling of
     /// [`search_breadth_first_by`](Self::search_breadth_first_by).
     /// Same auto-prepended outer `ORDER BY __djogi_search_seq`,
-    /// same mutual-exclusion rule. Same `IntoSqlField` bridge as
+    /// same mutual-exclusion rule. Same `IntoSqlField` bridge, and the same
+    /// refusal of an encrypted key, as
     /// [`search_breadth_first_by`](Self::search_breadth_first_by).
     /// Calling it again replaces the column.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
@@ -1904,6 +1935,53 @@ mod namespace_tests {
                 .filter(|_| leaf("child.label"))
                 .check_operands(),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn the_search_key_resolves_in_the_walks_output() {
+        use crate::query::field::__macro_support::__make_field_ref;
+        // `SEARCH ... FIRST BY <key>` orders the walk's own rows by `key`.
+        let breadth = |column| {
+            walk::<Node>()
+                .search_breadth_first_by(__make_field_ref::<Node, String>(None, column))
+                .check_operands()
+        };
+        assert_eq!(breadth("label"), Ok(()));
+        assert_eq!(breadth("depth"), Ok(()));
+        match breadth("token") {
+            Err(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                usage: crate::query::OperandUse::Ordering,
+                ..
+            }) => {}
+            other => panic!("expected the search key `token` refused, got {other:?}"),
+        }
+        let depth_first = walk::<Node>()
+            .search_depth_first_by(__make_field_ref::<Node, String>(None, "token"))
+            .check_operands();
+        assert!(
+            matches!(
+                depth_first,
+                Err(ProtectedOperandError::EncryptedColumn { .. })
+            ),
+            "{depth_first:?}"
+        );
+        // The `CYCLE` clause's mark is added after the search runs, and a
+        // column the walk does not project is not one of its rows'.
+        assert!(matches!(
+            breadth("is_cycle"),
+            Err(ProtectedOperandError::UnknownColumn { .. })
+        ));
+        let unprojected = walk::<NodeLabel>()
+            .search_breadth_first_by(__make_field_ref::<NodeLabel, String>(None, "extra"))
+            .check_operands();
+        assert!(
+            matches!(
+                unprojected,
+                Err(ProtectedOperandError::UnknownColumn { .. })
+            ),
+            "{unprojected:?}"
         );
     }
 

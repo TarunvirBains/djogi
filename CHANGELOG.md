@@ -109,7 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh) and a delta refresh's watermark are classified too, a
   deduplicating set operation used as a CTE body is refused over an
   encrypted projection as at its own terminal, a `qualify` condition whose
-  alias names a column of the rows it filters is refused, and
+  alias names a column of the rows it filters is refused, a recursive
+  walk classifies its `SEARCH ... FIRST BY` key as an ordering key, and
   `CteQuerySet::cycle` refuses an encrypted tracking column
   (`OperandUse::CycleKey`). An encrypted column
   used as anything but the operand of `IS NULL` / `IS NOT NULL` — through an

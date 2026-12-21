@@ -111,7 +111,8 @@ pub enum OperandUse {
     Expression,
     /// The target column of an update assignment.
     Assignment,
-    /// An `ORDER BY` key.
+    /// An `ORDER BY` key, or the key a recursive walk's `SEARCH ... FIRST
+    /// BY` clause orders its rows by.
     Ordering,
     /// A `GROUP BY` key or grouping-set member.
     Grouping,
