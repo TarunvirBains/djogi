@@ -5871,9 +5871,20 @@ mod checked_rendering_tests {
             )
         };
         refused_qualify_alias(annotated(&qualify("token")), "token");
+        // An alias no column of the rows takes renders: here the window
+        // the statement projects and its condition filters on.
+        let ranked = crate::expr::Rank::new()
+            .order_by(FieldRef::<Vault, i64>::new("label").desc())
+            .alias("ranked");
         renders(
-            annotated(&qualify("ranked")),
-            ") AS __djogi_q WHERE ranked <= $",
+            build_annotated_select_for_fetch(
+                &QuerySet::<Vault>::new(),
+                &ranked,
+                |a, acc| a.push_columns(acc),
+                Some(&ranked.lte(3)),
+            ),
+            "RANK() OVER (ORDER BY label DESC) AS ranked FROM vaults AS t) \
+             AS __djogi_q WHERE ranked <= $1",
         );
         // A pair's rows name each side's columns `l_<column>` / `r_<column>`.
         let pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
@@ -5888,9 +5899,17 @@ mod checked_rendering_tests {
         };
         refused_qualify_alias(joined(&qualify("l_token")), "l_token");
         refused_qualify_alias(joined(&qualify("r_note")), "r_note");
+        let pair_ranked = crate::expr::Rank::new().alias("ranked");
         renders(
-            joined(&qualify("ranked")),
-            ") AS __djogi_q WHERE ranked <= $",
+            crate::query::joined::build_joined_annotated_select_for_fetch(
+                &pair,
+                &pair_ranked,
+                Some(&pair_ranked.lte(3)),
+                None,
+                None,
+            ),
+            "RANK() OVER () AS ranked FROM vaults AS l CROSS JOIN entries AS r) \
+             AS __djogi_q WHERE ranked <= $1",
         );
         #[cfg(feature = "spatial")]
         {
@@ -5904,8 +5923,14 @@ mod checked_rendering_tests {
             };
             refused_qualify_alias(exported(&qualify("token")), "token");
             renders(
-                exported(&qualify("ranked")),
-                ") AS __djogi_q WHERE ranked <= $",
+                build_spatial_row_select_with_annotations_for_fetch(
+                    &QuerySet::<Vault>::new(),
+                    &ranked,
+                    |a, acc| a.push_columns(acc),
+                    Some(&ranked.lte(3)),
+                ),
+                "RANK() OVER (ORDER BY label DESC) AS ranked FROM vaults AS t) \
+                 AS __djogi_q WHERE ranked <= $1",
             );
         }
     }
