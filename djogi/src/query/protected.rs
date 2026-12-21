@@ -981,21 +981,27 @@ fn check_outer_reference(
     check_resolved(scope, column, NameKind::AsWritten, usage, null_test)
 }
 
-/// A lateral outer reference (`OuterRef::as_lateral_outer_expr`): rendered
-/// `<alias>.<column>` against the lateral outer relation, so check it
-/// against the model it was built for and where PostgreSQL resolves the
-/// rendered qualifier — a nearer relation of the same name wins.
+/// A lateral outer reference (`OuterRef::as_lateral_outer_expr`): its
+/// column is checked against the model it was built for wherever it
+/// appears. Inside a lateral body the renderer emits it as
+/// `<outer alias>.<column>`, which is resolved where PostgreSQL resolves
+/// it — a nearer relation of the same name wins. Outside one the renderer
+/// refuses the reference itself, with
+/// [`PortablePredicateError::LateralOuterRefOutOfScope`](crate::query::PortablePredicateError::LateralOuterRefOutOfScope),
+/// so no rendered name remains to resolve and that dedicated refusal is the
+/// one the caller sees.
 fn check_lateral_outer_reference(
     scope: &OperandScope,
     owner: TableStorage,
-    alias: &'static str,
     column: &'static str,
     usage: OperandUse,
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
     check_owner_column(owner, column, usage, null_test)?;
-    let alias = scope.lateral_outer.map_or(alias, |outer| outer.alias);
-    check_qualified(scope, alias, column, usage, null_test)
+    match scope.lateral_outer {
+        Some(outer) => check_qualified(scope, outer.alias, column, usage, null_test),
+        None => Ok(()),
+    }
 }
 
 /// Validate a queryset's filter, ordering and distinct keys against `T`.
@@ -1225,12 +1231,9 @@ pub(crate) fn check_expr(
         ExprNode::OuterRef { column, owner } => {
             check_outer_reference(scope, *owner, column, usage, NullTest::No)
         }
-        ExprNode::OuterRefAlias {
-            column,
-            owner,
-            alias,
-            ..
-        } => check_lateral_outer_reference(scope, *owner, alias, column, usage, NullTest::No),
+        ExprNode::OuterRefAlias { column, owner, .. } => {
+            check_lateral_outer_reference(scope, *owner, column, usage, NullTest::No)
+        }
         ExprNode::OuterRefColumn { table, column } => {
             check_qualified(scope, table, column, usage, NullTest::No)
         }
@@ -1270,12 +1273,9 @@ fn check_null_operand(
         ExprNode::OuterRef { column, owner } => {
             check_outer_reference(scope, *owner, column, usage, NullTest::Yes)
         }
-        ExprNode::OuterRefAlias {
-            column,
-            owner,
-            alias,
-            ..
-        } => check_lateral_outer_reference(scope, *owner, alias, column, usage, NullTest::Yes),
+        ExprNode::OuterRefAlias { column, owner, .. } => {
+            check_lateral_outer_reference(scope, *owner, column, usage, NullTest::Yes)
+        }
         ExprNode::OuterRefColumn { table, column } => {
             check_qualified(scope, table, column, usage, NullTest::Yes)
         }
@@ -1764,6 +1764,27 @@ mod tests {
         let forged = field::<VaultLabel, String>("token").eq("plain".to_string());
         let qs: QuerySet<VaultLabel> = QuerySet::new().filter(move |_| forged);
         assert_encrypted(check_queryset(&qs), "token", OperandUse::Predicate);
+    }
+
+    #[test]
+    fn a_lateral_outer_reference_outside_a_lateral_body_is_left_to_the_renderer() {
+        use crate::expr::subquery::__macro_support::__make_outer_ref;
+        let compared = |column| {
+            Condition::Expr(
+                field::<Vault, String>("label")
+                    .as_expr()
+                    .eq(__make_outer_ref::<Vault, String>(column).as_lateral_outer_expr()),
+            )
+        };
+        // Outside a lateral body the renderer refuses the reference with its
+        // own out-of-scope error, so no rendered name remains to resolve …
+        assert_eq!(check_queryset(&vault_qs(compared("label"))), Ok(()));
+        // … while its column is still classified against the model it names.
+        assert_encrypted(
+            check_queryset(&vault_qs(compared("token"))),
+            "token",
+            OperandUse::Predicate,
+        );
     }
 
     #[test]
