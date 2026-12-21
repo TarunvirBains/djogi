@@ -100,7 +100,7 @@ pub fn bulk_row_count_mismatch_err(got: usize, want: usize, label: &str) -> Djog
 /// value the macro-emitted `Default` impl uses for the `id` field.
 /// # Witness
 /// The supported impls are the built-in HeerId / RanjId / Serial impls
-/// in [`builtins`] and the ones the [`djogi::primary_key!`] macro emits.
+/// in [`builtins`] and the ones the [`djogi::primary_key!`](crate::primary_key!) macro emits.
 /// The [`__DJOGI_PK_SEAL`](Self::__DJOGI_PK_SEAL) const takes a
 /// `PkSealToken` witness with no public constructor, which the public
 /// `djogi::primary_key` path does not re-export, so an accidental

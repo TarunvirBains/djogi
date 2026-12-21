@@ -582,7 +582,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// A key naming a column encrypted at rest — reachable only through a
     /// handle built outside the generated `{Model}Fields`, which return no
     /// orderable handle for one — is refused when the walk runs, with
-    /// [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand).
+    /// [`DjogiError::ProtectedOperand`].
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn search_breadth_first_by<V, S>(mut self, field: S) -> Self
     where
