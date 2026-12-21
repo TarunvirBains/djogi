@@ -8452,7 +8452,6 @@ mod tests {
         }]
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn compose_request<'a>(
         work: &'a Path,
         guard: &'a WorkspaceGuard,

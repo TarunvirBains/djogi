@@ -75,6 +75,8 @@ pub struct TrackedPlace {
 /// method. The macro emits the implicit spatial `_gix` for the column as
 /// well, so the projected schema carries both indexes.
 #[cfg(feature = "spatial")]
+// Never constructed: the tests read it only through the macro-emitted
+// descriptor and the projected schema.
 #[allow(dead_code)]
 #[model(table = "spgist_places", pk = HeerId, no_default)]
 #[derive(Debug, Clone)]
