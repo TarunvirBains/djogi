@@ -22,9 +22,12 @@
 //! # Message payload
 //! The NOTIFY payload is the JSON string representation of `OutboxRow::payload`.
 //! Subscribers receive a raw JSON string they can parse independently. Postgres
-//! NOTIFY payloads are limited to 8000 bytes; payloads exceeding this limit will
-//! silently truncate on the wire. For large payloads, use a broker-backed
-//! publisher instead.
+//! requires a NOTIFY payload to be shorter than 8000 bytes. A longer payload is
+//! not truncated: `pg_notify` fails with "payload string too long" and
+//! `publish` returns [`PublishError::Provider`]. The payload never changes, so
+//! every retry fails the same way; the reference relay treats provider errors
+//! as retryable and marks the row `failed` once its retry budget is exhausted.
+//! For large payloads, use a broker-backed publisher instead.
 
 use crate::__bypass::RawAccessExt as _;
 use crate::context::DjogiContext;
