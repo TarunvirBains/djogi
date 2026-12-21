@@ -210,7 +210,7 @@ serial_test = { workspace = true }
 # Inputs are compile-fail `.rs` files with blessed `.stderr` snapshots
 # committed under each fixture directory.
 #
-# If a fixture exercises macro emission surfaces (`#[derive(Model)]`,
+# If a fixture exercises macro emission surfaces (`#[model(...)]`,
 # parse/validation/emission failures), it belongs in
 # `djogi-macros/Cargo.toml` with sibling fixture directories (currently
 # `tests/compile_fail*`) because those belong to the macro emission crate.

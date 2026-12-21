@@ -2873,7 +2873,7 @@ pub struct ModelDescriptor {
     ///   routing affordances for through tables (deferred).
     /// - Human-facing tools (`djogi docs`, and the planned shell's
     ///   `.list_models`) can hide through tables from the primary model list.
-    ///   `#[derive(Model)]` without `through` sets this to `false`.
+    ///   `#[model(...)]` without `through` sets this to `false`.
     pub is_through: bool,
 
     // ── Full-Text Search ──────────────────────────────────

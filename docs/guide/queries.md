@@ -1155,7 +1155,7 @@ exposes the `.cache(&pool)?` modifier:
 ```rust
 use djogi::prelude::*;
 
-// `#[derive(Model)]` auto-emits `impl Cacheable for Post` on every
+// `#[model(...)]` auto-emits `impl Cacheable for Post` on every
 // default-deriving model, and the boot hook registers a per-context
 // `Punnu<Post>` at `DjogiContext::from_pool` time — so adopters get
 // the pool handle through `ctx.punnu::<Post>()` without manual glue.

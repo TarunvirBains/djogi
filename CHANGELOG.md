@@ -82,7 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Migration verification now recognizes PostGIS type modifier spacing and matching single-column UNIQUE constraints. Independent indexes and spatial type changes still report drift.
 
-- fix(#468): the geography index classifiers in the `#[derive(Model)]` macro
+- fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
   transparent `Tracked<_>` wrappers (alongside the existing `Option<_>`
   stripping) via `unwrap_schema_type` before matching the geometry type name.

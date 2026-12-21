@@ -48,8 +48,8 @@ Annotating a model with `tenant_key` tells Djogi to:
 ```rust
 use djogi::prelude::*;
 
-#[derive(Model, Debug, Clone, Serialize, Deserialize)]
 #[model(table = "invoices", tenant_key = "org_id")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Invoice {
     pub org_id: HeerId,          // tenant discriminator — explicit field, not injected
     pub number: String,

@@ -48,12 +48,12 @@
 //! [`crate::model::__sealed::Sealed`]. The `Self: Model` supertrait bound
 //! restricts **which types can be the implementor**: a downstream crate
 //! cannot fabricate a type that satisfies the `Model` bound without going
-//! through `#[derive(Model)]` first (the sole path that emits the `Sealed`
+//! through `#[model(...)]` first (the sole path that emits the `Sealed`
 //! impl). A hand-rolled `impl Model for Hostile { ... }` fails to compile
 //! and so does a hand-rolled `impl ManyToMany<…> for Hostile`.
 //! What the inherited seal does **not** cover: the **return values** of
 //! [`this_fk`](ManyToMany::this_fk) / [`that_fk`](ManyToMany::that_fk) on a
-//! legitimate `#[derive(Model)]`-derived implementor. Nothing stops a
+//! legitimate `#[model(...)]` implementor. Nothing stops a
 //! downstream crate from writing
 //! `impl ManyToMany<Group> for Person { fn this_fk() -> &'static str { "id; DROP TABLE users --" } … }`
 //! with a real `Person` model. The seal only refuses fake `Model`s, not

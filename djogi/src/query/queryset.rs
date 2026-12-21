@@ -2091,7 +2091,7 @@ impl<M: crate::SoftDeletable + 'static> QuerySet<M> {
 // Bound `T: Model + sassi::Cacheable` is split into a dedicated impl
 // block for the same reason `not_deleted` lives in its own block: the
 // extra trait bound is opt-in. Models that don't go through
-// `#[derive(Model)]` (and therefore don't pick up the auto-emitted
+// `#[model(...)]` (and therefore don't pick up the auto-emitted
 // `Cacheable` impl) keep the existing `impl<T: Model> QuerySet<T>`
 // surface unchanged — `.cache(...)` simply doesn't compile for them,
 // matching the spec contract that the cache modifier is opt-in.
@@ -2183,7 +2183,7 @@ impl<T: Model + crate::types::Cacheable + Clone> QuerySet<T> {
     /// target needs its own copy of each row to feed into `Punnu::insert`,
     /// while the caller still gets the original. Sassi's `Cacheable` does
     /// not include `Clone` as a supertrait, so the bound is added explicitly
-    /// here. Every model that goes through `#[derive(Model)]` already has
+    /// here. Every model that goes through `#[model(...)]` already has
     /// `#[derive(Clone)]` in the canonical recipe so this bound is satisfied
     /// by construction for every realistic adopter.
     /// # Why opt-in

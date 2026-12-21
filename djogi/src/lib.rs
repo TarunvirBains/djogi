@@ -103,7 +103,7 @@ pub use migrate::{DescriptorProvider, InventoryDescriptorProvider};
 // API; only the module it lives in is implementation-detail.
 pub use visage_boundary::DjogiVisageOf;
 
-// 4 — `SassiBootHook` re-export so `#[derive(Model)]`-emitted
+// 4 — `SassiBootHook` re-export so `#[model]`-emitted
 // `inventory::submit!` blocks can spell `::djogi::SassiBootHook` per
 // `feedback_macro_path_routing.md` (macro paths route through djogi only).
 // GH #125 — re-exported under `#[doc(hidden)]` to keep this link-time
@@ -281,7 +281,7 @@ pub mod __private {
         pub use crate::hooks::ModelHooks;
     }
 
-    /// Sealed macro-support surface for `#[derive(Model)]`-emitted CRUD
+    /// Sealed macro-support surface for `#[model]`-emitted CRUD
     /// bodies. Routed through `__private` so macro paths spell
     /// `::djogi::__private::MacroSupportExt` per
     /// `feedback_macro_path_routing.md`. Sealed; no stability guarantee.
