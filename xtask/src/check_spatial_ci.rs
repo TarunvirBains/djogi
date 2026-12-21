@@ -6,8 +6,19 @@ use std::{
 };
 
 const CARGO_TOML: &str = "djogi/Cargo.toml";
+const COMPOSE: &str = "docker-compose.yml";
 const MANIFEST: &str = "tests/spatial-ci-tests.txt";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
+/// The one image every database service lane must run.
+const POSTGIS_IMAGE: &str = "postgis/postgis:18-3.6";
+/// Workflow jobs that start a `services.postgres` container.
+const DB_JOBS: [&str; 5] = [
+    "test",
+    "feature-tests",
+    "adopter-cli-tests-1",
+    "adopter-cli-tests-2",
+    "spatial",
+];
 
 #[derive(Debug, Default)]
 struct CargoTest {
@@ -68,16 +79,10 @@ fn run_inner() -> Result<(), String> {
             "{WORKFLOW}: check job must run `cargo xtask check-spatial-ci`"
         ));
     }
-    if active_workflow_lines
-        .iter()
-        .filter(|line| *line == "image: postgis/postgis:18-3.6")
-        .count()
-        < 2
-    {
-        failures.push(format!(
-            "{WORKFLOW}: default and spatial DB service lanes must both use postgis/postgis:18-3.6"
-        ));
-    }
+    failures.extend(workflow_image_findings(&workflow));
+    let compose = fs::read_to_string(COMPOSE)
+        .map_err(|error| format!("{COMPOSE}: failed to read: {error}"))?;
+    failures.extend(compose_image_findings(&compose));
     if !active_workflow_lines
         .iter()
         .any(|line| line == &format!("done < {MANIFEST}"))
@@ -107,6 +112,182 @@ fn run_inner() -> Result<(), String> {
             eprintln!("{failure}");
         }
         Err("check-spatial-ci: manifest/workflow contract failed".to_string())
+    }
+}
+
+/// Outcome of looking up one scalar in a block-style YAML document.
+#[derive(Debug, PartialEq, Eq)]
+enum YamlLookup {
+    /// The path names exactly one scalar: its text, unquoted and without a
+    /// trailing comment.
+    Scalar(String),
+    /// The path does not exist, runs through a scalar, a sequence or a flow
+    /// collection, or ends in a key that has no value on its own line.
+    Missing,
+    /// A key on the path is written more than once under the same parent.
+    Duplicate(String),
+}
+
+/// A line of a YAML document that is neither blank nor a comment.
+struct YamlLine<'a> {
+    /// Width of the leading whitespace, in bytes; only compared between lines.
+    indent: usize,
+    /// The line without its surrounding whitespace.
+    text: &'a str,
+}
+
+fn yaml_lines(source: &str) -> Vec<YamlLine<'_>> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let text = line.trim_start();
+            if text.is_empty() || text.starts_with('#') {
+                return None;
+            }
+            Some(YamlLine {
+                indent: line.len() - text.len(),
+                text: text.trim_end(),
+            })
+        })
+        .collect()
+}
+
+/// Split a mapping entry written as `key: rest` whose key is plain (ASCII
+/// letters, digits, `_` and `-`). Sequence items, quoted or complex keys and
+/// every other line return `None`.
+fn split_plain_key(text: &str) -> Option<(&str, &str)> {
+    let (key, rest) = text.split_once(':')?;
+    let plain = !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    (plain && (rest.is_empty() || rest.starts_with(' '))).then_some((key, rest))
+}
+
+/// What follows `key:` on the same line, without a trailing comment.
+fn inline_value(rest: &str) -> &str {
+    let rest = rest.trim_start();
+    if rest.starts_with('#') {
+        return "";
+    }
+    rest.split_once(" #")
+        .map_or(rest, |(value, _)| value.trim_end())
+}
+
+/// A sequence entry opens with a dash that is followed by a space or ends
+/// the line.
+fn is_sequence_entry(text: &str) -> bool {
+    text == "-" || text.starts_with("- ")
+}
+
+/// Look up the scalar at `path` in a block-style YAML mapping.
+///
+/// The scanner reads only what the workflow and compose files need, and fails
+/// closed on everything else:
+/// - each path component is a plain key that is an immediate child of the
+///   preceding mapping, and it must appear exactly once there (the whole
+///   parent is scanned, so a repeated key is reported rather than resolved to
+///   its first occurrence);
+/// - a mapping ends at the first line that is not indented deeper than the
+///   key that opened it, whatever syntax that line uses, so an entry written
+///   with syntax the scanner does not read still closes the block before it;
+/// - the scan never descends through a scalar, a flow collection or a
+///   sequence, so lines inside a block scalar or a step list are never taken
+///   for mapping entries.
+fn yaml_scalar_at(source: &str, path: &[&str]) -> YamlLookup {
+    let lines = yaml_lines(source);
+    let mut scope: &[YamlLine<'_>] = &lines;
+    for (depth, &key) in path.iter().enumerate() {
+        // The entries of a mapping are the lines at the indentation of its
+        // first line; anything deeper belongs to one of those entries.
+        let Some(entry_indent) = scope.first().map(|line| line.indent) else {
+            return YamlLookup::Missing;
+        };
+        let mut found = None;
+        for (index, line) in scope.iter().enumerate() {
+            if line.indent != entry_indent {
+                continue;
+            }
+            if let Some((name, rest)) = split_plain_key(line.text)
+                && name == key
+            {
+                if found.is_some() {
+                    return YamlLookup::Duplicate(key.to_string());
+                }
+                found = Some((index, inline_value(rest)));
+            }
+        }
+        let Some((index, value)) = found else {
+            return YamlLookup::Missing;
+        };
+        if depth + 1 == path.len() {
+            return if value.is_empty() {
+                YamlLookup::Missing
+            } else {
+                YamlLookup::Scalar(unquote(value).to_string())
+            };
+        }
+        // Descend only into a block mapping: nothing after the colon, and the
+        // lines that follow are indented deeper than the key and are not a
+        // sequence.
+        let body = &scope[index + 1..];
+        let body = &body[..body
+            .iter()
+            .take_while(|line| line.indent > entry_indent)
+            .count()];
+        if !value.is_empty() || body.first().is_none_or(|line| is_sequence_entry(line.text)) {
+            return YamlLookup::Missing;
+        }
+        scope = body;
+    }
+    YamlLookup::Missing
+}
+
+/// Strip one pair of matching surrounding quotes.
+fn unquote(value: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    value
+}
+
+/// One finding per workflow lane whose `services.postgres.image` is not
+/// [`POSTGIS_IMAGE`]. A missing lane, a missing image and an image written
+/// more than once all count.
+fn workflow_image_findings(workflow: &str) -> Vec<String> {
+    DB_JOBS
+        .iter()
+        .filter_map(|&job| {
+            let lookup = yaml_scalar_at(workflow, &["jobs", job, "services", "postgres", "image"]);
+            image_finding(&format!("{WORKFLOW}: job `{job}`"), &lookup)
+        })
+        .collect()
+}
+
+/// The compose service must run [`POSTGIS_IMAGE`] too.
+fn compose_image_findings(compose: &str) -> Vec<String> {
+    let lookup = yaml_scalar_at(compose, &["services", "postgres", "image"]);
+    image_finding(COMPOSE, &lookup).into_iter().collect()
+}
+
+fn image_finding(label: &str, lookup: &YamlLookup) -> Option<String> {
+    match lookup {
+        YamlLookup::Scalar(image) if image == POSTGIS_IMAGE => None,
+        YamlLookup::Scalar(other) => Some(format!(
+            "{label}: services.postgres.image is `{other}`; it must be `{POSTGIS_IMAGE}`"
+        )),
+        YamlLookup::Missing => Some(format!(
+            "{label}: no services.postgres.image; it must be `{POSTGIS_IMAGE}`"
+        )),
+        YamlLookup::Duplicate(key) => Some(format!(
+            "{label}: `{key}` is written more than once on the path to \
+             services.postgres.image; it must appear exactly once"
+        )),
     }
 }
 
@@ -255,8 +436,9 @@ fn include_paths(path: &Path, source: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CargoTest, active_yaml_lines, finalize_cargo_test, source_requires_spatial_ci,
-        string_assignment,
+        CargoTest, DB_JOBS, POSTGIS_IMAGE, YamlLookup, active_yaml_lines, compose_image_findings,
+        finalize_cargo_test, source_requires_spatial_ci, string_assignment,
+        workflow_image_findings, yaml_scalar_at,
     };
 
     #[test]
@@ -316,5 +498,353 @@ mod tests {
         );
         assert_eq!(lines[0], "run: cargo xtask check-spatial-ci");
         assert_eq!(lines.len(), 2);
+    }
+
+    /// The `ports` entry every fixture service carries, so a lane without an
+    /// image is still a realistic block.
+    const PORTS: &str = "        ports:\n          - 5432:5432\n";
+
+    /// The service entries for a lane that runs `image`.
+    fn running(image: &str) -> String {
+        format!("        image: {image}\n{PORTS}")
+    }
+
+    /// One workflow job whose `services.postgres` block holds `entries`.
+    /// `job` is written verbatim, so it can carry quotes.
+    fn lane(job: &str, entries: &str) -> String {
+        format!(
+            "  {job}:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n{entries}    steps:\n      - uses: actions/checkout\n"
+        )
+    }
+
+    /// A workflow with a database lane for every entry of [`DB_JOBS`], each
+    /// running `image`.
+    fn lanes_running(image: &str) -> Vec<String> {
+        DB_JOBS
+            .iter()
+            .map(|job| lane(job, &running(image)))
+            .collect()
+    }
+
+    /// Wrap job blocks into a workflow document.
+    fn workflow(jobs: &[String]) -> String {
+        format!(
+            "name: CI\njobs:\n  check:\n    runs-on: ubuntu-latest\n{}",
+            jobs.concat()
+        )
+    }
+
+    #[test]
+    fn lanes_on_the_required_image_produce_no_findings() {
+        let findings = workflow_image_findings(&workflow(&lanes_running(POSTGIS_IMAGE)));
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
+
+    #[test]
+    fn a_lane_on_another_tag_is_reported() {
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        jobs[2] = lane(DB_JOBS[2], &running("postgis/postgis:17-3.5"));
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(DB_JOBS[2]), "{findings:?}");
+        assert!(
+            findings[0].contains("postgis/postgis:17-3.5"),
+            "{findings:?}"
+        );
+        assert!(findings[0].contains(POSTGIS_IMAGE), "{findings:?}");
+    }
+
+    #[test]
+    fn a_lane_on_another_repository_is_reported() {
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        jobs[1] = lane(DB_JOBS[1], &running("postgres:17"));
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(DB_JOBS[1]), "{findings:?}");
+        assert!(findings[0].contains("postgres:17"), "{findings:?}");
+    }
+
+    #[test]
+    fn a_lane_without_an_image_is_reported() {
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        jobs[3] = lane(DB_JOBS[3], PORTS);
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(DB_JOBS[3]), "{findings:?}");
+        assert!(
+            findings[0].contains("no services.postgres.image"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_lane_is_reported() {
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        jobs.remove(4);
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(DB_JOBS[4]), "{findings:?}");
+    }
+
+    #[test]
+    fn matching_images_outside_the_service_block_do_not_count() {
+        // Every lane names the required image, but only as a step input, never
+        // as the service image: every lane must still be reported.
+        let jobs: Vec<String> = DB_JOBS
+            .iter()
+            .map(|job| {
+                format!(
+                    "  {job}:\n    services:\n      postgres:\n{PORTS}    steps:\n      - uses: some/action\n        with:\n          image: {POSTGIS_IMAGE}\n"
+                )
+            })
+            .collect();
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), DB_JOBS.len(), "findings: {findings:?}");
+    }
+
+    #[test]
+    fn a_missing_image_is_not_borrowed_from_a_quoted_sibling_job() {
+        // The first lane has no image. A quoted job id follows it directly and
+        // carries the required image one level deeper, exactly where an
+        // indentation-only scan would look for the first lane's image.
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        jobs[0] = lane(DB_JOBS[0], PORTS);
+        jobs.insert(1, lane("\"quoted-sibling\"", &running(POSTGIS_IMAGE)));
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(DB_JOBS[0]), "{findings:?}");
+        assert!(
+            findings[0].contains("no services.postgres.image"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_lane_that_repeats_its_image_key_is_reported() {
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        let repeated =
+            format!("        image: {POSTGIS_IMAGE}\n        image: {POSTGIS_IMAGE}\n{PORTS}");
+        jobs[2] = lane(DB_JOBS[2], &repeated);
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(DB_JOBS[2]), "{findings:?}");
+        assert!(findings[0].contains("more than once"), "{findings:?}");
+    }
+
+    #[test]
+    fn the_compose_service_must_run_the_required_image() {
+        let compose = |body: &str| format!("services:\n  postgres:\n{body}volumes:\n  data:\n");
+        assert!(compose_image_findings(&compose(&running(POSTGIS_IMAGE))).is_empty());
+
+        let wrong_tag = compose_image_findings(&compose(&running("postgis/postgis:17-3.5")));
+        assert_eq!(wrong_tag.len(), 1, "{wrong_tag:?}");
+        assert!(
+            wrong_tag[0].contains("postgis/postgis:17-3.5"),
+            "{wrong_tag:?}"
+        );
+
+        let no_image = compose_image_findings(&compose(PORTS));
+        assert_eq!(no_image.len(), 1, "{no_image:?}");
+        assert!(
+            no_image[0].contains("no services.postgres.image"),
+            "{no_image:?}"
+        );
+
+        // The required image on another service does not satisfy `postgres`.
+        let elsewhere =
+            format!("services:\n  postgres:\n{PORTS}  cache:\n    image: {POSTGIS_IMAGE}\n");
+        assert_eq!(compose_image_findings(&elsewhere).len(), 1);
+    }
+
+    fn scalar(text: &str) -> YamlLookup {
+        YamlLookup::Scalar(text.to_string())
+    }
+
+    #[test]
+    fn yaml_scalar_at_follows_nesting_and_ignores_comments_and_siblings() {
+        let source = "\
+# leading comment
+jobs:
+  other:
+    services:
+      postgres:
+        image: other/image:1
+      nested:
+        postgres:
+          image: nested/image:3
+  test:
+    # comment between entries
+# a comment at column zero never closes the block around it
+    services: # inline comment after a key
+      cache:
+        image: cache/image:1
+      postgres:
+        image: wanted/image:2   # trailing comment
+        ports:
+          - 5432:5432
+";
+        let image = |job: &str, service: &str| {
+            yaml_scalar_at(source, &["jobs", job, "services", service, "image"])
+        };
+        assert_eq!(image("test", "postgres"), scalar("wanted/image:2"));
+        assert_eq!(image("test", "cache"), scalar("cache/image:1"));
+        assert_eq!(image("other", "postgres"), scalar("other/image:1"));
+        // A key of the same name nested deeper in a sibling is not a child.
+        assert_eq!(
+            yaml_scalar_at(
+                source,
+                &["jobs", "other", "services", "nested", "postgres", "image"]
+            ),
+            scalar("nested/image:3")
+        );
+        assert_eq!(image("absent", "postgres"), YamlLookup::Missing);
+        assert_eq!(image("test", "absent"), YamlLookup::Missing);
+        // A key one level up, a key that is a sequence, and the empty path are
+        // not scalars.
+        assert_eq!(
+            yaml_scalar_at(source, &["jobs", "test", "services", "postgres"]),
+            YamlLookup::Missing
+        );
+        assert_eq!(
+            yaml_scalar_at(source, &["jobs", "test", "services", "postgres", "ports"]),
+            YamlLookup::Missing
+        );
+        assert_eq!(yaml_scalar_at(source, &[]), YamlLookup::Missing);
+    }
+
+    #[test]
+    fn yaml_scalar_at_unquotes_values_and_keeps_tag_colons() {
+        for (written, expected) in [
+            ("postgis/postgis:19-3.7", "postgis/postgis:19-3.7"),
+            ("\"postgis/postgis:19-3.7\"", "postgis/postgis:19-3.7"),
+            ("'postgis/postgis:19-3.7'", "postgis/postgis:19-3.7"),
+            ("postgis/postgis:19-3.7 # pinned", "postgis/postgis:19-3.7"),
+            (
+                "\"postgis/postgis:19-3.7\" # pinned",
+                "postgis/postgis:19-3.7",
+            ),
+            ("\"unterminated", "\"unterminated"),
+        ] {
+            let source = format!("services:\n  postgres:\n    image: {written}\n");
+            assert_eq!(
+                yaml_scalar_at(&source, &["services", "postgres", "image"]),
+                scalar(expected),
+                "image written as {written}"
+            );
+        }
+        // A colon that no space follows belongs to a scalar, it opens no entry.
+        assert_eq!(
+            yaml_scalar_at(
+                "services:\n  postgres:\n    image:postgis/postgis:19-3.7\n",
+                &["services", "postgres", "image"]
+            ),
+            YamlLookup::Missing
+        );
+        // A key with no text after the colon has no scalar value.
+        assert_eq!(
+            yaml_scalar_at(
+                "services:\n  postgres:\n    image:\n",
+                &["services", "postgres", "image"]
+            ),
+            YamlLookup::Missing
+        );
+    }
+
+    #[test]
+    fn yaml_scalar_at_does_not_descend_through_scalars_or_sequences() {
+        let source = "\
+jobs:
+  test:
+    services:
+      postgres: {image: flow/image:1}
+    steps:
+    - name: a sequence written at the indentation of its key
+      with:
+        image: sequence/image:1
+    run: |
+      services:
+        postgres:
+          image: block/image:1
+  indented:
+    steps:
+      - name: a sequence indented under its key
+        with:
+          image: indented/image:1
+";
+        let path = |segments: &[&str]| yaml_scalar_at(source, segments);
+        assert_eq!(
+            path(&["jobs", "test", "services", "postgres", "image"]),
+            YamlLookup::Missing
+        );
+        assert_eq!(
+            path(&["jobs", "test", "steps", "with", "image"]),
+            YamlLookup::Missing
+        );
+        assert_eq!(
+            path(&["jobs", "test", "run", "services", "postgres", "image"]),
+            YamlLookup::Missing
+        );
+        assert_eq!(
+            path(&["jobs", "indented", "steps", "with", "image"]),
+            YamlLookup::Missing
+        );
+        // A key that merely starts with a dash is a mapping entry, not a
+        // sequence entry.
+        let dashed = "jobs:\n  test:\n    -odd-key:\n      image: dashed/image:1\n";
+        assert_eq!(
+            yaml_scalar_at(dashed, &["jobs", "test", "-odd-key", "image"]),
+            scalar("dashed/image:1")
+        );
+        // A mapping-looking line that shares a sequence entry's indentation
+        // does not turn the sequence into a mapping.
+        let mixed = "jobs:\n  test:\n    steps:\n      - name: x\n      image: y\n";
+        assert_eq!(
+            yaml_scalar_at(mixed, &["jobs", "test", "steps", "image"]),
+            YamlLookup::Missing
+        );
+    }
+
+    #[test]
+    fn yaml_scalar_at_ends_a_mapping_at_the_next_line_that_is_not_deeper() {
+        // Whatever syntax the following line uses, it closes the block before
+        // it: the image below belongs to the sibling, never to `test`.
+        for sibling in [
+            "\"quoted-sibling\":",
+            "'single-quoted':",
+            "&shared anchored-sibling:",
+            "{flow-key: x}: value",
+            "? complex-key",
+            "<<: *merged",
+            "other-job:",
+        ] {
+            let source = format!(
+                "jobs:\n  test:\n    services:\n      postgres:\n        ports:\n          - 5432:5432\n  {sibling}\n    services:\n      postgres:\n        image: wanted/image:1\n"
+            );
+            assert_eq!(
+                yaml_scalar_at(&source, &["jobs", "test", "services", "postgres", "image"]),
+                YamlLookup::Missing,
+                "sibling written as {sibling}"
+            );
+        }
+    }
+
+    #[test]
+    fn yaml_scalar_at_reports_a_key_written_twice_on_the_path() {
+        let path = ["services", "postgres", "image"];
+        let twice = "services:\n  postgres:\n    image: a\n    image: b\n";
+        assert_eq!(
+            yaml_scalar_at(twice, &path),
+            YamlLookup::Duplicate("image".to_string())
+        );
+        // The repeated parent is found even when unrelated entries sit between
+        // its two occurrences.
+        let parent = "services:\n  postgres:\n    image: a\n  cache:\n    image: c\n  postgres:\n    image: a\n";
+        assert_eq!(
+            yaml_scalar_at(parent, &path),
+            YamlLookup::Duplicate("postgres".to_string())
+        );
+        // The same key name under different parents is not a repeat.
+        let apart = "services:\n  postgres:\n    image: a\n  cache:\n    image: a\n";
+        assert_eq!(yaml_scalar_at(apart, &path), scalar("a"));
     }
 }
