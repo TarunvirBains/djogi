@@ -150,11 +150,11 @@ validates its operation — filter, ordering, `DISTINCT ON` keys,
 assignments, grouping, aggregates, windows, join keys, subqueries, and the
 columns it copies, exports, or compares in a deduplicating set operation —
 before it builds SQL, sets the tenant, or returns early for empty input or a
-`none()` queryset. Typed predicates are checked before rendering against the
-clauses and relations they can reference: every SQL builder repeats the check
-for the filters, expression clauses, assignments and copied columns it
-renders, a subquery's predicate and projected column included, whichever
-path reached it; a `qualify` condition whose alias names a column of the
+`none()` queryset. Every SQL builder runs the same check before it renders
+anything, a subquery's predicate and projected column included, whichever path
+reached it — a terminal, a statement that splices its SQL in, or a SQL
+inspection helper of the `testing` feature — so none of them gets SQL the
+terminal would refuse; a `qualify` condition whose alias names a column of the
 rows it filters is refused (`DjogiError::Validation`) by the terminal and
 again by the builder that renders its outer `WHERE`. A portable
 filter — a cache boundary or a delta refresh — and a delta refresh's

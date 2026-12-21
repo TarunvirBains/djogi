@@ -19,13 +19,12 @@
 //! join keys, subqueries, and the columns it copies, exports, or compares
 //! in a deduplicating set operation — before it builds SQL, sets the
 //! tenant, or returns early for an empty input or a
-//! [`QuerySet::none`](crate::query::QuerySet::none) queryset. Typed
-//! predicates are checked before rendering against the clauses and
-//! relations they can reference: every builder repeats the check for the
-//! filters, expression clauses, assignments and copied columns it renders
-//! — a subquery's predicate and projected column are checked with the
-//! expression that carries it — whichever path reached it. A rejected
-//! operation fails with
+//! [`QuerySet::none`](crate::query::QuerySet::none) queryset. Every
+//! builder runs the same check before it renders anything — a subquery's
+//! predicate and projected column are checked with the expression that
+//! carries it — whichever path reached it: a terminal, a statement that
+//! splices the builder's SQL in, or a `testing` SQL hook, none of which
+//! gets SQL the terminal would refuse. A rejected operation fails with
 //! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
 //! sends nothing to the database. A `qualify` condition's alias, which the
 //! outer `WHERE` names bare, is likewise checked against the columns of the
