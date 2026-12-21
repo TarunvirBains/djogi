@@ -795,6 +795,20 @@ fn classify_outcome_present(
     let m_eq_p = json_equiv(models, pending_snap);
     let m_eq_s = json_equiv(models, snapshot);
     let p_eq_s = json_equiv(pending_snap, snapshot);
+    // Metadata-only difference — the snapshot records a geography index
+    // with its older build metadata while the models project the current
+    // metadata for the identical physical index. `compose` has nothing to
+    // stage for it, so this is synced unless a composed migration that
+    // adds something to the applied snapshot is waiting. The pending
+    // comparisons stay strict.
+    let m_converge_s = !m_eq_s
+        && match (models, snapshot) {
+            (Some(m), Some(s)) => json_converges(m, s),
+            _ => false,
+        };
+    if m_converge_s && (selected_pending.is_none() || p_eq_s) {
+        return None;
+    }
     if selected_pending.is_none() && m_eq_s {
         return None;
     }
@@ -874,6 +888,157 @@ fn json_equiv_inner(a: &JsonValue, b: &JsonValue) -> bool {
         }
         _ => false,
     }
+}
+
+/// [`json_equiv`] for `models` against the applied `snapshot`, except that
+/// an index the snapshot records with its older geography build metadata
+/// counts as equal to the identical projected index carrying the current
+/// metadata. One direction only; index order stays significant.
+// MIRROR: keep in lockstep with djogi::migrate::build_match::schema_equiv_converging
+fn json_converges(models: &JsonValue, snapshot: &JsonValue) -> bool {
+    let (JsonValue::Object(m), JsonValue::Object(s)) = (models, snapshot) else {
+        return false;
+    };
+    let keys: std::collections::BTreeSet<&str> =
+        m.keys().chain(s.keys()).map(String::as_str).collect();
+    keys.into_iter().all(|key| match key {
+        "generated_at" | "composed_at" => true,
+        "indexes" => match (m.get(key), s.get(key)) {
+            (Some(JsonValue::Array(projected)), Some(JsonValue::Array(applied))) => {
+                projected.len() == applied.len()
+                    && projected.iter().zip(applied).all(|(p, a)| {
+                        json_equiv_inner(p, a)
+                            || json_is_geography_index_metadata_upgrade(a, p, models)
+                    })
+            }
+            (a, b) => json_equiv(a, b),
+        },
+        _ => json_equiv(m.get(key), s.get(key)),
+    })
+}
+
+/// Whether `applied` (an index recorded in the last applied snapshot) and
+/// `projected` (the same-named index in the model inventory) are the same
+/// physical index whose only difference is the geography build metadata
+/// moving from `(null, false)` to `("postgis", true)`. The column type is
+/// read from `projected_schema`.
+// MIRROR: keep in lockstep with djogi::migrate::diff::is_geography_index_metadata_upgrade
+fn json_is_geography_index_metadata_upgrade(
+    applied: &JsonValue,
+    projected: &JsonValue,
+    projected_schema: &JsonValue,
+) -> bool {
+    let (JsonValue::Object(applied), JsonValue::Object(projected)) = (applied, projected) else {
+        return false;
+    };
+
+    // One direction only: legacy metadata applied, geography metadata
+    // projected.
+    if !matches!(json_field(applied, "extension_dependency"), JsonValue::Null)
+        || !matches!(
+            json_field(applied, "requires_out_of_transaction"),
+            JsonValue::Bool(false)
+        )
+    {
+        return false;
+    }
+    if !json_is_str(json_field(projected, "extension_dependency"), "postgis")
+        || !matches!(
+            json_field(projected, "requires_out_of_transaction"),
+            JsonValue::Bool(true)
+        )
+    {
+        return false;
+    }
+
+    // Every other recorded field must match, including the table.
+    let mut normalised = applied.clone();
+    for key in ["extension_dependency", "requires_out_of_transaction"] {
+        normalised.insert(key.to_string(), json_field(projected, key).clone());
+    }
+    if !json_equiv_inner(
+        &JsonValue::Object(normalised),
+        &JsonValue::Object(projected.clone()),
+    ) {
+        return false;
+    }
+
+    // Plain, non-unique, single-column index with default modifiers.
+    let JsonValue::Object(target) = json_field(projected, "target") else {
+        return false;
+    };
+    let Some(JsonValue::Array(columns)) = target.get("Columns") else {
+        return false;
+    };
+    let [JsonValue::Object(column)] = columns.as_slice() else {
+        return false;
+    };
+    let plain = json_is_str(json_field(projected, "kind"), "NonUnique")
+        && matches!(json_field(projected, "predicate"), JsonValue::Null)
+        && matches!(json_field(projected, "include"), JsonValue::Array(items) if items.is_empty())
+        && matches!(
+            json_field(projected, "nulls_not_distinct"),
+            JsonValue::Bool(false)
+        )
+        && matches!(json_field(column, "opclass"), JsonValue::Null)
+        && json_is_str(json_field(column, "order"), "Asc")
+        && json_is_str(json_field(column, "nulls"), "Default");
+    if !plain {
+        return false;
+    }
+
+    // The projected target column must have a scalar geography type.
+    let (JsonValue::String(table), JsonValue::String(column_name)) =
+        (json_field(projected, "table"), json_field(column, "name"))
+    else {
+        return false;
+    };
+    let JsonValue::Object(schema) = projected_schema else {
+        return false;
+    };
+    let JsonValue::Object(tables) = json_field(schema, "models") else {
+        return false;
+    };
+    let Some(JsonValue::Object(table)) = tables.get(table) else {
+        return false;
+    };
+    let JsonValue::Array(table_columns) = json_field(table, "columns") else {
+        return false;
+    };
+    table_columns.iter().any(|candidate| {
+        let JsonValue::Object(candidate) = candidate else {
+            return false;
+        };
+        json_is_str(json_field(candidate, "name"), column_name)
+            && matches!(
+                json_field(candidate, "sql_type"),
+                JsonValue::String(sql_type) if is_scalar_geography_sql_type(sql_type)
+            )
+    })
+}
+
+/// `obj[key]`, reading an absent key as `null`: for an optional field an
+/// absent key and an explicit `null` are the same schema value.
+fn json_field<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> &'a JsonValue {
+    static JSON_NULL: JsonValue = JsonValue::Null;
+    obj.get(key).unwrap_or(&JSON_NULL)
+}
+
+/// Whether `value` is the JSON string `expected`.
+fn json_is_str(value: &JsonValue, expected: &str) -> bool {
+    matches!(value, JsonValue::String(s) if s == expected)
+}
+
+/// Whether `sql_type` is a scalar PostGIS `geography(...)` type: the text
+/// `FieldSqlType::Geography` renders, ignoring ASCII case and surrounding
+/// whitespace. An array ends in `]`, so it is not scalar.
+// MIRROR: keep in lockstep with djogi::migrate::diff::is_scalar_geography_sql_type
+fn is_scalar_geography_sql_type(sql_type: &str) -> bool {
+    let lower = sql_type.trim().to_ascii_lowercase();
+    lower
+        .strip_prefix("geography(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|args| !args.is_empty())
 }
 
 // ── Frozen warning wording — must match
