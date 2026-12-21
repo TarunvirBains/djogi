@@ -165,7 +165,7 @@ jobs:
         # and all-features CI. Individual tests still create extensions per
         # database through `#[djogi_test(extensions = [...])]` or migration
         # bootstrap; image availability is not database installation.
-        image: postgis/postgis:18-3.6
+        image: postgis/postgis:19-3.7
         env:
           POSTGRES_USER: djogi
           # djogi-allow-secret: GHA service-container fixture; this Postgres
@@ -383,7 +383,7 @@ jobs:
         # and all-features CI. Individual tests still create extensions per
         # database through `#[djogi_test(extensions = [...])]` or migration
         # bootstrap; image availability is not database installation.
-        image: postgis/postgis:18-3.6
+        image: postgis/postgis:19-3.7
         env:
           POSTGRES_USER: djogi
           # djogi-allow-secret: GHA service-container fixture; this Postgres
@@ -557,7 +557,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgis/postgis:18-3.6
+        image: postgis/postgis:19-3.7
         env:
           POSTGRES_USER: djogi
           # djogi-allow-secret: GHA service-container fixture
@@ -610,7 +610,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgis/postgis:18-3.6
+        image: postgis/postgis:19-3.7
         env:
           POSTGRES_USER: djogi
           # djogi-allow-secret: GHA service-container fixture
@@ -715,13 +715,12 @@ jobs:
     services:
       postgres:
         # `postgis/postgis` provides Postgres + PostGIS preinstalled.
-        # The `:18-3.6` tag pins to Postgres 18 (Djogi's supported
-        # version) with PostGIS 3.6. The image is officially maintained
-        # by the PostGIS team and is the standard choice for CI. The
-        # `:18-3.5` tag is not published; the upstream image registry
-        # ships PostGIS 3.5 against Postgres 17 and PostGIS 3.6
-        # against Postgres 18.
-        image: postgis/postgis:18-3.6
+        # The `:19-3.7` tag pins the CI server version to Postgres 19 with
+        # PostGIS 3.7, the PostGIS release the upstream registry publishes
+        # for Postgres 19. The image is officially maintained by the
+        # PostGIS team and is the standard choice for CI. It is published
+        # for linux/amd64 only.
+        image: postgis/postgis:19-3.7
         env:
           POSTGRES_USER: djogi
           # djogi-allow-secret: GHA service-container fixture; identical

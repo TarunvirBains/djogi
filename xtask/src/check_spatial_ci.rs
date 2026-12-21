@@ -10,7 +10,7 @@ const COMPOSE: &str = "docker-compose.yml";
 const MANIFEST: &str = "tests/spatial-ci-tests.txt";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 /// The one image every database service lane must run.
-const POSTGIS_IMAGE: &str = "postgis/postgis:18-3.6";
+const POSTGIS_IMAGE: &str = "postgis/postgis:19-3.7";
 /// Workflow jobs that start a `services.postgres` container.
 const DB_JOBS: [&str; 5] = [
     "test",

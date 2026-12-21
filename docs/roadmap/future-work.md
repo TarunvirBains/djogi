@@ -104,7 +104,7 @@ Djogi is Postgres-first, so common Postgres extensions should be routed by produ
 
 Test infrastructure normalization is Phase 8.5 scope, tracked in `djogi#149`. It must keep "extension available in the image" separate from "extension created in a database":
 
-- The local `docker-compose.yml` currently uses `postgis/postgis:18-3.6`; the main GitHub Actions `check` job currently uses `postgres:18`; the dedicated spatial job uses `postgis/postgis:18-3.6`.
+- The local `docker-compose.yml` and every database-backed CI job use `postgis/postgis:19-3.7`; `cargo xtask check-spatial-ci` fails when they drift apart.
 - Ordinary contrib extensions such as `pg_trgm`, `btree_gist`, `unaccent`, `citext`, `ltree`, `pgcrypto`, and `postgres_fdw` are expected to be available in the standard Postgres/PostGIS images, but still need `CREATE EXTENSION` in each test database that uses them.
 - `pg_stat_statements` is different: meaningful production-like coverage requires `shared_preload_libraries` and a server restart or a purpose-built image.
 - `pgvector` is not part of the current local PostGIS image; any pgvector phase needs either a custom CI image, package installation, or a separate extension-enabled service.

@@ -137,7 +137,7 @@ https://github.com/TarunvirBains/HeeRanjID/issues/49.
 docker run --rm -d --name elephant-pg \
   -e POSTGRES_PASSWORD=djogi -e POSTGRES_USER=djogi \
   -e POSTGRES_DB=djogi_test -p 127.0.0.1:5432:5432 \
-  postgis/postgis:18-3.6
+  postgis/postgis:19-3.7
 
 # 2. Apply schema (destructive drop + recreate; writes a new ledger row each
 #    run — prior row data is lost). Creates .djogi-migrations-lock in cwd

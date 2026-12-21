@@ -149,7 +149,7 @@ docker-compose, example seed files, scanner self-tests.
 # credentials are intentionally weak and never accept remote connections.
 services:
   postgres:
-    image: postgis/postgis:18-3.6
+    image: postgis/postgis:19-3.7
     environment:
       POSTGRES_USER: djogi
       POSTGRES_PASSWORD: djogi
