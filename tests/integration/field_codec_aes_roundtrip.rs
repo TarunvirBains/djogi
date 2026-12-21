@@ -2166,6 +2166,103 @@ async fn forged_operands_on_encrypted_columns_are_refused_before_sql(mut ctx: dj
     assert_eq!(reloaded.token, "tok-forged");
 }
 
+/// A string operand PostgreSQL would resolve to an encrypted column without
+/// it matching the declared name — padded, quoted, inside an expression,
+/// cast, commented — is not a plain identifier and is refused, as is a name
+/// no table in the query declares, qualified or not. Each is refused before
+/// any SQL, a `none()` queryset included, and the refusal never repeats the
+/// rejected text.
+#[djogi::djogi_test(sync_models = [SecretBox])]
+async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djogi::DjogiContext) {
+    use djogi::query::{Direction, NullsOrder, OrderExpr, ProtectedOperandError};
+
+    #[track_caller]
+    fn invalid<T: std::fmt::Debug>(result: Result<T, DjogiError>, rejected: &str) {
+        match result {
+            Err(DjogiError::ProtectedOperand(ProtectedOperandError::InvalidReference {
+                ..
+            })) => {}
+            other => {
+                panic!("expected an invalid-reference refusal for {rejected:?}, got {other:?}")
+            }
+        }
+    }
+    #[track_caller]
+    fn unknown<T: std::fmt::Debug>(result: Result<T, DjogiError>) {
+        match result {
+            Err(DjogiError::ProtectedOperand(
+                ProtectedOperandError::UnknownColumn { .. }
+                | ProtectedOperandError::UnresolvedColumn { .. },
+            )) => {}
+            other => panic!("expected an unknown-column refusal, got {other:?}"),
+        }
+    }
+
+    SecretBox::create(&mut ctx, secret_box("tok-spelled", None))
+        .await
+        .expect("create");
+    for spelling in [
+        "token ",
+        " token",
+        "\"token\"",
+        "lower(token)",
+        "token::text",
+        "(token)",
+        "token -- trailing comment",
+        "secret_box_371 . token",
+    ] {
+        for qs in [SecretBox::objects(), SecretBox::objects().none()] {
+            invalid(
+                qs.clone()
+                    .group_by_sets(|_| [spelling])
+                    .annotate(|f| f.id().count())
+                    .fetch_all(&mut ctx)
+                    .await,
+                spelling,
+            );
+            invalid(
+                qs.grouping_sets(|_| vec![vec![spelling]])
+                    .annotate(|f| f.id().count())
+                    .fetch_all(&mut ctx)
+                    .await,
+                spelling,
+            );
+        }
+        // The hidden ordering constructor refuses such a spelling outright.
+        let constructed = std::panic::catch_unwind(|| {
+            OrderExpr::__from_macro_column(spelling, Direction::Asc, NullsOrder::Default)
+        });
+        assert!(constructed.is_err(), "{spelling:?} built an ordering");
+    }
+    for name in [
+        "no_such_column",
+        "secret_box_371.no_such_column",
+        "elsewhere.token",
+    ] {
+        for qs in [SecretBox::objects(), SecretBox::objects().none()] {
+            unknown(
+                qs.group_by_sets(|_| [name])
+                    .annotate(|f| f.id().count())
+                    .fetch_all(&mut ctx)
+                    .await,
+            );
+        }
+    }
+    let order =
+        OrderExpr::__from_macro_column("no_such_column", Direction::Asc, NullsOrder::Default);
+    for qs in [SecretBox::objects(), SecretBox::objects().none()] {
+        unknown(qs.order_by(|_| order.clone()).fetch_all(&mut ctx).await);
+    }
+    // A declared plain column still groups.
+    let grouped = SecretBox::objects()
+        .group_by_sets(|_| ["id"])
+        .annotate(|f| f.id().count())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("group by a declared column");
+    assert_eq!(grouped.len(), 1);
+}
+
 /// A database error formats its SQLSTATE and structural message but not
 /// the server's `DETAIL`, which quotes row values; the detail stays
 /// available through the explicit accessor.

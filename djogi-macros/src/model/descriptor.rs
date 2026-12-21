@@ -1685,6 +1685,8 @@ fn fts_descriptor_tokens(spec: &Option<FtsSpec>) -> TokenStream {
                 ::std::option::Option::Some(::djogi::descriptor::FtsDescriptor {
                     // Default generated column name. will add a
                     // `column = "..."` override; until then it is always "search".
+                    // `storage::emit_storage_model` lists the same name among the
+                    // table's columns.
                     column: "search",
                     source: #source,
                     dictionary: #dictionary,

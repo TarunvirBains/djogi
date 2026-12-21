@@ -482,13 +482,17 @@ fn check_closure_columns_against<'a, C: ClosureModel>(
         C::path_count_column(),
     ];
     let own = C::__djogi_table_storage();
-    let scope = OperandScope::root(own);
-    for column in columns {
-        check_column(&scope, column, usage)?;
-    }
     if own.is_named(C::table()) {
+        // The closure table is the model's own: every column must be one it
+        // declares.
+        let scope = OperandScope::root(own);
+        for column in columns {
+            check_column(&scope, column, usage)?;
+        }
         return Ok(());
     }
+    // `ClosureModel::table` names another relation, so the columns are that
+    // relation's — classified through the registered models mapping it.
     for model in registered {
         if !model.table_name.eq_ignore_ascii_case(C::table()) {
             continue;

@@ -1052,13 +1052,21 @@ mod tests {
                     .__sql_for_test()
                     .is_ok()
             );
+            // A foreign handle naming a column the arm's table does not
+            // declare cannot be classified, so it is refused.
             let forged: QuerySet<Ledger> = QuerySet::new()
                 .filter(|_| FieldRef::<Vault, String>::new("token").eq("x".to_string()));
             assert!(
-                union_as::<Entry, _, _>(right, forged)
-                    .__sql_for_test()
-                    .is_ok(),
-                "`ledgers` has no `token` column, so a foreign handle names nothing stored"
+                matches!(
+                    union_as::<Entry, _, _>(right, forged).__sql_for_test(),
+                    Err(DjogiError::ProtectedOperand(
+                        ProtectedOperandError::UnknownColumn {
+                            reference: "token",
+                            ..
+                        }
+                    ))
+                ),
+                "`ledgers` has no `token` column"
             );
         }
     }

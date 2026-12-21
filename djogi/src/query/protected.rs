@@ -32,16 +32,30 @@
 //! unquoted identifier's ASCII letters to lowercase, so every name compares
 //! ASCII case-insensitively: `TOKEN` refers to the column `token`.
 //!
+//! - Every reference must have the shape generated SQL addresses unquoted:
+//!   a name — an ASCII letter or underscore followed by ASCII letters,
+//!   digits or underscores, at most 63 bytes — optionally qualified by one
+//!   such name. Anything else (whitespace, quotes, an expression, a cast, a
+//!   comment, a longer name PostgreSQL would truncate) is SQL text, not a
+//!   column name, and fails closed with
+//!   [`ProtectedOperandError::InvalidReference`]: PostgreSQL could resolve
+//!   it to a column the comparison below never saw. Arbitrary SQL belongs
+//!   on the raw SQL surface.
 //! - A bare name resolves innermost-first: the first table in scope that
 //!   declares the column decides its classification. A name no table in
-//!   scope declares is not a stored column (an annotation or result alias)
-//!   and needs no check.
+//!   scope declares fails closed with
+//!   [`ProtectedOperandError::UnknownColumn`]: every operand the typed
+//!   surface builds names a declared column, and a synthetic column a table
+//!   physically holds — the tsvector `#[model(fts = ...)]` generates — is
+//!   listed among the table's columns.
 //! - A qualified name (`table.column`, or `alias.column`) resolves through
-//!   the table or alias it names. A qualifier naming nothing in scope fails
-//!   closed with [`ProtectedOperandError::UnresolvedColumn`]: the reference
-//!   cannot be classified, so it is not trusted.
+//!   the table or alias it names, and the column must be one that table
+//!   declares. A qualifier naming nothing in scope fails closed with
+//!   [`ProtectedOperandError::UnresolvedColumn`]: the reference cannot be
+//!   classified, so it is not trusted.
 //! - An outer reference carries the model it was built for and is
-//!   classified against that model's table as well.
+//!   classified against that model's table as well; it must name a column
+//!   of that table.
 //!
 //! A table's classification comes from its `#[model]` storage record —
 //! for a proxy, its storage owner's full column set — so a column the
@@ -167,6 +181,44 @@ pub enum ProtectedOperandError {
         table: &'static str,
         /// The unresolved reference as written.
         reference: &'static str,
+        /// How the query used it.
+        usage: OperandUse,
+    },
+    /// A column reference names no column of the tables it can resolve to,
+    /// so what PostgreSQL would resolve it to cannot be classified.
+    #[error(
+        "column reference `{reference}` used as {usage} in a query on `{model}` (table \
+         `{table}`) names no column of the tables in the query, so its at-rest \
+         classification cannot be checked — reference the column through the model's \
+         field handles"
+    )]
+    #[non_exhaustive]
+    UnknownColumn {
+        /// Rust type name of the model the query runs on (for an outer
+        /// reference, the model it was built for).
+        model: &'static str,
+        /// That model's table.
+        table: &'static str,
+        /// The unknown reference as written.
+        reference: &'static str,
+        /// How the query used it.
+        usage: OperandUse,
+    },
+    /// A column reference is not a plain, optionally qualified identifier,
+    /// so it is SQL text PostgreSQL could resolve to any column. The text is
+    /// not repeated: it can carry anything.
+    #[error(
+        "a column reference used as {usage} in a query on `{model}` (table `{table}`) is not \
+         a plain identifier — an ASCII letter or underscore followed by ASCII letters, digits \
+         or underscores, at most 63 bytes, optionally qualified by one such name — so it \
+         cannot be classified; SQL text belongs on the raw SQL surface"
+    )]
+    #[non_exhaustive]
+    InvalidReference {
+        /// Rust type name of the model the query runs on.
+        model: &'static str,
+        /// That model's table.
+        table: &'static str,
         /// How the query used it.
         usage: OperandUse,
     },
@@ -334,7 +386,10 @@ impl OperandScope {
 
     /// Resolve `reference` as PostgreSQL would resolve it in this scope.
     fn resolve(&self, reference: &'static str) -> Resolution {
-        if let Some((qualifier, column)) = reference.rsplit_once('.') {
+        let Some((qualifier, column)) = parse_reference(reference) else {
+            return Resolution::Invalid;
+        };
+        if let Some(qualifier) = qualifier {
             let Some(frame) = self
                 .frames
                 .iter()
@@ -343,46 +398,70 @@ impl OperandScope {
             else {
                 return Resolution::Unresolved;
             };
-            return frame
-                .storage
-                .column(column)
-                .map_or(Resolution::NotStored, |c| {
-                    Resolution::Column(frame.storage, c)
-                });
+            return frame_column(&frame.storage, column);
         }
         let frames = match self.bare {
             Bare::Root => &self.frames[..1],
             Bare::InnermostFirst | Bare::EverySide => &self.frames[..],
         };
-        let mut declaring = frames
-            .iter()
-            .rev()
-            .filter_map(|frame| frame.storage.column(reference).map(|c| (frame.storage, c)));
-        if self.bare == Bare::EverySide {
-            // Prefer a side that declares the name encrypted.
-            let all: Vec<_> = declaring.collect();
-            return all
+        let mut declaring =
+            frames
                 .iter()
-                .find(|(_, c)| c.codec.is_some())
-                .or(all.first())
-                .map_or(Resolution::NotStored, |(storage, c)| {
-                    Resolution::Column(*storage, c)
+                .rev()
+                .filter_map(|frame| match frame_column(&frame.storage, column) {
+                    Resolution::Unknown => None,
+                    resolved => Some(resolved),
                 });
+        let resolved = if self.bare == Bare::EverySide {
+            // Prefer a side that declares the name encrypted.
+            let all: Vec<Resolution> = declaring.collect();
+            let encrypted = all
+                .iter()
+                .position(|r| matches!(r, Resolution::Column(_, c) if c.codec.is_some()));
+            match encrypted {
+                Some(at) => all.into_iter().nth(at),
+                None => all.into_iter().next(),
+            }
+        } else {
+            declaring.next()
+        };
+        resolved.unwrap_or(Resolution::Unknown)
+    }
+}
+
+/// How `column` resolves in one table's storage.
+fn frame_column(storage: &TableStorage, column: &str) -> Resolution {
+    match storage.column(column) {
+        Some(declared) => Resolution::Column(*storage, declared),
+        // A hand-written fixture model lists no columns and can hold no
+        // ciphertext: any well-formed name is one of its plain columns.
+        None if !storage.classified => Resolution::Unclassified,
+        None => Resolution::Unknown,
+    }
+}
+
+/// `reference` split into its optional qualifier and its column, when both
+/// have the shape generated SQL addresses unquoted (see the module docs).
+fn parse_reference(reference: &str) -> Option<(Option<&str>, &str)> {
+    let plain = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
+    match reference.split_once('.') {
+        Some((qualifier, column)) => {
+            (plain(qualifier) && plain(column)).then_some((Some(qualifier), column))
         }
-        declaring
-            .next()
-            .map_or(Resolution::NotStored, |(storage, c)| {
-                Resolution::Column(storage, c)
-            })
+        None => plain(reference).then_some((None, reference)),
     }
 }
 
 enum Resolution {
     Column(TableStorage, &'static StorageColumn),
-    /// No table in scope declares the name: an alias, not a stored column.
-    NotStored,
+    /// A column of a table that lists no storage (a hand-written fixture).
+    Unclassified,
+    /// No table in scope declares the name.
+    Unknown,
     /// The qualifier names nothing in scope.
     Unresolved,
+    /// Not a plain, optionally qualified identifier.
+    Invalid,
 }
 
 /// Whether a reference is the direct operand of a null test.
@@ -415,32 +494,56 @@ fn check_reference(
     usage: OperandUse,
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
+    let root = scope.root_storage();
     match scope.resolve(reference) {
         Resolution::Column(storage, column) => encrypted(storage, column, usage, null_test),
-        Resolution::NotStored => Ok(()),
-        Resolution::Unresolved => {
-            let root = scope.root_storage();
-            Err(ProtectedOperandError::UnresolvedColumn {
-                model: root.model,
-                table: root.table,
-                reference,
-                usage,
-            })
-        }
+        Resolution::Unclassified => Ok(()),
+        Resolution::Unknown => Err(ProtectedOperandError::UnknownColumn {
+            model: root.model,
+            table: root.table,
+            reference,
+            usage,
+        }),
+        Resolution::Unresolved => Err(ProtectedOperandError::UnresolvedColumn {
+            model: root.model,
+            table: root.table,
+            reference,
+            usage,
+        }),
+        Resolution::Invalid => Err(ProtectedOperandError::InvalidReference {
+            model: root.model,
+            table: root.table,
+            usage,
+        }),
     }
 }
 
-/// Check `column` against the table of the model a reference was built
-/// for.
+/// Check `column` — a bare name — against the table `owner` describes: the
+/// table of the model a reference was built for, or the table a qualifier
+/// named. The column must be one that table declares.
 fn check_owner_column(
     owner: TableStorage,
     column: &'static str,
     usage: OperandUse,
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
-    owner.column(column).map_or(Ok(()), |declared| {
-        encrypted(owner, declared, usage, null_test)
-    })
+    if crate::ident::check_plain_ident(column, false).is_err() {
+        return Err(ProtectedOperandError::InvalidReference {
+            model: owner.model,
+            table: owner.table,
+            usage,
+        });
+    }
+    match frame_column(&owner, column) {
+        Resolution::Column(storage, declared) => encrypted(storage, declared, usage, null_test),
+        Resolution::Unclassified => Ok(()),
+        _ => Err(ProtectedOperandError::UnknownColumn {
+            model: owner.model,
+            table: owner.table,
+            reference: column,
+            usage,
+        }),
+    }
 }
 
 /// An unqualified outer reference: PostgreSQL resolves the bare name
@@ -686,10 +789,7 @@ pub(crate) fn check_expr(
         // `EXCLUDED.column` names the row proposed for the statement's
         // target table, the outermost table in scope.
         ExprNode::Excluded { column } => {
-            let target = scope.root_storage();
-            target.column(column).map_or(Ok(()), |declared| {
-                encrypted(target, declared, usage, NullTest::No)
-            })
+            check_owner_column(scope.root_storage(), column, usage, NullTest::No)
         }
         ExprNode::TsMatch { column, .. }
         | ExprNode::TsRank { column, .. }
@@ -753,9 +853,7 @@ fn check_qualified(
             usage,
         });
     };
-    frame.storage.column(column).map_or(Ok(()), |declared| {
-        encrypted(frame.storage, declared, usage, null_test)
-    })
+    check_owner_column(frame.storage, column, usage, null_test)
 }
 
 fn check_subquery(scope: &OperandScope, node: &SubqueryNode) -> Result<(), ProtectedOperandError> {
@@ -1337,9 +1435,100 @@ mod tests {
                 ..
             })
         ));
-        // A bare name no table declares is an alias, not a stored column.
+        // A bare name no table declares is refused; a qualified name must
+        // name a declared column too.
         let alias = Condition::Leaf(Leaf::new("total_spend", LookupOp::Gt, FilterValue::I64(1)));
-        assert_eq!(check_queryset(&vault_qs(alias)), Ok(()));
+        assert!(matches!(
+            check_queryset(&vault_qs(alias)),
+            Err(ProtectedOperandError::UnknownColumn {
+                reference: "total_spend",
+                usage: OperandUse::Predicate,
+                ..
+            })
+        ));
+        let missing = Condition::Leaf(Leaf::new(
+            "vaults.total_spend",
+            LookupOp::Gt,
+            FilterValue::I64(1),
+        ));
+        assert!(matches!(
+            check_queryset(&vault_qs(missing)),
+            Err(ProtectedOperandError::UnknownColumn {
+                reference: "vaults.total_spend",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "order column")]
+    fn the_hidden_ordering_constructor_refuses_sql_text() {
+        let _ = OrderExpr::__from_macro_column(
+            "token desc, label",
+            crate::query::Direction::Asc,
+            crate::query::NullsOrder::Default,
+        );
+    }
+
+    /// Every spelling PostgreSQL could resolve to a column without matching
+    /// a declared name — whitespace, quotes, expressions, casts, comments,
+    /// a name it would truncate, a doubly qualified name — fails closed,
+    /// and the refusal never repeats the text.
+    #[test]
+    fn references_that_are_not_plain_identifiers_are_refused() {
+        let scope = OperandScope::of::<Vault>();
+        let truncated: &'static str = Box::leak(format!("{}x", "a".repeat(63)).into_boxed_str());
+        for reference in [
+            "token ",
+            " token",
+            "\"token\"",
+            "\"TOKEN\"",
+            "lower(token)",
+            "token::text",
+            "(token)",
+            "token -- comment",
+            "token/**/",
+            "vaults . token",
+            "vaults.\"token\"",
+            "public.vaults.token",
+            "1",
+            "",
+            "token,label",
+            "U&\"token\"",
+            truncated,
+        ] {
+            for usage in [
+                OperandUse::Grouping,
+                OperandUse::Ordering,
+                OperandUse::JoinKey,
+            ] {
+                let refused = check_column(&scope, reference, usage);
+                assert_eq!(
+                    refused,
+                    Err(ProtectedOperandError::InvalidReference {
+                        model: "Vault",
+                        table: "vaults",
+                        usage,
+                    }),
+                    "{reference:?}"
+                );
+            }
+            let leaf = Condition::Leaf(Leaf::new(reference, LookupOp::Eq, FilterValue::I64(1)));
+            assert!(
+                matches!(
+                    check_queryset(&vault_qs(leaf)),
+                    Err(ProtectedOperandError::InvalidReference { .. })
+                ),
+                "{reference:?}"
+            );
+        }
+        let text = ProtectedOperandError::InvalidReference {
+            model: "Vault",
+            table: "vaults",
+            usage: OperandUse::Grouping,
+        }
+        .to_string();
+        assert!(!text.contains("token"), "{text}");
     }
 
     #[test]

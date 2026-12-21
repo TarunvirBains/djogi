@@ -109,8 +109,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DjogiError::ProtectedOperand(ProtectedOperandError)`, which names the
   model, table, column and use and never a value. References resolve as
   PostgreSQL resolves them — names compare ASCII case-insensitively because
-  generated SQL is unquoted, so `TOKEN` reaches the column `token`; a
-  qualified reference to a table outside the query fails closed.
+  generated SQL is unquoted, so `TOKEN` reaches the column `token` — and
+  every reference that cannot be classified fails closed: a qualified
+  reference to a table outside the query (`UnresolvedColumn`), a name no
+  table in the query declares (`UnknownColumn`; the tsvector column
+  `#[model(fts = ...)]` generates is listed among its table's columns), and
+  any string that is not a plain, optionally
+  qualified identifier (`InvalidReference`) — a padded, quoted, cast or
+  commented spelling, an expression, or a name PostgreSQL would truncate,
+  any of which PostgreSQL could still resolve to an encrypted column. The
+  hidden `OrderExpr::__from_macro_column` constructor now panics on such
+  text, like the hidden field-handle constructors.
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
   in typed bulk updates. A clear operation leaves subsequent bind positions intact.

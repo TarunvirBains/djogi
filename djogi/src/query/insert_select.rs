@@ -3414,7 +3414,13 @@ mod tests {
         let err = stmt.validate_execute().unwrap_err();
         assert!(
             matches!(err, DjogiError::Validation(ref m)
-                if m.contains("not a column") || m.contains("not a valid Postgres identifier")),
+                if m.contains("not a column") || m.contains("not a valid Postgres identifier"))
+                || matches!(
+                    err,
+                    DjogiError::ProtectedOperand(
+                        crate::query::ProtectedOperandError::InvalidReference { .. }
+                    )
+                ),
             "a non-identifier conflict column must be rejected, got: {err:?}"
         );
     }

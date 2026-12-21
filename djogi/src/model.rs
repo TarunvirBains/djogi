@@ -281,15 +281,14 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// `#[model]` overrides this with the model's
     /// [`StorageModel`](crate::storage_identity::StorageModel) table
     /// columns. The default — reached only by hand-written `Model` impls,
-    /// which the seal confines to Djogi's own test fixtures — declares no
-    /// columns: such a model has no generated codec, so none of its columns
-    /// can hold ciphertext.
+    /// which the seal confines to Djogi's own test fixtures — is
+    /// unclassified: it lists no columns, since such a model has no
+    /// generated codec and none of its columns can hold ciphertext.
     #[doc(hidden)]
     fn __djogi_table_storage() -> crate::storage_identity::TableStorage {
-        crate::storage_identity::TableStorage::new(
+        crate::storage_identity::TableStorage::unclassified(
             ::core::any::type_name::<Self>(),
             Self::table_name(),
-            &[],
         )
     }
 

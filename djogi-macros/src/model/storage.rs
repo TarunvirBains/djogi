@@ -270,13 +270,34 @@ impl StorageFields {
         };
         // A proxy's table holds every column its storage owner declares,
         // including ones the proxy does not map; queries classify column
-        // references against that full set.
-        let table_columns = match &model_attrs.proxy_for {
-            Some(parent) => quote! {
+        // references against that full set. An owner's table also holds the
+        // tsvector column `#[model(fts = ...)]` generates, a plain column
+        // the model declares no field for.
+        let table_columns = match (&model_attrs.proxy_for, &model_attrs.fts) {
+            (Some(parent), _) => quote! {
                 const TABLE_COLUMNS: &'static [::djogi::__private::StorageColumn] =
                     <#parent as ::djogi::__private::StorageModel>::TABLE_COLUMNS;
             },
-            None => TokenStream::new(),
+            (None, Some(_)) => {
+                let declared = self.fields.iter().map(|f| {
+                    let column = f.column.as_str();
+                    let codec = codec_tokens(f);
+                    let nullable = f.shape.is_nullable();
+                    quote! { ::djogi::__private::StorageColumn::new(#column, #codec, #nullable) }
+                });
+                // The generated column's name (see `FtsDescriptor::column`).
+                quote! {
+                    const TABLE_COLUMNS: &'static [::djogi::__private::StorageColumn] = &[
+                        #(#declared,)*
+                        ::djogi::__private::StorageColumn::new(
+                            "search",
+                            ::core::option::Option::None,
+                            true
+                        ),
+                    ];
+                }
+            }
+            (None, None) => TokenStream::new(),
         };
         // The cache classification `CacheEligible` follows from: eligible
         // for a model with a primary key that maps no encrypted field (the
@@ -482,6 +503,38 @@ mod tests {
             emitted.contains("constSTORAGE_EVENTS:bool=false;"),
             "{emitted}"
         );
+    }
+
+    #[test]
+    fn an_owners_table_columns_include_its_generated_fts_column() {
+        let (fields, item, attrs) = build_with_item(
+            quote! { table = "books", fts(source = "title", dictionary = "english") },
+            quote! { pub struct Book { pub title: String } },
+        );
+        let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+        let table_columns = emitted
+            .split("constTABLE_COLUMNS")
+            .nth(1)
+            .unwrap_or_else(|| panic!("an explicit TABLE_COLUMNS: {emitted}"));
+        assert!(
+            table_columns.contains(
+                "::djogi::__private::StorageColumn::new(\"title\",::core::option::Option::None,false)"
+            ),
+            "{emitted}"
+        );
+        assert!(
+            table_columns.contains(
+                "::djogi::__private::StorageColumn::new(\"search\",::core::option::Option::None,true)"
+            ),
+            "{emitted}"
+        );
+        // The model's own columns stay its declared fields.
+        let storage_columns = emitted
+            .split("constSTORAGE_COLUMNS")
+            .nth(1)
+            .and_then(|rest| rest.split("constTABLE_COLUMNS").next())
+            .expect("STORAGE_COLUMNS");
+        assert!(!storage_columns.contains("\"search\""), "{emitted}");
     }
 
     #[test]

@@ -101,6 +101,13 @@ pub struct TableStorage {
     /// Whether the storage owner publishes outbox events
     /// ([`StorageModel::STORAGE_EVENTS`]).
     pub owner_events: bool,
+    /// Whether `columns` lists every column of the table. `true` for every
+    /// `#[model]`-generated record. `false` only for the record of a
+    /// hand-written `Model` impl — which the seal confines to Djogi's own
+    /// test fixtures — that declares no storage: such a model has no
+    /// generated codec, so none of its columns can hold ciphertext, and a
+    /// reference to it cannot be resolved against a column list.
+    pub classified: bool,
 }
 
 impl TableStorage {
@@ -117,6 +124,18 @@ impl TableStorage {
             columns,
             owner: model,
             owner_events: false,
+            classified: true,
+        }
+    }
+
+    /// The record of a model that declares no storage — the default of
+    /// `Model::__djogi_table_storage`, reached only by hand-written `Model`
+    /// impls. See [`Self::classified`].
+    #[doc(hidden)]
+    pub const fn unclassified(model: &'static str, table: &'static str) -> Self {
+        Self {
+            classified: false,
+            ..Self::new(model, table, &[])
         }
     }
 

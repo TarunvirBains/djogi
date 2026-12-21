@@ -315,11 +315,17 @@ impl OrderExpr {
     /// the [`crate::query::Condition::__from_raw_sql_fragment`] pattern
     /// from the same task.
     /// Not part of the user-facing API. The macro never quotes the
-    /// `column` argument at the call site, but `#[model(default_order)]`
-    /// only accepts a parsed `syn::Ident` (validated against the
+    /// `column` argument at the call site; `#[model(default_order)]` only
+    /// accepts a parsed `syn::Ident` (validated against the
     /// unquoted-identifier byte grammar in
-    /// `model::proxy::parse_default_order_list`), so an out-of-grammar
-    /// column name cannot reach this constructor.
+    /// `model::proxy::parse_default_order_list`), and this constructor
+    /// checks the same grammar itself, so no other caller can emit SQL text
+    /// as an ordering key.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `column` is not a plain identifier, exactly as the
+    /// generated field handles do (see [`crate::ident::assert_plain_ident`]).
     #[doc(hidden)]
     #[must_use]
     pub fn __from_macro_column(
@@ -327,6 +333,7 @@ impl OrderExpr {
         direction: Direction,
         nulls: NullsOrder,
     ) -> Self {
+        crate::ident::assert_plain_ident(column, "order column");
         OrderExpr::Column {
             column,
             direction,

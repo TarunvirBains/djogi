@@ -153,8 +153,24 @@ it builds SQL, sets the tenant, or returns early for empty input or a
 model, table, column and use, never a value; nothing reaches the database.
 Column references resolve the way PostgreSQL resolves them (a subquery's own
 columns shadow the enclosing query's, and unquoted names fold case, so
-`TOKEN` names `token`), and a qualified reference to a table outside the
-query is refused rather than trusted.
+`TOKEN` names `token`), and a reference that cannot be classified is refused
+rather than trusted:
+
+- a string that is not a plain, optionally qualified identifier — padded
+  (`"token "`), quoted (`"\"token\""`), an expression (`"lower(token)"`), a
+  cast, a comment, a name longer than PostgreSQL keeps — is SQL text
+  PostgreSQL could still resolve to `token`, so it fails with
+  `ProtectedOperandError::InvalidReference`, which does not repeat the text.
+  The hidden ordering constructor refuses such text when it is built, as the
+  hidden field-handle constructors do;
+- a name no table in the query declares, bare or qualified, fails with
+  `ProtectedOperandError::UnknownColumn` (the tsvector column
+  `#[model(fts = ...)]` generates counts as one of the table's columns);
+- a qualifier naming a table outside the query fails with
+  `ProtectedOperandError::UnresolvedColumn`.
+
+These checks run before any early return too, so a `none()` queryset is
+refused the same way.
 
 ### SQL transfers never carry an encrypted column
 
