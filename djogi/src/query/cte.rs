@@ -911,7 +911,15 @@ fn push_consumer_where<M: Model + FromPgRow>(
             acc.push_sql(" WHERE NOT ");
             acc.push_sql(mark);
             acc.push_sql(" AND ");
-            crate::query::sql::push_consumer_predicate_only::<M>(acc, &cte.consumer)
+            // Checked in the consumer's scope, which the cycle mark belongs
+            // to as well.
+            let scope = cte.consumer_scope().ok_or_else(|| {
+                DjogiError::Validation(
+                    "CTE query has no consumer target — call `.from_cte(<name>)` before a terminal"
+                        .to_string(),
+                )
+            })?;
+            crate::query::sql::push_checked_predicate::<M>(acc, &cte.consumer.condition, &scope)
                 .map_err(DjogiError::from)?;
         }
         (Some(mark), false) => {

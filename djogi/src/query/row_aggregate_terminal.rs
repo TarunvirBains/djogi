@@ -123,9 +123,8 @@ where
     // model column must be rejected at the terminal level.
     let inner = build_spatial_row_select_with_annotations_for_fetch(
         &aqs.qs,
-        |acc| {
-            aqs.aggregates.push_plain_columns(acc);
-        },
+        &aqs.aggregates,
+        |aggregates, acc| aggregates.push_plain_columns(acc),
         aqs.qualify.as_ref(),
     )?;
 

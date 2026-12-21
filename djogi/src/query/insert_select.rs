@@ -1975,6 +1975,70 @@ impl<S: Model, T: Model> std::fmt::Debug for InsertSelectStmt<S, T> {
     }
 }
 
+/// Validate every column an `INSERT ... SELECT` reads or writes against
+/// columns encrypted at rest — see [`InsertSelectStmt`]'s validation. Its
+/// terminals and its SQL builder both run this before any SQL.
+pub(crate) fn check_insert_select_operands<S: Model, T: Model>(
+    source_qs: &QuerySet<S>,
+    columns: &[InsertSelectColumn<S, T>],
+    on_conflict: Option<&OnConflictClause<S, T>>,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    use crate::query::protected::{
+        OperandScope, OperandUse, check_column, check_conflict_constraint, check_expr,
+        check_queryset,
+    };
+    check_queryset(source_qs)?;
+    let source = OperandScope::of::<S>();
+    let target = OperandScope::of::<T>();
+    for column in columns {
+        check_column(&target, column.target_column, OperandUse::InsertTarget)?;
+        check_expr(&source, &column.source, OperandUse::CopySource)?;
+    }
+    let Some(clause) = on_conflict else {
+        return Ok(());
+    };
+    match &clause.target {
+        Some(ConflictTarget::Columns {
+            columns,
+            inference_predicate,
+        }) => {
+            for column in columns {
+                check_column(&target, column, OperandUse::ConflictTarget)?;
+            }
+            if let Some(predicate) = inference_predicate {
+                check_expr(&target, &predicate.node, OperandUse::Predicate)?;
+            }
+        }
+        Some(ConflictTarget::Constraint {
+            name,
+            inference_predicate,
+        }) => {
+            check_conflict_constraint(T::__djogi_table_storage(), T::descriptor, name)?;
+            if let Some(predicate) = inference_predicate {
+                check_expr(&target, &predicate.node, OperandUse::Predicate)?;
+            }
+        }
+        None => {}
+    }
+    if let ConflictAction::DoUpdate {
+        assignments,
+        where_clause,
+    } = &clause.action
+    {
+        // `SET <column>` names a target column, unqualified; the values
+        // and the `WHERE` render in the update's own scope.
+        let update = conflict_update_scope::<T>();
+        for assignment in assignments {
+            check_column(&target, assignment.target_column, OperandUse::Assignment)?;
+            check_expr(&update, assignment.value_node(), OperandUse::Expression)?;
+        }
+        if let Some(condition) = where_clause {
+            check_expr(&update, &condition.node, OperandUse::Predicate)?;
+        }
+    }
+    Ok(())
+}
+
 /// The scope of an `ON CONFLICT ... DO UPDATE` clause's `SET` values and
 /// `WHERE`: the target table, named by its table name — which the statement
 /// qualifies the target's column names with — and `excluded`, the row
@@ -2010,60 +2074,7 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// constraint the target model declares; see
     /// [`crate::query::protected::check_conflict_constraint`].
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
-        use crate::query::protected::{
-            OperandScope, OperandUse, check_column, check_conflict_constraint, check_expr,
-            check_queryset,
-        };
-        check_queryset(&self.source)?;
-        let source = OperandScope::of::<S>();
-        let target = OperandScope::of::<T>();
-        for column in &self.columns {
-            check_column(&target, column.target_column, OperandUse::InsertTarget)?;
-            check_expr(&source, &column.source, OperandUse::CopySource)?;
-        }
-        let Some(clause) = &self.on_conflict else {
-            return Ok(());
-        };
-        match &clause.target {
-            Some(ConflictTarget::Columns {
-                columns,
-                inference_predicate,
-            }) => {
-                for column in columns {
-                    check_column(&target, column, OperandUse::ConflictTarget)?;
-                }
-                if let Some(predicate) = inference_predicate {
-                    check_expr(&target, &predicate.node, OperandUse::Predicate)?;
-                }
-            }
-            Some(ConflictTarget::Constraint {
-                name,
-                inference_predicate,
-            }) => {
-                check_conflict_constraint(T::__djogi_table_storage(), T::descriptor, name)?;
-                if let Some(predicate) = inference_predicate {
-                    check_expr(&target, &predicate.node, OperandUse::Predicate)?;
-                }
-            }
-            None => {}
-        }
-        if let ConflictAction::DoUpdate {
-            assignments,
-            where_clause,
-        } = &clause.action
-        {
-            // `SET <column>` names a target column, unqualified; the values
-            // and the `WHERE` render in the update's own scope.
-            let update = conflict_update_scope::<T>();
-            for assignment in assignments {
-                check_column(&target, assignment.target_column, OperandUse::Assignment)?;
-                check_expr(&update, assignment.value_node(), OperandUse::Expression)?;
-            }
-            if let Some(condition) = where_clause {
-                check_expr(&update, &condition.node, OperandUse::Predicate)?;
-            }
-        }
-        Ok(())
+        check_insert_select_operands(&self.source, &self.columns, self.on_conflict.as_ref())
     }
 
     /// Validate the column mapping and source-queryset state.

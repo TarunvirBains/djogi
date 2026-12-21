@@ -890,7 +890,7 @@ pub(crate) struct ErasedSubqueryPredicate(std::sync::Arc<dyn SubqueryPredicateEm
 /// Internal trait the `ErasedSubqueryPredicate` dispatches through. Each
 /// concrete implementer carries a `Q<T>` for one specific `T: Model`
 /// and emits SQL through the direct walker
-/// (`crate::query::sql::emit_q::<T>`).
+/// (`crate::query::sql::emit_subquery_q::<T>`).
 /// Subquery emission threads the caller's `SqlEmitContext`. This keeps
 /// lateral-scope metadata alive for nested expression/subquery emission
 /// while preserving the existing column-qualification behavior: subquery
@@ -931,7 +931,7 @@ impl<T: crate::model::Model> SubqueryPredicateEmitter for TypedSubqueryPredicate
         acc: &mut crate::pg::accumulator::SqlAccumulator,
         ctx: crate::query::portable::SqlEmitContext,
     ) -> Result<(), crate::query::portable::PortablePredicateError> {
-        crate::query::sql::emit_q::<T>(acc, &self.q, ctx)
+        crate::query::sql::emit_subquery_q::<T>(acc, &self.q, ctx)
     }
 
     fn fmt_debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -572,8 +572,9 @@ impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTup
     /// Validate the grouped query's filter, grouping keys and sets,
     /// aggregates, `HAVING`, ordering and spatial source column against
     /// columns encrypted at rest, each in the scope its clause renders in
-    /// ([`Self::clause_scopes`]).
-    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+    /// ([`Self::clause_scopes`]). The terminal runs this before any SQL,
+    /// and every grouped builder again before it renders a clause.
+    pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::OperandUse;
         use crate::query::protected::{
             check_column, check_expr, check_orderings, check_queryset_in,

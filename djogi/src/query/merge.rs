@@ -283,57 +283,7 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
     /// supplied source would reach, and the source queryset's filter and
     /// ordering are checked against the source model.
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
-        use crate::query::protected::{
-            FieldNames, OperandScope, OperandUse, check_column, check_expr, check_queryset,
-        };
-        // The source's own filter and ordering render inside its subquery,
-        // over the source table alone.
-        check_queryset(&self.source)?;
-        // `UPDATE SET <column>` and `INSERT (<column>)` name the target
-        // table's columns, unqualified.
-        let target = OperandScope::of::<T>();
-        // `ON tgt.<column> = __djogi_src.<column>` sees both relations.
-        let on = merge_scope::<S, T>(None);
-        let target_keys = on.rendering_fields(FieldNames::Qualified(TGT_ALIAS));
-        let source_keys = on.rendering_fields(FieldNames::Qualified(SRC_ALIAS));
-        for key in &self.on {
-            check_column(&target_keys, key.target_col, OperandUse::JoinKey)?;
-            check_column(&source_keys, key.source_col, OperandUse::JoinKey)?;
-        }
-        for branch in &self.branches {
-            // A branch condition and action expression render with the
-            // target's column names qualified `tgt.`, among the relations
-            // the branch kind makes visible; a source field renders
-            // `__djogi_src.<column>`.
-            let scope = merge_scope::<S, T>(Some(branch.match_kind));
-            let sources = scope.rendering_fields(FieldNames::Qualified(SRC_ALIAS));
-            let check_value = |value: &MergeValue<S, T>| match value {
-                MergeValue::Literal(..) => Ok(()),
-                MergeValue::SourceField(column, _) => {
-                    check_column(&sources, column, OperandUse::CopySource)
-                }
-                MergeValue::TargetExpr(node, _) => check_expr(&scope, node, OperandUse::Expression),
-            };
-            if let Some(condition) = &branch.condition {
-                check_expr(&scope, &condition.node, OperandUse::Predicate)?;
-            }
-            match &branch.action {
-                MergeAction::Update(updates) => {
-                    for update in updates {
-                        check_column(&target, update.target_col, OperandUse::Assignment)?;
-                        check_value(&update.value)?;
-                    }
-                }
-                MergeAction::Insert(columns) => {
-                    for column in columns {
-                        check_column(&target, column.target_col, OperandUse::InsertTarget)?;
-                        check_value(&column.value)?;
-                    }
-                }
-                MergeAction::Delete | MergeAction::_Marker(_) => {}
-            }
-        }
-        Ok(())
+        check_merge_operands(&self.source, &self.on, &self.branches)
     }
 
     fn validate(&self) -> Result<(), DjogiError> {
@@ -646,6 +596,67 @@ fn check_source_only_expr(
             reason: format!("{context} uses an unsupported expression shape"),
         }),
     }
+}
+
+/// Validate every column a `MERGE` reads or writes against columns
+/// encrypted at rest — see [`MergeStmt`]'s validation. Its terminal and its
+/// SQL builder both run this before any SQL.
+pub(crate) fn check_merge_operands<S: Model + FromPgRow, T: Model>(
+    source_qs: &QuerySet<S>,
+    on_keys: &[MergeOnEq<S, T>],
+    branches: &[MergeBranch<S, T>],
+) -> Result<(), crate::query::ProtectedOperandError> {
+    use crate::query::protected::{
+        FieldNames, OperandScope, OperandUse, check_column, check_expr, check_queryset,
+    };
+    // The source's own filter and ordering render inside its subquery,
+    // over the source table alone.
+    check_queryset(source_qs)?;
+    // `UPDATE SET <column>` and `INSERT (<column>)` name the target
+    // table's columns, unqualified.
+    let target = OperandScope::of::<T>();
+    // `ON tgt.<column> = __djogi_src.<column>` sees both relations.
+    let on = merge_scope::<S, T>(None);
+    let target_keys = on.rendering_fields(FieldNames::Qualified(TGT_ALIAS));
+    let source_keys = on.rendering_fields(FieldNames::Qualified(SRC_ALIAS));
+    for key in on_keys {
+        check_column(&target_keys, key.target_col, OperandUse::JoinKey)?;
+        check_column(&source_keys, key.source_col, OperandUse::JoinKey)?;
+    }
+    for branch in branches {
+        // A branch condition and action expression render with the
+        // target's column names qualified `tgt.`, among the relations
+        // the branch kind makes visible; a source field renders
+        // `__djogi_src.<column>`.
+        let scope = merge_scope::<S, T>(Some(branch.match_kind));
+        let sources = scope.rendering_fields(FieldNames::Qualified(SRC_ALIAS));
+        let check_value = |value: &MergeValue<S, T>| match value {
+            MergeValue::Literal(..) => Ok(()),
+            MergeValue::SourceField(column, _) => {
+                check_column(&sources, column, OperandUse::CopySource)
+            }
+            MergeValue::TargetExpr(node, _) => check_expr(&scope, node, OperandUse::Expression),
+        };
+        if let Some(condition) = &branch.condition {
+            check_expr(&scope, &condition.node, OperandUse::Predicate)?;
+        }
+        match &branch.action {
+            MergeAction::Update(updates) => {
+                for update in updates {
+                    check_column(&target, update.target_col, OperandUse::Assignment)?;
+                    check_value(&update.value)?;
+                }
+            }
+            MergeAction::Insert(columns) => {
+                for column in columns {
+                    check_column(&target, column.target_col, OperandUse::InsertTarget)?;
+                    check_value(&column.value)?;
+                }
+            }
+            MergeAction::Delete | MergeAction::_Marker(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// The scope of a clause of `MERGE INTO <target> AS tgt USING (<source

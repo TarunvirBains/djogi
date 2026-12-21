@@ -56,7 +56,7 @@
 use crate::DjogiError;
 use crate::context::DjogiContext;
 use crate::model::Model;
-use crate::pg::accumulator::{SqlAccumulator, as_params};
+use crate::pg::accumulator::as_params;
 use crate::pg::decode::{FromJoinedPgRow, FromPgRow, try_get_scalar};
 use crate::query::queryset::QuerySet;
 use crate::query::sql::{build_count, build_exists, build_select, build_select_joined};
@@ -670,21 +670,8 @@ where
             // does not leak deleted rows. Parameter numbering stays positional
             // because the condition binds are pushed before the IN binds and
             // the accumulator increments `$n` in push order.
-            let mut acc = SqlAccumulator::new("SELECT ");
-            acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
-            acc.push_sql(" FROM ");
-            acc.push_sql(T::table_name());
-            acc.push_sql(" WHERE ");
-            let has_condition = crate::query::sql::has_consumer_where(&self);
-            if has_condition {
-                acc.push_sql("(");
-                crate::query::sql::push_consumer_predicate_only(&mut acc, &self)
-                    .map_err(DjogiError::from)?;
-                acc.push_sql(") AND ");
-            }
-            acc.push_sql("id IN (");
-            acc.push_list_binds(ids.iter().cloned());
-            acc.push_sql(")");
+            let acc =
+                crate::query::sql::build_in_bulk_select(&self, ids).map_err(DjogiError::from)?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let pg_rows = ctx.query_all(&sql, &params).await?;

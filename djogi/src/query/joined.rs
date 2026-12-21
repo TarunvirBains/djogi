@@ -1271,6 +1271,10 @@ where
     R: Model + crate::pg::decode::FromPgRow,
     A: IntoAggregateTuple,
 {
+    // Both sides and the annotations render below; check them where they
+    // render before any of it.
+    jqs.check_operands(PairShape::Rows)?;
+    aggregates.__check_operands(&jqs.pair_scope(PairShape::Rows))?;
     let inner = build_joined_annotated_inner::<L, R, A>(jqs, aggregates, l_pk, r_pk)?;
     let Some(qualify) = qualify else {
         return Ok(inner);
@@ -1539,14 +1543,16 @@ fn push_joined_where<L: Model, R: Model>(
                 acc.push_sql(".");
                 acc.push_sql(r_pk);
             }
-            "left" => {
-                let ctx = jqs.side_scope(PairSide::Left, shape).emit_context();
-                crate::query::sql::emit_q::<L>(acc, &jqs.left.condition, ctx)?;
-            }
-            "right" => {
-                let ctx = jqs.side_scope(PairSide::Right, shape).emit_context();
-                crate::query::sql::emit_q::<R>(acc, &jqs.right.condition, ctx)?;
-            }
+            "left" => crate::query::sql::push_checked_predicate::<L>(
+                acc,
+                &jqs.left.condition,
+                &jqs.side_scope(PairSide::Left, shape),
+            )?,
+            "right" => crate::query::sql::push_checked_predicate::<R>(
+                acc,
+                &jqs.right.condition,
+                &jqs.side_scope(PairSide::Right, shape),
+            )?,
             _ => unreachable!("part tag must be one of pair/left/right"),
         }
     }
@@ -3188,8 +3194,8 @@ mod tests {
         use crate::expr::Expr;
         // Direct test of the joined `Q::Expression(_)` emission path.
         // Build a Q::Expression wrapping an Expr<bool> whose LHS is a
-        // bare field reference, then drop it through `emit_q::<Mini>`
-        // with `SqlEmitContext::joined("l")`. The pre-fix emitter
+        // bare field reference, then render it through the checked
+        // predicate renderer in each side's scope. The pre-fix emitter
         // pushed the bare column string, so the joined WHERE rendered
         // `name = $1` — Postgres flags it as ambiguous when L and R
         // share columns (a self-join always does). The fix threads
@@ -3202,12 +3208,13 @@ mod tests {
         // contributes a clause.
         let q: crate::query::Q<Mini> = crate::query::Q::Expression(bool_expr);
 
+        let pair = QuerySet::<Mini>::new().cross_join_with(QuerySet::<Mini>::new());
         // Joined-context emission ("l" alias) must qualify the column.
         let mut acc_left = crate::pg::accumulator::SqlAccumulator::new("");
-        crate::query::sql::emit_q::<Mini>(
+        crate::query::sql::push_checked_predicate::<Mini>(
             &mut acc_left,
             &q,
-            crate::query::SqlEmitContext::joined(LEFT_ALIAS),
+            &pair.side_scope(PairSide::Left, PairShape::Rows),
         )
         .expect("emit");
         let sql_left = acc_left.sql();
@@ -3218,10 +3225,10 @@ mod tests {
 
         // Same expression under the right side's alias.
         let mut acc_right = crate::pg::accumulator::SqlAccumulator::new("");
-        crate::query::sql::emit_q::<Mini>(
+        crate::query::sql::push_checked_predicate::<Mini>(
             &mut acc_right,
             &q,
-            crate::query::SqlEmitContext::joined(RIGHT_ALIAS),
+            &pair.side_scope(PairSide::Right, PairShape::Rows),
         )
         .expect("emit");
         let sql_right = acc_right.sql();
@@ -3232,8 +3239,12 @@ mod tests {
 
         // Sanity: root context still emits bare (non-joined queries).
         let mut acc_root = crate::pg::accumulator::SqlAccumulator::new("");
-        crate::query::sql::emit_q::<Mini>(&mut acc_root, &q, crate::query::SqlEmitContext::root())
-            .expect("emit");
+        crate::query::sql::push_checked_predicate::<Mini>(
+            &mut acc_root,
+            &q,
+            &crate::query::protected::OperandScope::of::<Mini>(),
+        )
+        .expect("emit");
         let sql_root = acc_root.sql();
         assert!(
             sql_root.starts_with("name = $"),

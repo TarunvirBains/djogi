@@ -1006,7 +1006,10 @@ fn emit_jsonb_path_leaf(
 /// and the legacy parent-table-threading channel propagates through to
 /// `emit_condition` for the `Q::Condition(_)` arm via
 /// `ctx.parent_table()`.
-pub(crate) fn emit_q<T: Model>(
+/// The walk is unchecked and private: builders render a typed predicate
+/// through [`push_checked_predicate`] (or [`push_where_in`]), which check it
+/// first, and a subquery's predicate through [`emit_subquery_q`].
+fn emit_q<T: Model>(
     acc: &mut SqlAccumulator,
     q: &Q<T>,
     ctx: SqlEmitContext,
@@ -1172,12 +1175,38 @@ pub(crate) fn push_where_in<T: Model>(
     if q_is_vacuously_true(&qs.condition) {
         return Ok(());
     }
-    // Terminals validate the whole operation before they build SQL; this
-    // builder repeats the filter's check in the statement's scope before it
-    // binds anything, whichever path reached it.
-    crate::query::protected::check_q(scope, &qs.condition)?;
     acc.push_sql(" WHERE ");
-    emit_q::<T>(acc, &qs.condition, scope.emit_context())
+    push_checked_predicate(acc, &qs.condition, scope)
+}
+
+/// Render the typed predicate `q` after checking it in `scope`, the
+/// operand scope of the clause it renders in, with no clause introducer —
+/// for a statement that composes it with its own structural predicates (a
+/// pair's side filters, cycle-row exclusion, a primary-key list). Every
+/// builder renders a typed filter through this function or
+/// [`push_where_in`]: terminals validate the whole operation first, and
+/// the builder repeats the check before it binds anything, whichever path
+/// reached it.
+pub(crate) fn push_checked_predicate<T: Model>(
+    acc: &mut SqlAccumulator,
+    q: &Q<T>,
+    scope: &OperandScope,
+) -> Result<(), PortablePredicateError> {
+    crate::query::protected::check_q(scope, q)?;
+    emit_q::<T>(acc, q, scope.emit_context())
+}
+
+/// Render a subquery's predicate inside an expression. A subquery renders
+/// only inside an enclosing expression — a filter, an expression clause, a
+/// projection or an assignment — which its builder checks before rendering
+/// it, subquery predicates included ([`crate::query::protected`]), so this
+/// walk repeats no check.
+pub(crate) fn emit_subquery_q<T: Model>(
+    acc: &mut SqlAccumulator,
+    q: &Q<T>,
+    ctx: SqlEmitContext,
+) -> Result<(), PortablePredicateError> {
+    emit_q::<T>(acc, q, ctx)
 }
 
 /// Shared tail emitted by SELECT variants: `WHERE ...`, `ORDER BY ...`,
@@ -1217,18 +1246,35 @@ fn push_order_limit_offset<T: Model>(
     }
 }
 
-pub(crate) fn has_consumer_where<T: Model>(qs: &QuerySet<T>) -> bool {
-    !q_is_vacuously_true(&qs.condition)
+/// Build `in_bulk`'s `SELECT <columns> FROM <table> WHERE [(<filter>) AND]
+/// id IN (...)`: the queryset's filter — which carries a proxy or
+/// soft-delete default filter — AND-composed with the primary-key list,
+/// the filter's binds first.
+pub(crate) fn build_in_bulk_select<T: Model + FromPgRow>(
+    qs: &QuerySet<T>,
+    ids: Vec<T::Pk>,
+) -> Result<SqlAccumulator, PortablePredicateError>
+where
+    T::Pk: Clone,
+{
+    let mut acc = SqlAccumulator::new("SELECT ");
+    acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
+    acc.push_sql(" FROM ");
+    acc.push_sql(T::table_name());
+    acc.push_sql(" WHERE ");
+    if has_consumer_where(qs) {
+        acc.push_sql("(");
+        push_checked_predicate(&mut acc, &qs.condition, &OperandScope::of::<T>())?;
+        acc.push_sql(") AND ");
+    }
+    acc.push_sql("id IN (");
+    acc.push_list_binds(ids.iter().cloned());
+    acc.push_sql(")");
+    Ok(acc)
 }
 
-pub(crate) fn push_consumer_predicate_only<T: Model>(
-    acc: &mut SqlAccumulator,
-    qs: &QuerySet<T>,
-) -> Result<(), PortablePredicateError> {
-    if q_is_vacuously_true(&qs.condition) {
-        return Ok(());
-    }
-    emit_q::<T>(acc, &qs.condition, SqlEmitContext::root())
+pub(crate) fn has_consumer_where<T: Model>(qs: &QuerySet<T>) -> bool {
+    !q_is_vacuously_true(&qs.condition)
 }
 
 pub(crate) fn push_consumer_order_limit_offset<T: Model>(
@@ -1694,6 +1740,13 @@ pub(crate) fn build_aggregate_select<T: Model>(
     qs: &QuerySet<T>,
     agg: &crate::expr::node::ExprNode,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    // The aggregate — its argument, `FILTER` and ordering — renders before
+    // the filter; check it where it renders first.
+    crate::query::protected::check_expr(
+        &OperandScope::of::<T>(),
+        agg,
+        crate::query::OperandUse::Aggregate,
+    )?;
     let mut acc = SqlAccumulator::new("SELECT ");
     emit_aggregate_with_cast(&mut acc, agg)?;
     acc.push_sql(" FROM ");
@@ -1739,7 +1792,7 @@ pub(crate) fn annotated_scope<T: Model>() -> OperandScope {
 /// `, <agg_expr> AS __djogi_agg_N` once per tuple arity slot; this
 /// emitter owns the `t.*` prefix and the `FROM` / `WHERE` / `ORDER BY`
 /// / `LIMIT` / `OFFSET` tail around it.
-pub(crate) fn build_select_with_annotations<T, F>(
+fn build_select_with_annotations<T, F>(
     qs: &QuerySet<T>,
     push_columns: F,
 ) -> Result<SqlAccumulator, PortablePredicateError>
@@ -1787,16 +1840,19 @@ where
 /// bind appended last.
 /// When `qualify` is `None`, this is identical in output to
 /// [`build_select_with_annotations`] — no derived-table indirection.
-pub(crate) fn build_annotated_select_for_fetch<T, F>(
+pub(crate) fn build_annotated_select_for_fetch<T, A, F>(
     qs: &QuerySet<T>,
+    annotations: &A,
     push_columns: F,
     qualify: Option<&crate::expr::QualifyCondition>,
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model + FromPgRow,
-    F: FnOnce(&mut SqlAccumulator),
+    A: crate::query::annotate::IntoAggregateTuple,
+    F: FnOnce(&A, &mut SqlAccumulator),
 {
-    let inner = build_select_with_annotations(qs, push_columns)?;
+    annotations.__check_operands(&annotated_scope::<T>())?;
+    let inner = build_select_with_annotations(qs, |acc| push_columns(annotations, acc))?;
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
@@ -1817,16 +1873,20 @@ where
 /// `t.<geography_col>::geometry AS <geography_col>` because the outer
 /// terminal decodes only the single `bytea` aggregate result.
 #[cfg(feature = "spatial")]
-pub(crate) fn build_spatial_row_select_with_annotations_for_fetch<T, F>(
+pub(crate) fn build_spatial_row_select_with_annotations_for_fetch<T, A, F>(
     qs: &QuerySet<T>,
+    annotations: &A,
     push_columns: F,
     qualify: Option<&crate::expr::QualifyCondition>,
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model + FromPgRow,
-    F: FnOnce(&mut SqlAccumulator),
+    A: crate::query::annotate::IntoAggregateTuple,
+    F: FnOnce(&A, &mut SqlAccumulator),
 {
-    let inner = build_spatial_row_select_with_annotations(qs, push_columns)?;
+    annotations.__check_operands(&annotated_scope::<T>())?;
+    let inner =
+        build_spatial_row_select_with_annotations(qs, |acc| push_columns(annotations, acc))?;
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
@@ -1923,6 +1983,9 @@ where
         };
     }
 
+    // The statement's keys, aggregates, `HAVING` and ordering render
+    // below; check them where they render before any of it.
+    gaq.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT ");
     gaq.keys.push_select_columns(&mut acc);
     let has_key_columns = acc.sql() != "SELECT ";
@@ -2015,6 +2078,7 @@ where
     K: crate::query::grouped::IntoGroupKeyTuple,
     A: crate::query::annotate::IntoAggregateTuple,
 {
+    gaq.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT ");
 
     // Key columns first (positional decode). For the spatial path this emits
@@ -2154,6 +2218,7 @@ where
     K: crate::query::grouped::IntoGroupKeyTuple,
     A: crate::query::annotate::IntoAggregateTuple,
 {
+    gaq.check_operands()?;
     // Outer SELECT: cluster_id key + aggregates.
     let mut acc = SqlAccumulator::new("SELECT cluster_id");
     gaq.aggregates.push_columns_bare(&mut acc);
@@ -2218,6 +2283,7 @@ where
     K: crate::query::grouped::IntoGroupKeyTuple,
     A: crate::query::annotate::IntoAggregateTuple,
 {
+    gaq.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT ");
 
     // Scalar expression: the key column.
@@ -2359,6 +2425,9 @@ pub(crate) fn build_update<T: Model>(
     qs: &QuerySet<T>,
     assignments: &[crate::query::update::UpdateAssignment<T>],
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    // The assignments' targets and values — a subquery in a value included
+    // — render below; check them before any of it.
+    crate::query::protected::check_assignments(&OperandScope::of::<T>(), assignments)?;
     let mut acc = SqlAccumulator::new("UPDATE ");
     acc.push_sql(T::table_name());
     acc.push_sql(" SET ");
@@ -2427,6 +2496,7 @@ pub(crate) fn build_merge<S: Model + FromPgRow, T: Model>(
     branches: &[MergeBranch<S, T>],
     returning: Option<()>,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    crate::query::merge::check_merge_operands(source, on, branches)?;
     let mut acc = SqlAccumulator::new("MERGE INTO ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
@@ -2736,6 +2806,7 @@ pub(crate) fn build_insert_select_with_conflict<S: Model, T: Model>(
     columns: &[crate::query::insert_select::InsertSelectColumn<S, T>],
     conflict: Option<&crate::query::insert_select::OnConflictClause<S, T>>,
 ) -> Result<SqlAccumulator, PortablePredicateError> {
+    crate::query::insert_select::check_insert_select_operands(qs, columns, conflict)?;
     let mut acc = SqlAccumulator::new("INSERT INTO ");
     acc.push_sql(T::table_name());
     acc.push_sql(" (");
@@ -4574,7 +4645,10 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
-            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
+            r_storage: crate::storage_identity::TableStorage::unclassified(
+                "Region",
+                "neighborhoods",
+            ),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);
@@ -4599,7 +4673,10 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
-            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
+            r_storage: crate::storage_identity::TableStorage::unclassified(
+                "Region",
+                "neighborhoods",
+            ),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);
@@ -4620,7 +4697,10 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
-            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
+            r_storage: crate::storage_identity::TableStorage::unclassified(
+                "Region",
+                "neighborhoods",
+            ),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);
@@ -4643,7 +4723,10 @@ mod tests {
             r_table: "neighborhoods",
             r_geo_col: "boundary",
             r_pk_col: "id",
-            r_storage: crate::storage_identity::TableStorage::new("Region", "neighborhoods", &[]),
+            r_storage: crate::storage_identity::TableStorage::unclassified(
+                "Region",
+                "neighborhoods",
+            ),
         };
         let gaq = make_spatial_gaq(spec);
         let acc = build_grouped_annotated_select(&gaq);
@@ -5255,6 +5338,7 @@ mod joined_filter_scope_tests {
     }
 
     // Real tables named like the aliases the statements give other tables.
+    #[cfg(feature = "spatial")]
     fake_storage_model!(TableT, "t", PLAIN_TOKEN_COLUMNS);
     fake_storage_model!(TableRelVaultId, "rel_vault_id", PLAIN_TOKEN_COLUMNS);
 
@@ -5382,5 +5466,392 @@ mod joined_filter_scope_tests {
             &spec.filter_scope::<Vault>(),
             &qualified_token::<TableT, Vault>(),
         ));
+    }
+}
+
+/// Every builder that renders a typed filter checks it in its statement's
+/// scope before binding anything, whichever path reached it — not only the
+/// terminals that validated it first. Each builder below is called
+/// directly: an encrypted filter is refused, a plain one renders.
+#[cfg(test)]
+mod checked_rendering_tests {
+    use super::*;
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::{Condition, FilterValue, Leaf};
+    use crate::query::protected::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+    fn leaf(column: &'static str) -> Condition {
+        Condition::Leaf(Leaf::new(
+            column,
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ))
+    }
+
+    fn vaults(column: &'static str) -> QuerySet<Vault> {
+        QuerySet::new().filter(move |_| leaf(column))
+    }
+
+    /// The builder refused the encrypted `token` before rendering.
+    fn refused<E: std::fmt::Debug + Into<crate::DjogiError>>(result: Result<SqlAccumulator, E>) {
+        match result.map_err(Into::into) {
+            Err(crate::DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                ..
+            })) => {}
+            Err(other) => panic!("expected `token` refused, got {other:?}"),
+            Ok(acc) => panic!("expected `token` refused, rendered {}", acc.sql()),
+        }
+    }
+
+    /// The builder rendered `expected` for the plain filter.
+    fn renders<E: std::fmt::Debug + Into<crate::DjogiError>>(
+        result: Result<SqlAccumulator, E>,
+        expected: &str,
+    ) {
+        let sql = result
+            .map_err(Into::into)
+            .expect("a plain filter renders")
+            .into_parts()
+            .0;
+        assert!(sql.contains(expected), "expected `{expected}` in {sql}");
+    }
+
+    #[test]
+    fn pair_builders_check_each_sides_filter() {
+        use crate::query::joined::{build_joined_count, build_joined_select};
+        let pair = |column| vaults(column).cross_join_with(QuerySet::<Entry>::new());
+        refused(build_joined_select(&pair("token"), None, None));
+        refused(build_joined_count(&pair("token"), None, None));
+        renders(
+            build_joined_select(&pair("label"), None, None),
+            " WHERE l.label = $1",
+        );
+        renders(
+            build_joined_count(&pair("label"), None, None),
+            " WHERE l.label = $1",
+        );
+        let right = QuerySet::<Entry>::new().cross_join_with(vaults("token"));
+        refused(build_joined_select(&right, None, None));
+    }
+
+    #[test]
+    fn values_builders_check_the_model_filter() {
+        use crate::query::values::{
+            CrossValuesJoinedQuerySet, InlineValues, LeftValuesJoinedQuerySet,
+            ValuesJoinedQuerySet, ValuesOn, build_cross_values_join_count,
+            build_cross_values_join_exists, build_cross_values_join_select,
+            build_left_values_join_count, build_left_values_join_empty_select,
+            build_left_values_join_exists, build_left_values_join_select, build_values_join_count,
+            build_values_join_exists, build_values_join_select,
+        };
+        let values = || InlineValues::new(vec![(1_i64,)], "w", ("score",)).expect("values");
+        let empty = || InlineValues::<(i64,)>::new(Vec::new(), "w", ("score",)).expect("empty");
+        let inner = |column| ValuesJoinedQuerySet {
+            left: vaults(column),
+            values: values(),
+            on: ValuesOn::eq("id", 0),
+        };
+        let left = |column, rows: InlineValues<(i64,)>| LeftValuesJoinedQuerySet {
+            left: vaults(column),
+            values: rows,
+            on: ValuesOn::eq("id", 0),
+        };
+        let cross = |column| CrossValuesJoinedQuerySet {
+            left: vaults(column),
+            values: values(),
+        };
+        refused(build_values_join_select(&inner("token")));
+        refused(build_values_join_count(&inner("token")));
+        refused(build_values_join_exists(&inner("token")));
+        refused(build_left_values_join_select(&left("token", values())));
+        refused(build_left_values_join_empty_select(&left("token", empty())));
+        refused(build_left_values_join_count(&left("token", values())));
+        refused(build_left_values_join_exists(&left("token", values())));
+        refused(build_cross_values_join_select(&cross("token")));
+        refused(build_cross_values_join_count(&cross("token")));
+        refused(build_cross_values_join_exists(&cross("token")));
+        let plain = " WHERE __djogi_m.label = ";
+        renders(build_values_join_select(&inner("label")), plain);
+        renders(build_left_values_join_count(&left("label", empty())), plain);
+        renders(
+            build_left_values_join_exists(&left("label", values())),
+            plain,
+        );
+        renders(build_cross_values_join_exists(&cross("label")), plain);
+    }
+
+    #[test]
+    fn a_recursive_walk_checks_its_filter() {
+        use crate::query::recursive::{
+            RecursiveDirection, RecursiveQuerySet, build_recursive_select,
+        };
+        let walk = |column| {
+            RecursiveQuerySet::<Vault>::from_path(
+                crate::relation::__macro_support::__make_relation_path::<Vault, Vault>(
+                    "id",
+                    "vaults",
+                    crate::relation::RelationKind::ForeignKey,
+                ),
+                1_i64,
+                RecursiveDirection::Descendants,
+            )
+            .filter(move |_| leaf(column))
+        };
+        refused(build_recursive_select(walk("token")));
+        renders(
+            build_recursive_select(walk("label")),
+            " WHERE child.label = ",
+        );
+    }
+
+    #[test]
+    fn a_cycle_excluding_cte_consumer_checks_its_filter() {
+        use crate::query::cte::{RecursiveArm, build_cte_select};
+        let consumer = |column| {
+            QuerySet::<Vault>::new()
+                .with_recursive(
+                    "walk",
+                    QuerySet::<Vault>::new(),
+                    RecursiveArm::referencing("walk")
+                        .join_on("id", "id")
+                        .expect("valid self-edge"),
+                )
+                .expect("cte")
+                .cycle(&["id"], "is_cycle", "cycle_path")
+                .expect("cycle")
+                .from_cte("walk")
+                .expect("declared")
+                .exclude_cycle_rows()
+                .expect("excluded")
+                .filter(move |_| leaf(column))
+        };
+        refused(build_cte_select(&consumer("token")));
+        renders(
+            build_cte_select(&consumer("label")),
+            " WHERE NOT is_cycle AND label = $1",
+        );
+    }
+
+    #[test]
+    fn an_in_bulk_lookup_checks_its_filter() {
+        refused(build_in_bulk_select(&vaults("token"), vec![1_i64, 2]));
+        renders(
+            build_in_bulk_select(&vaults("label"), vec![1_i64, 2]),
+            " WHERE (label = $1) AND id IN ($2, $3)",
+        );
+    }
+
+    struct VaultView;
+    impl crate::visage_boundary::private::Sealed<Vault> for VaultView {}
+    impl crate::visage_boundary::DjogiVisageOf<Vault> for VaultView {}
+    impl crate::visage::private::Sealed for VaultView {}
+    impl crate::visage::DjogiVisage for VaultView {
+        type Model = Vault;
+        const SCOPE: &'static str = "public";
+        const COLUMNS: &'static [&'static str] = &["id", "label"];
+        const PROJECTIONS: &'static [crate::__private::ProjectionEntry] = &[];
+        const PROJECTION_LIST: &'static str = "id, label";
+    }
+
+    /// `<column> = 'x'` as an expression.
+    fn equals(column: &'static str) -> crate::expr::node::ExprNode {
+        crate::expr::node::ExprNode::Cmp {
+            op: crate::expr::node::CmpOp::Eq,
+            lhs: Box::new(crate::expr::node::ExprNode::Field { column }),
+            rhs: Box::new(crate::expr::node::ExprNode::Literal(FilterValue::String(
+                "x".into(),
+            ))),
+        }
+    }
+
+    #[test]
+    fn a_grouped_statement_checks_its_having_and_aggregates() {
+        use crate::query::field::FieldRef;
+        use crate::query::grouped::{GroupedAnnotatedQuerySet, GroupingMode};
+        let grouped = |having, aggregated: &'static str| GroupedAnnotatedQuerySet {
+            qs: QuerySet::<Vault>::new(),
+            keys: FieldRef::<Vault, String>::new("label"),
+            grouping: GroupingMode::Plain,
+            aggregates: FieldRef::<Vault, i64>::new(aggregated).count(),
+            having,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            #[cfg(feature = "spatial")]
+            spatial_source: None,
+            _k: std::marker::PhantomData,
+            _a: std::marker::PhantomData,
+        };
+        refused(build_grouped_annotated_select(&grouped(
+            Some(equals("token")),
+            "id",
+        )));
+        refused(build_grouped_annotated_select(&grouped(None, "token")));
+        renders(
+            build_grouped_annotated_select(&grouped(Some(equals("label")), "id")),
+            " HAVING label = $1",
+        );
+    }
+
+    #[test]
+    fn a_scalar_aggregate_checks_its_argument() {
+        use crate::query::field::FieldRef;
+        refused(build_aggregate_select(
+            &QuerySet::<Vault>::new(),
+            &FieldRef::<Vault, i64>::new("token").sum().node,
+        ));
+        renders(
+            build_aggregate_select(
+                &QuerySet::<Vault>::new(),
+                &FieldRef::<Vault, i64>::new("id").sum().node,
+            ),
+            "SUM(id)",
+        );
+    }
+
+    #[test]
+    fn annotated_statements_check_their_annotations() {
+        use crate::query::annotate::IntoAggregateTuple;
+        use crate::query::field::FieldRef;
+        let encrypted = FieldRef::<Vault, i64>::new("token").count();
+        refused(build_annotated_select_for_fetch(
+            &QuerySet::<Vault>::new(),
+            &encrypted,
+            |a, acc| a.push_columns(acc),
+            None,
+        ));
+        let plain = FieldRef::<Vault, i64>::new("label").count();
+        renders(
+            build_annotated_select_for_fetch(
+                &QuerySet::<Vault>::new(),
+                &plain,
+                |a, acc| a.push_columns(acc),
+                None,
+            ),
+            "COUNT(label)",
+        );
+        // The pair statement checks its annotations too.
+        let pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
+        refused(
+            crate::query::joined::build_joined_annotated_select_for_fetch(
+                &pair, &encrypted, None, None, None,
+            ),
+        );
+    }
+
+    #[test]
+    fn an_update_checks_its_assignments_including_nested_subqueries() {
+        use crate::expr::subquery::Subquery;
+        use crate::query::field::FieldRef;
+        let label = FieldRef::<Vault, String>::new("label");
+        refused(build_update(
+            &QuerySet::<Vault>::new(),
+            &[label.set_expr(FieldRef::<Vault, String>::new("token").as_expr())],
+        ));
+        // A subquery in the assigned value, outside any WHERE: its own
+        // filter compares `token`.
+        let nested = Subquery::<Vault, String>::new(vaults("token"), label).as_expr();
+        refused(build_update(
+            &QuerySet::<Vault>::new(),
+            &[label.set_expr(nested)],
+        ));
+        let plain = Subquery::<Vault, String>::new(vaults("label"), label).as_expr();
+        renders(
+            build_update(&QuerySet::<Vault>::new(), &[label.set_expr(plain)]),
+            "label = (SELECT label FROM vaults WHERE label = $1)",
+        );
+    }
+
+    #[test]
+    fn an_insert_select_checks_its_projection_and_conflict_clause() {
+        use crate::query::field::FieldRef;
+        use crate::query::insert_select::{ConflictCondition, ConflictTarget};
+        let copied = |column| {
+            QuerySet::<Vault>::new().insert_into::<Entry, _, _>(move |_, _| {
+                vec![
+                    FieldRef::<Entry, String>::new("note")
+                        .copy_from(FieldRef::<Vault, String>::new(column).as_insert_source()),
+                ]
+            })
+        };
+        let stmt = copied("token");
+        refused(build_insert_select_with_conflict(
+            &stmt.source,
+            &stmt.columns,
+            stmt.on_conflict.as_ref(),
+        ));
+        // Into vaults, the conflict target's inference predicate compares
+        // the target's encrypted `token`.
+        let into_vaults = QuerySet::<Entry>::new()
+            .insert_into::<Vault, _, _>(|_, _| {
+                vec![
+                    FieldRef::<Vault, String>::new("label")
+                        .copy_from(FieldRef::<Entry, String>::new("note").as_insert_source()),
+                ]
+            })
+            .on_conflict_do_nothing(ConflictTarget::Columns {
+                columns: vec!["label"],
+                inference_predicate: Some(Box::new(ConflictCondition {
+                    node: equals("token"),
+                    _marker: std::marker::PhantomData,
+                })),
+            });
+        refused(build_insert_select_with_conflict(
+            &into_vaults.source,
+            &into_vaults.columns,
+            into_vaults.on_conflict.as_ref(),
+        ));
+        let stmt = copied("label");
+        renders(
+            build_insert_select_with_conflict(&stmt.source, &stmt.columns, None),
+            "INSERT INTO entries (note) SELECT label FROM vaults",
+        );
+    }
+
+    #[test]
+    fn a_merge_checks_its_branches() {
+        use crate::query::field::FieldRef;
+        use crate::query::merge::MergeWhenCondition;
+        let stmt = |column| {
+            QuerySet::<Entry>::new()
+                .merge_into::<Vault, _, _>(|_, _| {
+                    FieldRef::<Vault, String>::new("label")
+                        .merge_on_eq(FieldRef::<Entry, String>::new("note"))
+                })
+                .when_matched_and_delete(Some(MergeWhenCondition::<Entry, Vault> {
+                    node: equals(column),
+                    _marker: std::marker::PhantomData,
+                }))
+        };
+        let encrypted = stmt("token");
+        refused(build_merge(
+            &encrypted.source,
+            &encrypted.on,
+            &encrypted.branches,
+            None,
+        ));
+        let plain = stmt("label");
+        renders(
+            build_merge(&plain.source, &plain.on, &plain.branches, None),
+            "WHEN MATCHED AND tgt.label = $",
+        );
+    }
+
+    #[test]
+    fn visage_builders_check_the_filter() {
+        use crate::query::visage_queryset::{
+            VisageQuerySet, build_visage_count, build_visage_exists, build_visage_select,
+        };
+        let view = |column| {
+            VisageQuerySet::<VaultView>::new_for_visage("vaults", "id, label").filter(leaf(column))
+        };
+        refused(build_visage_select(&view("token")));
+        refused(build_visage_count(&view("token")));
+        refused(build_visage_exists(&view("token")));
+        renders(build_visage_select(&view("label")), " WHERE label = $1");
     }
 }

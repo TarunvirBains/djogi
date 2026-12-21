@@ -92,7 +92,6 @@ use crate::pg::decode::{
 };
 use crate::query::portable::PortablePredicateError;
 use crate::query::queryset::{DistinctMode, QuerySet};
-use crate::query::sql::{emit_q, q_is_vacuously_true};
 use std::future::Future;
 use std::marker::PhantomData;
 
@@ -654,7 +653,7 @@ enum ValuesOnKind<T: Model> {
 }
 
 impl<T: Model> ValuesOn<T> {
-    fn eq(model_col: &'static str, values_col_idx: usize) -> Self {
+    pub(crate) fn eq(model_col: &'static str, values_col_idx: usize) -> Self {
         Self(ValuesOnKind::Eq {
             model_col,
             values_col_idx,
@@ -1632,17 +1631,14 @@ fn push_qualified_tail<T: Model>(
 }
 
 /// Emit the WHERE clause from `scope`, the statement's, which qualifies the
-/// model's column references by [`MODEL_ALIAS`].
+/// model's column references by [`MODEL_ALIAS`]; the filter is checked
+/// there before it renders.
 fn push_qualified_where<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
     scope: &crate::query::protected::OperandScope,
 ) -> Result<(), PortablePredicateError> {
-    if q_is_vacuously_true(&qs.condition) {
-        return Ok(());
-    }
-    acc.push_sql(" WHERE ");
-    emit_q::<T>(acc, &qs.condition, scope.emit_context())
+    crate::query::sql::push_where_in(acc, qs, scope)
 }
 
 // ── Shared decode helpers ─────────────────────────────────────────────────────

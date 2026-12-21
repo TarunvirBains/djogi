@@ -71,8 +71,7 @@ use crate::context::DjogiContext;
 use crate::pg::accumulator::{SqlAccumulator, as_params};
 use crate::pg::decode::{FromPgRow, try_get_scalar};
 use crate::query::order::OrderExpr;
-use crate::query::portable::SqlEmitContext;
-use crate::query::sql::{emit_q, q_is_vacuously_true};
+use crate::query::sql::q_is_vacuously_true;
 use crate::query::{IntoQ, Q};
 use crate::visage::DjogiVisage;
 use postgres_types::ToSql;
@@ -458,7 +457,12 @@ fn push_visage_where<V: DjogiVisage>(
 ) -> Result<(), crate::query::portable::PortablePredicateError> {
     if !q_is_vacuously_true(&qs.condition) {
         acc.push_sql(" WHERE ");
-        emit_q::<V::Model>(acc, &qs.condition, SqlEmitContext::root())?;
+        // Checked in the scope the visage's terminals validate it in.
+        crate::query::sql::push_checked_predicate::<V::Model>(
+            acc,
+            &qs.condition,
+            &crate::query::protected::OperandScope::of::<V::Model>(),
+        )?;
     }
     Ok(())
 }

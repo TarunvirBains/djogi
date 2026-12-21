@@ -145,7 +145,7 @@ use crate::pg::decode::{FromPgRow, try_get_scalar};
 use crate::query::field::FieldRef;
 use crate::query::order::OrderExpr;
 use crate::query::q::Q;
-use crate::query::sql::{emit_q, q_is_vacuously_true};
+use crate::query::sql::q_is_vacuously_true;
 use crate::query::terminal::auto_set_tenant;
 use crate::relation::path::{RelationKind, RelationPath};
 use postgres_types::ToSql;
@@ -823,10 +823,10 @@ fn build_recursive_inner<T: Model + FromPgRow>(
             // plain `QuerySet` path. `emit_q` handles both legacy
             // `Condition` leaves and trusted portable predicates, qualifying
             // root columns through the `child` lateral alias.
-            emit_q::<T>(
+            crate::query::sql::push_checked_predicate::<T>(
                 &mut acc,
                 &condition,
-                RecursiveQuerySet::<T>::filter_scope().emit_context(),
+                &RecursiveQuerySet::<T>::filter_scope(),
             )
             .map_err(crate::DjogiError::from)?;
         }

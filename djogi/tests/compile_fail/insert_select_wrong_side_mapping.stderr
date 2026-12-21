@@ -13,13 +13,13 @@ help: the trait `IntoInsertColumns<WrongSideSource, WrongSideTarget>` is not imp
 1133 | impl<S: Model, T: Model> IntoInsertColumns<S, T> for Vec<InsertSelectColumn<S, T>> {
      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: required by a bound in `insert_select::<impl QuerySet<S>>::insert_into`
-    --> djogi/src/query/insert_select.rs:2671:12
+    --> djogi/src/query/insert_select.rs:2682:12
      |
-2603 | impl<S: Model> QuerySet<S> {
+2614 | impl<S: Model> QuerySet<S> {
 ...
-2667 |     pub fn insert_into<T, F, I>(self, f: F) -> InsertSelectStmt<S, T>
+2678 |     pub fn insert_into<T, F, I>(self, f: F) -> InsertSelectStmt<S, T>
 ...
-2671 |         I: IntoInsertColumns<S, T>,
+2682 |         I: IntoInsertColumns<S, T>,
      |            ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `insert_select::<impl QuerySet<S>>::insert_into`
      = note: the full name for the type has been written to '$LONGTYPE_FILE'
      = note: consider using `--verbose` to print the full type name to the console
