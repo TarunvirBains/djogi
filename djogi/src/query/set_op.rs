@@ -659,11 +659,15 @@ pub(crate) fn build_set_op_select<T: Model + FromPgRow>(
 
 /// [`build_set_op_select`] for a set operation used as a CTE body: its arms
 /// render, and are checked, among the CTE declarations `ctes` visible to
-/// the body — the ones the statement validates it with.
+/// the body — the ones the statement validates it with. Either way the
+/// operation's whole check — every arm, the outer ordering at every
+/// nesting level, the refusal to deduplicate an encrypted projection —
+/// runs before any of it renders, as it does in the terminals.
 pub(crate) fn build_set_op_select_with_ctes<T: Model + FromPgRow>(
     sop: &SetOpQuerySet<T>,
     ctes: &[crate::query::protected::CteDeclaration],
 ) -> Result<SqlAccumulator, DjogiError> {
+    sop.check_terminal_with_ctes(ctes)?;
     let mut acc = SqlAccumulator::new("");
     build_set_op_select_inner(&mut acc, sop, ctes)?;
     Ok(acc)
@@ -688,7 +692,9 @@ pub(crate) fn build_set_op_count<T: Model + FromPgRow>(
     // shape, same diagnostic, regardless of which terminal runs first.
     // Otherwise a queryset whose outer ordering is invalid would
     // `.count(...)` cleanly and only error when the caller later
-    // `.fetch_all(...)`s, which is a confusing UX.
+    // `.fetch_all(...)`s, which is a confusing UX. The operand check the
+    // terminals run comes first, the outer ordering included.
+    sop.check_terminal()?;
     validate_outer_ordering::<T>(&sop.ordering)?;
 
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM (");
@@ -1384,6 +1390,64 @@ mod tests {
                 ordered("vaults.label"),
                 Err(ProtectedOperandError::UnresolvedColumn { .. })
             ));
+        }
+
+        /// Every rendering of a set operation — the select and count
+        /// builders and the SQL hooks — runs the check its terminals run
+        /// first: the outer ordering at every nesting level, each arm, and
+        /// the refusal to deduplicate an encrypted projection.
+        #[test]
+        fn rendering_a_set_operation_checks_it() {
+            let token = || FieldRef::<Vault, String>::new("token").asc();
+            let shapes = [
+                (
+                    "outer ordering",
+                    vaults().union_all(vaults()).order_by(move |_| token()),
+                ),
+                (
+                    "nested outer ordering",
+                    vaults().union_all(vaults().union_all(vaults()).order_by(move |_| token())),
+                ),
+                (
+                    "arm ordering",
+                    vaults().union_all(vaults().order_by(move |_| token())),
+                ),
+                ("deduplicated projection", vaults().union(vaults())),
+            ];
+            let refused = |result: Result<(), DjogiError>| {
+                matches!(
+                    result,
+                    Err(DjogiError::ProtectedOperand(
+                        ProtectedOperandError::EncryptedColumn {
+                            column: "token",
+                            ..
+                        }
+                    ))
+                )
+            };
+            let mut failures = Vec::new();
+            for (shape, sop) in shapes {
+                for (path, result) in [
+                    ("select", build_set_op_select(&sop).map(|_| ())),
+                    ("count", build_set_op_count(&sop).map(|_| ())),
+                    ("SQL hook", sop.__sql_for_test().map(|_| ())),
+                    ("count hook", sop.__count_sql_for_test().map(|_| ())),
+                    (
+                        "rendering hook",
+                        sop.render_set_op_sql_for_testing().map(|_| ()),
+                    ),
+                ] {
+                    if !refused(result) {
+                        failures.push(format!("{shape}: {path}"));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            let plain = vaults()
+                .union_all(vaults())
+                .order_by(|_| FieldRef::<Vault, String>::new("label").asc());
+            let sql = plain.__sql_for_test().expect("a plain ordering renders");
+            assert!(sql.ends_with(") ORDER BY label ASC"), "{sql}");
         }
     }
 }
