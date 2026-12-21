@@ -8552,8 +8552,14 @@ mod tests {
             Err(ComposeError::UnsupportedDelta { .. })
         ));
 
-        assert!(!work.join("migrations").exists(), "no migration artifacts");
-        assert!(!work.join("target").exists(), "no pending artifacts");
+        assert!(
+            !common::workspace_path_exists(&work, "migrations"),
+            "no migration artifacts"
+        );
+        assert!(
+            !common::workspace_path_exists(&work, "target"),
+            "no pending artifacts"
+        );
         cleanup_workspace(&work);
     }
 
@@ -8604,8 +8610,14 @@ mod tests {
         ))
         .expect_err("refused");
         assert!(matches!(err, ComposeError::UnsupportedDelta { .. }));
-        assert!(!work.join("migrations").exists(), "no bootstrap SQL");
-        assert!(!work.join("target").exists(), "no bootstrap pending JSON");
+        assert!(
+            !common::workspace_path_exists(&work, "migrations"),
+            "no bootstrap SQL"
+        );
+        assert!(
+            !common::workspace_path_exists(&work, "target"),
+            "no bootstrap pending JSON"
+        );
 
         // Control: the same workspace and bootstrap settings DO emit the
         // bootstrap files when the delta is composable, so the absence
@@ -8643,7 +8655,10 @@ mod tests {
         ))
         .expect("a composable delta composes");
         assert_eq!(report.emitted_phase_zero.len(), 1);
-        assert!(bootstrap_up_path(&work).exists(), "bootstrap SQL emitted");
+        assert!(
+            common::workspace_path_exists(&work, bootstrap_up_path(&work)),
+            "bootstrap SQL emitted"
+        );
         cleanup_workspace(&work);
     }
 
@@ -8700,7 +8715,7 @@ mod tests {
             }
             other => panic!("expected UnsupportedDelta, got {other}"),
         }
-        assert!(!work.join("migrations").exists());
+        assert!(!common::workspace_path_exists(&work, "migrations"));
         cleanup_workspace(&work);
     }
 
@@ -8878,7 +8893,10 @@ mod tests {
         assert!(report.composed_buckets.is_empty());
         assert_eq!(report.emitted_phase_zero.len(), 1);
         assert!(report.converged_snapshot_buckets.is_empty());
-        assert!(bootstrap_up_path(&work).exists());
+        assert!(common::workspace_path_exists(
+            &work,
+            bootstrap_up_path(&work)
+        ));
 
         // Second compose: bootstrap complete, so the metadata-only
         // difference leaves nothing at all to compose.
