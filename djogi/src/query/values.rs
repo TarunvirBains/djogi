@@ -1083,6 +1083,57 @@ impl<T: Model, Row: ValuesRow> CrossValuesJoinedQuerySet<T, Row> {
     fn operand_scope(&self) -> crate::query::protected::OperandScope {
         values_scope::<T, Row>(Some((&self.values, false)))
     }
+
+    /// The operand check its builders run before rendering: the model
+    /// queryset in [`Self::operand_scope`].
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(&self.operand_scope(), &self.left)
+    }
+}
+
+impl<T: Model, Row: ValuesRow> ValuesJoinedQuerySet<T, Row> {
+    /// The operand check its builders run before rendering, the one its
+    /// terminals run too: the model queryset in [`Self::operand_scope`] and
+    /// every join key.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(&self.operand_scope(), &self.left)?;
+        check_join_keys(&self.on.0)
+    }
+}
+
+impl<T: Model, Row: ValuesRow> LeftValuesJoinedQuerySet<T, Row> {
+    /// The operand check the builder of `shape` runs before rendering, the
+    /// one the terminals run too: the model queryset in the scope of that
+    /// statement and every join key.
+    fn check_operands(&self, shape: LeftShape) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(&self.operand_scope(shape), &self.left)?;
+        check_join_keys(&self.on.0)
+    }
+}
+
+/// Check one join key: the model column `__djogi_m.<column>` an `ON`
+/// predicate compares.
+fn check_join_key<T: Model>(
+    model_col: &'static str,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    crate::query::protected::check_column(
+        &crate::query::protected::OperandScope::of::<T>(),
+        model_col,
+        crate::query::OperandUse::JoinKey,
+    )
+}
+
+/// Check every join key `on` compares.
+fn check_join_keys<T: Model>(
+    on: &ValuesOnKind<T>,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    match on {
+        ValuesOnKind::Eq { model_col, .. } => check_join_key::<T>(model_col),
+        ValuesOnKind::And(l, r) => {
+            check_join_keys(l)?;
+            check_join_keys(r)
+        }
+    }
 }
 
 /// Validate the left queryset — in `scope`, the statement the terminal
@@ -1161,11 +1212,7 @@ fn validate_values_on_kind<T: Model>(on: &ValuesOnKind<T>, site: &str) -> Result
                      relation-path field `{model_col}` is not supported in `.eq_values(...)`."
                 )));
             }
-            crate::query::protected::check_column(
-                &crate::query::protected::OperandScope::of::<T>(),
-                model_col,
-                crate::query::OperandUse::JoinKey,
-            )?;
+            check_join_key::<T>(model_col)?;
             Ok(())
         }
         ValuesOnKind::And(l, r) => {
@@ -1176,6 +1223,9 @@ fn validate_values_on_kind<T: Model>(on: &ValuesOnKind<T>, site: &str) -> Result
 }
 
 // ── SQL builders ─────────────────────────────────────────────────────────────
+// Each builder runs its join's `check_operands` before rendering anything —
+// the model queryset in the statement's scope and every join key — as the
+// terminals do, whichever caller reached it.
 
 /// Build the full SELECT SQL for an INNER VALUES join.
 /// # Preconditions
@@ -1188,6 +1238,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     emit_select_projection::<T, Row>(&vqs.values, &mut acc, false);
     acc.push_sql(" FROM ");
@@ -1207,6 +1258,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Rows)?;
     let mut acc = SqlAccumulator::new("");
     emit_select_projection::<T, Row>(&vqs.values, &mut acc, true);
     acc.push_sql(" FROM ");
@@ -1251,6 +1303,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Rows)?;
     let values = &vqs.values;
     let on = &vqs.on;
 
@@ -1308,6 +1361,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
@@ -1325,6 +1379,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Count)?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
@@ -1344,6 +1399,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT EXISTS (SELECT 1 FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
@@ -1365,6 +1421,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Exists)?;
     let mut acc = SqlAccumulator::new("SELECT EXISTS(SELECT 1 FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
@@ -1385,6 +1442,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    cqs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     emit_select_projection::<T, Row>(&cqs.values, &mut acc, false);
     acc.push_sql(" FROM ");
@@ -1407,6 +1465,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    cqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
@@ -1427,6 +1486,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    cqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT EXISTS (SELECT 1 FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");

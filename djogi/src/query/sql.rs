@@ -6210,4 +6210,106 @@ mod checked_rendering_tests {
             "SEARCH DEPTH FIRST BY label",
         );
     }
+
+    #[test]
+    fn values_builders_check_their_join_keys_and_ordering() {
+        use crate::query::values::{
+            CrossValuesJoinedQuerySet, InlineValues, LeftValuesJoinedQuerySet,
+            ValuesJoinedQuerySet, ValuesOn, build_cross_values_join_count,
+            build_cross_values_join_exists, build_cross_values_join_select,
+            build_left_values_join_count, build_left_values_join_empty_select,
+            build_left_values_join_exists, build_left_values_join_select, build_values_join_count,
+            build_values_join_exists, build_values_join_select,
+        };
+        let values = || InlineValues::new(vec![(1_i64,)], "w", ("score",)).expect("values");
+        let empty = || InlineValues::<(i64,)>::new(Vec::new(), "w", ("score",)).expect("empty");
+        let sorted = || QuerySet::<Vault>::new().order_by(|_| vec![ascending("token")]);
+        let mut failures = Vec::new();
+        for (shape, left, key) in [
+            ("ordering", sorted(), "id"),
+            ("join key", QuerySet::<Vault>::new(), "token"),
+        ] {
+            let inner = ValuesJoinedQuerySet {
+                left: left.clone(),
+                values: values(),
+                on: ValuesOn::eq(key, 0),
+            };
+            let outer = |rows| LeftValuesJoinedQuerySet {
+                left: left.clone(),
+                values: rows,
+                on: ValuesOn::eq(key, 0),
+            };
+            let mut paths = vec![
+                (
+                    "inner select",
+                    refuses_token(build_values_join_select(&inner)),
+                ),
+                (
+                    "inner count",
+                    refuses_token(build_values_join_count(&inner)),
+                ),
+                (
+                    "inner exists",
+                    refuses_token(build_values_join_exists(&inner)),
+                ),
+                (
+                    "left select",
+                    refuses_token(build_left_values_join_select(&outer(values()))),
+                ),
+                (
+                    "left empty select",
+                    refuses_token(build_left_values_join_empty_select(&outer(empty()))),
+                ),
+                (
+                    "left count",
+                    refuses_token(build_left_values_join_count(&outer(values()))),
+                ),
+                (
+                    "left exists",
+                    refuses_token(build_left_values_join_exists(&outer(values()))),
+                ),
+            ];
+            // A cross join has no join key.
+            if shape == "ordering" {
+                let cross = CrossValuesJoinedQuerySet {
+                    left: left.clone(),
+                    values: values(),
+                };
+                paths.extend([
+                    (
+                        "cross select",
+                        refuses_token(build_cross_values_join_select(&cross)),
+                    ),
+                    (
+                        "cross count",
+                        refuses_token(build_cross_values_join_count(&cross)),
+                    ),
+                    (
+                        "cross exists",
+                        refuses_token(build_cross_values_join_exists(&cross)),
+                    ),
+                ]);
+            }
+            failures.extend(
+                paths
+                    .into_iter()
+                    .filter(|(_, refused)| !refused)
+                    .map(|(path, _)| format!("{shape}: {path}")),
+            );
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+        let plain = ValuesJoinedQuerySet {
+            left: QuerySet::<Vault>::new().order_by(|_| vec![ascending("label")]),
+            values: values(),
+            on: ValuesOn::eq("label", 0),
+        };
+        renders(
+            build_values_join_select(&plain),
+            "__djogi_m.label = w.score",
+        );
+        renders(
+            build_values_join_select(&plain),
+            " ORDER BY __djogi_m.label ASC",
+        );
+    }
 }
