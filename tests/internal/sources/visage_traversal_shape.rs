@@ -127,7 +127,10 @@ fn reverse_fk_visage_accessor_selects_only_peer_visage_columns_shape() {
         name: "Engineering".to_string(),
     };
     let dept_public = RevDeptPublic::from(&dept);
-    let sql = dept_public.employees().__sql_for_test();
+    let sql = dept_public
+        .employees()
+        .__sql_for_test()
+        .expect("the traversal renders");
 
     assert!(
         sql.contains("display_name"),
@@ -150,7 +153,10 @@ fn m2m_visage_accessor_uses_exists_without_widening_projection_shape() {
         name: "Ada".to_string(),
     };
     let ada_public = M2mPersonPublic::from(&ada);
-    let sql = ada_public.groups().__sql_for_test();
+    let sql = ada_public
+        .groups()
+        .__sql_for_test()
+        .expect("the traversal renders");
 
     assert!(
         sql.contains("name") && sql.starts_with("SELECT id"),

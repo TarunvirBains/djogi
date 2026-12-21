@@ -6312,4 +6312,20 @@ mod checked_rendering_tests {
             " ORDER BY __djogi_m.label ASC",
         );
     }
+
+    #[test]
+    fn visage_builders_check_the_ordering() {
+        use crate::query::visage_queryset::{
+            VisageQuerySet, build_visage_count, build_visage_exists, build_visage_select,
+        };
+        let view = |column| {
+            VisageQuerySet::<VaultView>::new_for_visage("vaults", "id, label")
+                .order_by(vec![ascending(column)])
+        };
+        assert!(refuses_token(build_visage_select(&view("token"))));
+        assert!(refuses_token(build_visage_count(&view("token"))));
+        assert!(refuses_token(build_visage_exists(&view("token"))));
+        assert!(refuses_token(view("token").__sql_for_test()));
+        renders(build_visage_select(&view("label")), " ORDER BY label ASC");
+    }
 }

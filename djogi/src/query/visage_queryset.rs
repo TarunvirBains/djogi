@@ -375,12 +375,16 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
     /// call it, exists only with the `testing` feature (or under
     /// `cfg(test)`) so a production build cannot reach it, and is
     /// `#[doc(hidden)]`.
+    /// Rendering runs the terminals' operand check first, so it returns
+    /// [`DjogiError::ProtectedOperand`] for a filter or ordering on a
+    /// column encrypted at rest, and [`DjogiError::Predicate`] for a filter
+    /// that cannot render.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
-    pub fn __sql_for_test(&self) -> String {
-        let acc = build_visage_select(self).expect("visage select");
+    pub fn __sql_for_test(&self) -> Result<String, DjogiError> {
+        let acc = build_visage_select(self)?;
         let (sql, _binds) = acc.into_parts();
-        sql
+        Ok(sql)
     }
 }
 
@@ -399,9 +403,12 @@ fn run_all_sql<V: DjogiVisage>(
 /// from a model descriptor walk. This is the load-bearing difference
 /// from the model-side `build_select`: dropped columns never appear in
 /// the SELECT regardless of the source model's full column count.
+/// Like the count and exists builders, it runs [`VisageQuerySet::check_operands`]
+/// — the terminals' check — before rendering anything.
 pub(crate) fn build_visage_select<V: DjogiVisage>(
     qs: &VisageQuerySet<V>,
 ) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     acc.push_sql("SELECT ");
     // #231 — splice the pre-rendered projection list. For
@@ -424,6 +431,7 @@ pub(crate) fn build_visage_select<V: DjogiVisage>(
 pub(crate) fn build_visage_count<V: DjogiVisage>(
     qs: &VisageQuerySet<V>,
 ) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     acc.push_sql("SELECT COUNT(*) FROM ");
     acc.push_sql(qs.table);
@@ -436,6 +444,7 @@ pub(crate) fn build_visage_count<V: DjogiVisage>(
 pub(crate) fn build_visage_exists<V: DjogiVisage>(
     qs: &VisageQuerySet<V>,
 ) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     acc.push_sql("SELECT EXISTS (SELECT 1 FROM ");
     acc.push_sql(qs.table);
