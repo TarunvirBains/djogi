@@ -1,4 +1,4 @@
-error: `watermark_field` sets the watermark Djogi's cache refresh reads, and a model with a field encrypted at rest is never cached: a cached row would hold the decrypted value. Remove `watermark_field`
+error: `watermark_field` sets the watermark Djogi's cache refresh reads, and Djogi does not cache a model with a field encrypted at rest: a cached row would hold the decrypted value. Remove `watermark_field`
  --> $DIR/encrypted_model_watermark_field.rs:7:63
   |
 7 | #[model(table = "cache_vaults", no_default, watermark_field = "created_at")]

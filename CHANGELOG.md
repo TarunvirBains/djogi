@@ -200,20 +200,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MigrationsCommand::Compose` without `..` must name it (#514).
 
 - **Outbox rows record a payload version, and the worker publishes only
-  verified payloads.** Outbox tables gain `payload_version SMALLINT NOT NULL
-  DEFAULT 0` and a `quarantined` state. Every framework writer stamps
-  `djogi::outbox::PAYLOAD_VERSION` (`1`); a row with a lower version —
-  every row written before this release, or by an older writer — has a
-  payload of unknown provenance, since earlier releases serialized a model's
-  whole decoded row, encrypted fields included. `worker::claim_pending`
-  claims only verified rows and moves unverified `pending` rows to
+  current-version payloads.** Outbox tables gain
+  `payload_version SMALLINT NOT NULL DEFAULT 0` and a `quarantined` state.
+  Every framework writer stamps `djogi::outbox::PAYLOAD_VERSION` (`1`); a
+  row with a lower version — every row written before this release, or by
+  an older writer — has a payload of unknown provenance, since earlier
+  releases serialized a model's whole decoded row, encrypted fields
+  included; such a row is *unverified*. `worker::claim_pending` claims only
+  rows stamped with at
+  least the current version and moves unverified `pending` rows to
   `quarantined`; `recover_stale` quarantines an unverified expired lease
   instead of re-queuing it; `djogi-outbox-relay` quarantines every
   unverified `pending` / `processing` row at startup. `OutboxRow` gains
   `payload_version`, is `#[non_exhaustive]` (only `claim_pending` builds
-  one, so a `Publisher` receives verified payloads only) and its `Debug`
-  omits the payload. New `worker::quarantine_unverified`,
-  `worker::quarantined_rows`, `worker::purge_unverified` and
+  one, so a `Publisher` receives current-version payloads only; the version
+  is a compatibility check on the writer, not a verification of the
+  payload's content) and its `Debug` omits the payload. New
+  `worker::quarantine_unverified`, `worker::quarantined_rows`,
+  `worker::purge_unverified` and
   `worker::release_quarantined_insecurely` serve remediation. A release runs
   only on the table's storage owner — a proxy is refused, since the outbox
   belongs to the table — and only when no column of the table is encrypted
@@ -259,35 +263,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which can quote the payload it was handed, no longer reaches the outbox
   table or the relay's output (#514).
 
-- **Models encrypted at rest are never cached.** A cached row is a decoded
-  model, so a model with a `#[field(protected(codec = "..."))]` field put
-  that field's plaintext into its `Punnu`, from where an L2 backend, export
-  or restore could write it outside the process. `#[model]` now emits
-  `Cacheable`, `DeltaSyncCacheable`, `DjogiDeltaSyncMeta`, the boot-time
-  `Punnu` registration and the new `djogi::cache::CacheEligible` marker only
-  for models that map no encrypted column (a proxy mapping only plain
-  columns stays cacheable). `DjogiContext::punnu` / `use_punnu`,
-  `QuerySet::cache`, `PortableQuerySet::cache` and both `refresh_into`
-  methods require `CacheEligible` instead of `Cacheable`, so a hand-written
-  `Cacheable` impl cannot re-enable caching for an encrypted model.
-  `CacheEligible` is sealed: Djogi implements it for every `Cacheable` model
-  whose generated `StorageModel::CacheClassification` is eligible, through a
-  supertrait no path outside Djogi names, so a hand-written
-  `impl CacheEligible` does not compile either. Such a
-  model emits no cache invalidation on `save` / `delete`, gets an inherent
-  `fields()` constructor in place of `Cacheable::fields()`, and rejects
-  `#[model(watermark_field = "...")]` (#515).
+- **Djogi does not cache models encrypted at rest.** A cached row is a
+  decoded model, so a model with a `#[field(protected(codec = "..."))]`
+  field put that field's plaintext into its `Punnu`, from where an L2
+  backend, export or restore could write it outside the process. Djogi no
+  longer registers or caches generated models that map encrypted columns:
+  `#[model]` emits `Cacheable`, `DeltaSyncCacheable`, `DjogiDeltaSyncMeta`
+  and the boot-time `Punnu` registration only for models that map no
+  encrypted column (a proxy mapping only plain columns stays cacheable),
+  and Djogi supplies the new `djogi::cache::CacheEligible` marker, through
+  a blanket impl, for every `Cacheable` model whose generated
+  `StorageModel::CacheClassification` is eligible. `DjogiContext::punnu` /
+  `use_punnu`, `QuerySet::cache`, `PortableQuerySet::cache` and both
+  `refresh_into` methods require `CacheEligible` instead of `Cacheable`, so
+  an independent `Cacheable` impl on the same generated type does not
+  change that classification, and because the marker's supertrait is named
+  by no path outside Djogi, `impl CacheEligible` on a generated model does
+  not compile. The classification is macro support: hand-implementing it
+  for a type `#[model]` did not generate is outside the supported surface,
+  and the cache gate does not govern caches application code manages
+  itself. Such a model emits no cache invalidation on `save` / `delete`,
+  gets an inherent `fields()` constructor in place of `Cacheable::fields()`,
+  and rejects `#[model(watermark_field = "...")]` (#515).
 
 - **Outbox payloads come from `EventPayload`.** `#[model(events)]` now
   implements the new `djogi::outbox::EventPayload` trait, and
   `outbox::emit_event` / `emit_save_events_batch` take `T: EventPayload`
   instead of `T: Model + Serialize`, so single-row and batched events build
   each payload the same way. The payload of a model without encrypted
-  fields is unchanged. `EventPayload` is sealed: only `#[model(events)]`
-  implements it, for the storage owner that declares `events`, so a
-  hand-written impl — on a proxy, on a model without `events`, or in place
-  of the generated one — does not compile, and both emitters refuse a proxy
-  or a model without events before building a payload.
+  fields is unchanged. Generated events owners use the generated
+  projection, which omits encrypted columns; generated proxies and models
+  without `events` do not qualify — a hand-written impl for one of them
+  does not compile, and one for an events owner conflicts with the
+  generated impl — and both emitters refuse a proxy or a model without
+  events, as the descriptor of the type they are given describes it,
+  before building a payload. Hand-implementing Djogi's macro-support traits
+  for a type `#[model]` did not generate is outside the supported surface,
+  as is using raw SQL to bypass these checks.
 
 - **Models encrypted at rest format and serialize without plaintext.** A
   model value holds its encrypted fields decrypted, and the derived `Debug`

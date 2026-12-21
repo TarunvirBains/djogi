@@ -11,7 +11,7 @@
 //!
 //! processing ──recover_stale (lease expired)──► pending
 //!
-//! pending / processing (unverified payload) ──quarantine──► quarantined
+//! pending / processing (older payload version) ──quarantine──► quarantined
 //! ```
 //! # Payload provenance
 //! Every row a framework writer inserts carries
@@ -21,10 +21,10 @@
 //! still running against the upgraded table — has a payload of unknown
 //! provenance: an earlier release could serialize a decrypted field into it.
 //! No worker primitive hands such a row to a publisher:
-//! - [`claim_pending`] claims only verified rows, and first moves unverified
-//!   pending rows to `quarantined`;
-//! - [`recover_stale`] returns an expired verified lease to `pending` but an
-//!   unverified one to `quarantined`;
+//! - [`claim_pending`] claims only rows stamped with at least the current
+//!   version, and first moves older-version pending rows to `quarantined`;
+//! - [`recover_stale`] returns an expired lease stamped with at least the
+//!   current version to `pending` but an older-version one to `quarantined`;
 //! - a retry ([`mark_failed`]) returns a row to `pending`, where the claim
 //!   gate applies again.
 //!
@@ -83,9 +83,11 @@ pub const MAX_RETRY_COUNT: i32 = 10;
 /// to correlate with the source table.
 ///
 /// Only [`claim_pending`] constructs an `OutboxRow` (the type is
-/// `#[non_exhaustive]`), and it claims only rows whose payload carries the
+/// `#[non_exhaustive]`), and it claims only rows stamped with at least the
 /// current [`PAYLOAD_VERSION`], so a [`Publisher`](crate::outbox::Publisher)
-/// receives verified payloads only.
+/// receives only payloads a current or newer writer stamped. The version is
+/// a compatibility check on the writer, not a verification of the payload's
+/// content.
 ///
 /// `Debug` shows the row's metadata and the payload's size, never the
 /// payload itself.
@@ -417,8 +419,8 @@ pub async fn mark_failed(
 /// and the caller-supplied grace threshold has also elapsed. The grace window
 /// avoids racing healthy workers whose lease has only just expired. This is
 /// the crash-recovery path.
-/// A stale row with a verified payload returns to `pending`; one with an
-/// unverified payload version — claimed by an older relay — moves to
+/// A stale row stamped with at least the current version returns to
+/// `pending`; one with an older payload version — claimed by an older relay — moves to
 /// `quarantined` instead, so recovery never re-queues it for publication.
 /// Returns the number of rows moved out of `processing`.
 /// # When to call this
@@ -453,7 +455,7 @@ pub async fn recover_stale(
 /// Move every `pending` or `processing` row whose payload version is below
 /// [`PAYLOAD_VERSION`] to `quarantined`, returning how many moved.
 ///
-/// [`claim_pending`] quarantines unverified pending rows on every call; run
+/// [`claim_pending`] quarantines older-version pending rows on every call; run
 /// this once during an upgrade — with the older relays stopped — to also
 /// take the rows an older relay left in `processing` out of circulation and
 /// to count what needs remediation. Rows already `published` or `failed`

@@ -84,8 +84,10 @@ use std::marker::PhantomData;
 /// use [`IntoFilterValue`] for a single value. An absent optional value
 /// uses the SQL null literal. [`FieldRef::set_expr`] takes a typed `Expr<V>`.
 /// The inner
-/// `ExprNode` is crate-private so downstream code cannot fabricate
-/// unsafe tree shapes. `column` is always a macro-baked `&'static str`.
+/// `ExprNode` is crate-private, so supported code builds it through the
+/// typed `Expr` constructors (the doc-hidden raw-fragment constructor is
+/// code-generation support, outside the supported surface). `column` is
+/// always a macro-baked `&'static str`.
 /// # Target model
 /// `M` is the model whose field produced the assignment. [`QuerySet::update`]
 /// accepts only assignments for its own model, so an assignment built from

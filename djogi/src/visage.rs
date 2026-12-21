@@ -11,11 +11,11 @@
 //!   Tier-2 predicate rendering) can read the projection shape
 //!   and reach the source-model table via
 //!   `<V::Model as Model>::table_name()` — through a single bound.
-//!   Sealed against arbitrary downstream impls via the metadata
-//!   seal `private::Sealed` (re-exported as
-//!   `::djogi::__private::DjogiVisageSealed` for macro emission);
-//!   see the trait's own rustdoc for the convention-boundary
-//!   discussion.
+//!   Its metadata supertrait `private::Sealed` (re-exported as
+//!   `::djogi::__private::DjogiVisageSealed` for macro emission) keeps
+//!   an accidental downstream impl from compiling; hand-implementing it
+//!   is outside the supported surface — see the trait's own rustdoc for
+//!   the convention boundary.
 //! - [`projection::ProjectionEntry`] — sealed `__private` enum
 //!   discriminating column entries from derived-expression entries
 //!   inside `PROJECTIONS`. The `pub` visibility is mandated by the
@@ -315,8 +315,8 @@ pub trait DjogiVisage:
     const PROJECTION_LIST: &'static str;
 }
 
-/// Closed-world metadata seal for [`DjogiVisage`].
-/// Crate-private — adopter code cannot name
+/// Metadata marker for [`DjogiVisage`].
+/// Crate-private module — adopter code cannot name
 /// `crate::visage::private::Sealed` directly. The single externally
 /// reachable path is `::djogi::__private::DjogiVisageSealed`
 /// (re-exported through the `#[doc(hidden)] __private` convention
@@ -332,16 +332,16 @@ pub trait DjogiVisage:
 /// pairing seal underneath `DjogiVisageOf<M>`): the pairing seal
 /// carries a reflexive `impl<M: Model> Sealed<M> for M` blanket so
 /// models satisfy "a visage of themselves" trivially. **This seal
-/// has no reflexive blanket** — only `#[model]`-emitted
-/// `impl DjogiVisageSealed for {Visage}` blocks satisfy it, which
-/// closes the convention-level gate against downstream code writing
-/// `impl DjogiVisage for MyModel { type Model = Self; ... }` to
-/// fabricate a visage that never went through the macro's emission
-/// path.
+/// has no reflexive blanket** — the supported impls are the
+/// `#[model]`-emitted `impl DjogiVisageSealed for {Visage}` blocks, so
+/// an accidental `impl DjogiVisage for MyModel { type Model = Self; ... }`
+/// does not compile. Implementing the re-exported marker by hand to
+/// present a visage the macro never emitted is outside the supported
+/// surface.
 pub(crate) mod private {
-    /// Closed-world metadata seal — only `#[model]`-emitted code
-    /// (routed through `::djogi::__private::DjogiVisageSealed`)
-    /// satisfies this trait. The module is `pub(crate)` so the
+    /// Metadata marker — `#[model]`-emitted code implements it through
+    /// `::djogi::__private::DjogiVisageSealed`, and hand use of that path
+    /// is outside the supported surface. The module is `pub(crate)` so the
     /// `__private` re-export can resolve from the crate root, but
     /// downstream code cannot name `djogi::visage::private` from
     /// outside the crate — the single externally reachable path

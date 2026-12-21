@@ -151,15 +151,15 @@ pub enum DerivedParityError {
 ///    for [`E_DJG_VDF_016`] surfaces at the impl block, not at the
 ///    inner `!=` site).
 ///    [E_DJG_VDF_016]: https://github.com/tarunvir/djogi/blob/main/docs/spec/visage-derived-fields.md#error-taxonomy
-/// # Seal
-/// `DerivedParity` is **sealed** — only macro-emitted visages may
-/// satisfy it. Adopter crates cannot implement the trait directly
-/// because the seal supertrait `__private::DerivedParitySealed`
-/// lives in a `#[doc(hidden)]` module. The seal exists for the same
+/// # Marker supertrait
+/// Macro-emitted visages implement `DerivedParity`. Its supertrait
+/// `__private::DerivedParitySealed` lives in a `#[doc(hidden)]`
+/// module that generated code names, so it keeps an accidental impl
+/// from compiling but is not a visibility boundary: the trait promise
+/// is "this is a macro-emitted projection-aware parity check," and a
+/// hand-written impl is outside the supported surface, for the same
 /// reason as [`DjogiVisage`](crate::DjogiVisage)'s
-/// `DjogiVisageOf<Self::Model>` supertrait: the trait promise is
-/// "this is a macro-emitted projection-aware parity check," and a
-/// hand-written impl would defeat the contract.
+/// `DjogiVisageOf<Self::Model>` supertrait.
 /// # Sync surface
 /// `DerivedParity` is intentionally **synchronous** — the
 /// comparison itself is in-memory. The async convenience that

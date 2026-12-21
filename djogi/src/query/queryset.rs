@@ -2097,8 +2097,8 @@ impl<M: crate::SoftDeletable + 'static> QuerySet<M> {
 // a field encrypted at rest — keep the existing `impl<T: Model>
 // QuerySet<T>` surface unchanged, and `.cache(...)` simply doesn't compile
 // for them. `CacheEligible` (rather than `Cacheable` alone) is the bound
-// because only `#[model]` implements it, so a hand-written `Cacheable`
-// impl on an encrypted model cannot attach its decrypted rows to a Punnu.
+// because it follows the classification `#[model]` generates, so another
+// `Cacheable` impl on a generated encrypted model attaches nothing.
 // Spec anchors: §664 (`.cache(&punnu)` modifier; opt-in).
 impl<T: crate::cache::CacheEligible + Clone> QuerySet<T> {
     /// Internal helper: stamp this QuerySet with a type-erased Punnu cache
@@ -2174,10 +2174,10 @@ impl<T: crate::cache::CacheEligible + Clone> QuerySet<T> {
     /// passes the gate even though its `is_empty` short-circuit means no
     /// row will ever be inserted.
     /// # Bounds
-    /// `T:` [`CacheEligible`](crate::cache::CacheEligible) admits only
-    /// models `#[model]` marked cacheable: a model that stores a field
-    /// encrypted at rest would put that field's plaintext in the cache, so
-    /// calling `cache` on its queryset does not compile.
+    /// `T:` [`CacheEligible`](crate::cache::CacheEligible) admits the
+    /// models `#[model]` classifies as cacheable: a generated model storing
+    /// a field encrypted at rest would put its plaintext in the cache, so
+    /// it is not one, and calling `cache` on its queryset does not compile.
     /// `T: Clone` is required because the post-fetch hook runs after the
     /// terminal has materialised the `Vec<T>` for the caller — the cache
     /// target needs its own copy of each row to feed into `Punnu::insert`,
@@ -2594,9 +2594,9 @@ impl<T: crate::model::Model> QuerySet<T> {
 // `T: CacheEligible + DeltaSyncCacheable + Send + Sync + 'static`. Widening
 // any existing block's bound would cascade to methods that have no need of
 // `DeltaSyncCacheable`, breaking the clean opt-in layering. `CacheEligible`
-// keeps a refresh from pulling decoded rows of a model that stores a field
-// encrypted at rest into a Punnu, even through hand-written
-// `DeltaSyncCacheable` / `DjogiDeltaSyncMeta` impls.
+// keeps a refresh from pulling decoded rows of a generated model storing a
+// field encrypted at rest into a Punnu, whatever `DeltaSyncCacheable` /
+// `DjogiDeltaSyncMeta` impls it also carries.
 // `into_basic_predicate` was previously stubbed here but has been
 // moved to `impl<T: Model> QuerySet<T>` — extraction is purely
 // structural (no DeltaSyncCacheable behaviour needed).

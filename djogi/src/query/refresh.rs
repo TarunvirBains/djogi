@@ -8,8 +8,8 @@
 //! on this struct.
 //! # Eligible models only
 //! The fetcher decodes rows into the Punnu, so it is implemented only for
-//! [`CacheEligible`](crate::cache::CacheEligible) models: a model that
-//! stores a field encrypted at rest is never refreshed into a cache.
+//! [`CacheEligible`](crate::cache::CacheEligible) models: Djogi refreshes no
+//! generated model that stores a field encrypted at rest into a cache.
 //! # Why owned substrate
 //! Sassi's `DeltaPunnuFetcher<T>` is `Send + Sync + 'static`. The fetcher
 //! lives across ticks, threads, and beyond any single `DjogiContext`'s

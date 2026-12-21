@@ -323,8 +323,8 @@ domain fields, so generated reference pages can annotate the provenance
 correctly.
 
 **Hooks presence is not recorded in the descriptor.** Whether a model
-implements `ModelHooks` is witnessed at compile time by the sealed `HasHooks`
-marker trait — the framework does not expose a runtime `bool` flag for hook
+implements `ModelHooks` is witnessed at compile time by the macro-emitted
+`HasHooks` marker trait — the framework does not expose a runtime `bool` flag for hook
 registration, because hook dispatch is monomorphised away entirely at link
 time for models without `#[model(hooks)]`.
 

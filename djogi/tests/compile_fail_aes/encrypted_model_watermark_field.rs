@@ -1,6 +1,6 @@
-// `watermark_field` sets the cache-refresh watermark, and a model with a field
-// encrypted at rest is never cached, so the attribute is rejected instead of
-// silently ignored.
+// `watermark_field` sets the cache-refresh watermark, and Djogi does not
+// cache a model with a field encrypted at rest, so the attribute is rejected
+// instead of silently ignored.
 
 use djogi::prelude::*;
 

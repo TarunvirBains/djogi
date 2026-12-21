@@ -37,36 +37,35 @@ use crate::context::DjogiContext;
 use crate::descriptor::ModelDescriptor;
 use std::future::Future;
 
-/// Seal marker for the [`Model`] trait.
+/// Supertrait marker of the [`Model`] trait, part of code generation.
 /// The `#[model(...)]` attribute macro emits
 /// `impl djogi::model::__sealed::Sealed for T {}` alongside the
-/// `impl Model for T` block. A hand-rolled `impl Model` that skips
-/// `#[model(...)]` fails to compile because the sealed supertrait is
-/// unsatisfied — so hostile downstream code cannot fabricate a `Model`
-/// whose `table_name()` or `descriptor().fields[].name` smuggles SQL
-/// into the emitter's `SqlAccumulator::push_sql` sites. The sibling
+/// `impl Model for T` block, so an accidental hand-rolled `impl Model`
+/// that skips `#[model(...)]` does not compile. The sibling
 /// `#[derive(Model)]` proc-macro is a no-op stub kept as a placeholder
 /// for future derive-based extensions; it does not produce a working
 /// `Model` impl. The module is `#[doc(hidden)] pub` because `djogi-macros`
-/// emits a cross-crate path through it; the `__` prefix plus the
-/// seal-marker doc comment are the social signal that downstream code
-/// must never reach into it directly. This is social sealing, not a hard
-/// visibility boundary: a determined downstream crate can still create
-/// equivalent types to bypass convention.
-/// The threat model defends against accidental hand-impls, not deliberate
-/// framework subversion (which has simpler routes via `unsafe`).
+/// emits a cross-crate path through it, so it is not a visibility
+/// boundary: a downstream crate can name it and implement the marker.
+/// Doing so is outside the supported surface, as raw SQL is — Djogi trusts
+/// the table name, descriptor and storage record such a type supplies, and
+/// its identifier validators check their spelling, not their provenance.
+/// The contract is protection against accidental disclosure through
+/// supported APIs, not against deliberate framework subversion.
 #[doc(hidden)]
 pub mod __sealed {
     pub trait Sealed {}
 }
 
 /// The contract every adopter struct that participates in djogi's data layer
-/// satisfies. Implemented exclusively by the `#[model(...)]` attribute macro
-/// re-exported through `djogi::prelude` (the sibling `#[derive(Model)]`
-/// proc-macro is a no-op stub); the sealed `__sealed::Sealed` supertrait
-/// makes hand-rolled `impl Model` blocks unsatisfiable, so every `Model` in
-/// production code carries the full derivation chain (descriptor emission,
-/// `FromPgRow`, the `{Model}Fields` / `{Model}Filter` companions, registration).
+/// satisfies. The `#[model(...)]` attribute macro re-exported through
+/// `djogi::prelude` supplies the supported implementation, with the full
+/// derivation chain (descriptor emission, `FromPgRow`, the `{Model}Fields` /
+/// `{Model}Filter` companions, registration); the sibling `#[derive(Model)]`
+/// proc-macro is a no-op stub. Its doc-hidden `__sealed::Sealed` supertrait
+/// is part of code generation: it keeps an accidental hand-rolled
+/// `impl Model` from compiling, and hand-implementing it is outside the
+/// supported surface.
 /// # What implementing `Model` gives the adopter
 /// - **Single-row CRUD.** [`Model::create`], [`Model::get`], [`Model::save`],
 ///   [`Model::delete`], [`Model::refresh_from_db`] — every method takes
@@ -86,10 +85,10 @@ pub mod __sealed {
 ///   [`docs/spec/raw-sql-escape-hatches.md`](https://github.com/tarunvir/djogi/blob/main/docs/spec/raw-sql-escape-hatches.md))
 ///   can decode rows into the model with positional, debug-asserted column
 ///   reads.
-/// # How to implement (and the only way to)
-/// Adopters never write `impl Model for MyType` by hand. The sealed
-/// supertrait blocks it at compile time. Use the `#[model(...)]` attribute
-/// macro re-exported through `djogi::prelude`:
+/// # How to implement
+/// Use the `#[model(...)]` attribute macro re-exported through
+/// `djogi::prelude`; a hand-written `impl Model for MyType` is outside the
+/// supported surface:
 /// ```ignore
 /// use djogi::prelude::*;
 ///
@@ -131,16 +130,17 @@ pub mod __sealed {
 /// encrypted fields derive `Debug` and `Serialize` as usual. Exporting an
 /// encrypted value deliberately goes through an explicit DTO or a visage
 /// with a revealing presentation codec.
-/// # Why the seal
+/// # Why the marker supertrait
 /// Every `Model` method composes through emitter sites that trust
 /// `Self::table_name()` and `Self::descriptor().fields[].name` to be
-/// well-formed identifiers. A hand-rolled `impl Model` could smuggle hostile
-/// strings into those positions; the seal removes that route.
-/// Threat model: defends against accidental hand-impls, not deliberate
-/// framework subversion (which has simpler routes via `unsafe`). These
-/// `__djogi_` hooks are socially sealed: overriding them through
-/// unsupported channels is an explicit tradeoff and may violate cache
-/// invalidation guarantees.
+/// well-formed identifiers, and the at-rest protections trust the storage
+/// record a model supplies. The macro supplies the supported
+/// implementation; its doc-hidden witnesses and constructors are part of
+/// code generation, and hand use is outside the supported surface. The
+/// marker keeps an accidental hand-rolled `impl Model` from compiling;
+/// deliberately implementing the macro-support traits or overriding the
+/// `__djogi_` hooks is an explicit step outside it, like raw SQL, and may
+/// break cache invalidation and the at-rest guarantees.
 pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// Primary key Rust type.
     /// - `pk = HeerIdRecencyBiased` (default) → `HeerIdDesc`
@@ -281,9 +281,9 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// `#[model]` overrides this with the model's
     /// [`StorageModel`](crate::storage_identity::StorageModel) table
     /// columns. The default — reached only by hand-written `Model` impls,
-    /// which the seal confines to Djogi's own test fixtures — is
-    /// unclassified: it lists no columns, since such a model has no
-    /// generated codec and none of its columns can hold ciphertext.
+    /// which are outside the supported surface (Djogi's own test fixtures
+    /// use them) — is unclassified: it lists no columns, and operand
+    /// validation treats every name it is asked about as a plain column.
     #[doc(hidden)]
     fn __djogi_table_storage() -> crate::storage_identity::TableStorage {
         crate::storage_identity::TableStorage::unclassified(
@@ -534,10 +534,10 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// # Adopter contract
     /// Adopters do **not** override this method directly — the `#[model(...)]`
     /// attribute macro emits the override on every macro-generated impl.
-    /// Hand-written `impl Model` blocks (which are themselves discouraged
-    /// outside of internal test fixtures because `__sealed::Sealed` is
-    /// private) keep the default and surface a typed error if a portable
-    /// predicate against the model ever reaches SQL emission.
+    /// Hand-written `impl Model` blocks (outside the supported surface;
+    /// Djogi's own test fixtures use them) keep the default and surface a
+    /// typed error if a portable predicate against the model ever reaches
+    /// SQL emission.
     #[doc(hidden)]
     fn __djogi_emit_field_predicate(
         acc: &mut crate::pg::accumulator::SqlAccumulator,

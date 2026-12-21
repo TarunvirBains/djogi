@@ -222,20 +222,24 @@ has a payload of unknown provenance: before version 1, a model's payload
 was its serialized row, and an encrypted field's decrypted value could
 reach it.
 
-The worker never hands such a row to a publisher:
+Such a row is *unverified*; a row stamped with at least the current
+version is a *current-version* row. The version records which writer
+produced the payload: it is a compatibility check on the writer, not a
+verification of the payload's content. The worker never hands an
+unverified row to a publisher:
 
-- `claim_pending` claims only verified rows, and first moves every
+- `claim_pending` claims only current-version rows, and first moves every
   unverified `pending` row — including one waiting out a retry backoff —
   to the `quarantined` state (logging how many at `warn` level under
   `djogi::outbox`);
-- `recover_stale` returns an expired verified lease to `pending` but
-  moves an expired unverified one to `quarantined`;
+- `recover_stale` returns an expired current-version lease to `pending`
+  but moves an expired unverified one to `quarantined`;
 - a retry (`mark_failed`) returns a row to `pending`, where the claim
   gate applies again.
 
 `OutboxRow` can only be built by `claim_pending`, so a `Publisher` —
-including one you write — only ever receives verified payloads, and its
-`Debug` output shows the payload's size, never its content.
+including one you write — only ever receives current-version payloads,
+and its `Debug` output shows the payload's size, never its content.
 
 Quarantined rows wait for an operator:
 
@@ -244,7 +248,7 @@ Quarantined rows wait for an operator:
 | `worker::quarantine_unverified(ctx, table)` | Moves every unverified `pending` **and** `processing` row to `quarantined`; returns the count. The relay runs it at startup. |
 | `worker::quarantined_rows(ctx, table, limit)` | Lists quarantined rows — id, `row_id`, action, version, time — **without** their payloads. |
 | `worker::purge_unverified(ctx, table)` | Deletes every unverified row in any state, `published` and `failed` included; returns the count. |
-| `worker::release_quarantined_insecurely::<M>(ctx)` | Re-queues the quarantined rows of `M`'s table as verified, once every quarantined payload is a JSON object keyed only by columns `M` publishes today. Refused for a proxy (the outbox belongs to the table's storage owner), for a model without events, for a table with a column encrypted at rest, and — with no row changed — when any payload carries another key or is not an object. Logged at `warn` with the caller's location. |
+| `worker::release_quarantined_insecurely::<M>(ctx)` | Re-stamps the quarantined rows of `M`'s table with the current version and re-queues them, once every quarantined payload is a JSON object keyed only by columns `M` publishes today. Refused for a proxy (the outbox belongs to the table's storage owner), for a model without events, for a table with a column encrypted at rest, and — with no row changed — when any payload carries another key or is not an object. Logged at `warn` with the caller's location. |
 
 ### Upgrading an existing outbox
 
@@ -298,13 +302,15 @@ remediation:
 Both outbox emitters — `emit_event` for single-row writes and
 `emit_events_batch` for the bulk and queryset writes — build each payload
 through the model's `djogi::outbox::EventPayload` impl, which
-`#[model(events)]` generates, so every action shares one shape. The trait
-is sealed: `#[model(events)]` is its only implementor, for the storage owner
-that declares `events`, so application code cannot hand the emitters a
-payload of its own — a hand-written impl on a proxy, on a model without
-`events`, or in place of the generated one does not compile — and both
-emitters refuse a proxy or a model without events before building a
-payload.
+`#[model(events)]` generates, so every action shares one shape. Generated
+events owners use the generated projection. Generated proxies and models
+without `events` do not qualify — a hand-written impl for one of them does
+not compile, and one for an events owner conflicts with the generated impl —
+and both emitters refuse a proxy or a model without events, as the
+descriptor of the type they are given describes it, before building a
+payload. Hand-implementing Djogi's macro-support traits for a type
+`#[model]` did not generate is outside the supported surface, as is using
+raw SQL to bypass these checks.
 
 For a model with no field encrypted at rest, the payload is the row
 serialized to JSON minus any `#[field(outbox = "ignore")]` columns.
@@ -313,11 +319,12 @@ serialized to JSON minus any `#[field(outbox = "ignore")]` columns.
 (tuple structs, enums) and leaves them unfiltered — only
 `serde_json::Value::Object` payloads have the exclude filter applied.
 
-### Encrypted-at-rest fields are never published
+### The generated payload omits encrypted-at-rest fields
 
 Fields that use an at-rest codec
 (`#[field(protected(codec = "aes256_gcm_v1"))]`, see
-[Encrypted at Rest](./encrypted-at-rest.md)) are never in the payload — on
+[Encrypted at Rest](./encrypted-at-rest.md)) are never in the payload the
+generated projection builds — on
 `create`, `save`, `delete`, the bulk methods, and the `*_returning` variants
 — without an `outbox = "ignore"` annotation. The primary table stores those
 values as ciphertext; copying the decrypted value into the outbox would put

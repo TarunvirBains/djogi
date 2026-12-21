@@ -434,9 +434,9 @@ impl DjogiContext {
     }
 
     /// Return the registered [`Punnu<T>`](sassi::Punnu) for `T`.
-    /// `T` must be [`CacheEligible`](crate::cache::CacheEligible): a model
-    /// that stores a field encrypted at rest (`pk = None` models, too) is
-    /// never registered, and asking for its pool does not compile.
+    /// `T` must be [`CacheEligible`](crate::cache::CacheEligible), which no
+    /// generated model that stores a field encrypted at rest (or has
+    /// `pk = None`) is: Djogi registers no pool for one.
     /// Returns `None` if no `#[model]`-derived boot hook registered a pool
     /// for `T` in this context's registry.
     ///   The same `Arc<Punnu<T>>` is returned on every call for the same `T`

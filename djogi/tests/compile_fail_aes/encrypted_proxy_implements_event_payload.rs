@@ -1,6 +1,6 @@
-// A proxy has no outbox payload of its own: `EventPayload` is implemented
-// only for the storage owner that declares `#[model(events)]`, so a
-// hand-written impl on a proxy — here one that would hand the outbox
+// A proxy has no outbox payload of its own: `#[model(events)]` implements
+// `EventPayload` for the storage owner that declares `events`, so a
+// hand-written impl on a generated proxy — here one that would hand the
 // emitters the decrypted value of an encrypted column — does not compile.
 
 use djogi::DjogiError;

@@ -131,7 +131,8 @@ fn compare_pair<V: DerivedParity>(a: &V, b: &V)
 }
 ```
 
-The trait is sealed (only macro-emitted visages may impl it) and
+Macro-emitted visages implement the trait — its supertrait is macro
+support, and a hand-written impl is outside the supported surface — and
 its method body is identical to the per-visage inherent method.
 Rust's inherent-method-first resolution means `visage.assert_derived_parity(&other)`
 still resolves via the inherent method at unqualified call sites.

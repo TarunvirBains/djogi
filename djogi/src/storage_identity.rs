@@ -45,7 +45,10 @@ use crate::descriptor::ModelDescriptor;
 
 /// Compile-time storage facts every `#[model]` type carries.
 ///
-/// Implemented by `#[model]` only. Generated encode / decode calls pass
+/// Macro support: `#[model]` supplies the supported implementation, and a
+/// hand-written impl is outside the supported surface — Djogi trusts the
+/// table, owner, encryption and event facts it states. Generated encode /
+/// decode calls pass
 /// [`StorageModel::STORAGE_OWNER`] as the model half of an encrypted
 /// column's identity.
 #[doc(hidden)]
@@ -111,10 +114,11 @@ pub struct TableStorage {
     pub owner_events: bool,
     /// Whether `columns` lists every column of the table. `true` for every
     /// `#[model]`-generated record. `false` only for the record of a
-    /// hand-written `Model` impl — which the seal confines to Djogi's own
-    /// test fixtures — that declares no storage: such a model has no
-    /// generated codec, so none of its columns can hold ciphertext, and a
-    /// reference to it cannot be resolved against a column list.
+    /// hand-written `Model` impl that declares no storage — outside the
+    /// supported surface; Djogi's own test fixtures use them: such a model
+    /// has no generated codec, and a reference to it cannot be resolved
+    /// against a column list, so operand validation treats every name as a
+    /// plain column of it.
     pub classified: bool,
 }
 

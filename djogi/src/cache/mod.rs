@@ -25,14 +25,15 @@
 //! The emitted impls write `::djogi::types::Cacheable for …` instead.
 //! This module is the adopter-facing surface; `crate::types` is the
 //! macro-emission target. Both paths resolve to the same sassi types.
-//! # Models encrypted at rest are never cached
+//! # Djogi does not cache models encrypted at rest
 //! A cached row is a decoded model, so a model with a field encrypted at
 //! rest would hold that field's plaintext in the cache, and an L2 backend,
 //! an export or a restore would write it outside the process. Djogi
 //! therefore manages a Sassi cache only for models that implement
-//! [`CacheEligible`], which `#[model]` implements exactly for models that
-//! store no encrypted column. See [`CacheEligible`] for the entry points it
-//! gates.
+//! [`CacheEligible`], which Djogi supplies, through a blanket impl, for the
+//! models `#[model]` classifies as storing no encrypted column. See
+//! [`CacheEligible`] for the entry points it gates; it does not govern
+//! caches application code manages itself.
 
 // `Cacheable` (the TRAIT) is imported from `sassi::cacheable::Cacheable`,
 // not `sassi::Cacheable` — the latter glob-resolves to BOTH the trait
@@ -97,8 +98,9 @@ pub use boot::SassiBootHook;
 /// `#[field(protected(codec = "..."))]` field — or a proxy that maps such a
 /// column — every cached row would carry the decrypted value, and Sassi can
 /// serialize entries to an L2 backend, export them and restore them, which
-/// would write the plaintext outside the process. Such a model therefore
-/// gets none of the cache impls and no `Punnu` is registered for it. Its
+/// would write the plaintext outside the process. For such a generated
+/// model `#[model]` therefore emits none of the cache impls and Djogi
+/// registers no `Punnu`. Its
 /// ordinary queries, CRUD and field handles are unaffected; `#[model]`
 /// gives it an inherent `fields()` constructor in place of
 /// `Cacheable::fields()`.
@@ -106,16 +108,20 @@ pub use boot::SassiBootHook;
 /// A proxy that maps only plain columns of a table with encrypted columns
 /// decodes no encrypted value and stays eligible.
 ///
-/// # Sealed
-/// The eligibility is the classification `#[model]` generated, not an impl
-/// anyone can add: `CacheEligible` has a supertrait that no path outside
-/// Djogi names, implemented only for models `#[model]` classified as
-/// eligible. A hand-written `impl CacheEligible for Model {}` therefore
-/// fails to compile (for an ineligible model the seal is unsatisfied; for
-/// an eligible one the impl already exists), and so does a hand-written
-/// [`Cacheable`] — which only satisfies Sassi — re-enabling Djogi-managed
-/// caching for an encrypted model. Use the trait as a bound for generic code
-/// that caches models:
+/// # Classification
+/// The eligibility is the classification `#[model]` generated:
+/// `CacheEligible` has a supertrait that no path outside Djogi names,
+/// implemented for models whose classification is eligible. For a model
+/// `#[model]` generates, a hand-written `impl CacheEligible for Model {}`
+/// therefore fails to compile (for an ineligible model the supertrait is
+/// unsatisfied; for an eligible one the impl already exists), and an
+/// independent [`Cacheable`] impl on the same generated type — which only
+/// satisfies Sassi — does not change that classification. The
+/// classification is macro support: hand-implementing Djogi's macro-support
+/// traits for a type `#[model]` did not generate is outside the supported
+/// surface. The gate does not govern caches application code manages
+/// itself — a `Punnu` it builds and fills directly, say. Use the trait as a
+/// bound for generic code that caches models:
 ///
 /// ```ignore
 /// use djogi::cache::CacheEligible;
@@ -144,15 +150,18 @@ pub mod classification {
     /// maps no field encrypted at rest.
     #[derive(Debug)]
     pub enum Eligible {}
-    /// The model's decoded rows are never cached.
+    /// Djogi does not cache the model's decoded rows.
     #[derive(Debug)]
     pub enum Ineligible {}
 }
 
 /// The seal of [`CacheEligible`]. The module is private, so no path outside
 /// this crate names its traits: `Sealed`'s only impl is the one below, for
-/// models whose generated classification is [`classification::Eligible`]
-/// — the only type implementing `EligibleClassification`.
+/// models whose storage classification is [`classification::Eligible`]
+/// — the only type implementing `EligibleClassification`. The
+/// classification is macro support `#[model]` generates, so the seal
+/// decides for the types `#[model]` generates; a hand-written
+/// `StorageModel` impl is outside the supported surface.
 mod sealed {
     use crate::storage_identity::StorageModel;
 

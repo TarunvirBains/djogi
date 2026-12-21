@@ -333,12 +333,12 @@ It is a compile error on a model without encrypted fields, and together with
 `serialize`. To hand the plaintext to a client deliberately, serialize an
 explicit DTO or a visage whose presentation codec reveals it (`Identity`).
 
-### Models with encrypted fields are never cached
+### Djogi does not cache models with encrypted fields
 
 A cached row is a decoded model, so it would hold the plaintext of every
 encrypted field — and a Sassi `Punnu` can write its entries to an L2 backend,
-export them and restore them. Djogi therefore never caches a model that maps
-an encrypted column:
+export them and restore them. Djogi therefore does not register or cache a
+generated model that maps an encrypted column:
 
 - `#[model]` classifies its storage as ineligible for the cache and emits no
   `Cacheable` or `DeltaSyncCacheable` impl for it, so it does not implement
@@ -346,20 +346,28 @@ an encrypted column:
   and no `Punnu` is registered for it when a context is built.
 - Every cache entry point requires `CacheEligible`, so `ctx.punnu::<Account>()`,
   `ctx.use_punnu(...)`, `Account::objects().cache(&punnu)` and
-  `refresh_into(...)` are compile errors — even if you write a `Cacheable`
-  impl by hand. `CacheEligible` is sealed: Djogi implements it from the
-  classification `#[model]` generated, its seal cannot be named outside
-  Djogi, and a hand-written `impl CacheEligible for Account {}` does not
+  `refresh_into(...)` are compile errors for it. An independent `Cacheable`
+  impl on the same generated type does not change that classification:
+  Djogi supplies `CacheEligible` itself, through a blanket impl over the
+  classification `#[model]` generates, and the marker's supertrait cannot
+  be named outside Djogi, so `impl CacheEligible for Account {}` does not
   compile.
+  The classification is macro support; hand-implementing Djogi's
+  macro-support traits for a type `#[model]` did not generate is outside the
+  supported surface.
 - `save` and `delete` enqueue no cache invalidation for it.
 - `#[model(watermark_field = "...")]`, which only configures cache refresh,
   is a compile error on it.
 
-Its queries, CRUD and field handles are unchanged. Because it does not
-implement `Cacheable`, `Account::fields()` is an inherent constructor
+Such a model's queries, CRUD and field handles are unchanged. Because it
+does not implement `Cacheable`, `Account::fields()` is an inherent constructor
 returning the same `AccountFields` handles. A proxy that maps only plain
 columns of the table decodes no encrypted value and stays cacheable; a
 proxy that maps an encrypted column is excluded like its parent.
+
+The cache gate covers the caches Djogi manages. It does not govern caches
+application code manages itself — a `Punnu` you build and fill directly,
+say — so keep decoded rows of such a model out of those too.
 
 ### Proxies share their parent's storage identity
 
@@ -430,10 +438,10 @@ spelling.
 At runtime, an encrypted column in the `conflict_cols` of `bulk_upsert` /
 `bulk_upsert_insecurely` (or `bulk_upsert_by_descriptor`) returns
 `DjogiError::ProtectedOperand` before any SQL runs — even for an empty `rows`
-input, and before the `_insecurely` variant lifts row security — and
-transactional outbox payloads never include encrypted
+input, and before the `_insecurely` variant lifts row security — and the
+outbox payload `#[model(events)]` generates never includes encrypted
 fields; see the
-[outbox guide](./outbox.md#encrypted-at-rest-fields-are-never-published).
+[outbox guide](./outbox.md#the-generated-payload-omits-encrypted-at-rest-fields).
 
 Raw SQL fragments are outside these checks: index expressions and `where`
 predicates, exclusion operands that are expressions rather than a single
@@ -460,8 +468,8 @@ cannot reach copies already made:
   [upgrade procedure](./outbox.md#upgrading-an-existing-outbox), which
   also covers `failed_reason`, backups and downstream subscribers.
 - **Caches.** Clear every L2 backend, export and restore file that may hold
-  rows of a model with an encrypted field; such models are no longer
-  cached, so nothing refills them.
+  rows of a model with an encrypted field; Djogi no longer caches such
+  models, so nothing it manages refills them.
 - **Logs and error reports** recorded with the earlier release may contain
   decrypted values; treat them as you would the database.
 - **Migration snapshots** written before encrypted-column identities were

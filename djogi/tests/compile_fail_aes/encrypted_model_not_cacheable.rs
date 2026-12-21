@@ -1,6 +1,6 @@
-// A model with a field encrypted at rest is never cached: `#[model]` gives it
-// no `Cacheable` or `CacheEligible` impl, so a cached row can never hold the
-// decrypted value — and neither does a proxy that maps the encrypted column.
+// Djogi does not cache a generated model with a field encrypted at rest:
+// `#[model]` gives it no `Cacheable` impl and Djogi no `CacheEligible` one,
+// so no Djogi cache holds the decrypted value — nor for a proxy mapping it.
 
 use djogi::prelude::*;
 

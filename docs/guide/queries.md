@@ -1244,10 +1244,11 @@ Surface contract:
   write-through.
 - Only models that implement `djogi::cache::CacheEligible` can be cached:
   `.cache(...)`, `ctx.punnu::<T>()`, `ctx.use_punnu(...)` and
-  `refresh_into(...)` all require it. `#[model]` implements it for every
-  model with a primary key **except** one that stores a field encrypted at
-  rest, whose cached rows would hold the decrypted value — see
-  [Encrypted at Rest](./encrypted-at-rest.md#models-with-encrypted-fields-are-never-cached).
+  `refresh_into(...)` all require it. Djogi supplies it, from the
+  classification `#[model]` generates, for every model with a primary key
+  **except** one that stores a field encrypted at rest, whose cached rows
+  would hold the decrypted value — see
+  [Encrypted at Rest](./encrypted-at-rest.md#djogi-does-not-cache-models-with-encrypted-fields).
 
 For adopters who need to inspect whether a queryset is
 cache-eligible ahead of binding, `QuerySet::try_portable()` returns

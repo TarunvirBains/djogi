@@ -256,13 +256,15 @@ pub(crate) fn check_aggregate_legality(node: &ExprNode) -> Result<(), crate::Djo
 /// [`crate::query::sql::push_filter_value`]); internal nodes push SQL
 /// operator tokens and recurse.
 /// # Invariants
-/// - The input tree is always constructed via the typed [`Expr<T>`]
-///   surface — user code cannot fabricate an `ExprNode` directly (the
-///   enum is `pub(crate)`). That means every arm's operand types match
-///   the operator's SQL semantics: `Cmp` operands are always
-///   compatible-typed, `Add`/`Sub`/`Mul`/`Div` operands are always
-///   [`super::arithmetic::Numeric`]. The emitter does not re-check;
-///   the sealed trait + phantom-typed wrapper is the seal.
+/// - The input tree is constructed via the typed [`Expr<T>`] surface —
+///   user code cannot name an `ExprNode` directly (the enum is
+///   `pub(crate)`), and the doc-hidden raw-fragment constructor is
+///   code-generation support outside the supported surface. That means
+///   every arm's operand types match the operator's SQL semantics:
+///   `Cmp` operands are always compatible-typed, `Add`/`Sub`/`Mul`/`Div`
+///   operands are always [`super::arithmetic::Numeric`]. The emitter
+///   does not re-check; the sealed trait + phantom-typed wrapper carry
+///   the invariant.
 /// - `ExprNode::Field { column }`'s column string is always a
 ///   validated identifier (see
 ///   [`crate::query::field::FieldRef::new`]); safe to push under

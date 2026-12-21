@@ -206,18 +206,16 @@ pub mod __private {
     pub trait SameAs<T: ?Sized> {}
     impl<T: ?Sized> SameAs<T> for T {}
 
-    /// Visage boundary marker + its seal.
+    /// Visage boundary marker + its supertrait, both macro support.
     /// Proc-macro-emitted visages impl `Sealed<M>` and `DjogiVisageOf<M>`
-    /// for their source model `M`. Downstream code cannot satisfy the
-    /// sealed supertrait, so no hostile `impl DjogiVisageOf<OtherModel>`
-    /// can slip in. The re-export through `__private` keeps the macro
-    /// output routed through `::djogi::*` paths per
-    /// `feedback_macro_path_routing.md`.
+    /// for their source model `M`; the re-export through `__private` keeps
+    /// the macro output routed through `::djogi::*` paths. Hand-implementing
+    /// them to pair a visage with another model is outside the supported
+    /// surface.
     pub use crate::visage_boundary::DjogiVisageOf;
     pub use crate::visage_boundary::private::Sealed as VisageSealed;
 
-    /// Closed-world metadata seal for [`crate::DjogiVisage`]
-    /// issue #231 reconciliation.
+    /// Metadata marker for [`crate::DjogiVisage`] (issue #231).
     /// Distinct from `VisageSealed`: `VisageSealed<M>` carries a
     /// reflexive `impl<M: Model> VisageSealed<M> for M` blanket so
     /// `DjogiVisageOf<M>` accepts the model itself as a "degenerate
@@ -248,7 +246,9 @@ pub mod __private {
     /// The event classifications `#[model]` assigns through
     /// `StorageModel::EventClassification`;
     /// [`EventPayload`](crate::outbox::EventPayload) is implementable only
-    /// for a model classified as publishing.
+    /// for a model whose storage classification publishes events. The
+    /// classifications are macro support; hand use is outside the
+    /// supported surface.
     pub use crate::outbox::classification as event_classification;
 
     /// Compile-time test for a `serde::Serialize` impl on a concrete type.
@@ -363,14 +363,14 @@ pub mod __private {
     /// convention used for `inventory`, `postgres_types`, and `futures`.
     pub use tracing;
 
-    /// Q-algebra seal extension — routed through `__private` so the
+    /// Q-algebra marker extension — routed through `__private` so the
     /// proc-macro's emitted `IntoQ<#model>` impl for `{Model}Filter`
-    /// can satisfy the crate-private `sealed_into_q::Sealed`
-    /// supertrait from inside the adopter crate.
-    /// Adopter code never names this trait — `IntoQ<T>` is the public
-    /// surface. Only `djogi-macros::model::filter` reaches in here,
-    /// and only to stamp the seal on the `{Model}Filter` types it
-    /// generates.
+    /// can satisfy the `sealed_into_q::Sealed` supertrait, whose own
+    /// module is private, from inside the adopter crate.
+    /// `IntoQ<T>` is the public surface; `djogi-macros::model::filter`
+    /// reaches in here to stamp the marker on the `{Model}Filter` types
+    /// it generates. The path is macro support: any crate can name it,
+    /// and hand use is outside the supported surface.
     /// See `crate::query::q::__SealedIntoQ` for the underlying
     /// crate-private seal, and `query::q::IntoQ` for the public
     /// trait downstream code consumes.

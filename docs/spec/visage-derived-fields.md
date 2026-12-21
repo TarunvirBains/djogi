@@ -1161,7 +1161,10 @@ would not prevent a hand-rolled `impl DjogiVisage for MyModel`.
 The metadata seal has no reflexive blanket. Every `impl DjogiVisage
 for V` therefore implicitly demands both supertraits (emitted by the
 same macro pass): `DjogiVisageOf<M>` says "V is a visage of M";
-`private::Sealed` says "V was registered by the macro".
+`private::Sealed` says "V was emitted by the macro". Both are macro
+support reachable through `::djogi::__private`, so they keep an
+accidental impl from compiling rather than proving where an impl came
+from; implementing them by hand is outside the supported surface.
 
 The reflexive `impl<M: Model> DjogiVisageOf<M> for M` blanket
 continues to hold for the marker trait; **no blanket
@@ -1487,9 +1490,10 @@ its scope:
    import required at the call site.
 2. **`impl djogi::testing::DerivedParity for {Visage}`** — same
    body, reachable from generic code that bounds
-   `where V: DerivedParity`. The trait is sealed
-   (`djogi::testing::private::DerivedParitySealed` is the empty
-   supertrait); only macro-emitted visages may satisfy it.
+   `where V: DerivedParity`. Its empty supertrait
+   (`djogi::testing::private::DerivedParitySealed`) is macro support:
+   macro-emitted visages satisfy it, and a hand-written impl is outside
+   the supported surface.
 
 Both surfaces share the same body and the same `where <Ty>: PartialEq`
 bound per distinct derived type. Method resolution prefers the

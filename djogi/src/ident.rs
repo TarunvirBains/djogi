@@ -549,11 +549,11 @@ pub(crate) fn assert_user_supplied_ident(value: &'static str, role: &'static str
 /// Intended for hot paths that accept a `&'static str` from a source
 /// the compiler cannot structurally seal — notably the per-row loops
 /// in `relation::prefetch` and `relation::select_related` that read
-/// `descriptor().fields[].name`. Sealing the `Model` trait stops a
-/// hand-rolled `impl Model` from reaching that code, but a hostile
-/// `#[derive(Model)]`-equivalent macro in a downstream crate could
-/// still feed the framework a malformed field name; the debug assert
-/// turns that into a loud framework-bug panic in CI.
+/// `descriptor().fields[].name`. The `Model` trait's macro-support
+/// supertrait keeps an accidental hand-rolled `impl Model` from
+/// reaching that code, but a deliberate one — outside the supported
+/// surface — could still feed the framework a malformed field name;
+/// the debug assert turns that into a loud panic in CI.
 macro_rules! debug_assert_ident {
     ($value:expr, $role:literal) => {{
         #[cfg(debug_assertions)]

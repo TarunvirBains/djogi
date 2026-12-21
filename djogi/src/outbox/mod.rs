@@ -73,12 +73,15 @@
 //! Every payload comes from the row's [`EventPayload`] impl, which
 //! `#[model(events)]` generates; [`emit_event`] and
 //! [`emit_events_batch`] both call it, so single-row and batched
-//! events share one shape. The trait is sealed: only the storage owner
-//! that declares `#[model(events)]` implements it, so no hand-written
-//! impl — on a proxy, on a model without events, or in place of the
-//! generated one — can put a value of its choosing into an outbox, and
-//! both emitters refuse a proxy or a model without events before building
-//! any payload.
+//! events share one shape. Generated events owners use the generated
+//! projection, which omits encrypted columns. Generated proxies and
+//! models without events do not qualify: a hand-written impl for one of
+//! them does not compile, and one for an events owner conflicts with the
+//! generated impl. Both emitters refuse a proxy or a model without events,
+//! as the descriptor and storage record of the type they are given
+//! describe it, before building any payload. Hand-implementing Djogi's
+//! macro-support traits for a type `#[model]` did not generate is outside
+//! the supported surface, as is using raw SQL to bypass these checks.
 //!
 //! - **A model with no field encrypted at rest** serializes the whole row
 //!   via `serde_json::to_value` and then walks `T::descriptor().fields` to
@@ -197,8 +200,8 @@ impl OutboxAction {
 /// row (inside [`atomic`](crate::transaction::atomic), see the module docs).
 /// # Error flow
 /// - `T` is a proxy, or a model that does not declare `#[model(events)]`
-///   (which the sealed [`EventPayload`] bound already rules out for every
-///   `#[model]` type) → [`DjogiError::ProxyEventWrite`] for a proxy of an
+///   (which the [`EventPayload`] bound already rules out for every type
+///   `#[model]` generates) → [`DjogiError::ProxyEventWrite`] for a proxy of an
 ///   events owner, [`DjogiError::Validation`] otherwise; refused before the
 ///   payload is built or any SQL runs.
 /// - Payload construction failure (a column's — or, for a model without
@@ -435,16 +438,18 @@ fn insert_sql(outbox_table: &str) -> String {
 ///   is a compile error at its declaration; mark it `outbox = "ignore"` or
 ///   give the type a `Serialize` impl.
 ///
-/// # Sealed
-/// Only `#[model(events)]` implements this trait, for the storage owner
-/// that declares `events`: the trait has a supertrait that no path outside
-/// Djogi names, satisfied only by a model whose generated storage
-/// classification publishes events. A hand-written impl therefore does not
-/// compile — on a proxy (which publishes no events of its own: every write
-/// through a proxy of an events owner is refused), on a model without
-/// `events`, or alongside the generated impl, which it would conflict with
-/// — so no application code can hand the emitters a payload of its own,
-/// such as the decrypted value of an encrypted column.
+/// # Implementations
+/// `#[model(events)]` implements this trait for the storage owner that
+/// declares `events`. Its supertrait lives in a private module and is
+/// satisfied by a model whose storage classification — macro support that
+/// `#[model]` generates — publishes events, so for the types `#[model]`
+/// generates a hand-written impl does not compile: on a proxy (which
+/// publishes no events of its own: every write through a proxy of an
+/// events owner is refused), on a model without `events`, or alongside the
+/// generated impl, which it would conflict with. A type that
+/// hand-implements the macro-support traits to satisfy the bound is
+/// outside the supported surface, as raw SQL is; the emitters then trust
+/// the descriptor and storage record it supplies.
 ///
 /// # Errors
 /// [`DjogiError::Serde`] when a column's serializer (or, for a model
@@ -454,8 +459,7 @@ fn insert_sql(outbox_table: &str) -> String {
     message = "`{Self}` builds no outbox events of its own",
     label = "`{Self}` is not a `#[model(events)]` storage owner",
     note = "`#[model(events)]` implements `EventPayload` for the storage owner that declares \
-            `events`; a proxy or a model without events has no payload, and a hand-written impl \
-            cannot give it one"
+            `events`; a proxy or a model without events builds no payload of its own"
 )]
 pub trait EventPayload: Model + sealed::Sealed {
     /// Build this row's outbox payload.
@@ -480,8 +484,11 @@ pub mod classification {
 
 /// The seal of [`EventPayload`]. The module is private, so no path outside
 /// this crate names its traits: `Sealed`'s only impl is the one below, for
-/// models whose generated classification is [`classification::Publishes`]
-/// — the only type implementing `PublishesEvents`.
+/// models whose storage classification is [`classification::Publishes`]
+/// — the only type implementing `PublishesEvents`. The classification is
+/// macro support `#[model]` generates, so the seal decides for the types
+/// `#[model]` generates; a hand-written `StorageModel` impl is outside the
+/// supported surface.
 mod sealed {
     use crate::storage_identity::StorageModel;
 
@@ -498,9 +505,8 @@ mod sealed {
         message = "the model builds no outbox events: `#[model]` classified its storage as \
                    `{Self}`",
         label = "classified `{Self}`",
-        note = "only `#[model(events)]` implements `EventPayload`, for the storage owner that \
-                declares `events`; a proxy, or a model without events, has no payload of its \
-                own, and a hand-written impl cannot give it one"
+        note = "`#[model(events)]` implements `EventPayload` for the storage owner that declares \
+                `events`; a proxy, or a model without events, builds no payload of its own"
     )]
     pub trait PublishesEvents {}
 
@@ -510,10 +516,11 @@ mod sealed {
 /// Refuse an emitter call for a model that publishes no events of its own,
 /// before its payload is built or any SQL runs: a proxy of an events owner
 /// ([`DjogiError::ProxyEventWrite`]) or any model without
-/// `#[model(events)]` ([`DjogiError::Validation`]). The sealed
-/// [`EventPayload`] bound already excludes both for every `#[model]` type;
-/// this keeps the emitters from writing such a model's outbox should a
-/// payload impl ever reach them.
+/// `#[model(events)]` ([`DjogiError::Validation`]). The [`EventPayload`]
+/// bound already excludes both for every type `#[model]` generates; this
+/// keeps the emitters from writing such a model's outbox for a type outside
+/// the supported surface that satisfies the bound — as far as the
+/// descriptor and storage record it supplies describe it.
 fn refuse_non_owner<T: Model>(operation: &'static str) -> Result<(), DjogiError> {
     if write_publishes_events::<T>(operation)? {
         return Ok(());
@@ -879,9 +886,9 @@ mod tests {
         assert!(matches!(err, DjogiError::Serde(_)), "{err:?}");
     }
 
-    /// Models that satisfy `EventPayload`'s seal by hand without being
-    /// events owners — possible only inside this crate. The emitters must
-    /// refuse them before their payload is built or any SQL runs.
+    /// Models that satisfy `EventPayload`'s bound by hand-implementing macro
+    /// support without being events owners. The emitters must refuse them
+    /// before their payload is built or any SQL runs.
     mod forged {
         use super::super::*;
         use crate::descriptor::{ModelDescriptor, PkType, model_descriptor};

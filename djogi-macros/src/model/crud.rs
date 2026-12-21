@@ -91,9 +91,9 @@ use super::storage::{StorageField, StorageFields};
 /// row whose primary key `id` borrows, with `reason` and the `failure`
 /// warning logged when the L2 backend rejects it.
 ///
-/// Empty for a model that is not `cacheable`: a model that stores a field
-/// encrypted at rest is never cached, so it has no `Punnu` to invalidate
-/// (and `ctx.punnu::<Self>()` would not compile for it). Otherwise the
+/// Empty for a model that is not `cacheable`: Djogi does not cache a
+/// generated model that stores a field encrypted at rest, so it has no
+/// `Punnu` to invalidate (and `ctx.punnu::<Self>()` would not compile for it). Otherwise the
 /// `if let` skips a context with no registered `Punnu`, and L2 failures
 /// are logged at `warn!` by type only — L1 is still invalidated.
 fn cache_invalidation(
@@ -340,7 +340,7 @@ pub fn expand(
         quote! {}
     };
 
-    // A model that maps a field encrypted at rest is never cached (its
+    // Djogi does not cache a model that maps a field encrypted at rest (its
     // decoded rows hold the plaintext), so it has no `Punnu` to invalidate:
     // every invalidation below — and the hook overrides generic bulk
     // writes call — is emitted only for cacheable models.
@@ -1487,7 +1487,7 @@ pub fn expand(
                         // callback is captured by value so it does not
                         // need to borrow ctx after the SQL completes. A
                         // model that stores a field encrypted at rest is
-                        // never cached and emits nothing here; otherwise
+                        // not cached by Djogi and emits nothing here; otherwise
                         // the `if let Some(...)` gate skips a context with
                         // no registered Punnu. Pool-backed contexts log a
                         // warn and drop the callback — no special-case

@@ -47,21 +47,22 @@
 //! Each invocation stamps out one `impl ManyToMany<Target> for Source`, so
 //! call it once per direction you need. The hand-written form documented on
 //! each trait method stays available when the macro's shape does not fit.
-//! # What the inherited seal does and does not cover
-//! `ManyToMany<Target>` sits atop [`Model`], which is itself sealed via
-//! [`crate::model::__sealed::Sealed`]. The `Self: Model` supertrait bound
-//! restricts **which types can be the implementor**: a downstream crate
-//! cannot fabricate a type that satisfies the `Model` bound without going
-//! through `#[model(...)]` first (the sole path that emits the `Sealed`
-//! impl). A hand-rolled `impl Model for Hostile { ... }` fails to compile
-//! and so does a hand-rolled `impl ManyToMany<…> for Hostile`.
-//! What the inherited seal does **not** cover: the **return values** of
+//! # What the inherited marker does and does not cover
+//! `ManyToMany<Target>` sits atop [`Model`], whose doc-hidden supertrait
+//! [`crate::model::__sealed::Sealed`] is part of code generation. The
+//! `Self: Model` supertrait bound restricts **which types can be the
+//! implementor** to models: `#[model(...)]` supplies the supported `Model`
+//! implementation, so an accidental hand-rolled
+//! `impl ManyToMany<…> for NotAModel` does not compile. Deliberately
+//! implementing the macro-support marker is outside the supported surface.
+//! What the `Model` bound does **not** cover: the **return values** of
 //! [`this_fk`](ManyToMany::this_fk) / [`that_fk`](ManyToMany::that_fk) on a
 //! legitimate `#[model(...)]` implementor. Nothing stops a
 //! downstream crate from writing
 //! `impl ManyToMany<Group> for Person { fn this_fk() -> &'static str { "id; DROP TABLE users --" } … }`
-//! with a real `Person` model. The seal only refuses fake `Model`s, not
-//! hostile string returns from trait methods on legitimate models.
+//! with a real `Person` model. The bound only refuses types that are not
+//! models, not hostile string returns from trait methods on legitimate
+//! models.
 //! **Mitigation:** any consumer that pushes `Self::this_fk()` /
 //! `Self::that_fk()` into a SQL accumulator MUST first run the value
 //! through [`crate::ident::assert_plain_ident`] (or the

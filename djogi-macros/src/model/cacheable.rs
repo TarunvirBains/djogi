@@ -78,7 +78,9 @@
 //! Djogi implements `::djogi::cache::CacheEligible`, the bound every Djogi
 //! cache entry point requires, for every `Cacheable` model whose generated
 //! `StorageModel::CacheClassification` is eligible — no impl is emitted
-//! here, and the trait's seal cannot be named downstream. A model that maps
+//! here, and the trait's supertrait cannot be named downstream; the
+//! classification is macro support, and a type that hand-implements it is
+//! outside the supported surface. A model that maps
 //! any field encrypted at rest — a proxy mapping an encrypted column
 //! included — is classified ineligible and gets none of the impls above: a
 //! cached row is a decoded model, so it would hold the field's plaintext,
@@ -303,8 +305,8 @@ fn encrypted_model(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> syn::R
     if let Some(lit) = &model_attrs.watermark_field {
         return Err(syn::Error::new(
             lit.span(),
-            "`watermark_field` sets the watermark Djogi's cache refresh reads, and a model \
-             with a field encrypted at rest is never cached: a cached row would hold the \
+            "`watermark_field` sets the watermark Djogi's cache refresh reads, and Djogi does \
+             not cache a model with a field encrypted at rest: a cached row would hold the \
              decrypted value. Remove `watermark_field`",
         ));
     }
