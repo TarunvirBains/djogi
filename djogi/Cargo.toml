@@ -25,16 +25,14 @@ auth-argon2 = ["dep:argon2", "dep:password-hash"]
 # side is behind this flag.
 outbox = []
 
-# outbox-redis — Redis publisher stub. Depends on outbox being enabled.
-# The actual `redis` crate dependency ships in a future task when the full
-# integration is built; today the stub body is unimplemented!().
-outbox-redis = ["outbox"]
-
-# outbox-kafka — Kafka publisher stub (via rdkafka). Same deferral as Redis.
-outbox-kafka = ["outbox"]
-
-# outbox-nats — NATS publisher stub (via async-nats). Same deferral.
-outbox-nats = ["outbox"]
+# Internal placeholders for outbox transports that are not available yet
+# (Redis, Kafka, NATS). They are NOT part of the public feature set: they are
+# undocumented, unsupported, may be renamed or removed at any time, and
+# enabling one compiles a publisher whose `publish` panics. Only
+# `NotifyPublisher` (under `outbox`) ships. Do not enable these.
+__unstable-outbox-redis = ["outbox"]
+__unstable-outbox-kafka = ["outbox"]
+__unstable-outbox-nats = ["outbox"]
 
 # notify — gates the in-process model-event NOTIFY surface: the synchronous
 # publisher hook in `emit_event` (fires `pg_notify('djogi_<table>',

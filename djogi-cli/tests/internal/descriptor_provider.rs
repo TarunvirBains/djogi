@@ -2,10 +2,11 @@
 //!
 //! These tests exercise `djogi_cli::run_with_args` and
 //! `djogi_cli::run_with_provider` WITHOUT spawning a subprocess or
-//! connecting to a database. The observable stub provider counts
-//! `models()` calls via `AtomicUsize`, making the "schema with empty
-//! provider" test non-vacuous: it proves the dispatch path actually
-//! consults the threaded provider.
+//! connecting to a database, except the `shell` refusal tests below, which
+//! assert on the compiled binary's stdout, stderr and exit status. The
+//! observable stub provider counts `models()` calls via `AtomicUsize`,
+//! making the "schema with empty provider" test non-vacuous: it proves the
+//! dispatch path actually consults the threaded provider.
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -82,6 +83,78 @@ fn unknown_subcommand_returns_failure() {
 fn help_flag_returns_success() {
     let result = djogi_cli::run_with_args(["djogi", "--help"]);
     assert_eq!(result, ExitCode::SUCCESS, "--help should succeed");
+}
+
+/// `djogi shell` is not available in this release: it must refuse with a
+/// non-zero exit code, never succeed while doing nothing.
+#[test]
+fn shell_subcommand_refuses_with_exit_2() {
+    let result = djogi_cli::run_with_args(["djogi", "shell"]);
+    assert_eq!(
+        result,
+        ExitCode::from(2),
+        "an unavailable subcommand is a refusal (exit 2), never exit 0"
+    );
+}
+
+/// The subcommand stays registered (so users get the refusal, not a generic
+/// parse error) but is hidden from the top-level help.
+#[test]
+fn shell_subcommand_is_registered_but_hidden_from_help() {
+    use clap::CommandFactory;
+
+    let mut cmd = djogi_cli::Cli::command();
+    let shell = cmd
+        .find_subcommand("shell")
+        .expect("shell stays registered so it can refuse");
+    assert!(shell.is_hide_set(), "shell must be hidden from help");
+    let help = cmd.render_help().to_string();
+    assert!(
+        !help.lines().any(|l| l.trim_start().starts_with("shell")),
+        "top-level help must not list shell:\n{help}"
+    );
+}
+
+/// Run the compiled `djogi` binary and return (exit code, stdout, stderr).
+fn run_djogi(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_djogi"))
+        .args(args)
+        .output()
+        .expect("spawn djogi");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The refusal is observable by an operator: exit 2, nothing on stdout, and
+/// the exact message on stderr.
+#[test]
+fn shell_subcommand_refusal_is_observable_on_stderr() {
+    let (code, stdout, stderr) = run_djogi(&["shell"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        stdout.is_empty(),
+        "the refusal must not write to stdout: {stdout:?}"
+    );
+    assert_eq!(
+        stderr.trim_end(),
+        "djogi shell: not available in this release"
+    );
+}
+
+/// Neither the short nor the long top-level help lists the hidden subcommand.
+#[test]
+fn top_level_help_does_not_list_shell_in_short_or_long_form() {
+    for flag in ["-h", "--help"] {
+        let (code, stdout, _) = run_djogi(&[flag]);
+        assert_eq!(code, Some(0), "{flag} must succeed");
+        assert!(
+            !stdout.lines().any(|l| l.trim_start().starts_with("shell")),
+            "{flag} must not list shell:\n{stdout}"
+        );
+    }
 }
 
 /// The `schema` command consults the threaded [`DescriptorProvider`]

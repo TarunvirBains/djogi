@@ -17,7 +17,9 @@
 //! [`run_cargo_wrapper_from_env`] loads `Djogi.toml` from the workspace
 //! root, runs `cargo build --locked -p <package> --bin <bin>
 //! --message-format=json`, parses the produced artifact path from Cargo's
-//! JSON stream, then execs that binary forwarding `argv[1..]`.
+//! JSON stream, then runs that binary, forwarding the arguments after
+//! `argv[0]` minus the subcommand name Cargo inserts when it runs
+//! `cargo djogi …` as `cargo-djogi djogi …`.
 //!
 //! # Where
 //! This is a **local development** path. Production and CI MUST run the
@@ -26,6 +28,7 @@
 //! requires a buildable workspace and a Cargo toolchain.
 
 use djogi::config::DjogiConfig;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -186,9 +189,25 @@ fn build_and_discover_binary(
     parse_artifact_path(&String::from_utf8_lossy(&output.stdout), bin)
 }
 
+/// Arguments to forward to the adopter binary: everything after `argv[0]`,
+/// minus the subcommand name Cargo inserts when it runs `cargo djogi …` as
+/// `cargo-djogi djogi …`. Direct invocation (`cargo-djogi migrations …`) has no
+/// such argument and is forwarded unchanged; remaining arguments are preserved
+/// byte-for-byte.
+fn forwarded_args<I>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut rest: Vec<OsString> = args.into_iter().skip(1).collect();
+    if rest.first().is_some_and(|first| first == "djogi") {
+        rest.remove(0);
+    }
+    rest
+}
+
 fn run_adopter_binary(binary: &Path) -> Result<i32, String> {
     let status: std::process::ExitStatus = Command::new(binary)
-        .args(std::env::args_os().skip(1))
+        .args(forwarded_args(std::env::args_os()))
         .current_dir(std::env::current_dir().map_err(|err| err.to_string())?)
         .status()
         .map_err(|err| format!("failed to run {}: {err}", binary.display()))?;
@@ -246,5 +265,76 @@ mod tests {
             err.contains("djogi"),
             "error must name the missing binary, got: {err}"
         );
+    }
+
+    fn os(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(|s| OsString::from(*s)).collect()
+    }
+
+    #[test]
+    fn forwarded_args_drops_the_subcommand_name_cargo_inserts() {
+        // `cargo djogi migrations compose` runs `cargo-djogi djogi migrations compose`.
+        let args = os(&["cargo-djogi", "djogi", "migrations", "compose"]);
+        assert_eq!(forwarded_args(args), os(&["migrations", "compose"]));
+    }
+
+    #[test]
+    fn forwarded_args_keeps_direct_invocation_unchanged() {
+        let args = os(&["cargo-djogi", "migrations", "compose"]);
+        assert_eq!(forwarded_args(args), os(&["migrations", "compose"]));
+    }
+
+    #[test]
+    fn forwarded_args_drops_only_one_leading_djogi() {
+        let args = os(&["cargo-djogi", "djogi", "djogi", "shell"]);
+        assert_eq!(forwarded_args(args), os(&["djogi", "shell"]));
+    }
+
+    #[test]
+    fn forwarded_args_keeps_a_djogi_argument_that_is_not_first() {
+        let args = os(&["cargo-djogi", "migrations", "djogi"]);
+        assert_eq!(forwarded_args(args), os(&["migrations", "djogi"]));
+    }
+
+    #[test]
+    fn forwarded_args_matches_the_subcommand_name_exactly() {
+        assert_eq!(
+            forwarded_args(os(&["cargo-djogi", "djogi-extra", "x"])),
+            os(&["djogi-extra", "x"])
+        );
+        assert_eq!(
+            forwarded_args(os(&["cargo-djogi", "DJOGI", "x"])),
+            os(&["DJOGI", "x"])
+        );
+    }
+
+    #[test]
+    fn forwarded_args_with_only_the_executable_is_empty() {
+        assert!(forwarded_args(os(&["cargo-djogi"])).is_empty());
+    }
+
+    #[test]
+    fn forwarded_args_with_the_subcommand_name_alone_is_empty() {
+        // `cargo djogi` with no further arguments.
+        assert!(forwarded_args(os(&["cargo-djogi", "djogi"])).is_empty());
+    }
+
+    #[test]
+    fn forwarded_args_without_any_arguments_is_empty() {
+        assert!(forwarded_args(Vec::<OsString>::new()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forwarded_args_preserves_non_utf8_arguments() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let non_utf8 = OsString::from_vec(vec![0x66, 0xff]);
+        let args = vec![
+            OsString::from("cargo-djogi"),
+            OsString::from("djogi"),
+            non_utf8.clone(),
+        ];
+        assert_eq!(forwarded_args(args), vec![non_utf8]);
     }
 }

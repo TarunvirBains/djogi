@@ -1,29 +1,21 @@
-//! Redis publisher stub — .
-//! Gated on the `outbox-redis` feature flag. The actual integration
-//! including adding `redis` as a workspace dependency — ships in a future
-//! task once the provider dependency matrix is decided. Today this file
-//! provides a type-checked placeholder so the feature flag compiles and
-//! the relay binary can reference `RedisPublisher` by name.
+//! Internal placeholder for a Redis outbox publisher.
+//!
+//! Compiled only with the internal `__unstable-outbox-redis` feature, which is
+//! not part of the public feature set. `publish` panics: no Redis integration
+//! exists yet.
 
 use crate::outbox::publisher::{PublishError, Publisher};
 use crate::outbox::worker::OutboxRow;
 use async_trait::async_trait;
 
-/// Delivers outbox rows to a Redis channel (stub — not yet implemented).
-/// Enable with `djogi = { features = ["outbox-redis"] }`. The full
-/// implementation ships once the `redis` crate dependency is added to the
-/// workspace.
+/// Placeholder Redis publisher; not part of the supported API.
 pub struct RedisPublisher;
 
 #[async_trait]
 impl Publisher for RedisPublisher {
     async fn publish(&self, _row: &OutboxRow) -> Result<(), PublishError> {
-        // Full Redis integration ships in a future task when the `redis`
-        // workspace dep is added. Until then this panics to ensure accidental
-        // production use is caught immediately.
-        unimplemented!(
-            "RedisPublisher is not yet implemented; \
-             the full integration ships in a future task"
-        )
+        // No Redis integration exists yet; panic loudly so this placeholder is
+        // never mistaken for a working publisher.
+        unimplemented!("RedisPublisher is a placeholder; no Redis integration exists yet")
     }
 }

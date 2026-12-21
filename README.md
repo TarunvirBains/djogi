@@ -168,7 +168,7 @@ cargo install djogi-cli
 This installs two executables:
 
 - **`djogi`** — the canonical operator and runtime command language
-  (`djogi migrations apply`, `djogi shell`, …). This is what you run.
+  (`djogi migrations apply`, `djogi db reset`, …). This is what you run.
 - **`cargo-djogi`** — a developer convenience enabling `cargo djogi
   <subcommand>`, which builds and forwards to your workspace's
   adopter-linked `djogi` binary. It is a local-development wrapper only.
@@ -224,7 +224,7 @@ The full specification lives in [`docs/spec/`](https://github.com/TarunvirBains/
 - [Tracked fields](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/tracked-fields.md) — Dirty tracking and selective write behavior.
 - [Optimistic locking](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/optimistic-locking.md) — Version-based conflict control.
 - [Apps](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/apps.md) — Multi-app registration and shared-cluster workflows.
-- [Shell](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/shell.md) — Rhai shell trajectory and operational scripting context.
+- [Shell (planned)](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/shell.md) — design notes for the planned Rhai shell; not available in this release.
 - [Maahi](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/maahi/index.md) — Admin console and RBAC direction.
 - [Design decisions](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/decisions.md) — Long-form architecture rationale.
 - [The hypothesis](https://github.com/TarunvirBains/djogi/blob/main/docs/hypothesis.md) — Why model-first data tooling.
