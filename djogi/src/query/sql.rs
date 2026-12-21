@@ -405,11 +405,7 @@ fn push_qualified_col(
     col: &'static str,
     parent_table: Option<&'static str>,
 ) {
-    if let Some(table) = parent_table {
-        acc.push_sql(table);
-        acc.push_sql(".");
-    }
-    acc.push_sql(col);
+    crate::query::portable::push_qualified_column(acc, parent_table, col);
 }
 
 /// Kept the by-value form alongside the new
@@ -680,8 +676,9 @@ mod phase85_array_in_regression_tests {
 pub(crate) fn emit_condition(
     acc: &mut SqlAccumulator,
     c: &Condition,
-    parent_table: Option<&'static str>,
+    ctx: SqlEmitContext,
 ) -> Result<(), PortablePredicateError> {
+    let parent_table = ctx.parent_table();
     match c {
         Condition::True => {
             acc.push_sql("TRUE");
@@ -693,7 +690,7 @@ pub(crate) fn emit_condition(
         }
         Condition::Not(inner) => {
             acc.push_sql("NOT (");
-            emit_condition(acc, inner, parent_table)?;
+            emit_condition(acc, inner, ctx)?;
             acc.push_sql(")");
             Ok(())
         }
@@ -710,7 +707,7 @@ pub(crate) fn emit_condition(
                 if i > 0 {
                     acc.push_sql(" AND ");
                 }
-                emit_condition(acc, p, parent_table)?;
+                emit_condition(acc, p, ctx)?;
             }
             acc.push_sql(")");
             Ok(())
@@ -727,25 +724,17 @@ pub(crate) fn emit_condition(
                 if i > 0 {
                     acc.push_sql(" OR ");
                 }
-                emit_condition(acc, p, parent_table)?;
+                emit_condition(acc, p, ctx)?;
             }
             acc.push_sql(")");
             Ok(())
         }
         // Expression-IR bridge — delegates to the dedicated emitter in
-        // `expr::sql`. The expression tree carries its own column
-        // references + literals + nested arithmetic; the `parent_table`
-        // qualifier is threaded through as an `SqlEmitContext` so
-        // joined-query call sites (pair-tuple `filter_expr`,
-        // select_related's filter path) emit `<alias>.<col>` instead of
-        // bare names.
-        Condition::Expr(expr) => {
-            let ctx = match parent_table {
-                Some(t) => SqlEmitContext::joined(t),
-                None => SqlEmitContext::root(),
-            };
-            crate::expr::sql::emit_expr(acc, &expr.node, ctx)
-        }
+        // `expr::sql` with the whole context: the qualifier, so joined-query
+        // call sites (pair-tuple `filter_expr`, select_related's filter path)
+        // emit `<alias>.<col>` instead of bare names, and the lateral outer
+        // relation a lateral outer reference renders against.
+        Condition::Expr(expr) => crate::expr::sql::emit_expr(acc, &expr.node, ctx),
         // ── Array operators ─────────────────────────────
         // All three operators take the form `col OP $n` where `$n` is a
         // bound Postgres array parameter. `parent_table` qualification is
@@ -843,11 +832,7 @@ fn emit_jsonb_path_leaf_ref(
     ) {
         let segments: Vec<&str> = path.split('.').collect();
         acc.push_sql("(");
-        if let Some(table) = parent_table {
-            acc.push_sql(table);
-            acc.push_sql(".");
-        }
-        acc.push_sql(column);
+        crate::query::portable::push_qualified_column(acc, parent_table, column);
         for (i, seg) in segments.iter().enumerate() {
             if i == segments.len() - 1 {
                 acc.push_sql("->>'");
@@ -933,11 +918,7 @@ fn emit_jsonb_path_leaf(
     ) {
         let segments: Vec<&str> = path.split('.').collect();
         acc.push_sql("(");
-        if let Some(table) = parent_table {
-            acc.push_sql(table);
-            acc.push_sql(".");
-        }
-        acc.push_sql(column);
+        crate::query::portable::push_qualified_column(acc, parent_table, column);
         for (i, seg) in segments.iter().enumerate() {
             if i == segments.len() - 1 {
                 // Last segment: text extraction operator.
@@ -1076,7 +1057,7 @@ pub(crate) fn emit_q<T: Model>(
             push_filter_value_ref(acc, &leaf.values);
             Ok(())
         }
-        Q::Condition(c) => emit_condition(acc, c, parent_table),
+        Q::Condition(c) => emit_condition(acc, c, ctx),
         Q::Compound { op, parts } => {
             if parts.is_empty() {
                 acc.push_sql(match op {
@@ -5336,6 +5317,35 @@ mod joined_filter_scope_tests {
             ),
             "{:?}",
             check_queryset_in(&scope, &hidden_child)
+        );
+    }
+
+    #[test]
+    fn keys_already_naming_their_relation_render_as_written() {
+        use crate::query::order::{Direction, NullsOrder, OrderExpr};
+        let mut qs = with_vault_joined(QuerySet::new());
+        qs.distinct = DistinctMode::On(vec!["rel_vault_id.label"]);
+        qs.ordering.push(OrderExpr::Column {
+            column: "rel_vault_id.label",
+            direction: Direction::Asc,
+            nulls: NullsOrder::Default,
+        });
+        qs.ordering.push(OrderExpr::Column {
+            column: "note",
+            direction: Direction::Desc,
+            nulls: NullsOrder::Default,
+        });
+        let scope =
+            crate::relation::select_related::operand_scope::<Entry>(&qs.select_related_paths);
+        assert_eq!(check_queryset_in(&scope, &qs), Ok(()));
+        let sql = build_select_joined(&qs).expect("renders").into_parts().0;
+        assert!(
+            sql.starts_with("SELECT DISTINCT ON (rel_vault_id.label) "),
+            "{sql}"
+        );
+        assert!(
+            sql.ends_with(" ORDER BY rel_vault_id.label ASC, entries.note DESC"),
+            "{sql}"
         );
     }
 

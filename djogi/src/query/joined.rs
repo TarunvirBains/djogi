@@ -4417,6 +4417,68 @@ mod namespace_tests {
         );
     }
 
+    /// Plain columns typed expressions read: an array, a tsvector and a
+    /// geography.
+    static TAGGED_COLUMNS: [StorageColumn; 4] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("tags", None, false),
+        StorageColumn::new("search", None, false),
+        StorageColumn::new("geo", None, false),
+    ];
+    fake_storage_model!(Tagged, "tagged", TAGGED_COLUMNS);
+
+    #[test]
+    fn expressions_qualify_their_own_columns_by_the_side_alias() {
+        use crate::expr::node::{CmpOp, ExprNode};
+        let positive = |node: ExprNode| {
+            Condition::Expr(Expr::from_node(ExprNode::Cmp {
+                op: CmpOp::Gt,
+                lhs: Box::new(node),
+                rhs: Box::new(ExprNode::Literal(
+                    crate::query::condition::FilterValue::I64(0),
+                )),
+            }))
+        };
+        let jqs = QuerySet::<Tagged>::new()
+            .filter(move |_| positive(ExprNode::ArrayLength { column: "tags" }))
+            .filter(|_| {
+                Condition::Expr(Expr::from_node(ExprNode::TsMatch {
+                    column: "search",
+                    dictionary: "english",
+                    query_text: "x".to_string(),
+                }))
+            })
+            .cross_join_with(QuerySet::<Tagged>::new());
+        assert_eq!(jqs.check_operands(PairShape::Rows), Ok(()));
+        let sql = build_joined_select(&jqs, None, None)
+            .expect("renders")
+            .into_parts()
+            .0;
+        assert!(sql.contains("array_length(l.tags, 1) > $1"), "{sql}");
+        assert!(sql.contains("l.search @@ to_tsquery"), "{sql}");
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn spatial_expressions_qualify_their_column_by_the_side_alias() {
+        use crate::expr::node::ExprNode;
+        use crate::expr::spatial::SpatialExpr;
+        let jqs =
+            QuerySet::<Tagged>::new().cross_join_with(QuerySet::<Tagged>::new().filter(|_| {
+                Condition::Expr(Expr::from_node(ExprNode::Spatial(SpatialExpr::Within {
+                    field_column: "geo",
+                    center: crate::geo::GeoPoint::new(1.0, 2.0).expect("point"),
+                    radius_meters: 10.0,
+                })))
+            }));
+        assert_eq!(jqs.check_operands(PairShape::Rows), Ok(()));
+        let sql = build_joined_select(&jqs, None, None)
+            .expect("renders")
+            .into_parts()
+            .0;
+        assert!(sql.contains("ST_DWithin(r.geo, "), "{sql}");
+    }
+
     static ANCESTRY: [StorageColumn; 4] = [
         StorageColumn::new("vault_id", None, false),
         StorageColumn::new("ancestor_id", None, false),

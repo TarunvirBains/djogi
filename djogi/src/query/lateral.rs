@@ -723,6 +723,27 @@ mod tests {
         }
 
         #[test]
+        fn a_condition_expression_keeps_the_lateral_outer_relation() {
+            // The same correlation as `lateral_of`, carried as a condition.
+            let inner = QuerySet::<Entry>::new().filter(|_| {
+                Condition::Expr(
+                    crate::expr::subquery::__macro_support::__make_outer_ref::<Vault, String>(
+                        "label",
+                    )
+                    .as_lateral_outer_expr()
+                    .eq(FieldRef::<Entry, String>::new("note").as_expr()),
+                )
+            });
+            let lateral = lateral(QuerySet::new(), inner);
+            assert!(lateral.validate().is_ok());
+            let (sql, _) = lateral
+                .build_sql(false, false, None)
+                .expect("renders against the lateral outer relation")
+                .into_parts();
+            assert!(sql.contains("FROM entries WHERE l.label = note"), "{sql}");
+        }
+
+        #[test]
         fn the_rendered_filter_is_rechecked_in_the_lateral_scope() {
             // `label` is not an `entries` column, so the bare outer name
             // resolves to the outer relation's plain column, where the

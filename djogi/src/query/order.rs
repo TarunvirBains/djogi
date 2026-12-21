@@ -197,11 +197,7 @@ impl OrderExpr {
                 direction,
                 nulls,
             } => {
-                if let Some(table) = table_qualifier {
-                    acc.push_sql(table);
-                    acc.push_sql(".");
-                }
-                acc.push_sql(column);
+                crate::query::portable::push_qualified_column(acc, table_qualifier, column);
                 match direction {
                     Direction::Asc => acc.push_sql(" ASC"),
                     Direction::Desc => acc.push_sql(" DESC"),
@@ -221,11 +217,7 @@ impl OrderExpr {
             } => {
                 // First term: ST_Distance(col, ST_Point($lon, $lat)::geography) ASC
                 acc.push_sql("ST_Distance(");
-                if let Some(table) = table_qualifier {
-                    acc.push_sql(table);
-                    acc.push_sql(".");
-                }
-                acc.push_sql(field_column);
+                crate::query::portable::push_qualified_column(acc, table_qualifier, field_column);
                 acc.push_sql(", ST_Point(");
                 acc.push_bind(center.lon);
                 acc.push_sql(", ");
@@ -233,11 +225,7 @@ impl OrderExpr {
                 acc.push_sql(")::geography) ASC");
                 // Second term: pk_col ASC — deterministic tiebreak.
                 acc.push_sql(", ");
-                if let Some(table) = table_qualifier {
-                    acc.push_sql(table);
-                    acc.push_sql(".");
-                }
-                acc.push_sql(pk_column);
+                crate::query::portable::push_qualified_column(acc, table_qualifier, pk_column);
                 acc.push_sql(" ASC");
             }
         }

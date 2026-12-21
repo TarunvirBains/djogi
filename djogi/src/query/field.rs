@@ -7089,7 +7089,12 @@ mod tests {
 
         let direct_empty_not_in: Condition = f.not_in(Vec::<crate::Interval>::new());
         let mut acc = SqlAccumulator::new("");
-        crate::query::sql::emit_condition(&mut acc, &direct_empty_not_in, None).unwrap();
+        crate::query::sql::emit_condition(
+            &mut acc,
+            &direct_empty_not_in,
+            crate::query::SqlEmitContext::root(),
+        )
+        .unwrap();
         assert_eq!(
             acc.sql(),
             "TRUE",
@@ -7098,7 +7103,12 @@ mod tests {
 
         let present_empty_not_in: Condition = f.some().not_in(Vec::<crate::Interval>::new());
         let mut acc = SqlAccumulator::new("");
-        crate::query::sql::emit_condition(&mut acc, &present_empty_not_in, None).unwrap();
+        crate::query::sql::emit_condition(
+            &mut acc,
+            &present_empty_not_in,
+            crate::query::SqlEmitContext::root(),
+        )
+        .unwrap();
         assert_eq!(
             acc.sql(),
             "maybe_duration IS NOT NULL",
@@ -7156,7 +7166,8 @@ mod tests {
         );
         let empty: Condition = f.some().not_in(Vec::<Vec<u8>>::new());
         let mut acc = SqlAccumulator::new("");
-        crate::query::sql::emit_condition(&mut acc, &empty, None).unwrap();
+        crate::query::sql::emit_condition(&mut acc, &empty, crate::query::SqlEmitContext::root())
+            .unwrap();
         assert_eq!(
             acc.sql(),
             "maybe_payload IS NOT NULL",
