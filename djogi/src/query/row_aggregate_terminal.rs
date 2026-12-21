@@ -110,6 +110,9 @@ where
     T: Model + FromPgRow,
     A: IntoAggregateTuple + crate::query::annotate::PlainAnnotationTuple,
 {
+    // The export reads every projected column, the queryset and the
+    // annotations render below: run the terminals' operand check first.
+    check_row_export(aqs)?;
     // Inner SELECT — row-aggregate-specific variant of the annotated
     // select. `aggregates.check_legality()` and
     // `aggregates.check_no_column_collision(T::COLUMNS)` are intentionally
@@ -1129,6 +1132,30 @@ mod tests {
                 .filter(|_| FieldRef::<Entry, String>::new("note").eq("x".to_string()))
                 .as_mvt("layer");
             assert_eq!(check_row_export(&plain.qs), Ok(()));
+        }
+
+        /// The builder runs the export's check before rendering, whichever
+        /// caller reached it: an export reads every projected column.
+        #[test]
+        fn the_export_builder_checks_what_it_exports() {
+            let refused_by_builder = |qs: &AnnotatedQuerySet<Vault, EmptyAnnotation>, agg| {
+                match build_row_aggregate_select(qs, agg).map(|_| ()) {
+                    Err(crate::DjogiError::ProtectedOperand(err)) => {
+                        refused(Err(err), "token", OperandUse::RowExport)
+                    }
+                    other => panic!("expected `token` refused as a row export, got {other:?}"),
+                }
+            };
+            let mvt = QuerySet::<Vault>::new().as_mvt("layer");
+            refused_by_builder(&mvt.qs, &mvt.agg);
+            let geobuf = QuerySet::<Vault>::new().as_geobuf("geom");
+            refused_by_builder(&geobuf.qs, &geobuf.agg);
+            let plain = QuerySet::<Entry>::new().as_mvt("layer");
+            let sql = build_row_aggregate_select(&plain.qs, &plain.agg)
+                .expect("a plain projection exports")
+                .into_parts()
+                .0;
+            assert!(sql.contains("FROM entries AS t) AS __djogi_row"), "{sql}");
         }
     }
 }
