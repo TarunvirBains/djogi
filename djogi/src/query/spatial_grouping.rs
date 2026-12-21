@@ -440,7 +440,10 @@ impl IntoGroupKeyTuple for ClusterId {
     }
 }
 
-// GeohashKey: column 0 is the `geohash` alias emitted by `ST_GeoHash(...)`.
+// GeohashKey: column 0 is the `geohash` alias emitted by `ST_GeoHash(...)`,
+// which the statement groups by its ordinal: `GROUP BY` binds a bare name
+// to an input column before an output alias, so a table with its own
+// `geohash` column would otherwise group by that column.
 // Decode as `Option<String>` because `ST_GeoHash(NULL::geometry, _)` returns
 // NULL — non-nullable geography columns never produce `None`; nullable
 // (`Option<G>`) ones bucket NULLs into `GeohashKey(None)`.
@@ -461,7 +464,7 @@ impl IntoGroupKeyTuple for GeohashKey {
     type Decoded = GeohashKey;
 
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
-        acc.push_sql("geohash");
+        acc.push_sql("1");
     }
 
     fn push_select_columns(&self, _acc: &mut SqlAccumulator) {
@@ -685,10 +688,12 @@ mod tests {
     }
 
     #[test]
-    fn geohash_key_push_group_by_emits_alias() {
+    fn geohash_key_groups_by_its_output_ordinal() {
+        // The cell is the first output column; a bare `geohash` would name
+        // an input column of that name first.
         let key = GeohashKey(None);
         let mut acc = SqlAccumulator::new("");
         key.push_group_by_columns(&mut acc);
-        assert_eq!(acc.sql(), "geohash");
+        assert_eq!(acc.sql(), "1");
     }
 }

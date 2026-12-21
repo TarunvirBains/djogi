@@ -942,3 +942,56 @@ async fn group_by_region_filter_compares_with_the_region(mut ctx: djogi::DjogiCo
         counted.into_iter().map(|(k, c)| (k.region_pk, c)).collect();
     assert_eq!(counted, counts);
 }
+
+/// A store whose table also has a plain column named `geohash`.
+#[model(table = "tagged_stores_polish", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct TaggedStore {
+    pub geohash: String,
+    pub location: GeoPoint,
+}
+
+fn tagged_store(tag: &str, lat: f64, lon: f64) -> TaggedStore {
+    TaggedStore {
+        id: djogi::HeerId::from_i64(0).expect("HeerId sentinel"),
+        created_at: djogi::DateTime::UNIX_EPOCH,
+        updated_at: djogi::DateTime::UNIX_EPOCH,
+        geohash: tag.to_string(),
+        location: GeoPoint::new(lat, lon).expect("valid coord"),
+    }
+}
+
+/// `bucket_by_cell` groups by the computed cell even beside a column named
+/// `geohash`, which PostgreSQL would bind a bare `GROUP BY geohash` to
+/// first: five differently tagged stores share one cell.
+#[djogi::djogi_test(extensions = ["postgis"], sync_models = [TaggedStore])]
+async fn bucket_by_cell_groups_by_the_computed_cell_beside_a_geohash_column(
+    mut ctx: djogi::DjogiContext,
+) {
+    for k in 0..5 {
+        let jitter = 0.0001 * (k as f64);
+        TaggedStore::create(
+            &mut ctx,
+            tagged_store(&format!("tag_{k}"), 37.618 + jitter, -122.375 + jitter),
+        )
+        .await
+        .unwrap();
+    }
+    TaggedStore::create(&mut ctx, tagged_store("tag_nyc", 40.6413, -73.7781))
+        .await
+        .unwrap();
+
+    let rows: Vec<(GeohashKey, i64)> = TaggedStore::objects()
+        .bucket_by_cell(|f| f.location(), GeohashPrecision::P5)
+        .annotate(|f| f.id().count_star())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("groups by the computed cell");
+    let mut counts: Vec<i64> = rows.iter().map(|(_, count)| *count).collect();
+    counts.sort();
+    assert_eq!(counts, vec![1, 5], "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|(GeohashKey(cell), _)| cell.as_deref().is_some_and(|cell| cell.len() == 5))
+    );
+}

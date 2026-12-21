@@ -2279,7 +2279,7 @@ where
 /// SELECT ST_GeoHash(t.<col>::geometry, $precision) AS geohash, <aggregates>
 /// FROM <table> AS t
 /// [WHERE ...]
-/// GROUP BY geohash
+/// GROUP BY 1
 /// [HAVING ...]
 /// [ORDER BY ...]
 /// [LIMIT $n] [OFFSET $n]
@@ -2287,6 +2287,10 @@ where
 /// The `::geometry` cast is required for the same reason as DBSCAN
 /// `ST_GeoHash` accepts `geometry`, not `geography`, in PostGIS 3.x.
 /// `$precision` is bound as `i32` from [`GeohashPrecision::as_i32`].
+/// The statement groups by the cell's ordinal, the first output column:
+/// `GROUP BY` binds a bare name to an input column before an output alias,
+/// so `GROUP BY geohash` would group a table with its own `geohash` column
+/// by that column instead.
 /// Called by [`build_grouped_annotated_select`] when
 /// `gaq.spatial_source == Some(SpatialGroupSource::Geohash(_))`.
 #[cfg(feature = "spatial")]
@@ -2323,8 +2327,9 @@ where
     let filter_scope = gaq.clause_scopes().filter;
     push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
 
-    // GROUP BY geohash (references the scalar-function alias)
-    acc.push_sql(" GROUP BY geohash");
+    // GROUP BY the computed cell, by its output ordinal.
+    acc.push_sql(" GROUP BY ");
+    gaq.keys.push_group_by_columns(&mut acc);
 
     push_grouped_tail(
         &mut acc,
@@ -4923,7 +4928,7 @@ mod tests {
     }
 
     /// The emitted SQL must contain `ST_GeoHash(t.<col>::geometry, $n) AS geohash`
-    /// and `GROUP BY geohash`.
+    /// and group by that computed cell, the first output column.
     #[cfg(feature = "spatial")]
     #[test]
     fn geohash_grouped_select_emits_st_geohash_with_geometry_cast() {
@@ -4945,9 +4950,51 @@ mod tests {
             "expected AS geohash alias, got: {sql}"
         );
         assert!(
-            sql.contains("GROUP BY geohash"),
-            "expected GROUP BY geohash, got: {sql}"
+            sql.contains(" GROUP BY 1"),
+            "expected GROUP BY the computed cell's ordinal, got: {sql}"
         );
+        assert!(!sql.contains("GROUP BY geohash"), "{sql}");
+    }
+
+    /// A table with its own `geohash` column — encrypted here — is grouped
+    /// by the computed cell: PostgreSQL binds a bare `GROUP BY geohash` to
+    /// the input column first, which would compare its ciphertext.
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn geohash_grouping_ignores_a_column_named_geohash() {
+        use crate::query::grouped::{GroupedAnnotatedQuerySet, GroupingMode, SpatialGroupSource};
+        use crate::query::protected::test_models::fake_storage_model;
+        use crate::query::spatial_grouping::{GeohashKey, GeohashSpec};
+        use crate::storage_identity::StorageColumn;
+        static SHADOW_COLUMNS: [StorageColumn; 3] = [
+            StorageColumn::new("id", None, false),
+            StorageColumn::new("location", None, false),
+            StorageColumn::new("geohash", Some("aes256_gcm_v1"), false),
+        ];
+        fake_storage_model!(Shadow, "shadows", SHADOW_COLUMNS);
+        let spec = || GeohashSpec {
+            t_geo_col: "location",
+            precision: 5,
+        };
+        let gaq = GroupedAnnotatedQuerySet {
+            qs: QuerySet::<Shadow>::new(),
+            keys: GeohashKey(None),
+            grouping: GroupingMode::Plain,
+            aggregates: crate::query::field::FieldRef::<Shadow, i64>::new("id").count(),
+            having: None,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Geohash(spec())),
+            _k: std::marker::PhantomData,
+            _a: std::marker::PhantomData,
+        };
+        assert_eq!(gaq.check_operands(), Ok(()));
+        let sql = build_geohash_grouped_select(&gaq, &spec())
+            .expect("renders")
+            .into_parts()
+            .0;
+        assert!(sql.ends_with(" FROM shadows AS t GROUP BY 1"), "{sql}");
     }
 
     /// The geohash query must bind exactly 1 parameter (precision) and no JOIN.

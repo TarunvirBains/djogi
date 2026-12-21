@@ -1952,7 +1952,7 @@ impl<T: Model> QuerySet<T> {
     /// SELECT ST_GeoHash(t.<col>::geometry, $precision) AS geohash, <aggregates>
     /// FROM <table> AS t
     /// [WHERE ...]
-    /// GROUP BY geohash
+    /// GROUP BY 1
     /// ```
     /// Geohash strings are prefix-ordered: a `P5` key is a prefix of any
     /// `P6` key that falls in the same parent cell — coarser re-aggregation
@@ -1963,8 +1963,8 @@ impl<T: Model> QuerySet<T> {
     /// SQL evaluates `WHERE` before the `ST_GeoHash` projection, so
     /// `.filter(...)` calls chained *before* `bucket_by_cell` prune points
     /// **from the bucketing input** — only the survivors are assigned a
-    /// geohash and aggregated. Use `.having(...)` (evaluated after
-    /// `GROUP BY geohash`) when you want to filter on aggregate output
+    /// geohash and aggregated. Use `.having(...)` (evaluated after the
+    /// grouping by cell) when you want to filter on aggregate output
     /// without affecting which rows are bucketed.
     /// # Example
     /// ```ignore
