@@ -14,17 +14,27 @@
 //! constructors, conditions, expressions or orderings built from another
 //! model's fields, and string column lists.
 //!
-//! Every query terminal validates its complete operation — filter,
-//! ordering, distinct keys, assignments, grouping keys, aggregates, join
-//! keys and subqueries — before it builds SQL, sets the tenant, or returns
-//! early for an empty input or a [`QuerySet::none`](crate::query::QuerySet::none)
-//! queryset. Typed predicates are checked before rendering against the
-//! clauses and relations they can reference: every builder repeats the
-//! check for the filters, expression clauses, projections and assignments
-//! it renders — a subquery's predicate is checked with the expression that
-//! carries it — whichever path reached it. A rejected operation fails with
+//! Every query terminal validates its operation — filter,
+//! ordering, `DISTINCT ON` keys, assignments, grouping keys, aggregates,
+//! join keys, subqueries, and the columns it copies, exports, or compares
+//! in a deduplicating set operation — before it builds SQL, sets the
+//! tenant, or returns early for an empty input or a
+//! [`QuerySet::none`](crate::query::QuerySet::none) queryset. Typed
+//! predicates are checked before rendering against the clauses and
+//! relations they can reference: every builder repeats the check for the
+//! filters, expression clauses, assignments and copied columns it renders
+//! — a subquery's predicate and projected column are checked with the
+//! expression that carries it — whichever path reached it. A rejected
+//! operation fails with
 //! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
 //! sends nothing to the database.
+//!
+//! A plain `distinct()` is not classified: `SELECT DISTINCT` compares every
+//! column the query projects, encrypted ones included (`distinct().count()`
+//! compares every column of the table). On a model with a primary key every
+//! row is distinct already, so the comparison cannot change the result; on
+//! a model without one, rows whose encrypted values are equal are not
+//! merged, because their stored ciphertexts differ.
 //!
 //! # Resolving a reference
 //!

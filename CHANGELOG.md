@@ -98,15 +98,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Encrypted-column operand validation.** Every query terminal — model
   reads, counts, streams, updates and deletes, aggregates, annotations,
   grouped queries, CTEs, recursive walks, pair joins and `VALUES` joins —
-  now validates its whole operation against columns encrypted at rest
-  before building SQL, setting the tenant, or returning early for empty
-  input or a `none()` queryset, and typed predicates are checked before
+  now validates its operation (filter, ordering, `DISTINCT ON` keys,
+  assignments, grouping, aggregates, windows, join keys, subqueries) against
+  columns encrypted at rest before building SQL, setting the tenant, or
+  returning early for empty input or a `none()` queryset, and typed
+  predicates are checked before
   rendering against the clauses and relations they can reference: every
   SQL builder repeats the check for the filters, expression clauses
   (`HAVING`, aggregate `FILTER`, `MERGE` conditions, `ON CONFLICT`
-  predicates), projections and assignments it renders, a subquery's
-  predicate included. A portable filter (a cache boundary or delta
-  refresh) and a delta refresh's watermark are classified too, a
+  predicates), assignments and copied columns (`INSERT ... SELECT`
+  projections, `MERGE` values) it renders, a subquery's predicate and
+  projected column included, and the terminals also refuse an encrypted
+  column a deduplicating set operation would compare or a row export would
+  encode. A plain `distinct()` is not classified: it compares every
+  projected column, encrypted ones included, which cannot change the result
+  on a model with a primary key, but leaves rows of a keyless model whose
+  encrypted values are equal unmerged. A portable filter (a cache boundary
+  or delta refresh) and a delta refresh's watermark are classified too, a
   deduplicating set operation used as a CTE body is refused over an
   encrypted projection as at its own terminal, a `qualify` condition whose
   alias names a column of the rows it filters is refused, a recursive

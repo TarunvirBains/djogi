@@ -146,18 +146,28 @@ erased `FilterClause`, a condition or expression built from another model's
 field with the same column name, a hidden handle constructor, or a column
 named by string in a grouping set, join key, or `DISTINCT ON` list. Every query
 terminal — including set operations and both sides of a lateral join —
-validates its whole operation — filter, ordering, distinct keys,
-assignments, grouping, aggregates, windows, join keys and subqueries — before
-it builds SQL, sets the tenant, or returns early for empty input or a
+validates its operation — filter, ordering, `DISTINCT ON` keys,
+assignments, grouping, aggregates, windows, join keys, subqueries, and the
+columns it copies, exports, or compares in a deduplicating set operation —
+before it builds SQL, sets the tenant, or returns early for empty input or a
 `none()` queryset. Typed predicates are checked before rendering against the
 clauses and relations they can reference: every SQL builder repeats the check
-for the filters, expression clauses, projections and assignments it renders,
-a subquery's predicate included, whichever path reached it. A portable
+for the filters, expression clauses, assignments and copied columns it
+renders, a subquery's predicate and projected column included, whichever
+path reached it. A portable
 filter — a cache boundary or a delta refresh — and a delta refresh's
 watermark are classified the same way, and a recursive CTE's `CYCLE` clause
 refuses an encrypted tracking column when it is attached. A refusal is
 `DjogiError::ProtectedOperand`, which names the model, table, column and use,
 never a value; nothing reaches the database.
+
+A plain `distinct()` is the exception: it is not classified. `SELECT
+DISTINCT` compares every column the query projects, encrypted ones included
+(`distinct().count()` compares every column of the table). On a model with a
+primary key every row is distinct already, so the comparison cannot change
+the result; on a model without one, rows whose encrypted values are equal are
+not merged, because their stored ciphertexts differ. Deduplicate such rows
+on their plain columns, or after reading them.
 
 Column references resolve the way PostgreSQL resolves the SQL they are
 rendered into. Each query level — the statement's own, and one per subquery
