@@ -6145,4 +6145,69 @@ mod checked_rendering_tests {
             " ORDER BY l.label ASC",
         );
     }
+
+    #[test]
+    fn a_recursive_walk_checks_its_ordering_and_search_key() {
+        use crate::query::recursive::{
+            RecursiveDirection, RecursiveQuerySet, SearchMode, build_recursive_count,
+            build_recursive_exists, build_recursive_select, build_recursive_select_with_paths,
+        };
+        fn walk() -> RecursiveQuerySet<Vault> {
+            RecursiveQuerySet::<Vault>::from_path(
+                crate::relation::__macro_support::__make_relation_path::<Vault, Vault>(
+                    "id",
+                    "vaults",
+                    crate::relation::RelationKind::ForeignKey,
+                ),
+                1_i64,
+                RecursiveDirection::Descendants,
+            )
+        }
+        fn sorted(column: &'static str) -> RecursiveQuerySet<Vault> {
+            let mut walk = walk();
+            walk.ordering.push(ascending(column));
+            walk
+        }
+        fn searched(column: &'static str) -> RecursiveQuerySet<Vault> {
+            let mut walk = walk();
+            walk.search_mode = Some(SearchMode::Depth(column));
+            walk
+        }
+        let mut failures = Vec::new();
+        type Walk = fn(&'static str) -> RecursiveQuerySet<Vault>;
+        let shapes: [(&str, Walk); 2] = [("ordering", sorted), ("search key", searched)];
+        for (shape, build) in shapes {
+            for (path, refused) in [
+                (
+                    "select",
+                    refuses_token(build_recursive_select(build("token"))),
+                ),
+                (
+                    "select with paths",
+                    refuses_token(build_recursive_select_with_paths(build("token"))),
+                ),
+                (
+                    "count",
+                    refuses_token(build_recursive_count(build("token"))),
+                ),
+                (
+                    "exists",
+                    refuses_token(build_recursive_exists(build("token"))),
+                ),
+            ] {
+                if !refused {
+                    failures.push(format!("{shape}: {path}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+        renders(
+            build_recursive_select(sorted("label")),
+            " ORDER BY label ASC",
+        );
+        renders(
+            build_recursive_select(searched("label")),
+            "SEARCH DEPTH FIRST BY label",
+        );
+    }
 }

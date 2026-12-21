@@ -710,10 +710,14 @@ enum RecursiveProjection {
     Exists,
 }
 
+/// The one renderer behind the four builders. It runs the walk's whole
+/// check — filter, `SEARCH` key and ordering — before rendering any of it,
+/// as the terminals do.
 fn build_recursive_inner<T: Model + FromPgRow>(
     qs: RecursiveQuerySet<T>,
     projection: RecursiveProjection,
 ) -> Result<SqlAccumulator, DjogiError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
 
     // The Count / Exists wraps need an outer expression around the row
