@@ -1002,10 +1002,11 @@ harness = true
 
 # Filters that name a column of another relation in their statement — the
 # outer relation of a lateral join, the other side of a pair join, a child
-# joined by `select_related`, the query enclosing a correlated subquery —
-# over models without encrypted fields: the operand validation classifies
-# each reference against the relations the statement contains and refuses
-# nothing PostgreSQL resolves.
+# joined by `select_related`, the query enclosing a correlated subquery, a
+# VALUES list — over models without encrypted fields, including tables named
+# like the aliases other relations get: each statement returns the rows
+# PostgreSQL's name resolution implies, and a reference PostgreSQL could not
+# resolve is refused before any SQL.
 [[test]]
 name = "cross_relation_references_live"
 path = "../tests/integration/cross_relation_references_live.rs"

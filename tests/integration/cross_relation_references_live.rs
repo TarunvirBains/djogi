@@ -8,11 +8,11 @@
 //! relation in scope that declares it.
 //!
 //! These statements run over models with no field encrypted at rest. The
-//! validation that guards columns encrypted at rest classifies every
-//! reference against the relations its statement actually contains — when
-//! the terminal checks the operation and again when the filter is rendered —
-//! so each statement here runs and returns the rows PostgreSQL's resolution
-//! implies.
+//! validation that guards columns encrypted at rest resolves every reference
+//! in the relations its statement makes visible, under the names the
+//! statement gives them, so each statement here runs and returns the rows
+//! PostgreSQL's resolution implies — or, where PostgreSQL could not resolve
+//! a reference, is refused before any SQL.
 //!
 //! The seed: three auctions with a `reserve` only `Auction` declares, bids
 //! with an `amount` only `Bid` declares, and one watcher whose `budget` only

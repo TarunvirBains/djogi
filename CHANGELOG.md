@@ -100,8 +100,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grouped queries, CTEs, recursive walks, pair joins and `VALUES` joins —
   now validates its whole operation against columns encrypted at rest
   before building SQL, setting the tenant, or returning early for empty
-  input or a `none()` queryset; builders that use the shared checked
-  `WHERE` renderer repeat that check before binding. An encrypted column
+  input or a `none()` queryset, and typed predicates are checked before
+  rendering against the clauses and relations they can reference: every
+  SQL builder repeats the check for the filters, expression clauses
+  (`HAVING`, aggregate `FILTER`, `MERGE` conditions, `ON CONFLICT`
+  predicates), projections and assignments it renders, a subquery's
+  predicate included. A portable filter (a cache boundary or delta
+  refresh) and a delta refresh's watermark are classified too, a
+  deduplicating set operation used as a CTE body is refused over an
+  encrypted projection as at its own terminal, and a `qualify` condition
+  whose alias names a column of the rows it filters is refused. An encrypted column
   used as anything but the operand of `IS NULL` / `IS NOT NULL` — through an
   erased `FilterClause`, a condition, expression, ordering or assignment
   built from another model's fields, a hidden handle constructor, a

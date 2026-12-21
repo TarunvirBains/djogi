@@ -18,8 +18,11 @@
 //! ordering, distinct keys, assignments, grouping keys, aggregates, join
 //! keys and subqueries — before it builds SQL, sets the tenant, or returns
 //! early for an empty input or a [`QuerySet::none`](crate::query::QuerySet::none)
-//! queryset. Builders that use the shared checked `WHERE` renderer repeat
-//! that check before binding. A rejected operation fails with
+//! queryset. Typed predicates are checked before rendering against the
+//! clauses and relations they can reference: every builder repeats the
+//! check for the filters, expression clauses, projections and assignments
+//! it renders — a subquery's predicate is checked with the expression that
+//! carries it — whichever path reached it. A rejected operation fails with
 //! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
 //! sends nothing to the database.
 //!

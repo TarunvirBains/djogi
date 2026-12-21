@@ -5152,10 +5152,11 @@ mod tests {
     }
 }
 
-/// The `WHERE` of a statement that joins other tables to the queried one is
-/// re-checked, as it renders, in the scope of every table it renders next
-/// to: a bare outer reference to a column only a joined table declares
-/// resolves there, plain or encrypted.
+/// The `WHERE` of a statement that joins other relations to the queried one
+/// is checked as it renders, in the statement's namespace: a bare outer
+/// reference to a column only a joined relation exposes resolves there,
+/// plain or encrypted, and a relation is reached only under the name the
+/// statement gives it.
 #[cfg(test)]
 mod joined_filter_scope_tests {
     use super::*;
@@ -5241,7 +5242,9 @@ mod joined_filter_scope_tests {
             .into_parts()
             .0;
         assert!(sql.contains("LEFT JOIN vaults rel_vault_id"), "{sql}");
-        assert!(sql.contains("label"), "{sql}");
+        // The bare outer `label` and the parent's qualified `note`, in the
+        // WHERE itself rather than anywhere in the statement.
+        assert!(sql.ends_with(" WHERE label = entries.note"), "{sql}");
 
         // A name the child declares encrypted is refused as it renders, also
         // when the reference was built for a model that stores it plain.
@@ -5326,7 +5329,8 @@ mod joined_filter_scope_tests {
             .into_parts()
             .0;
         assert!(sql.contains("LEFT JOIN vaults AS r"), "{sql}");
-        assert!(sql.contains("label"), "{sql}");
+        // The join condition names `r.label` too, so pin the WHERE itself.
+        assert!(sql.contains(" WHERE label = t.note GROUP BY "), "{sql}");
 
         assert_refused(
             build_spatial_join_grouped_select(
