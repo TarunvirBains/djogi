@@ -107,6 +107,14 @@ NotificationOutbox::bulk_update(
 ).await?;
 ```
 
+### Built-in publisher
+
+`djogi::outbox::publishers::NotifyPublisher` (feature `outbox`) is the only
+publisher that ships. It delivers rows with Postgres `NOTIFY` and is what the
+reference `djogi-outbox-relay` binary uses. To deliver rows elsewhere (Kafka,
+Redis, NATS, a webhook, …), implement the `djogi::outbox::Publisher` trait in
+your application.
+
 ## Payload policy
 
 The payload is the row serialized to JSON minus any

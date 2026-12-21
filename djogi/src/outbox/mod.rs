@@ -28,8 +28,8 @@
 //! - `worker` — claim-pending, mark-published/failed, recover-stale. Feature-gated
 //!   on the `outbox` cargo feature.
 //! - `publisher` — `Publisher` trait + `PublishError` enum. Feature-gated on `outbox`.
-//! - `publishers` — concrete publisher implementations. `NotifyPublisher` is always
-//!   available under `outbox`; Redis/Kafka/NATS ship behind their own sub-feature flags.
+//! - `publishers` — concrete publisher implementations. `NotifyPublisher` is the
+//!   only built-in publisher; implement `Publisher` for other transports.
 //! # Why this lives here (not inside the macro body)
 //! The macro emits a **one-line call** into this module after every
 //! successful CRUD:
@@ -498,5 +498,37 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&payload).expect("escaped payload must round-trip");
         assert_eq!(parsed["id"], r#"id"with\quotes"#);
+    }
+
+    /// The only outbox transport features in the manifest are the internal
+    /// placeholders; no public feature may enable an unimplemented publisher.
+    ///
+    /// The manifest is parsed rather than string-scanned so a quoted TOML key
+    /// cannot slip past the check.
+    #[test]
+    fn placeholder_publisher_features_are_internal_only() {
+        use figment::{
+            Figment,
+            providers::{Format, Toml},
+        };
+        use std::collections::BTreeMap;
+
+        let features: BTreeMap<String, Vec<String>> =
+            Figment::from(Toml::string(include_str!("../../Cargo.toml")))
+                .extract_inner("features")
+                .expect("djogi manifest declares a [features] table");
+        for transport in ["redis", "kafka", "nats"] {
+            let public = format!("outbox-{transport}");
+            let internal = format!("__unstable-outbox-{transport}");
+            assert!(
+                !features.contains_key(&public),
+                "feature `{public}` must not be declared"
+            );
+            assert_eq!(
+                features.get(&internal),
+                Some(&vec!["outbox".to_string()]),
+                "`{internal}` must exist and enable only `outbox`"
+            );
+        }
     }
 }

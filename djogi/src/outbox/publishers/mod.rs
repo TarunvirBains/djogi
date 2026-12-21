@@ -1,27 +1,29 @@
-//! Concrete `Publisher` implementations — .
-//! # Available publishers
-//! | Publisher | Feature flag | Status |
-//! |-----------|-------------|--------|
-//! | [`NotifyPublisher`] | `outbox` (always included) | Fully implemented |
-//! | `RedisPublisher` | `outbox-redis` | Stub — `unimplemented!()` |
-//! | `KafkaPublisher` | `outbox-kafka` | Stub — `unimplemented!()` |
-//! | `NatsPublisher` | `outbox-nats` | Stub — `unimplemented!()` |
-//! Full Redis/Kafka/NATS integrations (including the provider crate deps) ship
-//! in a future task once the provider dependency matrix is decided. The stubs
-//! guarantee the feature flags compile today and give the relay binary a
-//! type-checked placeholder to switch on.
+//! Concrete [`Publisher`](super::Publisher) implementations.
+//!
+//! [`NotifyPublisher`] (Postgres `NOTIFY`) is the only built-in publisher.
+//! Implement [`Publisher`](super::Publisher) in your application to deliver
+//! outbox rows to any other transport.
 
 pub mod notify;
 
-#[cfg(feature = "outbox-redis")]
-pub mod redis;
+// These transports are private placeholders. NotifyPublisher is the only
+// built-in publisher available to applications.
+//
+// `dead_code` is allowed on each declaration because nothing constructs the
+// placeholder types: the modules are compiled only so that builds enabling
+// every feature keep type-checking and linting them.
+#[cfg(feature = "__unstable-outbox-redis")]
+#[allow(dead_code)]
+mod redis;
 
-#[cfg(feature = "outbox-kafka")]
-pub mod kafka;
+#[cfg(feature = "__unstable-outbox-kafka")]
+#[allow(dead_code)]
+mod kafka;
 
-#[cfg(feature = "outbox-nats")]
-pub mod nats;
+#[cfg(feature = "__unstable-outbox-nats")]
+#[allow(dead_code)]
+mod nats;
 
-// Convenience re-exports so callers can write
+// Convenience re-export so callers can write
 // `djogi::outbox::publishers::NotifyPublisher` without the sub-path.
 pub use notify::NotifyPublisher;

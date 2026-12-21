@@ -29,7 +29,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | `Jsonb<T>` with unknown-field preservation | 5 | Both flat `.path::<V>("...")` and typed `#[derive(JsonbSchema)]`; keeps JSON-heavy query paths typed and native |
 | Multi-tenancy (RLS + `set_tenant`) | 5 | `#[model(tenant_key)]` + `ctx.set_tenant` |
 | `_insecurely()` bypass surface | 5 | Searchable + observable via `tracing::warn!` |
-| Outbox worker + publishers | 5 | Phase 5 v3 Task 11.5 — NOTIFY default; Redis / Kafka / NATS feature-gated; exponential backoff on retryable failures |
+| Outbox worker + publishers | 5 | `NotifyPublisher` (Postgres NOTIFY) plus the `Publisher` trait for custom transports; exponential backoff on retryable failures. Redis / Kafka / NATS publishers are not available yet |
 | Cursor-backed streaming terminals | 5 | `QuerySet::stream` / `DjogiContext::raw_stream` over Postgres named cursors; transaction-scoped |
 | Full-text search | 5 | `#[model(fts = { source, dictionary })]` + `TsVector` / `TsQuery`; GIN index emitted for the tsvector column |
 | Authentication substrate | 5.5 | `DjogiAuth` (`authenticate` / `verify`) + `AuthContext` + `AuthError`, attached to a context with `DjogiContext::with_auth` |

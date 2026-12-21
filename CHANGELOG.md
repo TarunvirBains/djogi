@@ -73,6 +73,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description now identify the interactive shell as unavailable in this
   release (#551).
 
+### Removed
+
+- The Cargo features `outbox-redis`, `outbox-kafka` and `outbox-nats` are no
+  longer part of the public feature set. They enabled placeholder publishers
+  whose `publish` panicked (`unimplemented!`); the placeholders are now private
+  and reachable only through internal, unsupported features. Dependents that
+  list the old features now fail at dependency resolution; remove the feature.
+  `NotifyPublisher` and the `Publisher` trait are unchanged; implement
+  `Publisher` to deliver rows to other transports (#551).
+
 ### Fixed
 
 - `cargo djogi <subcommand>` no longer forwards the subcommand name that Cargo

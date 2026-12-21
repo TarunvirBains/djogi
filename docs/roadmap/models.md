@@ -141,7 +141,7 @@ tx_ctx.commit().await?;
 // Both the INSERT and the outbox row commit together — or neither does.
 ```
 
-The outbox table (`_djogi_outbox`) is created automatically. A background worker (provided by `djogi::outbox::Worker`) polls this table and delivers events to the configured sink (Kafka, NATS, HTTP webhook, etc.).
+Djogi writes events to the model's `<parent_table>_outbox` table. Configure `OUTBOX_TABLES` to select the tables that `djogi-outbox-relay` polls. With the `outbox` feature, `NotifyPublisher` delivers rows through PostgreSQL `NOTIFY`. Implement `djogi::outbox::Publisher` in your application for other transports.
 
 ---
 
