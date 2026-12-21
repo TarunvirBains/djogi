@@ -2775,18 +2775,27 @@ mod namespace_tests {
         // A consumer sort on `token`, the CTE's encrypted column …
         let mut consumer_sort = selected(QuerySet::new());
         consumer_sort.consumer.ordering.push(token_key());
-        // … a body's `DISTINCT ON` key …
-        let mut keyed = QuerySet::<Vault>::new();
-        keyed.distinct = crate::query::DistinctMode::On(vec!["token"]);
-        let body_key = selected(keyed);
-        // … the outer ordering of a nested `UNION ALL` body …
+        // … a body's `DISTINCT ON` key and its ordering …
+        let keyed = || {
+            let mut keyed = QuerySet::<Vault>::new();
+            keyed.distinct = crate::query::DistinctMode::On(vec!["token"]);
+            keyed
+        };
+        let body_key = selected(keyed());
+        let body_sort = selected(QuerySet::new().order_by(move |_| vec![token_key()]));
+        // … the outer ordering of a nested `UNION ALL` body, and the key of
+        // one of its arms …
+        let set_body = |body: SetOpQuerySet<Vault>| {
+            QuerySet::<Vault>::new()
+                .with("u", body)
+                .expect("added")
+                .from_cte("u")
+                .expect("declared")
+        };
         let mut nested = QuerySet::<Vault>::new().union_all(QuerySet::<Vault>::new());
         nested.ordering.push(token_key());
-        let set_sort = QuerySet::<Vault>::new()
-            .with("u", nested)
-            .expect("added")
-            .from_cte("u")
-            .expect("declared");
+        let set_sort = set_body(nested);
+        let arm_key = set_body(QuerySet::<Vault>::new().union_all(keyed()));
         // … and an empty body whose filter compares `token`.
         let empty_body = selected(QuerySet::new().none().filter(|_| leaf("token")));
         let refused = |result: Result<(), DjogiError>| {
@@ -2804,6 +2813,8 @@ mod namespace_tests {
         for (shape, cte) in [
             ("consumer sort", consumer_sort),
             ("body key", body_key),
+            ("body sort", body_sort),
+            ("set-operation arm key", arm_key),
             ("nested set-operation sort", set_sort),
             ("empty body", empty_body),
         ] {
