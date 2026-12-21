@@ -86,6 +86,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Field-level indexes on geography columns, such as
+  `#[field(index = "spgist")]`, now carry the PostGIS extension dependency and
+  are built outside a transaction (`CREATE INDEX CONCURRENTLY`), exactly like
+  the implicit spatial index. Previously the projection recorded them with no
+  extension dependency and as in-transaction, so a migration creating one
+  built the index inside the migration transaction, unlike the implicit
+  spatial index. An index already recorded in the applied snapshot with the
+  older metadata is the same physical index, so no migration is composed for
+  it: the differ, `djogi migrations compose` and the build-time drift check
+  treat it as unchanged, the snapshot file is not rewritten, and the next
+  migration you apply records the current metadata. Until then — and again
+  after a snapshot is rebuilt from the live catalog — removing such an index
+  uses the transactional `DROP INDEX` that was recorded. Only the exact older
+  metadata on a plain single-column index of a scalar geography column
+  qualifies; any other difference still replaces the index. As with the
+  implicit spatial index, the down statement of a migration that creates a
+  concurrent index is `DROP INDEX CONCURRENTLY`, which `djogi migrations
+  rollback` refuses to run; roll such a migration back through the library
+  entry point `djogi::migrate::rollback_plan` (#494).
+- `djogi migrations compose` now refuses a delta that drops and re-adds an
+  index of the same name when the new index builds outside a transaction. The
+  create is planned before the drop, so it would fail on the existing name
+  after earlier steps had already committed. Compose the change as two
+  migrations (remove the index and apply, then add it back) or give the new
+  index a different name. Replacements that build inside a transaction are
+  unchanged, and the check runs before any file, including the bootstrap
+  migration, is written. Ordering of same-name replacements in general is
+  tracked in #567.
 - `cargo djogi <subcommand>` no longer forwards the subcommand name that Cargo
   inserts when it runs `cargo-djogi`. The adopter-linked `djogi` binary
   previously received a leading `djogi` argument and refused every invocation
@@ -129,10 +157,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Covers all wrapper nestings (`GeoPoint`, `Option<GeoPoint>`,
   `Tracked<GeoPoint>`, `Option<Tracked<GeoPoint>>`, `Tracked<Option<GeoPoint>>`).
   SP-GiST annotations on geography columns (`#[field(index = "spgist")]`) are
-  unaffected — the suppression only applies to implicit-GiST fields. The known
-  gap that explicit geography field-level synthetics (SP-GiST and any future
-  non-GiST annotations) inherit no PostGIS extension metadata is tracked
-  separately in #494.
+  unaffected — the suppression only applies to implicit-GiST fields. The gap
+  that explicit geography field-level indexes (SP-GiST and any other non-GiST
+  annotation) inherited no PostGIS extension metadata is fixed under #494
+  above.
 
 - fix(#312): the E_DJG_VDF_017 guard that rejects `Jsonb<T>` storage columns
   in visage `#[derived]` fields now strips transparent `Tracked<_>` wrappers
