@@ -122,8 +122,8 @@ forms.
 ## What's in scope
 
 Djogi is a **Model-first data engine** — it owns the data layer
-derivation chain (ORM, migrations, descriptors, lifecycle hooks, and
-creator attribution; automatic CRUD history is planned). It
+derivation chain (ORM, migrations, descriptors, opt-in lifecycle hooks,
+and creator attribution; automatic CRUD history is planned). It
 explicitly does not wrap or compete with HTTP frameworks; it works
 alongside Axum / Warp / Actix / etc., and first-party adapters for them
 are planned but not available yet. See `README.md` and

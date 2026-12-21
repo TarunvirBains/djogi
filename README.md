@@ -12,7 +12,7 @@ Djogi targets PostgreSQL exclusively — permanently, not as a temporary limitat
 
 ## Design Principles
 
-- **Define once, derive everything** — `#[model(...)]` produces typed CRUD, migration diffs, lifecycle hooks, and transport projections from a single struct declaration.
+- **Define once, derive everything** — `#[model(...)]` produces typed CRUD, migration diffs, opt-in lifecycle hooks, and transport projections from a single struct declaration.
 - **Explicit over implicit** — No hidden middleware chains or convention-as-code. Behavior is visible in typed APIs and generated descriptors.
 - **Postgres-first, not portable abstraction** — Djogi maps core features directly to native Postgres capabilities instead of lowest-common-denominator SQL.
 - **Your app stack, your handlers** — Djogi works alongside Axum, Warp, Actix, Rocket, and any other Rust web framework. Routing, middleware, and rendering remain yours.
