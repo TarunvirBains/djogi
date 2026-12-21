@@ -108,8 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   predicate included. A portable filter (a cache boundary or delta
   refresh) and a delta refresh's watermark are classified too, a
   deduplicating set operation used as a CTE body is refused over an
-  encrypted projection as at its own terminal, and a `qualify` condition
-  whose alias names a column of the rows it filters is refused. An encrypted column
+  encrypted projection as at its own terminal, a `qualify` condition whose
+  alias names a column of the rows it filters is refused, and
+  `CteQuerySet::cycle` refuses an encrypted tracking column
+  (`OperandUse::CycleKey`). An encrypted column
   used as anything but the operand of `IS NULL` / `IS NOT NULL` — through an
   erased `FilterClause`, a condition, expression, ordering or assignment
   built from another model's fields, a hidden handle constructor, a

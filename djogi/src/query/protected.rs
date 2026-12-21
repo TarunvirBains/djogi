@@ -141,6 +141,9 @@ pub enum OperandUse {
     /// A column of a whole-row export (a Mapbox Vector Tile or Geobuf
     /// encoding of every projected column).
     RowExport,
+    /// A column a recursive CTE's `CYCLE` clause tracks: compared with the
+    /// rows already on a row's path to detect a revisited row.
+    CycleKey,
 }
 
 impl std::fmt::Display for OperandUse {
@@ -161,6 +164,7 @@ impl std::fmt::Display for OperandUse {
             OperandUse::CopySource => "a value copied into another column",
             OperandUse::SetOperation => "a set-operation column",
             OperandUse::RowExport => "a column of a whole-row export",
+            OperandUse::CycleKey => "a CYCLE tracking column",
         })
     }
 }

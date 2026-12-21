@@ -154,7 +154,8 @@ clauses and relations they can reference: every SQL builder repeats the check
 for the filters, expression clauses, projections and assignments it renders,
 a subquery's predicate included, whichever path reached it. A portable
 filter — a cache boundary or a delta refresh — and a delta refresh's
-watermark are classified the same way. A refusal is
+watermark are classified the same way, and a recursive CTE's `CYCLE` clause
+refuses an encrypted tracking column when it is attached. A refusal is
 `DjogiError::ProtectedOperand`, which names the model, table, column and use,
 never a value; nothing reaches the database.
 

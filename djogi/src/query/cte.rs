@@ -742,6 +742,10 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
     /// `cycle_columns` is empty or names a column `M` does not project; or when
     /// the mark or path column is not a valid identifier, repeats the other, or
     /// collides with a column of `M`.
+    /// [`DjogiError::ProtectedOperand`] when a tracked column is encrypted
+    /// at rest ([`OperandUse::CycleKey`](crate::query::OperandUse::CycleKey)):
+    /// `CYCLE` compares the tracked values, and for such a column it would
+    /// compare stored ciphertext rather than the values.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn cycle(
         mut self,
@@ -815,6 +819,18 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
                 "cycle(...) called twice on CTE term {:?} — a recursive term has at most one CYCLE clause; list every tracked column in a single cycle(...) call, made before the next term is added",
                 last.name
             )));
+        }
+        // `CYCLE` compares each new row's tracked columns with those of the
+        // rows already on its path, which for a column encrypted at rest is
+        // randomized ciphertext: refuse it like any other comparison key.
+        // The columns name the term's own rows.
+        let own = OperandScope::new(
+            M::__djogi_table_storage(),
+            vec![declaration::<M>(last).relation(last.name)],
+            FieldNames::Bare,
+        );
+        for col in cycle_columns {
+            crate::query::protected::check_column(&own, col, crate::query::OperandUse::CycleKey)?;
         }
         last.cycle = Some(CteCycle {
             cycle_columns: cycle_columns.to_vec(),
@@ -2576,6 +2592,30 @@ mod namespace_tests {
         );
         // … while `UNION ALL` compares nothing.
         assert!(vaults().with("u", vaults().union_all(vaults())).is_ok());
+    }
+
+    #[test]
+    fn a_cycle_clause_refuses_an_encrypted_tracking_column() {
+        let walk = || {
+            let arm = RecursiveArm::<Vault>::referencing("walk")
+                .join_on("id", "id")
+                .expect("valid self-edge");
+            QuerySet::<Vault>::new()
+                .with_recursive("walk", QuerySet::<Vault>::new(), arm)
+                .expect("recursive term")
+        };
+        // `CYCLE` compares each new row's tracked columns with those of the
+        // rows already on its path — randomized ciphertext for `token` …
+        match walk().cycle(&["TOKEN"], "is_cycle", "path") {
+            Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                usage: crate::query::OperandUse::CycleKey,
+                ..
+            })) => {}
+            other => panic!("expected the tracked `token` refused, got {other:?}"),
+        }
+        // … while a plain column is tracked as before.
+        assert!(walk().cycle(&["id", "label"], "is_cycle", "path").is_ok());
     }
 
     #[test]
