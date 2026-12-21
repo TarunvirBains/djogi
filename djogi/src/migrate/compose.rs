@@ -281,6 +281,9 @@ pub enum ComposeError {
     /// least one bucket — a non-flip PK transition, an enum variant
     /// removal, etc. The operator hand-writes the migration. Compose stops
     /// before any file is written.
+    /// Also returned when compose refuses a delta that drops and re-adds an
+    /// index under the same name while the new index builds outside a
+    /// transaction; `reason` says how to split the change.
     UnsupportedDelta { bucket: BucketKey, reason: String },
     /// SQL emission failed (e.g. a `PkTypeFlip` reached the standard
     /// path).
@@ -1333,6 +1336,69 @@ fn order_buckets(
     Ok(out)
 }
 
+/// Refuse a delta that drops and re-adds an index under the same name when
+/// the new index builds outside a transaction.
+///
+/// The segment planner orders every `AddIndex` before every `DropIndex`, so
+/// a replacement under one name runs `CREATE INDEX CONCURRENTLY <name>`
+/// while the old index still owns the name, and the statement fails. A
+/// concurrent build cannot share a transaction with the work before it, so
+/// by then the earlier segments have already committed and the migration is
+/// left partly applied.
+///
+/// The pair is matched by index name within one delta, regardless of the
+/// tables involved: moving an index of the same name to another table
+/// collides the same way. Only an add that builds out of transaction is
+/// refused; a transactional replacement keeps the behaviour it has always
+/// had, and an index that only changes its recorded build metadata produces
+/// no operations at all. Ordering of same-name replacements in general is
+/// tracked in djogi#567.
+///
+/// Reuses [`ComposeError::UnsupportedDelta`], which the CLI maps to its
+/// operator-actionable exit code, so no caller changes are needed.
+fn refuse_concurrent_same_name_index_replacement(
+    deltas: &[SchemaDelta],
+) -> Result<(), ComposeError> {
+    for delta in deltas {
+        for op in &delta.operations {
+            let SchemaOperation::AddIndex(added) = op else {
+                continue;
+            };
+            if !added.requires_out_of_transaction {
+                continue;
+            }
+            let dropped = delta.operations.iter().find_map(|other| match other {
+                SchemaOperation::DropIndex(dropped) if dropped.name == added.name => Some(dropped),
+                _ => None,
+            });
+            let Some(dropped) = dropped else {
+                continue;
+            };
+            let replacement = if dropped.table == added.table {
+                format!("on table \"{}\" would be replaced", added.table)
+            } else {
+                format!(
+                    "would move from table \"{}\" to table \"{}\"",
+                    dropped.table, added.table
+                )
+            };
+            return Err(ComposeError::UnsupportedDelta {
+                bucket: delta.bucket.clone(),
+                reason: format!(
+                    "index \"{name}\" {replacement}, and the new index builds outside a \
+                     transaction (CREATE INDEX CONCURRENTLY). Migrations create new indexes \
+                     before dropping old ones, so the create would fail on the existing index \
+                     of the same name, and the steps that ran before it may already have \
+                     committed. Compose it as two migrations (remove the index and apply, then \
+                     add it back) or give the new index a different name",
+                    name = added.name,
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 // ── Public entry point ─────────────────────────────────────────────────────
 
 /// Run compose against the supplied request.
@@ -1348,43 +1414,15 @@ fn order_buckets(
 /// `snapshots`, `apps`, `name`, `allow_destructive` AND the same
 /// `now` produce byte-identical output. Production callers pass
 /// `OffsetDateTime::now_utc()`; tests pin a fixed instant.
+/// **Bootstrap ordering.** The framework bootstrap migration is emitted
+/// after the delta is computed and checked for a same-name concurrent
+/// index replacement, so that refusal leaves the workspace untouched.
 pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
     let workspace_root =
         common::canonicalize_base(req.workspace_root).map_err(|source| ComposeError::Io {
             path: req.workspace_root.to_path_buf(),
             source,
         })?;
-
-    // 0. Bootstrap auto-emit — for any database referenced in the
-    // inputs that doesn't already have a bootstrap migration on disk,
-    // emit one. This runs BEFORE the tombstone / differ /
-    // classification / write logic because bootstrap is independent
-    // of the descriptor delta — it's framework bootstrap (HeeRanjID
-    // schema + Postgres extensions) that every
-    // subsequent migration depends on.
-    // Idempotent — emits nothing when the marker file already
-    // exists. Once emitted, bootstrap is a regular committed
-    // migration that the runner / `db reset` replays in lexical
-    // version order (the all-zero `V00000000000000` prefix sorts
-    // before any operator-composed migration).
-    // Crucially, bootstrap emission is NOT gated on "delta has
-    // operations" — a workspace can validly compose bootstrap even
-    // when no model changes need a regular migration. The downstream
-    // `NothingToCompose` check below considers ONLY the regular
-    // delta path; bootstrap emissions count as compose progress on
-    // their own (the report carries them in `emitted_phase_zero`).
-    let emitted_phase_zero = if req.skip_phase_zero_auto_emit {
-        Vec::new()
-    } else {
-        super::bootstrap::ensure_phase_zero_emitted(
-            &workspace_root,
-            req.models,
-            req.apps,
-            req.now,
-            req._guard,
-        )
-        .map_err(ComposeError::PhaseZeroAutoEmit)?
-    };
 
     // 1. Collect tombstone violations BEFORE any work — fail loudly
     // when an active model OR a stale snapshot still references a
@@ -1523,7 +1561,43 @@ pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
     let mut deltas =
         diff_bucket_maps(&snapshots_for_diff, req.models).map_err(ComposeError::Diff)?;
 
-    // 3b. Apply operator-configured join-table cutover layout to every
+    // 3a. Refuse a delta that replaces an index under the same name when
+    // the replacement builds outside a transaction. This runs before the
+    // bootstrap artifacts are written below, so a refused compose leaves
+    // the workspace exactly as it found it.
+    refuse_concurrent_same_name_index_replacement(&deltas)?;
+
+    // 3b. Bootstrap auto-emit — for any database referenced in the
+    // inputs that doesn't already have a bootstrap migration on disk,
+    // emit one. Idempotent — emits nothing when the marker file already
+    // exists. Once emitted, bootstrap is a regular committed
+    // migration that the runner / `db reset` replays in lexical
+    // version order (the all-zero `V00000000000000` prefix sorts
+    // before any operator-composed migration).
+    // Bootstrap content depends only on the projected models and the
+    // registered apps, never on the delta (framework bootstrap:
+    // HeeRanjID schema + Postgres extensions that every subsequent
+    // migration depends on), so it is emitted after the delta is known
+    // to be composable. It is NOT gated on "delta has operations" — a
+    // workspace can validly compose bootstrap even when no model
+    // changes need a regular migration. The `NothingToCompose` check
+    // below considers ONLY the regular delta path; bootstrap emissions
+    // count as compose progress on their own (the report carries them
+    // in `emitted_phase_zero`).
+    let emitted_phase_zero = if req.skip_phase_zero_auto_emit {
+        Vec::new()
+    } else {
+        super::bootstrap::ensure_phase_zero_emitted(
+            &workspace_root,
+            req.models,
+            req.apps,
+            req.now,
+            req._guard,
+        )
+        .map_err(ComposeError::PhaseZeroAutoEmit)?
+    };
+
+    // 3c. Apply operator-configured join-table cutover layout to every
     // PK-flip group the differ emitted. Without this step the
     // `MigrateConfig::pk_flip_join_table_option` knob would have
     // no effect — the differ defaults every group to Option A and
@@ -2805,8 +2879,9 @@ mod tests {
     use crate::migrate::guard::acquire as acquire_guard;
     use crate::migrate::replay_plan::{self, ReplayPlanLoadStatus};
     use crate::migrate::schema::{
-        ColumnSchema, EnumSchema, PkKindSchema, PrimaryKeySchema, SNAPSHOT_FORMAT_VERSION,
-        TableSchema,
+        ColumnSchema, EnumSchema, IndexColumnSchema, IndexKindSchema, IndexNullsOrderSchema,
+        IndexOrderSchema, IndexSchema, IndexTargetSchema, IndexTypeSchema, PkKindSchema,
+        PrimaryKeySchema, SNAPSHOT_FORMAT_VERSION, TableSchema,
     };
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8284,6 +8359,629 @@ mod tests {
                 .any(|cb| cb.bucket == beta_bucket),
             "beta should NOT appear in composed_buckets (only snapshot was advanced)"
         );
+        cleanup_workspace(&work);
+    }
+
+    // ── Same-name index replacement and geography index metadata ────────
+
+    /// Table with an `id`, a text `label` and a geography `location`
+    /// column.
+    fn geography_table(bucket: &BucketKey, table: &str) -> TableSchema {
+        TableSchema {
+            app: if bucket.app.is_empty() {
+                None
+            } else {
+                Some(bucket.app.clone())
+            },
+            columns: vec![
+                id_column_heerid_desc(),
+                col("label", "TEXT", false),
+                col("location", "geography(Point, 4326)", false),
+            ],
+            exclusion_constraints: Vec::new(),
+            fts: None,
+            is_through: false,
+            moved_from_app: None,
+            partition: None,
+            primary_key: PrimaryKeySchema {
+                columns: vec!["id".to_string()],
+                kind: PkKindSchema::HeerIdRecencyBiased,
+            },
+            rationale: None,
+            renamed_from: None,
+            rls_enabled: false,
+            table: table.to_string(),
+            table_comment: None,
+            storage_params: None,
+            tablespace: None,
+            tenant_key: None,
+        }
+    }
+
+    /// Schema with `places` and `venues` geography tables and exactly the
+    /// given indexes.
+    fn geography_schema(bucket: &BucketKey, indexes: Vec<IndexSchema>) -> AppliedSchema {
+        let mut schema = empty_snapshot(bucket);
+        for table in ["places", "venues"] {
+            schema
+                .models
+                .insert(table.to_string(), geography_table(bucket, table));
+        }
+        schema.indexes = indexes;
+        schema.indexes.sort_by(|a, b| {
+            (a.table.as_str(), a.name.as_str()).cmp(&(b.table.as_str(), b.name.as_str()))
+        });
+        schema
+    }
+
+    /// Plain single-column index on `<table>.<column>`. A `concurrent`
+    /// index carries the geography build metadata (`postgis`, out of
+    /// transaction); otherwise it is an ordinary transactional index.
+    fn plain_index(
+        table: &str,
+        name: &str,
+        column: &str,
+        method: IndexTypeSchema,
+        concurrent: bool,
+    ) -> IndexSchema {
+        IndexSchema {
+            extension_dependency: concurrent.then(|| "postgis".to_string()),
+            include: Vec::new(),
+            index_type: method,
+            kind: IndexKindSchema::NonUnique,
+            name: name.to_string(),
+            nulls_not_distinct: false,
+            predicate: None,
+            requires_out_of_transaction: concurrent,
+            table: table.to_string(),
+            target: IndexTargetSchema::Columns(vec![IndexColumnSchema {
+                name: column.to_string(),
+                nulls: IndexNullsOrderSchema::Default,
+                opclass: None,
+                order: IndexOrderSchema::Asc,
+            }]),
+        }
+    }
+
+    fn main_app() -> Vec<AppLifecycle> {
+        vec![AppLifecycle {
+            label: String::new(),
+            database: "main".into(),
+            renamed_from: None,
+            tombstone: false,
+        }]
+    }
+
+    fn compose_request<'a>(
+        work: &'a Path,
+        guard: &'a WorkspaceGuard,
+        models: &'a BTreeMap<BucketKey, AppliedSchema>,
+        snapshots: &'a BTreeMap<BucketKey, AppliedSchema>,
+        apps: &'a [AppLifecycle],
+        name: &'a str,
+        skip_phase_zero_auto_emit: bool,
+    ) -> ComposeRequest<'a> {
+        ComposeRequest {
+            workspace_root: work,
+            models,
+            snapshots,
+            apps,
+            name,
+            allow_destructive: false,
+            force_overwrite: false,
+            now: at(2026, 6, 20, 1, 2, 3),
+            _guard: guard,
+            pk_flip_join_table_option: None,
+            skip_phase_zero_auto_emit,
+        }
+    }
+
+    fn bootstrap_up_path(work: &Path) -> PathBuf {
+        work.join("migrations")
+            .join("main")
+            .join("_global_")
+            .join(format!(
+                "{}.sdjql",
+                crate::migrate::bootstrap::PHASE_ZERO_VERSION
+            ))
+    }
+
+    #[test]
+    fn concurrent_same_name_index_replacement_is_refused_and_writes_nothing() {
+        let work = temp_workspace("refuse-concurrent-replace");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+
+        // The applied index and the projected one share a name but differ
+        // physically, and the projected one builds out of transaction.
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_location_idx",
+                    "location",
+                    IndexTypeSchema::Spgist,
+                    false,
+                )],
+            ),
+        )]);
+        let models = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_location_idx",
+                    "location",
+                    IndexTypeSchema::Gist,
+                    true,
+                )],
+            ),
+        )]);
+
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &models,
+            &snapshots,
+            &[],
+            "replace",
+            true,
+        ))
+        .expect_err("a concurrent same-name replacement must be refused");
+        match err {
+            ComposeError::UnsupportedDelta {
+                bucket: refused,
+                reason,
+            } => {
+                assert_eq!(refused, bucket);
+                assert!(reason.contains("\"places_location_idx\""), "{reason}");
+                assert!(reason.contains("two migrations"), "{reason}");
+                assert!(reason.contains("different name"), "{reason}");
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+
+        // The destructive opt-in does not bypass the refusal.
+        let mut request = compose_request(&work, &guard, &models, &snapshots, &[], "replace", true);
+        request.allow_destructive = true;
+        assert!(matches!(
+            compose(request),
+            Err(ComposeError::UnsupportedDelta { .. })
+        ));
+
+        assert!(
+            !common::workspace_path_exists(&work, "migrations"),
+            "no migration artifacts"
+        );
+        assert!(
+            !common::workspace_path_exists(&work, "target"),
+            "no pending artifacts"
+        );
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn concurrent_same_name_index_replacement_is_refused_before_bootstrap_is_written() {
+        let work = temp_workspace("refuse-before-bootstrap");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+        let apps = main_app();
+
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_location_idx",
+                    "location",
+                    IndexTypeSchema::Spgist,
+                    false,
+                )],
+            ),
+        )]);
+        let refused_models = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_location_idx",
+                    "location",
+                    IndexTypeSchema::Gist,
+                    true,
+                )],
+            ),
+        )]);
+
+        // Normal bootstrap emission enabled: the refusal must still leave
+        // the workspace untouched.
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &refused_models,
+            &snapshots,
+            &apps,
+            "replace",
+            false,
+        ))
+        .expect_err("refused");
+        assert!(matches!(err, ComposeError::UnsupportedDelta { .. }));
+        assert!(
+            !common::workspace_path_exists(&work, "migrations"),
+            "no bootstrap SQL"
+        );
+        assert!(
+            !common::workspace_path_exists(&work, "target"),
+            "no bootstrap pending JSON"
+        );
+
+        // Control: the same workspace and bootstrap settings DO emit the
+        // bootstrap files when the delta is composable, so the absence
+        // above is the refusal's doing.
+        let accepted_models = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![
+                    plain_index(
+                        "places",
+                        "places_location_idx",
+                        "location",
+                        IndexTypeSchema::Spgist,
+                        false,
+                    ),
+                    plain_index(
+                        "places",
+                        "places_label_idx",
+                        "label",
+                        IndexTypeSchema::BTree,
+                        false,
+                    ),
+                ],
+            ),
+        )]);
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &accepted_models,
+            &snapshots,
+            &apps,
+            "add-label-index",
+            false,
+        ))
+        .expect("a composable delta composes");
+        assert_eq!(report.emitted_phase_zero.len(), 1);
+        assert!(
+            common::workspace_path_exists(&work, bootstrap_up_path(&work)),
+            "bootstrap SQL emitted"
+        );
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn same_name_index_moved_between_tables_is_refused_when_the_new_index_is_concurrent() {
+        let work = temp_workspace("refuse-concurrent-retarget");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "shared_location_idx",
+                    "location",
+                    IndexTypeSchema::Spgist,
+                    false,
+                )],
+            ),
+        )]);
+        let models = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "venues",
+                    "shared_location_idx",
+                    "location",
+                    IndexTypeSchema::Spgist,
+                    true,
+                )],
+            ),
+        )]);
+
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &models,
+            &snapshots,
+            &[],
+            "retarget",
+            true,
+        ))
+        .expect_err("a concurrent retarget under one name must be refused");
+        match err {
+            ComposeError::UnsupportedDelta { reason, .. } => {
+                assert!(reason.contains("\"shared_location_idx\""), "{reason}");
+                assert!(
+                    reason.contains("from table \"places\" to table \"venues\""),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+        assert!(!common::workspace_path_exists(&work, "migrations"));
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn transactional_same_name_index_replacement_is_not_refused() {
+        let bucket = global_bucket();
+
+        // Replace in place: same table, different access method, both
+        // transactional.
+        let work = temp_workspace("allow-transactional-replace");
+        let guard = lock_for(&work);
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_label_idx",
+                    "label",
+                    IndexTypeSchema::BTree,
+                    false,
+                )],
+            ),
+        )]);
+        let models = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_label_idx",
+                    "label",
+                    IndexTypeSchema::Hash,
+                    false,
+                )],
+            ),
+        )]);
+        // Dropping the old index is destructive, so the operator opts in
+        // exactly as before the same-name check existed.
+        let mut request = compose_request(&work, &guard, &models, &snapshots, &[], "replace", true);
+        request.allow_destructive = true;
+        let report = compose(request).expect("a transactional replacement is not refused");
+        assert_eq!(report.composed_buckets.len(), 1);
+        cleanup_workspace(&work);
+
+        // Move between tables: same name, both transactional.
+        let work = temp_workspace("allow-transactional-retarget");
+        let guard = lock_for(&work);
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "shared_label_idx",
+                    "label",
+                    IndexTypeSchema::BTree,
+                    false,
+                )],
+            ),
+        )]);
+        let models = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "venues",
+                    "shared_label_idx",
+                    "label",
+                    IndexTypeSchema::BTree,
+                    false,
+                )],
+            ),
+        )]);
+        let mut request =
+            compose_request(&work, &guard, &models, &snapshots, &[], "retarget", true);
+        request.allow_destructive = true;
+        let report = compose(request).expect("a transactional retarget is not refused");
+        assert_eq!(report.composed_buckets.len(), 1);
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn geography_index_metadata_only_difference_is_not_a_replacement() {
+        // The applied index records the older build metadata; the projected
+        // one is the same physical index with the current metadata. No
+        // replacement exists, so there is nothing to refuse and nothing to
+        // compose.
+        let work = temp_workspace("metadata-only-no-refusal");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_location_idx",
+                    "location",
+                    IndexTypeSchema::Spgist,
+                    false,
+                )],
+            ),
+        )]);
+        let models = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_location_idx",
+                    "location",
+                    IndexTypeSchema::Spgist,
+                    true,
+                )],
+            ),
+        )]);
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &models,
+            &snapshots,
+            &[],
+            "noop",
+            true,
+        ))
+        .expect_err("nothing to compose");
+        assert!(matches!(err, ComposeError::NothingToCompose), "{err}");
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn geography_index_metadata_only_difference_keeps_bootstrap_and_snapshot_bytes() {
+        let work = temp_workspace("metadata-only-bootstrap");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+        let apps = main_app();
+        let older = geography_schema(
+            &bucket,
+            vec![plain_index(
+                "places",
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                false,
+            )],
+        );
+        let current = geography_schema(
+            &bucket,
+            vec![plain_index(
+                "places",
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                true,
+            )],
+        );
+        let snapshots = BTreeMap::from([(bucket.clone(), older.clone())]);
+        let models = BTreeMap::from([(bucket.clone(), current)]);
+
+        // The applied snapshot is verified byte for byte, so it must never
+        // be rewritten for this difference.
+        let snapshot_file = crate::migrate::target::snapshot_path(&work, &bucket);
+        ensure_parent(&work, &snapshot_file).expect("create snapshot directory");
+        let signed_bytes = serialize_snapshot(&older).expect("serialize snapshot");
+        crate::migrate::write_workspace_file(&work, &snapshot_file, &signed_bytes)
+            .expect("write snapshot");
+
+        // First compose: no regular delta, but the missing bootstrap
+        // migration is emitted and that counts as success.
+        let report = compose(compose_request(
+            &work, &guard, &models, &snapshots, &apps, "first", false,
+        ))
+        .expect("bootstrap-only compose succeeds");
+        assert!(report.composed_buckets.is_empty());
+        assert_eq!(report.emitted_phase_zero.len(), 1);
+        assert!(report.converged_snapshot_buckets.is_empty());
+        assert!(common::workspace_path_exists(
+            &work,
+            bootstrap_up_path(&work)
+        ));
+
+        // Second compose: bootstrap complete, so the metadata-only
+        // difference leaves nothing at all to compose.
+        let err = compose(compose_request(
+            &work, &guard, &models, &snapshots, &apps, "second", false,
+        ))
+        .expect_err("nothing to compose once bootstrap exists");
+        assert!(matches!(err, ComposeError::NothingToCompose), "{err}");
+
+        let after =
+            crate::migrate::read_workspace_file(&work, &snapshot_file).expect("read snapshot");
+        assert_eq!(after, signed_bytes, "snapshot bytes must be untouched");
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn geography_index_metadata_converges_through_the_next_real_migration() {
+        // An unrelated change is composed while the applied index still
+        // records the older metadata. The migration carries no index
+        // statement, and the snapshot it stages already holds the current
+        // metadata, so applying it converges the record.
+        let work = temp_workspace("metadata-converges");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            geography_schema(
+                &bucket,
+                vec![plain_index(
+                    "places",
+                    "places_location_idx",
+                    "location",
+                    IndexTypeSchema::Spgist,
+                    false,
+                )],
+            ),
+        )]);
+        let mut current = geography_schema(
+            &bucket,
+            vec![plain_index(
+                "places",
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                true,
+            )],
+        );
+        current
+            .models
+            .get_mut("places")
+            .expect("places table")
+            .columns
+            .push(col("note", "TEXT", true));
+        let models = BTreeMap::from([(bucket.clone(), current)]);
+
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &models,
+            &snapshots,
+            &[],
+            "add-note",
+            true,
+        ))
+        .expect("compose");
+        assert_eq!(report.composed_buckets.len(), 1);
+
+        let composed = &report.composed_buckets[0];
+        let up = crate::migrate::read_workspace_file_to_string(&work, &composed.up_sql_path)
+            .expect("read up SQL");
+        assert!(up.contains("\"note\""), "the column change is composed");
+        assert!(
+            !up.contains("INDEX"),
+            "no index statement for the metadata upgrade: {up}"
+        );
+
+        let pending = read_written_pending(&work, &report, "main", "");
+        let staged = pending
+            .model_snapshot
+            .indexes
+            .iter()
+            .find(|index| index.name == "places_location_idx")
+            .expect("index staged in the pending snapshot");
+        assert_eq!(staged.extension_dependency.as_deref(), Some("postgis"));
+        assert!(staged.requires_out_of_transaction);
         cleanup_workspace(&work);
     }
 }

@@ -29,7 +29,12 @@
 //! outcomes for each bucket:
 //! - **Outcome 1 — synced.** `models == pending == snapshot` (or
 //!   pending is `None` and `models == snapshot`). No drift, no
-//!   warning.
+//!   warning. A geography index that the snapshot records with its
+//!   older build metadata and the models project with the current
+//!   metadata is the same physical index; `compose` has nothing to
+//!   stage for it, so that difference alone also counts as synced
+//!   (see `is_geography_index_metadata_upgrade` in the differ). The
+//!   comparisons against a pending plan stay strict.
 //! - **Outcome 2 — composed not applied.** `models == pending`,
 //!   `snapshot != models`. Warning: a composed migration is pending
 //!   apply.
@@ -47,9 +52,10 @@
 
 use std::collections::BTreeMap;
 
+use super::diff::is_geography_index_metadata_upgrade;
 use super::naming::MIGRATION_FILE_EXT;
 use super::projection::BucketKey;
-use super::schema::AppliedSchema;
+use super::schema::{AppliedSchema, IndexSchema};
 use super::target::FilesystemBucket;
 
 /// One drift diagnostic surfaced by the three-way match.
@@ -409,6 +415,24 @@ pub fn classify_bucket_with_pending_artifact(
         _ => false,
     };
 
+    // Metadata-only difference — the snapshot records a geography index
+    // with its older build metadata while the models project the current
+    // metadata for the identical physical index. The differ emits no
+    // operation for that pair, so `compose` has nothing to stage and the
+    // warning would tell the operator to run a command that cannot clear
+    // it. The pending comparisons above stay strict: this is treated as
+    // synced only when no composed migration is waiting, or when the
+    // waiting one adds nothing to the applied snapshot. A pending plan that
+    // does carry changes still reaches the outcomes below.
+    let models_converge_to_snapshot = !models_eq_snapshot
+        && match (models, snapshot) {
+            (Some(m), Some(s)) => schema_equiv_converging(m, s),
+            _ => false,
+        };
+    if models_converge_to_snapshot && (pending_schema.is_none() || pending_eq_snapshot) {
+        return None;
+    }
+
     // Outcome 1 — fully synced. Two valid shapes:
     // (a) no pending, models == snapshot.
     // (b) pending present, models == pending == snapshot.
@@ -656,10 +680,42 @@ pub fn format_warning_inventory_malformed(path: &str, detail: &str) -> String {
 /// it across runs would always show drift on a clean build. We
 /// compare every other field structurally.
 fn schema_equiv(a: &AppliedSchema, b: &AppliedSchema) -> bool {
+    schema_equiv_with(a, b, |a_indexes, b_indexes| a_indexes == b_indexes)
+}
+
+/// [`schema_equiv`] for `models` against the applied `snapshot`, except that
+/// an index the snapshot records with its older geography build metadata
+/// counts as equal to the identical projected index carrying the current
+/// metadata (see [`is_geography_index_metadata_upgrade`]).
+///
+/// One direction only: the snapshot is the older side. Index order stays
+/// significant, exactly as in [`schema_equiv`].
+fn schema_equiv_converging(models: &AppliedSchema, snapshot: &AppliedSchema) -> bool {
+    schema_equiv_with(models, snapshot, |model_indexes, snapshot_indexes| {
+        model_indexes.len() == snapshot_indexes.len()
+            && model_indexes
+                .iter()
+                .zip(snapshot_indexes)
+                .all(|(projected, applied)| {
+                    projected == applied
+                        || (projected.table == applied.table
+                            && is_geography_index_metadata_upgrade(applied, projected, models))
+                })
+    })
+}
+
+/// Shared field walk for [`schema_equiv`] and [`schema_equiv_converging`]:
+/// every field except `generated_at` is compared, with the index lists
+/// compared by `indexes_equiv`.
+fn schema_equiv_with(
+    a: &AppliedSchema,
+    b: &AppliedSchema,
+    indexes_equiv: impl Fn(&[IndexSchema], &[IndexSchema]) -> bool,
+) -> bool {
     a.djogi_version == b.djogi_version
         && a.enums == b.enums
         && a.format_version == b.format_version
-        && a.indexes == b.indexes
+        && indexes_equiv(&a.indexes, &b.indexes)
         && a.models == b.models
         && a.registered_apps == b.registered_apps
 }
@@ -667,7 +723,16 @@ fn schema_equiv(a: &AppliedSchema, b: &AppliedSchema) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate::schema::SNAPSHOT_FORMAT_VERSION;
+    use crate::apps::AppDescriptor;
+    use crate::descriptor::{
+        EnumDescriptor, FieldDescriptor, FieldSqlType, GeographySubtype, ModelDescriptor, PkType,
+        field_descriptor, model_descriptor,
+    };
+    use crate::migrate::projection::project_from_iters;
+    use crate::migrate::schema::{
+        IndexColumnSchema, IndexKindSchema, IndexNullsOrderSchema, IndexOrderSchema,
+        IndexTargetSchema, IndexTypeSchema, SNAPSHOT_FORMAT_VERSION,
+    };
     use std::collections::BTreeMap;
 
     fn empty_schema() -> AppliedSchema {
@@ -1053,5 +1118,214 @@ mod tests {
             "descriptor inventory at target/djogi_models.json is malformed (not a JSON object); \
              model state is treated as unavailable, so model-vs-snapshot checks are skipped for this build"
         );
+    }
+
+    // ── Geography index metadata upgrade ────────────────────────────────
+
+    /// Projected `places` schema (text `label`, geography `location`) whose
+    /// index list is exactly `indexes`.
+    fn places_schema(indexes: Vec<IndexSchema>) -> AppliedSchema {
+        static FIELDS: &[FieldDescriptor] = &[
+            field_descriptor("label", FieldSqlType::Text, false),
+            field_descriptor(
+                "location",
+                FieldSqlType::Geography {
+                    subtype: GeographySubtype::Point,
+                    srid: 4326,
+                },
+                false,
+            ),
+        ];
+        let model = ModelDescriptor {
+            fields: FIELDS,
+            ..model_descriptor("Place", "places", PkType::HeerIdDesc, &[])
+        };
+        let mut buckets = project_from_iters(
+            [&model],
+            std::iter::empty::<&EnumDescriptor>(),
+            std::iter::empty::<&AppDescriptor>(),
+            "2026-04-25T00:00:00Z".to_string(),
+        )
+        .expect("project");
+        let mut schema = buckets.remove(&global_bucket()).expect("global bucket");
+        schema.indexes = indexes;
+        schema
+    }
+
+    /// Plain single-column index on `places.<column>`, recorded with either
+    /// the older `(None, false)` build metadata or the current
+    /// `(Some("postgis"), true)` pair.
+    fn places_index(
+        column: &str,
+        method: IndexTypeSchema,
+        geography_metadata: bool,
+    ) -> IndexSchema {
+        IndexSchema {
+            extension_dependency: geography_metadata.then(|| "postgis".to_string()),
+            include: Vec::new(),
+            index_type: method,
+            kind: IndexKindSchema::NonUnique,
+            name: format!("places_{column}_idx"),
+            nulls_not_distinct: false,
+            predicate: None,
+            requires_out_of_transaction: geography_metadata,
+            table: "places".to_string(),
+            target: IndexTargetSchema::Columns(vec![IndexColumnSchema {
+                name: column.to_string(),
+                nulls: IndexNullsOrderSchema::Default,
+                opclass: None,
+                order: IndexOrderSchema::Asc,
+            }]),
+        }
+    }
+
+    fn location_index(geography_metadata: bool) -> IndexSchema {
+        places_index("location", IndexTypeSchema::Spgist, geography_metadata)
+    }
+
+    /// The implicit spatial index the macro emits for a geography column,
+    /// as it appears in a snapshot rebuilt from the live catalog (older
+    /// metadata) or in the projection (current metadata).
+    fn spatial_index(geography_metadata: bool) -> IndexSchema {
+        IndexSchema {
+            name: "places_location_gix".to_string(),
+            ..places_index("location", IndexTypeSchema::Gist, geography_metadata)
+        }
+    }
+
+    #[test]
+    fn metadata_only_difference_without_pending_is_synced() {
+        let models = places_schema(vec![location_index(true)]);
+        let snapshot = places_schema(vec![location_index(false)]);
+        assert_ne!(models, snapshot, "fixture must differ in the metadata pair");
+        assert_eq!(
+            classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot)),
+            None
+        );
+    }
+
+    #[test]
+    fn metadata_only_difference_on_the_spatial_index_is_synced() {
+        let models = places_schema(vec![spatial_index(true), location_index(true)]);
+        let snapshot = places_schema(vec![spatial_index(false), location_index(false)]);
+        assert_eq!(
+            classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot)),
+            None
+        );
+    }
+
+    #[test]
+    fn metadata_only_difference_is_synced_when_pending_adds_nothing() {
+        let models = places_schema(vec![location_index(true)]);
+        let snapshot = places_schema(vec![location_index(false)]);
+        let pending = snapshot.clone();
+        assert_eq!(
+            classify_bucket(
+                &global_bucket(),
+                Some(&models),
+                Some(&pending),
+                Some(&snapshot)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn metadata_only_difference_keeps_a_stale_pending_visible() {
+        // The pending plan neither equals the models nor the snapshot, so
+        // the strict pending comparison still reports it.
+        let models = places_schema(vec![location_index(true)]);
+        let snapshot = places_schema(vec![location_index(false)]);
+        let pending = AppliedSchema {
+            djogi_version: "5.5.5".to_string(),
+            ..snapshot.clone()
+        };
+        let diag = classify_bucket(
+            &global_bucket(),
+            Some(&models),
+            Some(&pending),
+            Some(&snapshot),
+        )
+        .expect("a stale pending plan must still surface");
+        assert_eq!(diag.kind, DriftKind::Outcome4PendingInvalid);
+    }
+
+    #[test]
+    fn pending_first_creation_composed_with_older_metadata_still_surfaces() {
+        // The index is not applied yet, so the metadata rule does not
+        // apply: the pending plan was composed with the older metadata and
+        // no longer matches what the models project.
+        let models = places_schema(vec![location_index(true)]);
+        let snapshot = places_schema(Vec::new());
+        let pending = places_schema(vec![location_index(false)]);
+        let diag = classify_bucket(
+            &global_bucket(),
+            Some(&models),
+            Some(&pending),
+            Some(&snapshot),
+        )
+        .expect("a pending first creation must still surface");
+        assert_eq!(diag.kind, DriftKind::Outcome4PendingInvalid);
+    }
+
+    #[test]
+    fn pending_first_creation_matching_the_models_reads_as_composed_not_applied() {
+        let models = places_schema(vec![location_index(true)]);
+        let snapshot = places_schema(Vec::new());
+        let pending = models.clone();
+        let diag = classify_bucket(
+            &global_bucket(),
+            Some(&models),
+            Some(&pending),
+            Some(&snapshot),
+        )
+        .expect("composed-not-applied");
+        assert_eq!(diag.kind, DriftKind::Outcome2ComposedNotApplied);
+    }
+
+    #[test]
+    fn metadata_difference_does_not_mask_other_drift() {
+        let snapshot = places_schema(vec![location_index(false)]);
+
+        // A genuinely different index method next to the metadata flip.
+        let models = places_schema(vec![places_index("location", IndexTypeSchema::Gist, true)]);
+        let diag = classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot))
+            .expect("physical difference must be drift");
+        assert_eq!(diag.kind, DriftKind::Outcome3Drift);
+
+        // An additional index next to the metadata flip.
+        let models = places_schema(vec![
+            location_index(true),
+            places_index("label", IndexTypeSchema::BTree, false),
+        ]);
+        let diag = classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot))
+            .expect("an added index must be drift");
+        assert_eq!(diag.kind, DriftKind::Outcome3Drift);
+
+        // A change elsewhere in the schema next to the metadata flip.
+        let models = AppliedSchema {
+            djogi_version: "9.9.9".to_string(),
+            ..places_schema(vec![location_index(true)])
+        };
+        let diag = classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot))
+            .expect("a schema change must be drift");
+        assert_eq!(diag.kind, DriftKind::Outcome3Drift);
+    }
+
+    #[test]
+    fn metadata_downgrade_and_non_geography_columns_are_drift() {
+        // Current metadata applied, older metadata projected.
+        let models = places_schema(vec![location_index(false)]);
+        let snapshot = places_schema(vec![location_index(true)]);
+        let diag = classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot))
+            .expect("downgrade is drift");
+        assert_eq!(diag.kind, DriftKind::Outcome3Drift);
+
+        // The same flip on a text column is not the geography upgrade.
+        let models = places_schema(vec![places_index("label", IndexTypeSchema::BTree, true)]);
+        let snapshot = places_schema(vec![places_index("label", IndexTypeSchema::BTree, false)]);
+        let diag = classify_bucket(&global_bucket(), Some(&models), None, Some(&snapshot))
+            .expect("non-geography flip is drift");
+        assert_eq!(diag.kind, DriftKind::Outcome3Drift);
     }
 }

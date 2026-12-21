@@ -154,6 +154,37 @@ The macro emits:
 `Default` derivation for `Place`. Struct-update syntax is unavailable on
 models with `GeoPoint` fields.
 
+### Adding another index to a geography column
+
+The GiST index above exists for every geography field, so a bare
+`#[field(index)]` on a geography column adds nothing. To add an index with a
+different access method, name it: `#[field(index = "spgist")]` or
+`#[field(index = "brin")]`. That index is created the same way as the GiST
+one: it carries the `postgis` extension dependency and is built outside a
+transaction (`CREATE INDEX CONCURRENTLY`), as its own non-transactional step
+of the migration.
+
+Three things follow from that:
+
+- **Rolling back.** The down statement of a concurrent index is
+  `DROP INDEX CONCURRENTLY`, which `djogi migrations rollback` refuses to
+  run. Roll such a migration back through `djogi::migrate::rollback_plan`.
+  The GiST index has the same limitation.
+- **Projects that already have one.** Earlier versions recorded these
+  indexes as in-transaction and without the PostGIS dependency. The index in
+  the database is the same, so `djogi migrations compose` writes no migration
+  for the difference, the build-time drift check stays quiet, and the
+  applied snapshot file is left untouched. The next migration you apply
+  records the current metadata. Until then, and again after a snapshot is
+  rebuilt from the live catalog, removing such an index uses the plain
+  transactional `DROP INDEX` that was recorded.
+- **Replacing an index under the same name.** Migrations create new indexes
+  before they drop old ones, so changing the definition of a concurrent index
+  without renaming it would run `CREATE INDEX CONCURRENTLY` against the
+  existing name. `compose` refuses that delta. Compose it as two migrations
+  (remove the index and apply, then add it back) or give the new index a
+  different name.
+
 ---
 
 ## Querying — `within_km`

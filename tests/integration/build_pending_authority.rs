@@ -2,7 +2,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use djogi::migrate::{AppliedSchema, PENDING_FORMAT_VERSION, PendingPlan, SNAPSHOT_FORMAT_VERSION};
+use djogi::migrate::{
+    AppLifecycle, AppliedSchema, BucketKey, ColumnSchema, ComposeError, ComposeRequest, DriftKind,
+    GUARD_DEFAULT_TIMEOUT, IndexColumnSchema, IndexKindSchema, IndexNullsOrderSchema,
+    IndexOrderSchema, IndexSchema, IndexTargetSchema, IndexTypeSchema, LOCK_FILE_NAME,
+    PENDING_FORMAT_VERSION, PendingPlan, PkKindSchema, PrimaryKeySchema, SNAPSHOT_FORMAT_VERSION,
+    TableSchema, acquire_workspace_lock, build_classify_bucket_with_pending, compose,
+    serialize_snapshot, snapshot_path,
+};
 
 #[allow(dead_code)]
 #[path = "../../djogi/build.rs"]
@@ -775,4 +782,419 @@ fn build_collect_diagnostics_hidden_phase_zero_coexists_with_valid_normal_global
         .canonicalize()
         .expect("canonicalize temp directory");
     let _ = djogi::migrate::remove_workspace_dir_all(&temp_canon, &work);
+}
+
+// ── Geography index build-metadata upgrade ──────────────────────────────────
+//
+// A geography index recorded in the applied snapshot with the older build
+// metadata `(no extension dependency, in-transaction)` and projected with
+// the current `("postgis", out-of-transaction)` pair is the same physical
+// index. `compose` emits nothing for it, so the build-time drift checks —
+// this script's JSON comparison and the library's typed one — must not
+// tell the operator to run `compose`. Everything else keeps reporting.
+
+/// Version shared by every fixture schema; comparisons include it.
+const FIXTURE_VERSION: &str = "0.1.0";
+
+fn fixture_column(name: &str, sql_type: &str) -> ColumnSchema {
+    ColumnSchema {
+        check: None,
+        codec: None,
+        comment: None,
+        default_sql: None,
+        foreign_key: None,
+        generated: None,
+        identity: None,
+        index_type: None,
+        indexed: false,
+        max_length: None,
+        name: name.to_string(),
+        nullable: false,
+        on_delete: None,
+        outbox_exclude: false,
+        rationale: None,
+        relation_kind: None,
+        renamed_from: None,
+        sequence_within: None,
+        sql_type: sql_type.to_string(),
+        unique: false,
+        type_change_using: None,
+    }
+}
+
+/// Global-bucket schema with a `places` table (`label` text, `location`
+/// geography) whose index list is exactly `indexes`.
+fn places_schema(indexes: Vec<IndexSchema>) -> AppliedSchema {
+    let mut models = BTreeMap::new();
+    models.insert(
+        "places".to_string(),
+        TableSchema {
+            app: None,
+            columns: vec![
+                fixture_column("id", "BIGINT"),
+                fixture_column("label", "TEXT"),
+                fixture_column("location", "geography(Point, 4326)"),
+            ],
+            exclusion_constraints: Vec::new(),
+            fts: None,
+            is_through: false,
+            moved_from_app: None,
+            partition: None,
+            primary_key: PrimaryKeySchema {
+                columns: vec!["id".to_string()],
+                kind: PkKindSchema::HeerIdRecencyBiased,
+            },
+            rationale: None,
+            renamed_from: None,
+            rls_enabled: false,
+            table: "places".to_string(),
+            table_comment: None,
+            storage_params: None,
+            tablespace: None,
+            tenant_key: None,
+        },
+    );
+    AppliedSchema {
+        djogi_version: FIXTURE_VERSION.to_string(),
+        enums: BTreeMap::new(),
+        format_version: SNAPSHOT_FORMAT_VERSION.to_string(),
+        generated_at: "2026-06-06T00:00:00Z".to_string(),
+        indexes,
+        models,
+        registered_apps: vec![String::new()],
+    }
+}
+
+/// Plain single-column index on `places.<column>`, recorded with either
+/// the older metadata pair or the current geography pair.
+fn places_index(column: &str, method: IndexTypeSchema, geography_metadata: bool) -> IndexSchema {
+    IndexSchema {
+        extension_dependency: geography_metadata.then(|| "postgis".to_string()),
+        include: Vec::new(),
+        index_type: method,
+        kind: IndexKindSchema::NonUnique,
+        name: format!("places_{column}_idx"),
+        nulls_not_distinct: false,
+        predicate: None,
+        requires_out_of_transaction: geography_metadata,
+        table: "places".to_string(),
+        target: IndexTargetSchema::Columns(vec![IndexColumnSchema {
+            name: column.to_string(),
+            nulls: IndexNullsOrderSchema::Default,
+            opclass: None,
+            order: IndexOrderSchema::Asc,
+        }]),
+    }
+}
+
+fn location_index(geography_metadata: bool) -> IndexSchema {
+    places_index("location", IndexTypeSchema::Spgist, geography_metadata)
+}
+
+/// The implicit spatial index the macro emits for a geography column, as
+/// recorded by an older snapshot or projected now.
+fn spatial_index(geography_metadata: bool) -> IndexSchema {
+    IndexSchema {
+        name: "places_location_gix".to_string(),
+        ..places_index("location", IndexTypeSchema::Gist, geography_metadata)
+    }
+}
+
+fn global_bucket() -> BucketKey {
+    BucketKey {
+        database: "main".to_string(),
+        app: String::new(),
+    }
+}
+
+fn remove_workspace(work: &Path) {
+    let temp_canon = std::env::temp_dir()
+        .canonicalize()
+        .expect("canonicalize temp directory");
+    let _ = djogi::migrate::remove_workspace_dir_all(&temp_canon, work);
+}
+
+/// Write `target/djogi_models.json` holding `models` for the global bucket.
+fn write_global_models_inventory(work: &Path, models: &AppliedSchema) {
+    let work = safe_workspace(work);
+    djogi::migrate::create_workspace_dir_all(&work, work.join("target")).unwrap();
+    let mut inventory = BTreeMap::new();
+    inventory.insert("main/_global_".to_string(), models.clone());
+    safe_write_bytes(
+        &work.join("target/djogi_models.json"),
+        serde_json::to_vec_pretty(&inventory).unwrap(),
+    );
+}
+
+/// The outcome the two drift checks are expected to agree on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Synced,
+    ModelDrift,
+    StalePending,
+    ComposedNotApplied,
+}
+
+struct Scenario {
+    label: &'static str,
+    models: AppliedSchema,
+    pending: Option<AppliedSchema>,
+    snapshot: AppliedSchema,
+    expected: Outcome,
+}
+
+const PENDING_VERSION: &str = "V20260606010101__geography_index";
+
+/// Run the script's JSON comparison over an on-disk workspace laid out
+/// from the scenario.
+fn script_outcome(scenario: &Scenario) -> Outcome {
+    let work = temp_workspace("geography_index_script");
+    write_global_snapshot(&work, &scenario.snapshot);
+    write_global_models_inventory(&work, &scenario.models);
+    if let Some(pending) = &scenario.pending {
+        write_pending(
+            &work.join("target/djogi_pending/main/_global_.json"),
+            "main",
+            "",
+            PENDING_VERSION,
+            pending,
+        );
+    }
+    let diagnostics = build_script::collect_diagnostics(&work);
+    let texts = diagnostic_texts(&diagnostics);
+    let outcome = match texts.as_slice() {
+        [] => Outcome::Synced,
+        [text] if text.contains("model drift detected") => Outcome::ModelDrift,
+        [text] if text.contains("stale relative to model state") => Outcome::StalePending,
+        [text] if text.contains("composed migration not yet applied") => {
+            Outcome::ComposedNotApplied
+        }
+        other => panic!(
+            "[{}] unexpected script diagnostics: {other:?}",
+            scenario.label
+        ),
+    };
+    remove_workspace(&work);
+    outcome
+}
+
+/// Run the library's typed comparison over the same inputs.
+fn typed_outcome(scenario: &Scenario) -> Outcome {
+    let diagnostic = build_classify_bucket_with_pending(
+        &global_bucket(),
+        Some(&scenario.models),
+        scenario.pending.as_ref(),
+        Some(&scenario.snapshot),
+        scenario.pending.as_ref().map(|_| PENDING_VERSION),
+    );
+    match diagnostic.map(|d| d.kind) {
+        None => Outcome::Synced,
+        Some(DriftKind::Outcome3Drift) => Outcome::ModelDrift,
+        Some(DriftKind::Outcome4PendingInvalid) => Outcome::StalePending,
+        Some(DriftKind::Outcome2ComposedNotApplied) => Outcome::ComposedNotApplied,
+        Some(other) => panic!("[{}] unexpected typed outcome: {other:?}", scenario.label),
+    }
+}
+
+fn geography_index_scenarios() -> Vec<Scenario> {
+    let older = || places_schema(vec![location_index(false)]);
+    let current = || places_schema(vec![location_index(true)]);
+    let mut scenarios = vec![
+        Scenario {
+            label: "metadata-only difference, no pending plan",
+            models: current(),
+            pending: None,
+            snapshot: older(),
+            expected: Outcome::Synced,
+        },
+        Scenario {
+            label: "metadata-only difference, pending plan adds nothing",
+            models: current(),
+            pending: Some(older()),
+            snapshot: older(),
+            expected: Outcome::Synced,
+        },
+        Scenario {
+            label: "metadata-only difference, unrelated stale pending plan",
+            models: current(),
+            pending: Some(AppliedSchema {
+                djogi_version: "5.5.5".to_string(),
+                ..older()
+            }),
+            snapshot: older(),
+            expected: Outcome::StalePending,
+        },
+        Scenario {
+            label: "pending first creation composed with the older metadata",
+            models: current(),
+            pending: Some(older()),
+            snapshot: places_schema(Vec::new()),
+            expected: Outcome::StalePending,
+        },
+        Scenario {
+            label: "pending first creation matching the models",
+            models: current(),
+            pending: Some(current()),
+            snapshot: places_schema(Vec::new()),
+            expected: Outcome::ComposedNotApplied,
+        },
+        Scenario {
+            label: "metadata-only difference on the spatial and field-level indexes",
+            models: places_schema(vec![spatial_index(true), location_index(true)]),
+            pending: None,
+            snapshot: places_schema(vec![spatial_index(false), location_index(false)]),
+            expected: Outcome::Synced,
+        },
+        Scenario {
+            label: "metadata recorded in the current form on both sides",
+            models: current(),
+            pending: None,
+            snapshot: current(),
+            expected: Outcome::Synced,
+        },
+        Scenario {
+            label: "metadata downgrade",
+            models: older(),
+            pending: None,
+            snapshot: current(),
+            expected: Outcome::ModelDrift,
+        },
+        Scenario {
+            label: "different access method next to the metadata flip",
+            models: places_schema(vec![places_index("location", IndexTypeSchema::Gist, true)]),
+            pending: None,
+            snapshot: older(),
+            expected: Outcome::ModelDrift,
+        },
+        Scenario {
+            label: "added index next to the metadata flip",
+            models: places_schema(vec![
+                location_index(true),
+                places_index("label", IndexTypeSchema::BTree, false),
+            ]),
+            pending: None,
+            snapshot: older(),
+            expected: Outcome::ModelDrift,
+        },
+        Scenario {
+            label: "text column metadata flip",
+            models: places_schema(vec![places_index("label", IndexTypeSchema::BTree, true)]),
+            pending: None,
+            snapshot: places_schema(vec![places_index("label", IndexTypeSchema::BTree, false)]),
+            expected: Outcome::ModelDrift,
+        },
+        Scenario {
+            label: "schema change next to the metadata flip",
+            models: AppliedSchema {
+                djogi_version: "9.9.9".to_string(),
+                ..current()
+            },
+            pending: None,
+            snapshot: older(),
+            expected: Outcome::ModelDrift,
+        },
+    ];
+
+    // A partial index is not a plain index, even when both sides agree.
+    let partial = |geography_metadata: bool| {
+        let mut index = location_index(geography_metadata);
+        index.predicate = Some("location IS NOT NULL".to_string());
+        places_schema(vec![index])
+    };
+    scenarios.push(Scenario {
+        label: "partial index metadata flip",
+        models: partial(true),
+        pending: None,
+        snapshot: partial(false),
+        expected: Outcome::ModelDrift,
+    });
+    scenarios
+}
+
+#[test]
+fn geography_index_metadata_drift_agrees_between_script_and_library() {
+    for scenario in geography_index_scenarios() {
+        assert_eq!(
+            script_outcome(&scenario),
+            scenario.expected,
+            "[{}] build script comparison",
+            scenario.label
+        );
+        assert_eq!(
+            typed_outcome(&scenario),
+            scenario.expected,
+            "[{}] library comparison",
+            scenario.label
+        );
+    }
+}
+
+#[test]
+fn compose_has_nothing_to_stage_for_a_geography_index_metadata_upgrade() {
+    let work = temp_workspace("geography_index_compose");
+    let bucket = global_bucket();
+    let older = places_schema(vec![location_index(false)]);
+    let current = places_schema(vec![location_index(true)]);
+
+    // The applied snapshot is signed byte for byte, so compose must leave
+    // the file exactly as it is.
+    let snapshot_file = snapshot_path(&work, &bucket);
+    djogi::migrate::create_workspace_dir_all(&work, snapshot_file.parent().unwrap()).unwrap();
+    safe_write_bytes(
+        &snapshot_file,
+        serialize_snapshot(&older).expect("serialize snapshot"),
+    );
+    write_global_models_inventory(&work, &current);
+    let before = djogi::migrate::read_workspace_file(&work, &snapshot_file).expect("read snapshot");
+
+    let lock = acquire_workspace_lock(&work.join(LOCK_FILE_NAME), GUARD_DEFAULT_TIMEOUT)
+        .expect("acquire workspace lock");
+    let models = BTreeMap::from([(bucket.clone(), current.clone())]);
+    let snapshots = BTreeMap::from([(bucket.clone(), older.clone())]);
+    let apps = [AppLifecycle {
+        label: String::new(),
+        database: "main".to_string(),
+        renamed_from: None,
+        tombstone: false,
+    }];
+    let result = compose(ComposeRequest {
+        workspace_root: &work,
+        models: &models,
+        snapshots: &snapshots,
+        apps: &apps,
+        name: "geography_index_metadata",
+        allow_destructive: false,
+        force_overwrite: false,
+        now: time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_000),
+        _guard: &lock,
+        pk_flip_join_table_option: None,
+        skip_phase_zero_auto_emit: true,
+    });
+    assert!(
+        matches!(result, Err(ComposeError::NothingToCompose)),
+        "a metadata-only difference leaves nothing to compose; got {:?}",
+        result.map(|report| report.composed_buckets.len())
+    );
+
+    let after = djogi::migrate::read_workspace_file(&work, &snapshot_file).expect("read snapshot");
+    assert_eq!(after, before, "the applied snapshot bytes must not change");
+    assert!(
+        !djogi::migrate::workspace_path_exists(&work, work.join("target/djogi_pending")),
+        "no pending plan may be written"
+    );
+
+    // Both build-time drift checks agree that nothing needs composing.
+    assert_eq!(
+        djogi::migrate::build_classify_bucket(&bucket, Some(&current), None, Some(&older)),
+        None
+    );
+    let diagnostics = build_script::collect_diagnostics(&work);
+    assert!(
+        diagnostics.is_empty(),
+        "the build script must stay quiet; got {:?}",
+        diagnostic_texts(&diagnostics)
+    );
+
+    drop(lock);
+    remove_workspace(&work);
 }

@@ -47,13 +47,18 @@
 //! [`diff_schemas`] returns a delta with `Classification::NoOp` and an
 //! empty operations vector when the two schemas compare equal. The
 //! runner short-circuits no-ops without touching the ledger.
+//! Schemas that differ only in how djogi builds and drops an already
+//! applied geography index (see `is_geography_index_metadata_upgrade`)
+//! also produce an empty `NoOp` delta: the physical index is unchanged,
+//! so nothing is rebuilt and nothing is composed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::projection::BucketKey;
 use super::schema::{
     AppliedSchema, ColumnSchema, EnumSchema, ExclusionConstraintSchema, ForeignKeySchema,
-    GeneratedColumnSchema, IndexSchema, PkKindSchema, TableSchema,
+    GeneratedColumnSchema, IndexKindSchema, IndexNullsOrderSchema, IndexOrderSchema, IndexSchema,
+    IndexTargetSchema, PkKindSchema, TableSchema,
 };
 
 /// Typed delta between two [`AppliedSchema`] values, scoped to a
@@ -2620,15 +2625,21 @@ fn diff_indexes(
                     Some(new_name) => *new_name == ai.table.as_str(),
                     None => bi.table == ai.table,
                 };
+                // A geography index recorded before its PostGIS dependency
+                // and out-of-transaction requirement were tracked is still
+                // the same physical index; only djogi's bookkeeping for how
+                // to build and drop it changed, so it must not be replaced
+                // (see `is_geography_index_metadata_upgrade`).
                 let logical_eq = resolved_table_match
-                    && bi.target == ai.target
-                    && bi.kind == ai.kind
-                    && bi.index_type == ai.index_type
-                    && bi.predicate == ai.predicate
-                    && bi.include == ai.include
-                    && bi.nulls_not_distinct == ai.nulls_not_distinct
-                    && bi.requires_out_of_transaction == ai.requires_out_of_transaction
-                    && bi.extension_dependency == ai.extension_dependency;
+                    && ((bi.target == ai.target
+                        && bi.kind == ai.kind
+                        && bi.index_type == ai.index_type
+                        && bi.predicate == ai.predicate
+                        && bi.include == ai.include
+                        && bi.nulls_not_distinct == ai.nulls_not_distinct
+                        && bi.requires_out_of_transaction == ai.requires_out_of_transaction
+                        && bi.extension_dependency == ai.extension_dependency)
+                        || is_geography_index_metadata_upgrade(bi, ai, after));
                 if !logical_eq {
                     // Drop + Add carries the full IndexSchema for both
                     // sides so the segment planner knows whether the
@@ -2651,6 +2662,110 @@ fn diff_indexes(
         }
         ops.push(SchemaOperation::DropIndex((*bi).clone()));
     }
+}
+
+/// Extension recorded on geography indexes.
+const POSTGIS_EXTENSION: &str = "postgis";
+
+/// Whether `sql_type` — the rendered SQL type of a snapshot column — is a
+/// scalar PostGIS `geography(...)` type.
+///
+/// Matches the text `FieldSqlType::Geography` renders (for example
+/// `geography(Point, 4326)`), ignoring ASCII case and surrounding
+/// whitespace. An array of geography ends in `]` rather than `)`, so it is
+/// not scalar. The text is the only evidence a snapshot carries about a
+/// column's type, so this is a rendered-text check, not a catalog lookup.
+pub(crate) fn is_scalar_geography_sql_type(sql_type: &str) -> bool {
+    let lower = sql_type.trim().to_ascii_lowercase();
+    lower
+        .strip_prefix("geography(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|args| !args.is_empty())
+}
+
+/// Whether `applied` (an index recorded in the last applied snapshot) and
+/// `projected` (the same-named index projected from the current
+/// descriptors) are the same physical index whose only difference is how
+/// djogi builds and drops it.
+///
+/// Geography field indexes — an explicit `#[field(index = "spgist")]`, and
+/// the implicit spatial index when a snapshot was rebuilt from the live
+/// catalog — used to be recorded with no extension dependency and with
+/// `requires_out_of_transaction = false`. They are now projected with
+/// `extension_dependency = Some("postgis")` and
+/// `requires_out_of_transaction = true`. The index in the database does not
+/// change, so replacing it would be a pointless rebuild; this predicate
+/// lets the differ and both build-time drift checks treat the pair as
+/// unchanged.
+///
+/// The rule is deliberately narrow. All of the following must hold:
+///
+/// - the metadata pair moves in exactly one direction, from
+///   `(None, false)` in `applied` to `(Some("postgis"), true)` in
+///   `projected`; the reverse transition is an ordinary difference;
+/// - every other recorded field is identical (name, method, target
+///   including opclass / order / null placement, `INCLUDE`, predicate,
+///   uniqueness and null handling);
+/// - the index is a plain, non-unique, single-column index with default
+///   per-column modifiers, no predicate and no `INCLUDE` columns;
+/// - the projected target column has a scalar geography SQL type in
+///   `projected_schema`. `IndexSchema` records no declaration provenance
+///   and index names may be hashed, so the column type is the evidence
+///   used instead of the name suffix.
+///
+/// **Table identity is the caller's responsibility.** `table` is not
+/// compared: the differ resolves table renames before calling, and the
+/// build-time drift checks only call for entries on the same table. The
+/// column lookup uses `projected.table`.
+pub(crate) fn is_geography_index_metadata_upgrade(
+    applied: &IndexSchema,
+    projected: &IndexSchema,
+    projected_schema: &AppliedSchema,
+) -> bool {
+    if applied.extension_dependency.is_some() || applied.requires_out_of_transaction {
+        return false;
+    }
+    if projected.extension_dependency.as_deref() != Some(POSTGIS_EXTENSION)
+        || !projected.requires_out_of_transaction
+    {
+        return false;
+    }
+
+    // Every other recorded field must match. Overwriting only the fields
+    // the rule allows to differ and then comparing whole values means a
+    // field added to `IndexSchema` later is compared by default.
+    let mut normalised = applied.clone();
+    normalised
+        .extension_dependency
+        .clone_from(&projected.extension_dependency);
+    normalised.requires_out_of_transaction = projected.requires_out_of_transaction;
+    normalised.table.clone_from(&projected.table);
+    if normalised != *projected {
+        return false;
+    }
+
+    let IndexTargetSchema::Columns(columns) = &projected.target else {
+        return false;
+    };
+    let [column] = columns.as_slice() else {
+        return false;
+    };
+    let plain = projected.kind == IndexKindSchema::NonUnique
+        && projected.predicate.is_none()
+        && projected.include.is_empty()
+        && !projected.nulls_not_distinct
+        && column.opclass.is_none()
+        && column.order == IndexOrderSchema::Asc
+        && column.nulls == IndexNullsOrderSchema::Default;
+    if !plain {
+        return false;
+    }
+
+    projected_schema
+        .models
+        .get(&projected.table)
+        .and_then(|table| table.columns.iter().find(|c| c.name == column.name))
+        .is_some_and(|c| is_scalar_geography_sql_type(&c.sql_type))
 }
 
 fn diff_enums(before: &AppliedSchema, after: &AppliedSchema, ops: &mut Vec<SchemaOperation>) {
@@ -2878,11 +2993,15 @@ mod tests {
     use super::*;
     use crate::apps::AppDescriptor;
     use crate::descriptor::{
-        EnumDescriptor, FieldDescriptor, FieldSqlType, IndexColumnSpec, IndexKind, IndexSpec,
-        IndexTarget, IndexType, ModelDescriptor, PkType, field_descriptor, model_descriptor,
+        EnumDescriptor, FieldDescriptor, FieldSqlType, GeographySubtype, IndexColumnSpec,
+        IndexKind, IndexSpec, IndexTarget, IndexType, ModelDescriptor, PkType, field_descriptor,
+        model_descriptor,
     };
     use crate::migrate::projection::project_from_iters;
-    use crate::migrate::schema::{IndexTypeSchema, PrimaryKeySchema, SNAPSHOT_FORMAT_VERSION};
+    use crate::migrate::schema::{
+        IndexColumnSchema, IndexTypeSchema, PrimaryKeySchema, SNAPSHOT_FORMAT_VERSION,
+    };
+    use crate::migrate::segment::{SegmentKind, plan_delta};
 
     fn synth_app(label: &'static str, database: &'static str) -> AppDescriptor {
         AppDescriptor {
@@ -5313,6 +5432,687 @@ mod tests {
             classify_operation(codec_op, &ctx),
             OnlineSafetyClassification::OfflineOnly,
             "plaintext->codec must classify OfflineOnly"
+        );
+    }
+
+    // ── Geography index metadata upgrade ────────────────────────────────
+
+    /// `places` model with a text `label` and a geography `location`
+    /// column and no field-level indexes, so each test attaches exactly the
+    /// index entries it wants to compare.
+    fn places_model() -> ModelDescriptor {
+        static FIELDS: &[FieldDescriptor] = &[
+            field_descriptor("label", FieldSqlType::Text, false),
+            field_descriptor(
+                "location",
+                FieldSqlType::Geography {
+                    subtype: GeographySubtype::Point,
+                    srid: 4326,
+                },
+                false,
+            ),
+        ];
+        ModelDescriptor {
+            fields: FIELDS,
+            ..synth_model("places", "Place")
+        }
+    }
+
+    /// Projected `places` schema whose index list is exactly `indexes`.
+    fn places_with_indexes(model: &ModelDescriptor, indexes: Vec<IndexSchema>) -> AppliedSchema {
+        let mut schema = project_one(model);
+        schema.indexes = indexes;
+        schema.indexes.sort_by(|a, b| a.name.cmp(&b.name));
+        schema
+    }
+
+    /// Plain single-column non-unique index on `column` of `table`.
+    /// `geography_metadata` selects the current build metadata
+    /// (`Some("postgis")`, out of transaction) over the older
+    /// `(None, false)` recording.
+    fn plain_index(
+        table: &str,
+        name: &str,
+        column: &str,
+        method: IndexTypeSchema,
+        geography_metadata: bool,
+    ) -> IndexSchema {
+        IndexSchema {
+            extension_dependency: geography_metadata.then(|| "postgis".to_string()),
+            include: Vec::new(),
+            index_type: method,
+            kind: IndexKindSchema::NonUnique,
+            name: name.to_string(),
+            nulls_not_distinct: false,
+            predicate: None,
+            requires_out_of_transaction: geography_metadata,
+            table: table.to_string(),
+            target: IndexTargetSchema::Columns(vec![IndexColumnSchema {
+                name: column.to_string(),
+                nulls: IndexNullsOrderSchema::Default,
+                opclass: None,
+                order: IndexOrderSchema::Asc,
+            }]),
+        }
+    }
+
+    fn places_index(
+        name: &str,
+        column: &str,
+        method: IndexTypeSchema,
+        geography_metadata: bool,
+    ) -> IndexSchema {
+        plain_index("places", name, column, method, geography_metadata)
+    }
+
+    /// An in-place edit applied to a fixture index.
+    type IndexEdit = fn(&mut IndexSchema);
+
+    fn index_operations(delta: &SchemaDelta) -> Vec<&SchemaOperation> {
+        delta
+            .operations
+            .iter()
+            .filter(|op| {
+                matches!(
+                    op,
+                    SchemaOperation::AddIndex(_) | SchemaOperation::DropIndex(_)
+                )
+            })
+            .collect()
+    }
+
+    /// Asserts the differ replaces `applied` with `projected` as a drop
+    /// followed by an add carrying both full index records.
+    fn assert_replaced(applied: &IndexSchema, projected: &IndexSchema, why: &str) {
+        let model = places_model();
+        let before = places_with_indexes(&model, vec![applied.clone()]);
+        let after = places_with_indexes(&model, vec![projected.clone()]);
+        let delta = diff_schemas(&before, &after, empty_global());
+        let ops = index_operations(&delta);
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [SchemaOperation::DropIndex(dropped), SchemaOperation::AddIndex(added)]
+                    if dropped == applied && added == projected
+            ),
+            "{why}: expected drop+add of the carried index records; got {:?}",
+            delta.operations
+        );
+    }
+
+    #[test]
+    fn scalar_geography_sql_type_matches_only_scalar_geography_text() {
+        for scalar in [
+            "geography(Point, 4326)",
+            "geography(Point,4326)",
+            "GEOGRAPHY(Polygon, 4326)",
+            "  geography(MultiPolygon, 3857)  ",
+        ] {
+            assert!(is_scalar_geography_sql_type(scalar), "{scalar:?}");
+        }
+        for other in [
+            "geography",
+            "geography()",
+            "geography(Point, 4326)[]",
+            "geometry(Point, 4326)",
+            "my_geography(Point, 4326)",
+            "geography(Point, 4326) extra",
+            "TEXT",
+            "",
+        ] {
+            assert!(!is_scalar_geography_sql_type(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn geography_index_recorded_with_older_metadata_is_not_replaced() {
+        // The explicit field-level SP-GiST index and the spatial index
+        // share the rule: same physical index, new build metadata.
+        let model = places_model();
+        for (name, method) in [
+            ("places_location_idx", IndexTypeSchema::Spgist),
+            ("places_location_gix", IndexTypeSchema::Gist),
+        ] {
+            let before =
+                places_with_indexes(&model, vec![places_index(name, "location", method, false)]);
+            let after =
+                places_with_indexes(&model, vec![places_index(name, "location", method, true)]);
+            assert_ne!(before, after, "fixture must differ in the metadata pair");
+
+            let delta = diff_schemas(&before, &after, empty_global());
+            assert!(
+                delta.operations.is_empty(),
+                "{name}: metadata-only upgrade must emit no operation; got {:?}",
+                delta.operations
+            );
+            assert_eq!(delta.classification, Classification::NoOp, "{name}");
+
+            let deltas = diff_bucket_maps(
+                &BTreeMap::from([(empty_global(), before)]),
+                &BTreeMap::from([(empty_global(), after)]),
+            )
+            .expect("differ must succeed");
+            assert!(
+                deltas
+                    .iter()
+                    .all(|d| d.operations.is_empty() && d.classification == Classification::NoOp),
+                "{name}: bucket diff must also be a no-op; got {deltas:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn geography_index_metadata_upgrade_does_not_hide_unrelated_changes() {
+        let model = places_model();
+        let older = places_index(
+            "places_location_idx",
+            "location",
+            IndexTypeSchema::Spgist,
+            false,
+        );
+        let current = places_index(
+            "places_location_idx",
+            "location",
+            IndexTypeSchema::Spgist,
+            true,
+        );
+        let before = places_with_indexes(&model, vec![older]);
+        let mut after = places_with_indexes(&model, vec![current]);
+        // A second, genuinely new index next to the upgraded one.
+        after.indexes.push(places_index(
+            "places_label_idx",
+            "label",
+            IndexTypeSchema::BTree,
+            false,
+        ));
+        after.indexes.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let delta = diff_schemas(&before, &after, empty_global());
+        let ops = index_operations(&delta);
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [SchemaOperation::AddIndex(added)] if added.name == "places_label_idx"
+            ),
+            "only the new index may be added; got {:?}",
+            delta.operations
+        );
+    }
+
+    #[test]
+    fn geography_index_metadata_downgrade_is_an_ordinary_replacement() {
+        // Current metadata recorded, older metadata projected: the rule is
+        // one-directional, so this is a normal difference.
+        assert_replaced(
+            &places_index(
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                true,
+            ),
+            &places_index(
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                false,
+            ),
+            "downgrade",
+        );
+    }
+
+    #[test]
+    fn geography_index_physical_difference_is_still_replaced() {
+        let older = places_index(
+            "places_location_idx",
+            "location",
+            IndexTypeSchema::Spgist,
+            false,
+        );
+        let current = |mutate: &dyn Fn(&mut IndexSchema)| {
+            let mut index = places_index(
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                true,
+            );
+            mutate(&mut index);
+            index
+        };
+
+        assert_replaced(
+            &older,
+            &current(&|i| i.index_type = IndexTypeSchema::Gist),
+            "different access method",
+        );
+        assert_replaced(
+            &older,
+            &current(&|i| i.predicate = Some("location IS NOT NULL".to_string())),
+            "added predicate",
+        );
+        assert_replaced(
+            &older,
+            &current(&|i| i.include = vec!["label".to_string()]),
+            "added INCLUDE column",
+        );
+        assert_replaced(
+            &older,
+            &current(&|i| i.kind = IndexKindSchema::UniqueIndex),
+            "different uniqueness",
+        );
+        assert_replaced(
+            &older,
+            &current(&|i| i.nulls_not_distinct = true),
+            "different null handling",
+        );
+        assert_replaced(
+            &older,
+            &current(&|i| {
+                i.target = IndexTargetSchema::Columns(vec![IndexColumnSchema {
+                    name: "location".to_string(),
+                    nulls: IndexNullsOrderSchema::Default,
+                    opclass: Some("gist_geography_ops".to_string()),
+                    order: IndexOrderSchema::Asc,
+                }]);
+            }),
+            "different operator class",
+        );
+        assert_replaced(
+            &older,
+            &current(&|i| {
+                i.target = IndexTargetSchema::Columns(vec![IndexColumnSchema {
+                    name: "location".to_string(),
+                    nulls: IndexNullsOrderSchema::First,
+                    opclass: None,
+                    order: IndexOrderSchema::Desc,
+                }]);
+            }),
+            "different sort order and null placement",
+        );
+        assert_replaced(
+            &older,
+            &current(&|i| {
+                i.target = IndexTargetSchema::Columns(vec![IndexColumnSchema {
+                    name: "label".to_string(),
+                    nulls: IndexNullsOrderSchema::Default,
+                    opclass: None,
+                    order: IndexOrderSchema::Asc,
+                }]);
+            }),
+            "different column",
+        );
+    }
+
+    #[test]
+    fn geography_index_metadata_upgrade_is_limited_to_plain_single_column_geography_indexes() {
+        // A text column is not a geography column.
+        assert_replaced(
+            &places_index("places_label_idx", "label", IndexTypeSchema::BTree, false),
+            &places_index("places_label_idx", "label", IndexTypeSchema::BTree, true),
+            "non-geography column",
+        );
+
+        // The same flip with identical shapes on both sides still has to
+        // be a plain single-column index to qualify.
+        let shaped = |geography_metadata: bool, mutate: IndexEdit| {
+            let mut index = places_index(
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                geography_metadata,
+            );
+            mutate(&mut index);
+            index
+        };
+        let cases: [(&str, IndexEdit); 6] = [
+            ("partial index", |i| {
+                i.predicate = Some("location IS NOT NULL".to_string());
+            }),
+            ("covering index", |i| i.include = vec!["label".to_string()]),
+            ("unique index", |i| {
+                i.kind = IndexKindSchema::UniqueIndex;
+                i.index_type = IndexTypeSchema::BTree;
+            }),
+            ("expression index", |i| {
+                i.target = IndexTargetSchema::Expression("(location::geometry)".to_string());
+            }),
+            ("multi-column index", |i| {
+                i.target = IndexTargetSchema::Columns(vec![
+                    IndexColumnSchema {
+                        name: "location".to_string(),
+                        nulls: IndexNullsOrderSchema::Default,
+                        opclass: None,
+                        order: IndexOrderSchema::Asc,
+                    },
+                    IndexColumnSchema {
+                        name: "label".to_string(),
+                        nulls: IndexNullsOrderSchema::Default,
+                        opclass: None,
+                        order: IndexOrderSchema::Asc,
+                    },
+                ]);
+            }),
+            ("operator class", |i| {
+                i.target = IndexTargetSchema::Columns(vec![IndexColumnSchema {
+                    name: "location".to_string(),
+                    nulls: IndexNullsOrderSchema::Default,
+                    opclass: Some("gist_geography_ops".to_string()),
+                    order: IndexOrderSchema::Asc,
+                }]);
+            }),
+        ];
+        for (why, mutate) in cases {
+            assert_replaced(&shaped(false, mutate), &shaped(true, mutate), why);
+        }
+    }
+
+    #[test]
+    fn geography_index_metadata_upgrade_requires_the_exact_older_pair() {
+        let current = places_index(
+            "places_location_idx",
+            "location",
+            IndexTypeSchema::Spgist,
+            true,
+        );
+        let recorded = |extension: Option<&str>, out_of_transaction: bool| {
+            let mut index = places_index(
+                "places_location_idx",
+                "location",
+                IndexTypeSchema::Spgist,
+                false,
+            );
+            index.extension_dependency = extension.map(str::to_string);
+            index.requires_out_of_transaction = out_of_transaction;
+            index
+        };
+        assert_replaced(
+            &recorded(None, true),
+            &current,
+            "out-of-transaction already recorded",
+        );
+        assert_replaced(
+            &recorded(Some("postgis"), false),
+            &current,
+            "extension already recorded",
+        );
+        assert_replaced(
+            &recorded(Some("pg_trgm"), false),
+            &current,
+            "other extension recorded",
+        );
+
+        let mut other_extension = current.clone();
+        other_extension.extension_dependency = Some("pg_trgm".to_string());
+        assert_replaced(
+            &recorded(None, false),
+            &other_extension,
+            "projected metadata names another extension",
+        );
+
+        let mut transactional = current.clone();
+        transactional.requires_out_of_transaction = false;
+        assert_replaced(
+            &recorded(None, false),
+            &transactional,
+            "projected metadata does not build out of transaction",
+        );
+    }
+
+    #[test]
+    fn geography_index_metadata_upgrade_follows_a_table_rename() {
+        // The index keeps its (explicit) name while its table is renamed;
+        // the metadata upgrade must not turn the rename into a rebuild.
+        let before_model = places_model();
+        let after_model = ModelDescriptor {
+            table_name: "venues",
+            renamed_from: Some("places"),
+            ..places_model()
+        };
+        let before = places_with_indexes(
+            &before_model,
+            vec![plain_index(
+                "places",
+                "location_spgist",
+                "location",
+                IndexTypeSchema::Spgist,
+                false,
+            )],
+        );
+        let after = places_with_indexes(
+            &after_model,
+            vec![plain_index(
+                "venues",
+                "location_spgist",
+                "location",
+                IndexTypeSchema::Spgist,
+                true,
+            )],
+        );
+
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert!(
+            index_operations(&delta).is_empty(),
+            "a renamed table's upgraded index must not be replaced; got {:?}",
+            delta.operations
+        );
+        assert!(
+            delta.operations.iter().any(|op| matches!(
+                op,
+                SchemaOperation::RenameTable { from, to } if from == "places" && to == "venues"
+            )),
+            "the rename itself must still be emitted; got {:?}",
+            delta.operations
+        );
+    }
+
+    #[test]
+    fn geography_index_on_a_retargeted_table_is_still_replaced() {
+        // Same name and shape, different table and no rename: a genuine
+        // retarget, not an upgrade.
+        let before_model = places_model();
+        let after_model = ModelDescriptor {
+            table_name: "venues",
+            ..places_model()
+        };
+        let before = places_with_indexes(
+            &before_model,
+            vec![plain_index(
+                "places",
+                "location_spgist",
+                "location",
+                IndexTypeSchema::Spgist,
+                false,
+            )],
+        );
+        let after = places_with_indexes(
+            &after_model,
+            vec![plain_index(
+                "venues",
+                "location_spgist",
+                "location",
+                IndexTypeSchema::Spgist,
+                true,
+            )],
+        );
+        let delta = diff_schemas(&before, &after, empty_global());
+        let ops = index_operations(&delta);
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [SchemaOperation::DropIndex(_), SchemaOperation::AddIndex(_)]
+            ),
+            "a retargeted index must be replaced; got {:?}",
+            delta.operations
+        );
+    }
+
+    // ── Geography field indexes lowered to SQL segments ─────────────────
+
+    /// `places` model with a geography `location` column and the implicit
+    /// spatial index the macro emits for every geography field. With
+    /// `spgist_field_index` the field also carries
+    /// `#[field(index = "spgist")]`.
+    fn spatial_places_model(spgist_field_index: bool) -> ModelDescriptor {
+        static LOCATION_COLUMNS: &[IndexColumnSpec] = &[IndexColumnSpec::simple("location")];
+        static SPATIAL_INDEX: &[IndexSpec] = &[IndexSpec {
+            name: "places_location_gix",
+            target: IndexTarget::Columns(LOCATION_COLUMNS),
+            kind: IndexKind::NonUnique,
+            index_type: IndexType::Gist,
+            predicate: None,
+            include: &[],
+            nulls_not_distinct: false,
+            requires_out_of_transaction: true,
+            extension_dependency: Some("postgis"),
+        }];
+        static PLAIN: &[FieldDescriptor] = &[field_descriptor(
+            "location",
+            FieldSqlType::Geography {
+                subtype: GeographySubtype::Point,
+                srid: 4326,
+            },
+            false,
+        )];
+        static SPGIST: &[FieldDescriptor] = &[FieldDescriptor {
+            indexed: true,
+            index_type: Some(IndexType::Spgist),
+            ..field_descriptor(
+                "location",
+                FieldSqlType::Geography {
+                    subtype: GeographySubtype::Point,
+                    srid: 4326,
+                },
+                false,
+            )
+        }];
+        ModelDescriptor {
+            fields: if spgist_field_index { SPGIST } else { PLAIN },
+            indexes: SPATIAL_INDEX,
+            ..synth_model("places", "Place")
+        }
+    }
+
+    /// `(segment kind, up SQL, down SQL)` for every planned statement.
+    fn planned_statements(delta: &SchemaDelta) -> Vec<(SegmentKind, String, String)> {
+        plan_delta(delta)
+            .expect("plan")
+            .segments
+            .into_iter()
+            .flat_map(|segment| {
+                let kind = segment.kind;
+                segment
+                    .statements
+                    .into_iter()
+                    .map(move |statement| (kind, statement.up, statement.down))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spgist_index_added_to_an_existing_geography_column_builds_out_of_transaction() {
+        let before = project_one(&spatial_places_model(false));
+        let after = project_one(&spatial_places_model(true));
+        let delta = diff_schemas(&before, &after, empty_global());
+
+        assert!(
+            matches!(
+                delta.operations.as_slice(),
+                [SchemaOperation::AddIndex(added)]
+                    if added.name == "places_location_idx"
+                        && added.extension_dependency.as_deref() == Some("postgis")
+                        && added.requires_out_of_transaction
+            ),
+            "only the new SP-GiST index is added, with the PostGIS build metadata; got {:?}",
+            delta.operations
+        );
+        assert_eq!(
+            planned_statements(&delta),
+            vec![(
+                SegmentKind::NonTransactional,
+                "CREATE INDEX CONCURRENTLY \"places_location_idx\" ON \"places\" \
+                 USING spgist (\"location\");"
+                    .to_string(),
+                "DROP INDEX CONCURRENTLY \"places_location_idx\";".to_string(),
+            )]
+        );
+    }
+
+    #[test]
+    fn new_table_builds_its_spgist_and_spatial_indexes_after_the_table_exists() {
+        let before = project_empty();
+        let after = project_one(&spatial_places_model(true));
+        let delta = diff_schemas(&before, &after, empty_global());
+        let statements = planned_statements(&delta);
+
+        assert_eq!(statements.len(), 3, "{statements:?}");
+        assert_eq!(statements[0].0, SegmentKind::Transactional);
+        assert!(statements[0].1.starts_with("CREATE TABLE \"places\""));
+        assert_eq!(
+            statements[1..],
+            [
+                (
+                    SegmentKind::NonTransactional,
+                    "CREATE INDEX CONCURRENTLY \"places_location_gix\" ON \"places\" \
+                     USING gist (\"location\");"
+                        .to_string(),
+                    "DROP INDEX CONCURRENTLY \"places_location_gix\";".to_string(),
+                ),
+                (
+                    SegmentKind::NonTransactional,
+                    "CREATE INDEX CONCURRENTLY \"places_location_idx\" ON \"places\" \
+                     USING spgist (\"location\");"
+                        .to_string(),
+                    "DROP INDEX CONCURRENTLY \"places_location_idx\";".to_string(),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn removing_a_geography_index_before_its_metadata_converges_drops_it_transactionally() {
+        // The applied snapshot still records the index with the older
+        // metadata, so the drop follows what was recorded: a plain
+        // transactional DROP INDEX, with a plain recreate on rollback.
+        let mut before = project_one(&spatial_places_model(true));
+        for index in before
+            .indexes
+            .iter_mut()
+            .filter(|i| i.name == "places_location_idx")
+        {
+            index.extension_dependency = None;
+            index.requires_out_of_transaction = false;
+        }
+        let after = project_one(&spatial_places_model(false));
+        let delta = diff_schemas(&before, &after, empty_global());
+
+        assert_eq!(
+            planned_statements(&delta),
+            vec![(
+                SegmentKind::Transactional,
+                "DROP INDEX \"places_location_idx\";".to_string(),
+                "CREATE INDEX \"places_location_idx\" ON \"places\" \
+                 USING spgist (\"location\");"
+                    .to_string(),
+            )]
+        );
+    }
+
+    #[test]
+    fn removing_a_converged_geography_index_drops_it_concurrently() {
+        // Once the snapshot records the current metadata, the same removal
+        // runs outside a transaction like the spatial index's.
+        let before = project_one(&spatial_places_model(true));
+        let after = project_one(&spatial_places_model(false));
+        let delta = diff_schemas(&before, &after, empty_global());
+
+        assert_eq!(
+            planned_statements(&delta),
+            vec![(
+                SegmentKind::NonTransactional,
+                "DROP INDEX CONCURRENTLY \"places_location_idx\";".to_string(),
+                "CREATE INDEX CONCURRENTLY \"places_location_idx\" ON \"places\" \
+                 USING spgist (\"location\");"
+                    .to_string(),
+            )]
         );
     }
 }
