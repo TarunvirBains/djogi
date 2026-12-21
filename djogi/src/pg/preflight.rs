@@ -3,7 +3,7 @@
 //! Before any database-touching workflow (migration apply, db reset,
 //! db seed, status query, live migration, verify), Djogi verifies that
 //! the connected PostgreSQL server meets the framework's support
-//! boundary. Today that boundary is **PostgreSQL 18+** — see
+//! boundary. Today that boundary is **PostgreSQL 19+** — see
 //! [`docs/spec/decisions.md`] for the design rationale.
 //! # Why a separate module
 //! The version check is a pool-level concern, not a migration-specific
@@ -23,9 +23,9 @@ use crate::{DbError, DjogiError};
 
 /// Minimum PostgreSQL major version Djogi supports.
 /// This is a framework-level constant, not an operator-tunable knob.
-/// Djogi targets PostgreSQL 18+ exclusively; earlier versions are
+/// Djogi targets PostgreSQL 19+ exclusively; earlier versions are
 /// untested and unsupported.
-pub const MINIMUM_PG_MAJOR: u32 = 18;
+pub const MINIMUM_PG_MAJOR: u32 = 19;
 
 /// Result of a successful preflight check.
 /// Carries parsed version fields so callers can log or branch on the
@@ -239,7 +239,9 @@ mod tests {
         // Real `server_version_num` encodings (`major * 10000 + minor`) of
         // releases below the minimum.
         for &(num, expected_major, expected_minor) in &[
-            (170004u32, 17, 4),
+            (180_007u32, 18, 7),
+            (180_000, 18, 0),
+            (170004, 17, 4),
             (160001, 16, 1),
             (150008, 15, 8),
             (140000, 14, 0),
@@ -300,6 +302,16 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_version_rejects_the_previous_major_with_actionable_message() {
+        let err = evaluate_version(180_007).expect_err("18.7 is below the minimum");
+        assert_eq!(
+            err.to_string(),
+            "PostgreSQL 18.7 is below the minimum supported version 19. \
+             Upgrade to PostgreSQL 19 or later"
+        );
+    }
+
+    #[test]
     fn evaluate_version_report_carries_the_minor_release() {
         let num = MINIMUM_PG_MAJOR * 10_000 + 6;
         let report = evaluate_version(num).expect("a release at the minimum should be accepted");
@@ -310,15 +322,15 @@ mod tests {
 
     #[test]
     fn evaluate_version_at_minimum_returns_report() {
-        let report = evaluate_version(180000).expect("PG 18.0 should be accepted");
-        assert_eq!(report.major, 18);
+        let report = evaluate_version(190_000).expect("PG 19.0 should be accepted");
+        assert_eq!(report.major, 19);
         assert_eq!(report.minor, 0);
-        assert_eq!(report.server_version_num, 180000);
+        assert_eq!(report.server_version_num, 190_000);
     }
 
     #[test]
     fn evaluate_version_above_minimum_returns_report() {
-        for &num in &[180003u32, 190000, 190001, 200000] {
+        for &num in &[190_001u32, 190_012, 200_000] {
             let report = evaluate_version(num)
                 .unwrap_or_else(|_| panic!("version_num {num} should be accepted"));
             assert!(
@@ -338,7 +350,7 @@ mod tests {
 
     #[test]
     fn version_below_minimum_is_rejected() {
-        for &num in &[170004u32, 160001, 150008, 140000, 100000] {
+        for &num in &[180_007u32, 170004, 160001, 150008, 140000, 100000] {
             let (major, _minor) = parse_version_num(num);
             assert!(
                 major < MINIMUM_PG_MAJOR,
@@ -349,13 +361,13 @@ mod tests {
 
     #[test]
     fn version_at_minimum_is_accepted() {
-        let (major, _) = parse_version_num(180000);
-        assert!(major >= MINIMUM_PG_MAJOR, "PG 18.0 should be accepted");
+        let (major, _) = parse_version_num(190_000);
+        assert!(major >= MINIMUM_PG_MAJOR, "PG 19.0 should be accepted");
     }
 
     #[test]
     fn version_above_minimum_is_accepted() {
-        for &num in &[180003u32, 190000, 190001, 200000] {
+        for &num in &[190_001u32, 190_012, 200_000] {
             let (major, _) = parse_version_num(num);
             assert!(
                 major >= MINIMUM_PG_MAJOR,

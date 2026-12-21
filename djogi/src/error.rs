@@ -1587,9 +1587,11 @@ pub enum DjogiError {
 
     /// Connected PostgreSQL server version is below Djogi's minimum supported
     /// version. Raised by [`check_postgres_version`](crate::pg::preflight::check_postgres_version)
-    /// preflight when the detected major version is less than 18.
+    /// preflight when the detected major version is less than
+    /// [`MINIMUM_PG_MAJOR`](crate::pg::preflight::MINIMUM_PG_MAJOR).
     /// `detected_major` and `detected_minor` are the actual server version components.
-    /// `minimum_major` is Djogi's minimum supported major version (always 18).
+    /// `minimum_major` is Djogi's minimum supported major version
+    /// ([`MINIMUM_PG_MAJOR`](crate::pg::preflight::MINIMUM_PG_MAJOR)).
     #[error(
         "PostgreSQL {detected_major}.{detected_minor} is below the minimum supported \
          version {minimum_major}. Upgrade to PostgreSQL {minimum_major} or later"
@@ -1997,6 +1999,7 @@ pub(crate) fn map_pg_err(e: tokio_postgres::Error) -> DjogiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pg::preflight::MINIMUM_PG_MAJOR;
 
     /// A server error formats as its severity, SQLSTATE and the SQLSTATE
     /// class's name, never its message, whatever the class: a PL/pgSQL
@@ -2502,7 +2505,7 @@ mod tests {
             );
         }
         assert!(
-            DjogiError::unsupported_postgres_version(17, 4, 18).is_terminal(),
+            DjogiError::unsupported_postgres_version(17, 4, MINIMUM_PG_MAJOR).is_terminal(),
             "UnsupportedPostgresVersion must be terminal — version mismatch cannot be resolved by retrying"
         );
         assert!(
@@ -2816,7 +2819,7 @@ mod tests {
 
     #[test]
     fn unsupported_postgres_version_is_terminal() {
-        let err = DjogiError::unsupported_postgres_version(16, 4, 18);
+        let err = DjogiError::unsupported_postgres_version(16, 4, MINIMUM_PG_MAJOR);
         assert!(
             err.is_terminal(),
             "UnsupportedPostgresVersion must be terminal"
@@ -2829,14 +2832,14 @@ mod tests {
 
     #[test]
     fn unsupported_postgres_version_displays_versions_and_upgrade() {
-        let err = DjogiError::unsupported_postgres_version(16, 4, 18);
+        let err = DjogiError::unsupported_postgres_version(16, 4, MINIMUM_PG_MAJOR);
         let msg = format!("{err}");
         assert!(
             msg.contains("16.4"),
             "Display must name detected version, got: {msg}"
         );
         assert!(
-            msg.contains("18"),
+            msg.contains(&MINIMUM_PG_MAJOR.to_string()),
             "Display must name minimum version, got: {msg}"
         );
         assert!(
@@ -2847,7 +2850,7 @@ mod tests {
 
     #[test]
     fn unsupported_postgres_version_error_is_clear() {
-        let err = DjogiError::unsupported_postgres_version(17, 0, 18);
+        let err = DjogiError::unsupported_postgres_version(17, 0, MINIMUM_PG_MAJOR);
         let msg = format!("{err}");
         assert!(
             msg.contains("PostgreSQL"),

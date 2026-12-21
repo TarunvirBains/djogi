@@ -83,7 +83,7 @@ pub enum TopCommand {
     /// Live-migration operator surface — drives expand →
     /// backfill → flip → contract sequences for `ExpandContract`-
     /// classified deltas.
-    /// Requires PostgreSQL 18 or later.
+    /// Requires PostgreSQL 19 or later.
     Live {
         #[command(subcommand)]
         command: live::LiveCmd,
@@ -105,8 +105,7 @@ pub enum TopCommand {
     /// 6 — read-only HMAC cross-check of every
     /// `migrations/<target>/<app>/schema_snapshot.json` against the
     /// audit DB's `djogi_ddl_audit` ledger.
-    /// Requires PostgreSQL 18 or later — exits with code 2 if the
-    /// server is below the minimum.
+    /// Requires PostgreSQL 19 or later.
     /// Exit codes: `0` when every snapshot reports `OK` or `Skipped`
     /// (audit table absent or no audit row yet), `1` on any mismatch
     /// or runtime error (config / connect / I/O / key decode).
@@ -139,8 +138,7 @@ pub enum TopCommand {
     /// Postgres tables. Queries `pg_stat_user_tables` (and, when
     /// installed, `pg_partman`) and recommends vacuum / partition
     /// actions per the precedence laid out in [`analyze::Recommendation`].
-    /// Requires PostgreSQL 18 or later — exits with code 2 if the
-    /// server is below the minimum.
+    /// Requires PostgreSQL 19 or later.
     /// **Read-only.** Analyze issues only `SELECT` against system
     /// catalogues; it never writes.
     Analyze {
@@ -250,11 +248,11 @@ pub enum DbCommand {
     /// confirmation is supplied via `--yes` or the interactive
     /// prompt. Logging databases (`crud_log`, `event_log`) are NOT
     /// touched.
-    /// Requires PostgreSQL 18 or later — exits with code 2 if the
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
     /// server is below the minimum.
     /// Exit codes: 0 on success, 1 on error (config / network / SQL
     /// / replay), 2 on gate refusal (not localhost, production
-    /// profile, missing `--yes`, below PG 18).
+    /// profile, missing `--yes`, below PG 19).
     Reset {
         /// Skip the interactive y/N prompt and proceed. Required for
         /// non-interactive invocations (e.g. CI integration suites
@@ -292,7 +290,7 @@ pub enum DbCommand {
     /// Idempotent — re-runs skip seeds whose `V1:<sha256>` checksum
     /// matches the `djogi_seed_runs` ledger; refuses on checksum
     /// drift. Localhost-gated by default.
-    /// Requires PostgreSQL 18 or later — exits with code 2 if the
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
     /// server is below the minimum.
     /// `--database <name>` selects BOTH the seed directory and the
     /// connection target. The CLI splices `<name>` into
@@ -301,7 +299,7 @@ pub enum DbCommand {
     /// code 1.
     /// Exit codes: 0 on success, 1 on error (config / network / SQL
     /// / checksum drift / malformed URL), 2 on gate refusal
-    /// (non-localhost without `--allow-non-localhost`, below PG 18).
+    /// (non-localhost without `--allow-non-localhost`, below PG 19).
     Seed {
         /// Database name whose seeds directory should be run. The
         /// runner walks `seeds/<database>/*.sql` in alphabetical
@@ -323,11 +321,9 @@ pub enum DbCommand {
     /// `db reset` — localhost (override via `--allow-non-localhost`),
     /// non-production profile, explicit `--yes` (waived under
     /// `--dry-run`).
-    /// Requires PostgreSQL 18 or later — exits with code 2 if the
-    /// server is below the minimum.
     /// Exit codes: 0 on success, 1 on error (config / connect / SQL),
     /// 2 on gate refusal (non-localhost, production profile, missing
-    /// `--yes` without `--dry-run`, below PG 18).
+    /// `--yes` without `--dry-run`).
     CleanupTestDbs {
         /// List candidates without dropping. Skips the `--yes`
         /// confirmation gate because no destructive side effect
@@ -428,7 +424,7 @@ pub enum MigrationsCommand {
     },
     /// Print the current state of the migration ledger, grouped by
     /// app. Read-only — does not acquire the workspace lock.
-    /// Requires PostgreSQL 18 or later.
+    /// Requires PostgreSQL 19 or later.
     Status {
         /// Workspace root override (only used when reading
         /// `Djogi.toml`).
@@ -439,7 +435,7 @@ pub enum MigrationsCommand {
     /// Read-only — does not acquire the workspace lock or execute DDL.
     /// Exits 0 if no error-level diagnostics are found. Exits 1 on
     /// runtime errors (config / pool / SQL). Exits 2 if the Postgres
-    /// server is below version 18.
+    /// server is below version 19.
     /// Use `--strict` to upgrade out-of-order migration warnings (D622)
     /// to errors, causing verify to exit non-zero when the ledger
     /// contains out-of-order applied rows.
@@ -460,11 +456,11 @@ pub enum MigrationsCommand {
     /// attunement. `--squash --from <ver>` collapses local history
     /// into a single migration (localhost + dev_mode + dev profile +
     /// DJOGI_ENV gates).
-    /// Requires PostgreSQL 18 or later — exits with code 2 if the
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
     /// server is below the minimum.
     /// Exit codes: 0 on success, 1 on runtime error (config / network
     /// / SQL / git), 2 on refusal (gate failure, arg validation,
-    /// below PG 18).
+    /// below PG 19).
     Attune {
         /// Optional Git target to attune the local migration history
         /// to — a local or remote commit / tag / branch. When
@@ -660,12 +656,12 @@ pub enum MigrationsCommand {
     /// (no SQL runs against user tables) and writes the projected
     /// snapshot so future migrations diff against the real DB state.
     /// Invoking the subcommand IS the operator acknowledgment.
-    /// Requires PostgreSQL 18 or later — exits with code 2 if the
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
     /// server is below the minimum.
     /// Exit codes: 0 on success, 1 on runtime error (config / network /
     /// SQL / projection failure), 2 on refusal (empty `--reason`, duplicate
     /// version, unresolvable database URL, snapshot-persist failure after
-    /// ledger insert, session-pinning correctness failure, or below PG 18).
+    /// ledger insert, session-pinning correctness failure, or below PG 19).
     Baseline {
         /// Version label for the baseline ledger row (e.g.
         /// `V00000000000000__baseline`). Must be unique in the ledger.

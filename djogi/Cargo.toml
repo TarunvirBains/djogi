@@ -1363,7 +1363,7 @@ harness = true
 
 # Issue #327 — PostgreSQL version preflight integration test.
 # Exercises `check_postgres_version` against the live dev database
-# to verify PG 18+ round-trip: pool construction, SHOW query, parse,
+# to verify PG 19+ round-trip: pool construction, SHOW query, parse,
 # version comparison, and report field consistency.
 [[test]]
 name = "preflight_version_gate"

@@ -715,11 +715,11 @@ jobs:
     services:
       postgres:
         # `postgis/postgis` provides Postgres + PostGIS preinstalled.
-        # The `:19-3.7` tag pins the CI server version to Postgres 19 with
-        # PostGIS 3.7, the PostGIS release the upstream registry publishes
-        # for Postgres 19. The image is officially maintained by the
-        # PostGIS team and is the standard choice for CI. It is published
-        # for linux/amd64 only.
+        # The `:19-3.7` tag pins Postgres 19 (Djogi's minimum supported
+        # version) with PostGIS 3.7, the PostGIS release the upstream
+        # registry publishes for Postgres 19. The image is officially
+        # maintained by the PostGIS team and is the standard choice for
+        # CI. It is published for linux/amd64 only.
         image: postgis/postgis:19-3.7
         env:
           POSTGRES_USER: djogi
