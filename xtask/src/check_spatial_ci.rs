@@ -124,8 +124,13 @@ enum YamlLookup {
     /// The path does not exist, runs through a scalar, a sequence or a flow
     /// collection, or ends in a key that has no value on its own line.
     Missing,
-    /// A key on the path is written more than once under the same parent.
+    /// A key on the path is written more than once under the same parent,
+    /// whether plainly or in quotes.
     Duplicate(String),
+    /// A mapping on the path holds a double-quoted key with an escape
+    /// sequence. Such a key can spell any name, including a key on the path,
+    /// so the lookup cannot tell whether that key is written twice.
+    EscapedKey,
 }
 
 /// A line of a YAML document that is neither blank nor a comment.
@@ -152,16 +157,49 @@ fn yaml_lines(source: &str) -> Vec<YamlLine<'_>> {
         .collect()
 }
 
-/// Split a mapping entry written as `key: rest` whose key is plain (ASCII
-/// letters, digits, `_` and `-`). Sequence items, quoted or complex keys and
-/// every other line return `None`.
-fn split_plain_key(text: &str) -> Option<(&str, &str)> {
-    let (key, rest) = text.split_once(':')?;
-    let plain = !key.is_empty()
-        && key
+/// What the key of a mapping entry reads as.
+#[derive(Debug, PartialEq, Eq)]
+enum EntryKey<'a> {
+    /// A key whose name is known: written plainly, or in single or double
+    /// quotes around the same characters.
+    Named(&'a str),
+    /// A double-quoted key with an escape sequence, which can spell any name.
+    Escaped,
+}
+
+/// Split a mapping entry written as `key: rest`. A name is made of ASCII
+/// letters, digits, `_` and `-`, and may be written plainly or inside one pair
+/// of single or double quotes, with optional spaces before the colon; the
+/// plain and the quoted spellings are the same key. Sequence entries, other
+/// keys (they cannot equal a name of that shape) and every line that is not a
+/// mapping entry return `None`.
+fn split_entry(text: &str) -> Option<(EntryKey<'_>, &str)> {
+    let (token, rest) = text.split_once(':')?;
+    if !(rest.is_empty() || rest.starts_with(' ')) {
+        return None;
+    }
+    let token = token.trim_end();
+    let name = if let Some(inner) = token
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+    {
+        if inner.contains('\\') {
+            return Some((EntryKey::Escaped, rest));
+        }
+        inner
+    } else if let Some(inner) = token
+        .strip_prefix('\'')
+        .and_then(|inner| inner.strip_suffix('\''))
+    {
+        inner
+    } else {
+        token
+    };
+    let plain = !name.is_empty()
+        && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
-    (plain && (rest.is_empty() || rest.starts_with(' '))).then_some((key, rest))
+    plain.then_some((EntryKey::Named(name), rest))
 }
 
 /// What follows `key:` on the same line, without a trailing comment.
@@ -184,13 +222,19 @@ fn is_sequence_entry(text: &str) -> bool {
 ///
 /// The scanner reads only what the workflow and compose files need, and fails
 /// closed on everything else:
-/// - each path component is a plain key that is an immediate child of the
-///   preceding mapping, and it must appear exactly once there (the whole
+/// - each path component is a key that is an immediate child of the
+///   preceding mapping, and it must appear exactly once there. The whole
 ///   parent is scanned, so a repeated key is reported rather than resolved to
-///   its first occurrence);
+///   its first occurrence, and the plain and the quoted spellings of a name
+///   (`image`, `"image"`, `'image'`) are one key. A double-quoted key with an
+///   escape sequence can spell any name, so it makes the lookup fail instead
+///   of being guessed at;
 /// - a mapping ends at the first line that is not indented deeper than the
 ///   key that opened it, whatever syntax that line uses, so an entry written
-///   with syntax the scanner does not read still closes the block before it;
+///   with syntax the scanner does not read (an anchor, a tag, an explicit
+///   `?` key, a flow collection) still closes the block before it. Such an
+///   entry is not read as a key, so it can be neither found nor counted as a
+///   repeat;
 /// - the scan never descends through a scalar, a flow collection or a
 ///   sequence, so lines inside a block scalar or a step list are never taken
 ///   for mapping entries.
@@ -208,13 +252,15 @@ fn yaml_scalar_at(source: &str, path: &[&str]) -> YamlLookup {
             if line.indent != entry_indent {
                 continue;
             }
-            if let Some((name, rest)) = split_plain_key(line.text)
-                && name == key
-            {
-                if found.is_some() {
-                    return YamlLookup::Duplicate(key.to_string());
+            match split_entry(line.text) {
+                Some((EntryKey::Named(name), rest)) if name == key => {
+                    if found.is_some() {
+                        return YamlLookup::Duplicate(key.to_string());
+                    }
+                    found = Some((index, inline_value(rest)));
                 }
-                found = Some((index, inline_value(rest)));
+                Some((EntryKey::Escaped, _)) => return YamlLookup::EscapedKey,
+                _ => {}
             }
         }
         let Some((index, value)) = found else {
@@ -287,6 +333,11 @@ fn image_finding(label: &str, lookup: &YamlLookup) -> Option<String> {
         YamlLookup::Duplicate(key) => Some(format!(
             "{label}: `{key}` is written more than once on the path to \
              services.postgres.image; it must appear exactly once"
+        )),
+        YamlLookup::EscapedKey => Some(format!(
+            "{label}: a mapping on the path to services.postgres.image has a \
+             double-quoted key with an escape sequence, so its name cannot be \
+             read; write that key plainly"
         )),
     }
 }
@@ -811,6 +862,7 @@ jobs:
         for sibling in [
             "\"quoted-sibling\":",
             "'single-quoted':",
+            "\"quoted sibling with spaces\":",
             "&shared anchored-sibling:",
             "{flow-key: x}: value",
             "? complex-key",
@@ -846,5 +898,116 @@ jobs:
         // The same key name under different parents is not a repeat.
         let apart = "services:\n  postgres:\n    image: a\n  cache:\n    image: a\n";
         assert_eq!(yaml_scalar_at(apart, &path), scalar("a"));
+    }
+
+    #[test]
+    fn yaml_scalar_at_treats_quoted_and_plain_spellings_of_a_key_as_one_key() {
+        let path = ["services", "postgres", "image"];
+        // Every spelling below names the same key. Written twice in any
+        // combination, the first value must not win.
+        let spellings = [
+            "image:",
+            "\"image\":",
+            "'image':",
+            "image :",
+            "\"image\" :",
+            "'image' :",
+        ];
+        for first in spellings {
+            for second in spellings {
+                let source = format!("services:\n  postgres:\n    {first} a\n    {second} b\n");
+                assert_eq!(
+                    yaml_scalar_at(&source, &path),
+                    YamlLookup::Duplicate("image".to_string()),
+                    "{first} then {second}"
+                );
+            }
+        }
+        // Written once, every spelling is the key with its value.
+        for spelling in spellings {
+            let source = format!("services:\n  postgres:\n    {spelling} a\n");
+            assert_eq!(yaml_scalar_at(&source, &path), scalar("a"), "{spelling}");
+        }
+        // A parent on the path may be the repeated key, with entries between
+        // its two spellings.
+        let parent = "services:\n  postgres:\n    image: a\n  cache:\n    image: a\n  \"postgres\":\n    image: a\n";
+        assert_eq!(
+            yaml_scalar_at(parent, &path),
+            YamlLookup::Duplicate("postgres".to_string())
+        );
+        // Other names stay other keys, quoted or not, and so do quoted keys
+        // with characters outside a plain name.
+        let others = "services:\n  postgres:\n    image: a\n    \"image-tag\": b\n    'image2': c\n    \"image tag\": d\n    'image:': e\n";
+        assert_eq!(yaml_scalar_at(others, &path), scalar("a"));
+    }
+
+    #[test]
+    fn yaml_scalar_at_does_not_guess_the_name_of_an_escaped_key() {
+        let path = ["services", "postgres", "image"];
+        for spelling in ["\"i\\x6dage\":", "\"\\u0069mage\":", "\"a\\tb\" :"] {
+            let source = format!("services:\n  postgres:\n    image: a\n    {spelling} b\n");
+            assert_eq!(
+                yaml_scalar_at(&source, &path),
+                YamlLookup::EscapedKey,
+                "{spelling}"
+            );
+        }
+        // The same text in single quotes has no escape sequences: the
+        // backslash is part of the name, which is not `image`.
+        let single = "services:\n  postgres:\n    image: a\n    'i\\x6dage': b\n";
+        assert_eq!(yaml_scalar_at(single, &path), scalar("a"));
+    }
+
+    #[test]
+    fn a_lane_that_repeats_its_image_key_in_quotes_is_reported() {
+        // The first value is the required image and the repeat names another
+        // one; neither the first nor the last value may decide the lane.
+        for (first, second) in [
+            ("image", "\"image\""),
+            ("image", "'image'"),
+            ("\"image\"", "image"),
+        ] {
+            let mut jobs = lanes_running(POSTGIS_IMAGE);
+            let entries =
+                format!("        {first}: {POSTGIS_IMAGE}\n        {second}: postgres:17\n{PORTS}");
+            jobs[1] = lane(DB_JOBS[1], &entries);
+            let findings = workflow_image_findings(&workflow(&jobs));
+            assert_eq!(findings.len(), 1, "{first} then {second}: {findings:?}");
+            assert!(findings[0].contains(DB_JOBS[1]), "{findings:?}");
+            assert!(findings[0].contains("more than once"), "{findings:?}");
+        }
+    }
+
+    #[test]
+    fn a_job_written_twice_with_different_quoting_is_reported() {
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        jobs.push(lane("\"test\"", &running(POSTGIS_IMAGE)));
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(DB_JOBS[0]), "{findings:?}");
+        assert!(findings[0].contains("more than once"), "{findings:?}");
+    }
+
+    #[test]
+    fn a_quoted_job_id_is_the_job() {
+        let mut jobs = lanes_running(POSTGIS_IMAGE);
+        jobs[0] = lane("\"test\"", &running(POSTGIS_IMAGE));
+        assert!(workflow_image_findings(&workflow(&jobs)).is_empty());
+        jobs[0] = lane("'test'", &running("postgres:17"));
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains("postgres:17"), "{findings:?}");
+    }
+
+    #[test]
+    fn a_compose_service_that_repeats_its_image_key_in_quotes_is_reported() {
+        for repeated in ["\"image\"", "'image'"] {
+            let compose = format!(
+                "services:\n  postgres:\n    image: {POSTGIS_IMAGE}\n    {repeated}: postgres:17\n"
+            );
+            let findings = compose_image_findings(&compose);
+            assert_eq!(findings.len(), 1, "{repeated}: {findings:?}");
+            assert!(findings[0].contains("more than once"), "{findings:?}");
+        }
     }
 }
