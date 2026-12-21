@@ -451,29 +451,36 @@ fn build_cargo_djogi_binary() -> PathBuf {
     path
 }
 
+/// Serializes `cargo-djogi` wrapper runs. They all build into one shared target
+/// directory (see [`run_cargo_djogi`]); two concurrent builds there would race
+/// over the uplifted `debug/djogi` that each run goes on to execute.
+static CARGO_DJOGI_WRAPPER_RUNS: Mutex<()> = Mutex::new(());
+
 /// Run the `cargo-djogi` wrapper in `workspace` with `args` and return its
 /// output.
 ///
 /// The wrapper builds the adopter binary into `$CARGO_TARGET_DIR` when that
-/// variable is set. In a shared target directory the fixture's `djogi` would
+/// variable is set and into a `target/` inside the workspace otherwise. Neither
+/// suits a test. A shared `$CARGO_TARGET_DIR` lets the fixture's `djogi`
 /// overwrite the standalone `djogi` that other tests execute from
-/// `$CARGO_TARGET_DIR/debug/`, so a set `CARGO_TARGET_DIR` is redirected to the
-/// private subdirectory `build_dir`. Concurrent wrapper tests pass distinct
-/// names so they never share an uplifted binary. When the variable is unset
-/// the wrapper builds into the workspace's own `target/`, which is already
-/// private.
-fn run_cargo_djogi(
-    wrapper_bin: &Path,
-    workspace: &Path,
-    build_dir: &str,
-    args: &[&str],
-) -> std::process::Output {
-    let mut wrapper = Command::new(wrapper_bin);
-    wrapper.args(args).current_dir(workspace);
-    if let Some(shared) = std::env::var_os("CARGO_TARGET_DIR") {
-        wrapper.env("CARGO_TARGET_DIR", PathBuf::from(shared).join(build_dir));
-    }
-    wrapper
+/// `$CARGO_TARGET_DIR/debug/`, and the workspace is a temporary copy that
+/// nothing removes, so its `target/` would strand a full dependency build on
+/// every run. The wrapper therefore always builds into one absolute directory
+/// under this repository's `target/`, where the other test-built binaries
+/// already live; every wrapper test and every later run reuses it. A configured
+/// `CARGO_TARGET_DIR` is deliberately not consulted, so a relative value cannot
+/// resolve against the wrapper's working directory.
+fn run_cargo_djogi(wrapper_bin: &Path, workspace: &Path, args: &[&str]) -> std::process::Output {
+    let target_dir = workspace_root()
+        .join("target")
+        .join("cargo-djogi-wrapper-fixture");
+    let _one_at_a_time = CARGO_DJOGI_WRAPPER_RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Command::new(wrapper_bin)
+        .args(args)
+        .current_dir(workspace)
+        .env("CARGO_TARGET_DIR", &target_dir)
         .output()
         .unwrap_or_else(|err| panic!("run {}: {err}", wrapper_bin.display()))
 }
@@ -1021,7 +1028,6 @@ fn parity_cargo_djogi_matches_direct_adopter_bin_compose() {
     let wrapper_out = run_cargo_djogi(
         &wrapper_bin,
         &wrapper_workspace,
-        "cargo-djogi-wrapper-compose",
         &["migrations", "compose", "--name", "parity"],
     );
     assert!(
@@ -1064,12 +1070,7 @@ fn parity_cargo_djogi_strips_cargo_inserted_subcommand_name() {
         "djogi",
     );
 
-    let out = run_cargo_djogi(
-        &wrapper_bin,
-        &workspace,
-        "cargo-djogi-wrapper-shell",
-        &["djogi", "shell"],
-    );
+    let out = run_cargo_djogi(&wrapper_bin, &workspace, &["djogi", "shell"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         out.stdout.is_empty(),
