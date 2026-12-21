@@ -152,6 +152,9 @@ fn find_selected_cycle_mark(terms: &[CteTerm], from: &str) -> Option<&'static st
 }
 
 /// Render the body `qs` among the CTE declarations `ctes` visible inside it.
+/// It is reached only through `build_cte_select_inner`, whose statement
+/// check has validated `qs` — an empty body too, which renders `WHERE FALSE`
+/// in place of its filter.
 fn build_cte_queryset_body<M: Model + FromPgRow>(
     qs: &QuerySet<M>,
     ctes: &[CteDeclaration],
@@ -1036,8 +1039,10 @@ fn push_qualified_columns_for_arm<M: FromPgRow>(acc: &mut SqlAccumulator, alias:
 /// Render a recursive term's body — its anchor, then its arm — among the
 /// CTE declarations `ctes` visible inside it (every term of the statement,
 /// which renders `WITH RECURSIVE`), the same ones its check validates both
-/// parts with.
-pub(crate) fn build_recursive_cte_body<M: Model + FromPgRow>(
+/// parts with. It is reached only through `build_cte_select_inner`, whose
+/// statement check has validated the anchor and the arm's join keys before
+/// any body renders.
+fn build_recursive_cte_body<M: Model + FromPgRow>(
     anchor: &QuerySet<M>,
     arm: &RecursiveArm<M>,
     cte_name: &'static str,
@@ -1088,10 +1093,17 @@ pub(crate) fn build_recursive_cte_body<M: Model + FromPgRow>(
     Ok(acc)
 }
 
+/// The one boundary every rendering of a CTE statement passes — the select,
+/// count and exists builders and the SQL hooks — so it first runs the
+/// completed statement's operand check, the one every terminal runs: each
+/// body among the declarations visible in it, with its keys and orderings,
+/// and the consumer. The body renderers below it are reachable only from
+/// here.
 fn build_cte_select_inner<M: Model + FromPgRow>(
     cte: &CteQuerySet<M>,
     tail: ConsumerTail,
 ) -> Result<SqlAccumulator, DjogiError> {
+    cte.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     if matches!(tail, ConsumerTail::ExistsWrapped) {
         acc.push_sql("SELECT EXISTS (");
@@ -1133,6 +1145,10 @@ pub(crate) fn build_cte_exists<M: Model + FromPgRow>(
 }
 
 impl<M: Model + FromPgRow> CteQuerySet<M> {
+    /// Build the SELECT SQL this statement would execute, without touching a
+    /// database. **Internal-test plumbing — never call this from adopter
+    /// code.** It checks the completed statement first, as every terminal
+    /// does; see [`Self::render_cte_sql_for_testing`] for the errors.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, DjogiError> {
@@ -1144,6 +1160,22 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
 
 #[cfg(any(test, feature = "testing"))]
 impl<M: Model + FromPgRow> CteQuerySet<M> {
+    /// Render the SQL [`Self::fetch_all`] would execute, without touching a
+    /// database, for tests that assert on the statement's shape.
+    ///
+    /// Rendering checks the completed statement exactly as the terminals do
+    /// — every body among the declarations visible in it, with its keys and
+    /// orderings, and the consumer — so it never returns SQL a terminal
+    /// would refuse.
+    ///
+    /// # Errors
+    /// - [`DjogiError::ProtectedOperand`] when a body or the consumer
+    ///   compares, orders, groups or keys a column that is encrypted at rest,
+    ///   or names a column no relation in scope declares.
+    /// - [`DjogiError::Validation`] when the statement has no consumer target
+    ///   (`.from_cte(...)` was never called) or a body's shape cannot render,
+    ///   such as a recursive arm without a self-edge.
+    /// - [`DjogiError::Predicate`] when a filter cannot render as SQL.
     pub fn render_cte_sql_for_testing(&self) -> Result<String, DjogiError> {
         self.__sql_for_test()
     }
@@ -2719,6 +2751,86 @@ mod namespace_tests {
                 }
             })
             .collect();
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Every way to render a CTE statement — the SQL hooks and the select,
+    /// count and exists builders — checks the completed statement first, as
+    /// its execution terminals do.
+    #[test]
+    fn rendering_a_cte_statement_checks_the_completed_statement() {
+        use crate::query::order::{Direction, NullsOrder, OrderExpr};
+        let token_key = || OrderExpr::Column {
+            column: "token",
+            direction: Direction::Asc,
+            nulls: NullsOrder::Default,
+        };
+        let selected = |body: QuerySet<Vault>| {
+            QuerySet::<Vault>::new()
+                .with("u", body)
+                .expect("added")
+                .from_cte("u")
+                .expect("declared")
+        };
+        // A consumer sort on `token`, the CTE's encrypted column …
+        let mut consumer_sort = selected(QuerySet::new());
+        consumer_sort.consumer.ordering.push(token_key());
+        // … a body's `DISTINCT ON` key …
+        let mut keyed = QuerySet::<Vault>::new();
+        keyed.distinct = crate::query::DistinctMode::On(vec!["token"]);
+        let body_key = selected(keyed);
+        // … the outer ordering of a nested `UNION ALL` body …
+        let mut nested = QuerySet::<Vault>::new().union_all(QuerySet::<Vault>::new());
+        nested.ordering.push(token_key());
+        let set_sort = QuerySet::<Vault>::new()
+            .with("u", nested)
+            .expect("added")
+            .from_cte("u")
+            .expect("declared");
+        // … and an empty body whose filter compares `token`.
+        let empty_body = selected(QuerySet::new().none().filter(|_| leaf("token")));
+        let refused = |result: Result<(), DjogiError>| {
+            matches!(
+                result,
+                Err(DjogiError::ProtectedOperand(
+                    ProtectedOperandError::EncryptedColumn {
+                        column: "token",
+                        ..
+                    }
+                ))
+            )
+        };
+        let mut failures = Vec::new();
+        for (shape, cte) in [
+            ("consumer sort", consumer_sort),
+            ("body key", body_key),
+            ("nested set-operation sort", set_sort),
+            ("empty body", empty_body),
+        ] {
+            if !matches!(
+                cte.check_operands(),
+                Err(ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                })
+            ) {
+                failures.push(format!("{shape}: the terminal's check"));
+            }
+            for (path, result) in [
+                ("SQL hook", cte.__sql_for_test().map(|_| ())),
+                (
+                    "rendering hook",
+                    cte.render_cte_sql_for_testing().map(|_| ()),
+                ),
+                ("select", build_cte_select(&cte).map(|_| ())),
+                ("count", build_cte_count(&cte).map(|_| ())),
+                ("exists", build_cte_exists(&cte).map(|_| ())),
+            ] {
+                if !refused(result) {
+                    failures.push(format!("{shape}: {path}"));
+                }
+            }
+        }
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
