@@ -58,13 +58,9 @@ fn parse_version_num(num: u32) -> (u32, u32) {
 /// [`DjogiError::UnsupportedPostgresVersion`] when it does not. This
 /// is the testable core of [`check_postgres_version`] — separated so
 /// unit tests can exercise the full parse + compare + error-construction
-/// path without a live database connection.
-/// # Hardening note
-/// Added by Finding 5 resolution: the original plan tested only the
-/// comparison logic in isolation. This function lets tests verify the
-/// full error shape (correct `detected_major`, `detected_minor`,
-/// `minimum_major` fields and `Display` output) without mocking a
-/// Postgres connection.
+/// path without a live database connection: the complete error shape
+/// (`detected_major`, `detected_minor`, `minimum_major` and the `Display`
+/// output) is checkable without mocking a Postgres connection.
 fn evaluate_version(version_num: u32) -> Result<PreflightReport, DjogiError> {
     let (major, minor) = parse_version_num(version_num);
 
@@ -196,7 +192,6 @@ mod tests {
 
     // ---------------------------------------------------------------
     // evaluate_version — full parse + compare + error-construction
-    // (Finding 5 resolution: end-to-end error-path tests)
     // ---------------------------------------------------------------
 
     #[test]
