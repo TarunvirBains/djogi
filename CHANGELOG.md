@@ -460,9 +460,10 @@ integrations ship behind sub-feature flags so adopters keep whichever Rust web
 framework fits their app.
 
 *Correction (#553): the introduction above overstated this release. Shell
-bindings and the admin console were not shipped, no per-framework Cargo
-features exist, and Djogi is a data engine rather than a web framework.
-Framework adapters, the shell, and the admin console are planned.*
+bindings, the admin console, and automatic CRUD history were not shipped, no
+per-framework Cargo features exist, and Djogi is a data engine rather than a
+web framework. Framework adapters, the shell, the admin console, and automatic
+CRUD history are planned.*
 
 ### Added
 
