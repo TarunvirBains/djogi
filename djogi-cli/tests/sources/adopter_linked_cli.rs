@@ -451,6 +451,33 @@ fn build_cargo_djogi_binary() -> PathBuf {
     path
 }
 
+/// Run the `cargo-djogi` wrapper in `workspace` with `args` and return its
+/// output.
+///
+/// The wrapper builds the adopter binary into `$CARGO_TARGET_DIR` when that
+/// variable is set. In a shared target directory the fixture's `djogi` would
+/// overwrite the standalone `djogi` that other tests execute from
+/// `$CARGO_TARGET_DIR/debug/`, so a set `CARGO_TARGET_DIR` is redirected to the
+/// private subdirectory `build_dir`. Concurrent wrapper tests pass distinct
+/// names so they never share an uplifted binary. When the variable is unset
+/// the wrapper builds into the workspace's own `target/`, which is already
+/// private.
+fn run_cargo_djogi(
+    wrapper_bin: &Path,
+    workspace: &Path,
+    build_dir: &str,
+    args: &[&str],
+) -> std::process::Output {
+    let mut wrapper = Command::new(wrapper_bin);
+    wrapper.args(args).current_dir(workspace);
+    if let Some(shared) = std::env::var_os("CARGO_TARGET_DIR") {
+        wrapper.env("CARGO_TARGET_DIR", PathBuf::from(shared).join(build_dir));
+    }
+    wrapper
+        .output()
+        .unwrap_or_else(|err| panic!("run {}: {err}", wrapper_bin.display()))
+}
+
 // ── Fixture / binary builders ────────────────────────────────────────────────
 
 /// Build the named fixture's `djogi` binary and return its path.
@@ -991,11 +1018,12 @@ fn parity_cargo_djogi_matches_direct_adopter_bin_compose() {
         String::from_utf8_lossy(&direct_out.stderr)
     );
 
-    let wrapper_out = Command::new(&wrapper_bin)
-        .args(["migrations", "compose", "--name", "parity"])
-        .current_dir(&wrapper_workspace)
-        .output()
-        .expect("run cargo-djogi compose");
+    let wrapper_out = run_cargo_djogi(
+        &wrapper_bin,
+        &wrapper_workspace,
+        "cargo-djogi-wrapper-compose",
+        &["migrations", "compose", "--name", "parity"],
+    );
     assert!(
         wrapper_out.status.success(),
         "cargo djogi compose must succeed: {}",
@@ -1036,11 +1064,12 @@ fn parity_cargo_djogi_strips_cargo_inserted_subcommand_name() {
         "djogi",
     );
 
-    let out = Command::new(&wrapper_bin)
-        .args(["djogi", "shell"])
-        .current_dir(&workspace)
-        .output()
-        .expect("run cargo-djogi djogi shell");
+    let out = run_cargo_djogi(
+        &wrapper_bin,
+        &workspace,
+        "cargo-djogi-wrapper-shell",
+        &["djogi", "shell"],
+    );
     assert_eq!(out.status.code(), Some(2));
     assert!(
         out.stdout.is_empty(),
