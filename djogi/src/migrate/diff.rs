@@ -3001,6 +3001,7 @@ mod tests {
     use crate::migrate::schema::{
         IndexColumnSchema, IndexTypeSchema, PrimaryKeySchema, SNAPSHOT_FORMAT_VERSION,
     };
+    use crate::migrate::segment::{SegmentKind, plan_delta};
 
     fn synth_app(label: &'static str, database: &'static str) -> AppDescriptor {
         AppDescriptor {
@@ -5941,6 +5942,177 @@ mod tests {
             ),
             "a retargeted index must be replaced; got {:?}",
             delta.operations
+        );
+    }
+
+    // ── Geography field indexes lowered to SQL segments ─────────────────
+
+    /// `places` model with a geography `location` column and the implicit
+    /// spatial index the macro emits for every geography field. With
+    /// `spgist_field_index` the field also carries
+    /// `#[field(index = "spgist")]`.
+    fn spatial_places_model(spgist_field_index: bool) -> ModelDescriptor {
+        static LOCATION_COLUMNS: &[IndexColumnSpec] = &[IndexColumnSpec::simple("location")];
+        static SPATIAL_INDEX: &[IndexSpec] = &[IndexSpec {
+            name: "places_location_gix",
+            target: IndexTarget::Columns(LOCATION_COLUMNS),
+            kind: IndexKind::NonUnique,
+            index_type: IndexType::Gist,
+            predicate: None,
+            include: &[],
+            nulls_not_distinct: false,
+            requires_out_of_transaction: true,
+            extension_dependency: Some("postgis"),
+        }];
+        static PLAIN: &[FieldDescriptor] = &[field_descriptor(
+            "location",
+            FieldSqlType::Geography {
+                subtype: GeographySubtype::Point,
+                srid: 4326,
+            },
+            false,
+        )];
+        static SPGIST: &[FieldDescriptor] = &[FieldDescriptor {
+            indexed: true,
+            index_type: Some(IndexType::Spgist),
+            ..field_descriptor(
+                "location",
+                FieldSqlType::Geography {
+                    subtype: GeographySubtype::Point,
+                    srid: 4326,
+                },
+                false,
+            )
+        }];
+        ModelDescriptor {
+            fields: if spgist_field_index { SPGIST } else { PLAIN },
+            indexes: SPATIAL_INDEX,
+            ..synth_model("places", "Place")
+        }
+    }
+
+    /// `(segment kind, up SQL, down SQL)` for every planned statement.
+    fn planned_statements(delta: &SchemaDelta) -> Vec<(SegmentKind, String, String)> {
+        plan_delta(delta)
+            .expect("plan")
+            .segments
+            .into_iter()
+            .flat_map(|segment| {
+                let kind = segment.kind;
+                segment
+                    .statements
+                    .into_iter()
+                    .map(move |statement| (kind, statement.up, statement.down))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spgist_index_added_to_an_existing_geography_column_builds_out_of_transaction() {
+        let before = project_one(&spatial_places_model(false));
+        let after = project_one(&spatial_places_model(true));
+        let delta = diff_schemas(&before, &after, empty_global());
+
+        assert!(
+            matches!(
+                delta.operations.as_slice(),
+                [SchemaOperation::AddIndex(added)]
+                    if added.name == "places_location_idx"
+                        && added.extension_dependency.as_deref() == Some("postgis")
+                        && added.requires_out_of_transaction
+            ),
+            "only the new SP-GiST index is added, with the PostGIS build metadata; got {:?}",
+            delta.operations
+        );
+        assert_eq!(
+            planned_statements(&delta),
+            vec![(
+                SegmentKind::NonTransactional,
+                "CREATE INDEX CONCURRENTLY \"places_location_idx\" ON \"places\" \
+                 USING spgist (\"location\");"
+                    .to_string(),
+                "DROP INDEX CONCURRENTLY \"places_location_idx\";".to_string(),
+            )]
+        );
+    }
+
+    #[test]
+    fn new_table_builds_its_spgist_and_spatial_indexes_after_the_table_exists() {
+        let before = project_empty();
+        let after = project_one(&spatial_places_model(true));
+        let delta = diff_schemas(&before, &after, empty_global());
+        let statements = planned_statements(&delta);
+
+        assert_eq!(statements.len(), 3, "{statements:?}");
+        assert_eq!(statements[0].0, SegmentKind::Transactional);
+        assert!(statements[0].1.starts_with("CREATE TABLE \"places\""));
+        assert_eq!(
+            statements[1..],
+            [
+                (
+                    SegmentKind::NonTransactional,
+                    "CREATE INDEX CONCURRENTLY \"places_location_gix\" ON \"places\" \
+                     USING gist (\"location\");"
+                        .to_string(),
+                    "DROP INDEX CONCURRENTLY \"places_location_gix\";".to_string(),
+                ),
+                (
+                    SegmentKind::NonTransactional,
+                    "CREATE INDEX CONCURRENTLY \"places_location_idx\" ON \"places\" \
+                     USING spgist (\"location\");"
+                        .to_string(),
+                    "DROP INDEX CONCURRENTLY \"places_location_idx\";".to_string(),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn removing_a_geography_index_before_its_metadata_converges_drops_it_transactionally() {
+        // The applied snapshot still records the index with the older
+        // metadata, so the drop follows what was recorded: a plain
+        // transactional DROP INDEX, with a plain recreate on rollback.
+        let mut before = project_one(&spatial_places_model(true));
+        for index in before
+            .indexes
+            .iter_mut()
+            .filter(|i| i.name == "places_location_idx")
+        {
+            index.extension_dependency = None;
+            index.requires_out_of_transaction = false;
+        }
+        let after = project_one(&spatial_places_model(false));
+        let delta = diff_schemas(&before, &after, empty_global());
+
+        assert_eq!(
+            planned_statements(&delta),
+            vec![(
+                SegmentKind::Transactional,
+                "DROP INDEX \"places_location_idx\";".to_string(),
+                "CREATE INDEX \"places_location_idx\" ON \"places\" \
+                 USING spgist (\"location\");"
+                    .to_string(),
+            )]
+        );
+    }
+
+    #[test]
+    fn removing_a_converged_geography_index_drops_it_concurrently() {
+        // Once the snapshot records the current metadata, the same removal
+        // runs outside a transaction like the spatial index's.
+        let before = project_one(&spatial_places_model(true));
+        let after = project_one(&spatial_places_model(false));
+        let delta = diff_schemas(&before, &after, empty_global());
+
+        assert_eq!(
+            planned_statements(&delta),
+            vec![(
+                SegmentKind::NonTransactional,
+                "DROP INDEX CONCURRENTLY \"places_location_idx\";".to_string(),
+                "CREATE INDEX CONCURRENTLY \"places_location_idx\" ON \"places\" \
+                 USING spgist (\"location\");"
+                    .to_string(),
+            )]
         );
     }
 }
