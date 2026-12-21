@@ -2167,12 +2167,13 @@ async fn forged_operands_on_encrypted_columns_are_refused_before_sql(mut ctx: dj
 }
 
 /// A string operand PostgreSQL would resolve to an encrypted column without
-/// it matching the declared name — padded, inside an expression, cast,
-/// commented — is not a column name and is refused, as is a name no table
-/// in the query declares, qualified or not, while a quoted or qualified
-/// spelling of the encrypted column is refused as that column. Each is
-/// refused before any SQL, a `none()` queryset included, and the refusal
-/// never repeats the rejected text.
+/// it matching the declared name — inside an expression, cast, commented,
+/// Unicode-escaped with a `UESCAPE` clause or an escape PostgreSQL refuses
+/// — is not a column name and is refused, as is a name no table in the
+/// query declares, qualified or not, while a padded, quoted,
+/// Unicode-escaped or qualified spelling of the encrypted column is refused
+/// as that column. Each is refused before any SQL, a `none()` queryset
+/// included, and the refusal never repeats the rejected text.
 #[djogi::djogi_test(sync_models = [SecretBox])]
 async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djogi::DjogiContext) {
     use djogi::query::{Direction, NullsOrder, OrderExpr, ProtectedOperandError};
@@ -2213,12 +2214,13 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
         .await
         .expect("create");
     for spelling in [
-        "token ",
-        " token",
         "lower(token)",
         "token::text",
         "(token)",
         "token -- trailing comment",
+        "U&\"t!006Fken\" UESCAPE '!'",
+        "U&\"t\\zzzzken\"",
+        "U&\"\\D800token\"",
     ] {
         for qs in [SecretBox::objects(), SecretBox::objects().none()] {
             invalid(
@@ -2243,10 +2245,16 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
         });
         assert!(constructed.is_err(), "{spelling:?} built an ordering");
     }
-    // Spelled as PostgreSQL reads a column name — quoted, or qualified by
-    // the table or its schema — the reference names `token` itself.
+    // Spelled as PostgreSQL reads a column name — padded, quoted,
+    // Unicode-escaped, or qualified by the table or its schema — the
+    // reference names `token` itself.
     for spelling in [
+        "token ",
+        "\ttoken\n",
         "\"token\"",
+        "U&\"token\"",
+        "u&\"t\\006Fken\"",
+        "secret_box_371.U&\"tok\\+000065n\"",
         "secret_box_371.\"token\"",
         "public.secret_box_371.token",
         "secret_box_371 . token",
@@ -2268,12 +2276,19 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
                 spelling,
             );
         }
+        // The hidden ordering constructor still accepts only an unquoted
+        // identifier.
+        let constructed = std::panic::catch_unwind(|| {
+            OrderExpr::__from_macro_column(spelling, Direction::Asc, NullsOrder::Default)
+        });
+        assert!(constructed.is_err(), "{spelling:?} built an ordering");
     }
     for name in [
         "no_such_column",
         "secret_box_371.no_such_column",
         "elsewhere.token",
         "\"TOKEN\"",
+        "U&\"\\0054OKEN\"",
     ] {
         for qs in [SecretBox::objects(), SecretBox::objects().none()] {
             unknown(

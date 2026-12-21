@@ -52,25 +52,29 @@
 //! compares ASCII case-insensitively: `TOKEN` refers to the column `token`.
 //!
 //! - Every reference must be a column name as PostgreSQL reads one: up to
-//!   four parts joined by `.`, which whitespace may surround —
+//!   four parts joined by `.`, with whitespace allowed around each part —
 //!   `[[catalog.]schema.]relation.column` — each an unquoted identifier (an
 //!   ASCII letter or underscore followed by ASCII letters, digits or
-//!   underscores, at most 63 bytes) or a non-empty double-quoted one of at
-//!   most 63 bytes, a doubled `""` counting as the one `"` it stands for.
-//!   An unquoted part folds to lowercase; a quoted part
-//!   compares exactly, so `"token"` names `token` while `"TOKEN"` names no
-//!   column generated SQL creates. A schema-qualified relation is a table
-//!   the statement reads under its own name, never an alias (even one that
-//!   spells the table's name) or a CTE; the schema and catalog parts
-//!   themselves are verified by PostgreSQL, since the builder does not know
-//!   which schema or database a table is in, and PostgreSQL refuses a
-//!   reference whose schema or catalog does not hold the relation.
-//!   Anything else (leading or trailing whitespace, an expression, a cast,
-//!   a comment, a longer name PostgreSQL would truncate) is SQL text, not a
-//!   column name, and
-//!   fails closed with [`ProtectedOperandError::InvalidReference`]:
-//!   PostgreSQL could resolve it to a column the comparison below never
-//!   saw. Arbitrary SQL belongs on the raw SQL surface.
+//!   underscores, at most 63 bytes) or a non-empty double-quoted one,
+//!   `"..."` or Unicode-escaped `U&"..."`, of at most 63 bytes once a
+//!   doubled `""` is read as the one `"` it stands for and a `U&` part's
+//!   escapes are decoded as PostgreSQL decodes them with its default escape
+//!   character: `\XXXX` and `\+XXXXXX` code points, a surrogate pair
+//!   written as two escapes, `\\` for a backslash. An unquoted part folds
+//!   to lowercase; a quoted part compares exactly, so `"token"` and
+//!   `U&"t\006Fken"` name `token` while `"TOKEN"` names no column generated
+//!   SQL creates. A schema-qualified relation is a table the statement
+//!   reads under its own name, never an alias (even one that spells the
+//!   table's name) or a CTE; the schema and catalog parts themselves are
+//!   verified by PostgreSQL, since the builder does not know which schema
+//!   or database a table is in, and PostgreSQL refuses a reference whose
+//!   schema or catalog does not hold the relation. Anything else (an
+//!   expression, a cast, a comment, a `UESCAPE` clause, an escape PostgreSQL
+//!   refuses, a longer name PostgreSQL would truncate) is SQL text, not a
+//!   column name, and fails closed with
+//!   [`ProtectedOperandError::InvalidReference`]: PostgreSQL could resolve
+//!   it to a column the comparison below never saw. Arbitrary SQL belongs
+//!   on the raw SQL surface.
 //! - A relation is visible under the name the statement gives it: an alias
 //!   hides the table it aliases, so a table that happens to be named like
 //!   another relation's alias (`l`, `r`, `t`, `cte`, `rel_<column>`) never
@@ -122,6 +126,7 @@ use crate::query::order::OrderExpr;
 use crate::query::q::{ArrayPredicate, Q};
 use crate::query::queryset::{DistinctMode, QuerySet};
 use crate::storage_identity::{StorageColumn, TableStorage};
+use std::borrow::Cow;
 
 /// How a query used the column a [`ProtectedOperandError`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,15 +288,15 @@ pub enum ProtectedOperandError {
     },
     /// A column reference is not a column name as PostgreSQL reads one —
     /// up to four dot-separated parts, each an unquoted identifier or a
-    /// double-quoted one — so it is SQL text PostgreSQL could resolve to any
-    /// column. The text is
-    /// not repeated: it can carry anything.
+    /// double-quoted one (`"..."` or `U&"..."`), whitespace allowed around
+    /// each — so it is SQL text PostgreSQL could resolve to any column. The
+    /// text is not repeated: it can carry anything.
     #[error(
         "a column reference used as {usage} in a query on `{model}` (table `{table}`) is not \
-         a column name — up to four parts joined by `.` (whitespace may surround it), each an \
-         ASCII letter or underscore followed by ASCII letters, digits or underscores, or a \
-         double-quoted name, at most 63 bytes — so it cannot be classified; SQL text belongs on \
-         the raw SQL surface"
+         a column name — up to four parts joined by `.`, whitespace allowed around each, each \
+         an ASCII letter or underscore followed by ASCII letters, digits or underscores, or a \
+         double-quoted name (`U&\"...\"` escapes decoded, no `UESCAPE` clause), at most 63 \
+         bytes — so it cannot be classified; SQL text belongs on the raw SQL surface"
     )]
     #[non_exhaustive]
     InvalidReference {
@@ -818,16 +823,16 @@ impl OperandScope {
         let qualifier = match (qualifier, kind, self.fields) {
             (Some(qualifier), _, _) => Some(qualifier),
             (None, NameKind::Field, FieldNames::Qualified(qualifier)) => {
-                Some(Part::Name(qualifier))
+                Some(Part::Name(Cow::Borrowed(qualifier)))
             }
             (None, _, _) => None,
         };
         match (qualifier, column) {
             (Some(Part::Name(qualifier)), column) => {
-                self.resolve_qualified(qualifier, column, schema_qualified)
+                self.resolve_qualified(&qualifier, column, schema_qualified)
             }
             (Some(Part::Foreign), _) => Resolution::Unresolved,
-            (None, Part::Name(column)) => self.resolve_bare(column),
+            (None, Part::Name(column)) => self.resolve_bare(&column),
             (None, Part::Foreign) => Resolution::Unknown,
         }
     }
@@ -858,7 +863,7 @@ impl OperandScope {
             let Part::Name(column) = column else {
                 return Resolution::Unknown;
             };
-            return match relation.find(column) {
+            return match relation.find(&column) {
                 Found::Column(storage, declared) => Resolution::Column(storage, declared),
                 Found::Plain | Found::Unrecorded => Resolution::Plain,
                 Found::Opaque => Resolution::Unclassifiable,
@@ -909,13 +914,14 @@ impl OperandScope {
 }
 
 /// One dot-separated part of a column reference, as PostgreSQL reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Part<'a> {
     /// A name generated SQL can spell: an unquoted identifier, which
     /// PostgreSQL folds to lowercase and so compares ASCII
     /// case-insensitively, or a double-quoted one spelling such a name in
-    /// lowercase, which therefore compares the same way.
-    Name(&'a str),
+    /// lowercase, which therefore compares the same way. A `U&"..."` name
+    /// holds its decoded text.
+    Name(Cow<'a, str>),
     /// A double-quoted identifier no unquoted name folds to — it has an
     /// uppercase letter, an escaped quote or a character an unquoted name
     /// cannot hold. Generated SQL names every table, alias and column
@@ -940,14 +946,18 @@ fn is_sql_space(byte: u8) -> bool {
 }
 
 /// Read `reference` part by part, a byte at a time: at most four parts
-/// joined by `.`, which whitespace may surround, each an unquoted
-/// identifier — an ASCII letter or underscore followed by ASCII letters,
-/// digits or underscores, at most 63 bytes — or a non-empty double-quoted
-/// identifier of at most 63 bytes once each `""` is read as the one `"` it
-/// stands for. The reference itself may not begin or end with whitespace.
-/// `None` for anything else (see the module docs).
+/// joined by `.`, with whitespace allowed around each part, each an
+/// unquoted identifier — an ASCII letter or underscore followed by ASCII
+/// letters, digits or underscores, at most 63 bytes — or a non-empty
+/// double-quoted identifier, `"..."` or `U&"..."`, of at most 63 bytes once
+/// each `""` is read as the one `"` it stands for and a `U&` name's escapes
+/// are decoded ([`decode_unicode_escapes`]). `None` for anything else (see
+/// the module docs), a `UESCAPE` clause and comments included.
 fn parse_reference(reference: &str) -> Option<Reference<'_>> {
     let plain = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
+    // Whitespace around the whole reference is the space between it and the
+    // SQL around it, as PostgreSQL reads it between any two tokens.
+    let reference = reference.trim_matches(|c: char| u8::try_from(c).is_ok_and(is_sql_space));
     let bytes = reference.as_bytes();
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(2);
     let mut at = 0;
@@ -955,30 +965,42 @@ fn parse_reference(reference: &str) -> Option<Reference<'_>> {
         if parts.len() == 4 {
             return None;
         }
-        let part = if bytes.get(at) == Some(&b'"') {
-            let start = at + 1;
+        // `U&"` (either case of `U`, nothing between) opens a
+        // Unicode-escaped quoted identifier.
+        let unicode = matches!(bytes.get(at..at + 3), Some([b'U' | b'u', b'&', b'"']));
+        let part = if unicode || bytes.get(at) == Some(&b'"') {
+            let start = at + if unicode { 3 } else { 1 };
             let mut end = start;
-            let mut escapes = 0usize;
             loop {
                 match bytes.get(end)? {
-                    b'"' if bytes.get(end + 1) == Some(&b'"') => {
-                        escapes += 1;
-                        end += 2;
-                    }
+                    b'"' if bytes.get(end + 1) == Some(&b'"') => end += 2,
                     b'"' => break,
                     _ => end += 1,
                 }
             }
-            let content = &reference[start..end];
+            let body = &reference[start..end];
             at = end + 1;
-            // PostgreSQL refuses an empty quoted name and truncates a long
-            // one, which could then match a name it did not spell. A doubled
-            // quote is one byte of the name.
-            if content.is_empty() || content.len() - escapes > 63 {
+            // PostgreSQL refuses an empty quoted name.
+            if body.is_empty() {
                 return None;
             }
-            if escapes == 0 && plain(content) && !content.bytes().any(|b| b.is_ascii_uppercase()) {
-                Part::Name(content)
+            // A doubled quote is the one `"` it stands for; a `U&` name's
+            // escapes decode after that, as PostgreSQL decodes them.
+            let mut name = if body.contains("\"\"") {
+                Cow::Owned(body.replace("\"\"", "\""))
+            } else {
+                Cow::Borrowed(body)
+            };
+            if unicode {
+                name = Cow::Owned(decode_unicode_escapes(&name)?);
+            }
+            // PostgreSQL truncates a longer name, which could then match a
+            // name it did not spell.
+            if name.len() > 63 {
+                return None;
+            }
+            if plain(&name) && !name.bytes().any(|b| b.is_ascii_uppercase()) {
+                Part::Name(name)
             } else {
                 Part::Foreign
             }
@@ -991,16 +1013,15 @@ fn parse_reference(reference: &str) -> Option<Reference<'_>> {
             if !plain(name) {
                 return None;
             }
-            Part::Name(name)
+            Part::Name(Cow::Borrowed(name))
         };
         parts.push(part);
-        let after_part = at;
         while bytes.get(at).copied().is_some_and(is_sql_space) {
             at += 1;
         }
         match bytes.get(at) {
-            // Whitespace may surround a dot, but not end the reference.
-            None if at == after_part => break,
+            // The reference is trimmed, so no whitespace precedes its end.
+            None => break,
             Some(b'.') => {
                 at += 1;
                 while bytes.get(at).copied().is_some_and(is_sql_space) {
@@ -1017,6 +1038,70 @@ fn parse_reference(reference: &str) -> Option<Reference<'_>> {
         column,
         schema_qualified: !parts.is_empty(),
     })
+}
+
+/// Decode the body of a `U&"..."` identifier as PostgreSQL does with the
+/// default escape character, the backslash: `\\` is one backslash, and
+/// `\XXXX` and `\+XXXXXX` are the code point their four or six hexadecimal
+/// digits spell, a UTF-16 surrogate pair written as two such escapes being
+/// the one code point it encodes. `None` where PostgreSQL refuses the name:
+/// any other text after a backslash, a code point of zero or above
+/// U+10FFFF, or a surrogate that is not the first half of a pair followed
+/// at once by its second half.
+fn decode_unicode_escapes(body: &str) -> Option<String> {
+    let bytes = body.as_bytes();
+    // The value of `digits`, all ASCII hexadecimal digits.
+    let hex = |digits: &[u8]| {
+        digits.iter().try_fold(0u32, |value, &digit| {
+            Some(value * 16 + char::from(digit).to_digit(16)?)
+        })
+    };
+    let mut decoded = String::with_capacity(body.len());
+    // The first half of a surrogate pair, waiting for its second.
+    let mut high: Option<u32> = None;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        if byte != b'\\' {
+            if high.is_some() {
+                return None;
+            }
+            // Copy one character; `at` is always on a character boundary.
+            let ch = body[at..].chars().next()?;
+            decoded.push(ch);
+            at += ch.len_utf8();
+            continue;
+        }
+        let (code, width) = match bytes.get(at + 1) {
+            Some(b'\\') => {
+                if high.is_some() {
+                    return None;
+                }
+                decoded.push('\\');
+                at += 2;
+                continue;
+            }
+            Some(b'+') => (hex(bytes.get(at + 2..at + 8)?)?, 8),
+            _ => (hex(bytes.get(at + 1..at + 5)?)?, 5),
+        };
+        at += width;
+        if code == 0 || code > 0x10FFFF {
+            return None;
+        }
+        let code = match (high.take(), code) {
+            (Some(first), 0xDC00..=0xDFFF) => 0x10000 + ((first - 0xD800) << 10) + (code - 0xDC00),
+            (Some(_), _) | (None, 0xDC00..=0xDFFF) => return None,
+            (None, 0xD800..=0xDBFF) => {
+                high = Some(code);
+                continue;
+            }
+            (None, code) => code,
+        };
+        decoded.push(char::from_u32(code)?);
+    }
+    if high.is_some() {
+        return None;
+    }
+    Some(decoded)
 }
 
 enum Resolution {
@@ -1121,7 +1206,7 @@ fn check_qualified(
     let subject = scope.subject;
     let valid = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
     let resolution = if valid(qualifier) && valid(column) {
-        scope.resolve_qualified(qualifier, Part::Name(column), false)
+        scope.resolve_qualified(qualifier, Part::Name(Cow::Borrowed(column)), false)
     } else {
         Resolution::Invalid
     };
@@ -2341,17 +2426,79 @@ mod tests {
         );
     }
 
+    /// PostgreSQL reads whitespace around a reference as the space between
+    /// tokens, and a `U&"..."` identifier as the quoted name its escapes
+    /// spell — `\XXXX` and `\+XXXXXX` code points, a surrogate pair as the
+    /// one code point it encodes, `\\` as a backslash — measured once
+    /// decoded: each such spelling resolves to the column it names, and a
+    /// decoded name no generated name folds to names nothing.
+    #[test]
+    fn padded_and_unicode_escaped_references_resolve_to_their_columns() {
+        let scope = OperandScope::of::<Vault>();
+        let grouping = |reference| check_column(&scope, reference, OperandUse::Grouping);
+        for plain in [
+            " label ",
+            "\t\n\r\x0b\x0clabel\x0c",
+            "  vaults . label\n",
+            "U&\"label\"",
+            "u&\"label\"",
+            "U&\"l\\0061bel\"",
+            "U&\"l\\+000061bel\"",
+            "U&\"vaults\".U&\"label\"",
+            "public.U&\"vaults\" . label",
+            " U&\"label\" ",
+        ] {
+            assert_eq!(grouping(plain), Ok(()), "{plain:?}");
+        }
+        for encrypted in [
+            " token",
+            "token\t",
+            "U&\"token\"",
+            "u&\"t\\006Fken\"",
+            "U&\"t\\+00006fken\"",
+            "vaults.U&\"token\"",
+            "U&\"vaults\" . U&\"tok\\0065n\"",
+        ] {
+            assert_encrypted(grouping(encrypted), "token", OperandUse::Grouping);
+        }
+        // 63 bytes once decoded, from a longer escaped spelling.
+        let decoded_63: &'static str =
+            Box::leak(format!("U&\"{}\"", "\\0061".repeat(63)).into_boxed_str());
+        for unknown in [
+            "U&\"\\0054OKEN\"",
+            "U&\"tok\\00E9n\"",
+            "U&\"\\D83D\\DE00\"",
+            "U&\"tok\\\\en\"",
+            "U&\"to\"\"ken\"",
+            decoded_63,
+        ] {
+            assert!(
+                matches!(
+                    grouping(unknown),
+                    Err(ProtectedOperandError::UnknownColumn { .. })
+                ),
+                "{unknown:?}"
+            );
+        }
+    }
+
     /// Every spelling PostgreSQL could resolve to a column without matching
-    /// a declared name — whitespace, an empty or unterminated quoted name,
-    /// expressions, casts, comments, a name it would truncate, more than
-    /// four parts — fails closed, and the refusal never repeats the text.
+    /// a declared name — an empty or unterminated quoted name, expressions,
+    /// casts, comments, a name it would truncate, more than four parts — and
+    /// every `U&"..."` spelling PostgreSQL refuses or that this reader does
+    /// not decode — an invalid escape, a zero or out-of-range code point, an
+    /// unpaired surrogate, a `UESCAPE` clause — fails closed, and the
+    /// refusal never repeats the text.
     #[test]
     fn references_that_are_not_plain_identifiers_are_refused() {
         let scope = OperandScope::of::<Vault>();
         let truncated: &'static str = Box::leak(format!("{}x", "a".repeat(63)).into_boxed_str());
+        let decoded_64: &'static str =
+            Box::leak(format!("U&\"{}\"", "\\0061".repeat(64)).into_boxed_str());
+        let unicode_64: &'static str =
+            Box::leak(format!("U&\"{}\"", "a".repeat(64)).into_boxed_str());
         for reference in [
-            "token ",
-            " token",
+            "   ",
             "\"\"",
             "\"token",
             "\"token\"x",
@@ -2369,8 +2516,31 @@ mod tests {
             "1",
             "",
             "token,label",
-            "U&\"token\"",
+            "token /* comment */",
+            "vaults/**/.token",
             truncated,
+            "U&\"\"",
+            "U& \"token\"",
+            "U&'token'",
+            "U&\"token",
+            "U&\"token\" UESCAPE '!'",
+            "U&\"t!006Fken\" UESCAPE '!'",
+            "U&\"\\006\"",
+            "U&\"\\zzzz\"",
+            "U&\"\\+00006\"",
+            "U&\"\\\"",
+            "U&\"tok\\en\"",
+            "U&\"\\0000\"",
+            "U&\"\\+000000\"",
+            "U&\"\\+110000\"",
+            "U&\"\\D800\"",
+            "U&\"\\DC00\"",
+            "U&\"\\D800x\"",
+            "U&\"\\D800\\\\\"",
+            "U&\"\\D800\\0041\"",
+            "U&\"\\+00D800\\+00D800\"",
+            decoded_64,
+            unicode_64,
         ] {
             for usage in [
                 OperandUse::Grouping,

@@ -369,9 +369,11 @@ pub enum GroupingMode {
     /// `GROUP BY CUBE (col [, col ...])`
     Cube,
     /// `GROUP BY GROUPING SETS ((col_a), (col_b), ...)`. Each inner
-    /// `Vec<&'static str>` is one grouping set's column list. Column names
-    /// are `&'static str` because they come from `FieldRef::column`
-    /// validated upstream by `assert_plain_ident`.
+    /// `Vec<&'static str>` is one grouping set's column list, rendered as
+    /// written: a field handle's column, or a column name spelled as
+    /// [`QuerySet::group_by_sets`](crate::query::QuerySet::group_by_sets)
+    /// describes, which the statement's operand check reads before any SQL
+    /// renders.
     Sets(Vec<Vec<&'static str>>),
 }
 

@@ -1547,6 +1547,17 @@ impl<T: Model> QuerySet<T> {
     /// rows returned by `.fetch_all`.
     /// Arity-1 per set (one column per set). Multi-column sets are a
     /// future extension.
+    /// # Column names
+    /// Each column is a column name as PostgreSQL reads one: unquoted,
+    /// which folds to lowercase, or double-quoted — `"..."`, or
+    /// Unicode-escaped as `U&"..."` with the default escape character —
+    /// which compares exactly, optionally qualified by the table, its schema
+    /// and catalog, with whitespace allowed around each part. The terminal
+    /// refuses any other text, a `UESCAPE` clause or a comment included,
+    /// with [`ProtectedOperandError::InvalidReference`](crate::query::ProtectedOperandError::InvalidReference),
+    /// and a column encrypted at rest with
+    /// [`ProtectedOperandError::EncryptedColumn`](crate::query::ProtectedOperandError::EncryptedColumn),
+    /// both as [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand).
     /// # Example
     /// ```ignore
     /// // Emits: GROUP BY GROUPING SETS ((org_id), (region))
@@ -1598,6 +1609,8 @@ impl<T: Model> QuerySet<T> {
     ///     .annotate(|f| f.amount().sum())
     ///     .fetch_all(&mut ctx).await?;
     /// ```
+    /// Each column is read as [`Self::group_by_sets`] describes under
+    /// "Column names".
     /// Use [`Self::group_by_sets`] for the simpler arity-1-per-set
     /// shape (one column per set, no nested tuples). Use
     /// [`Self::rollup`] / [`Self::cube`] for hierarchical subtotal

@@ -2052,9 +2052,11 @@ where
         }
         crate::query::grouped::GroupingMode::Sets(ref sets) => {
             // Emit: GROUPING SETS ((col_a), (col_b), ...)
-            // Each inner Vec is one grouping set's column list.
-            // Column names are &'static str validated upstream by
-            // assert_plain_ident — no bind slots, safe to push as SQL.
+            // Each inner Vec is one grouping set's column list. Every
+            // column is a `&'static str` the statement's operand check,
+            // run above, has read as a column name as PostgreSQL reads one
+            // (`protected::parse_reference`): it binds nothing and renders
+            // as written.
             acc.push_sql("GROUPING SETS (");
             for (i, set) in sets.iter().enumerate() {
                 if i > 0 {

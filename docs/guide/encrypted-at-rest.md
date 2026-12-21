@@ -187,16 +187,20 @@ query (a lateral join's outer relation, a CTE, a `MERGE` source) exposes only
 the columns it projects. Unquoted names fold case, so `TOKEN` names `token`.
 A reference that cannot be classified is refused rather than trusted:
 
-- a string that is not a column name as PostgreSQL reads one — padded
-  (`"token "`), an expression (`"lower(token)"`), a cast, a comment, a name
-  longer than PostgreSQL keeps — is SQL text PostgreSQL could still resolve
-  to `token`, so it fails with `ProtectedOperandError::InvalidReference`,
-  which does not repeat the text. A column name may be double-quoted and
+- a string that is not a column name as PostgreSQL reads one — an
+  expression (`"lower(token)"`), a cast, a comment, a `U&"..."` name with a
+  `UESCAPE` clause or an escape PostgreSQL refuses, a name longer than
+  PostgreSQL keeps — is SQL text PostgreSQL could still resolve to `token`,
+  so it fails with `ProtectedOperandError::InvalidReference`, which does not
+  repeat the text. A column name may be double-quoted, Unicode-escaped and
   qualified by its relation, schema and catalog, as in SQL
-  (`"\"api_token\""`, `"accounts.api_token"`, `"accounts . api_token"` and
-  `"public.accounts.api_token"` all name `api_token`; whitespace may surround
-  a dot, not begin or end the name): an unquoted part folds to lowercase and
-  a quoted part compares exactly. A schema-qualified
+  (`"\"api_token\""`, `"U&\"api_t\\006Fken\""`, `"accounts.api_token"`,
+  `" accounts . api_token "` and `"public.accounts.api_token"` all name
+  `api_token`; whitespace may surround the name and each dot): an unquoted
+  part folds to lowercase and a quoted part compares exactly, a `U&` part
+  once its `\XXXX`, `\+XXXXXX` and `\\` escapes are decoded as PostgreSQL
+  decodes them with its default escape character, surrogate pairs
+  included. A schema-qualified
   relation must be a table the statement reads under its own name — never an
   alias, even one that spells the table's name, and never a CTE — or the
   qualifier is unresolved. The schema and
@@ -204,8 +208,9 @@ A reference that cannot be classified is refused rather than trusted:
   does not know which schema or database a table is in, so
   `"missing_schema.accounts.email"` is classified as the plain `email` and
   PostgreSQL then refuses the statement.
-  The hidden ordering constructor refuses such text when it is built, as the
-  hidden field-handle constructors do;
+  The hidden ordering constructor accepts only an unquoted identifier, and
+  refuses any other text when it is built, as the hidden field-handle
+  constructors do;
 - a name no relation in scope exposes, bare or qualified, fails with
   `ProtectedOperandError::UnknownColumn` (the tsvector column
   `#[model(fts = ...)]` generates counts as one of the table's columns);

@@ -150,19 +150,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[model(fts = ...)]` generates is listed among its table's columns), a
   bare name two relations of one query level expose, which PostgreSQL
   rejects as ambiguous (`AmbiguousColumn`), and any string that is not a
-  column name as PostgreSQL reads one (`InvalidReference`) — a padded,
-  cast or commented spelling, an expression, or a name PostgreSQL would
-  truncate, any of which PostgreSQL could still resolve to an encrypted
-  column. A column name may be double-quoted and qualified by its relation,
-  schema and catalog (`"region"`, `sales.region`, `sales . region`,
-  `public.sales.region`):
-  an unquoted part folds to lowercase and a quoted part compares exactly,
-  so grouping-set columns keep the spellings PostgreSQL accepts. A
+  column name as PostgreSQL reads one (`InvalidReference`) — a cast or
+  commented spelling, an expression, or a name PostgreSQL would truncate,
+  any of which PostgreSQL could still resolve to an encrypted column. A
+  column name is up to four parts joined by `.`, with whitespace allowed
+  around each part — a name padded with spaces, `sales . region` — each
+  part an unquoted identifier (an ASCII letter or underscore followed by
+  ASCII letters, digits or underscores), which folds to lowercase, or a
+  double-quoted one, which compares exactly: `"region"`, or
+  `U&"reg\0069on"` with its `\XXXX`, `\+XXXXXX` and `\\` escapes decoded
+  as PostgreSQL decodes them with the default escape character, surrogate
+  pairs included. The relation, schema and catalog may qualify it
+  (`sales.region`, `public.sales.region`). Grouping-set columns keep these
+  spellings; a `UESCAPE` clause, an escape PostgreSQL refuses, a comment
+  and any other unquoted spelling are refused as `InvalidReference`. A
   schema-qualified relation must be a table the statement reads under its
-  own name, never an alias even when it spells the table's name; the schema
-  and catalog parts are verified by PostgreSQL, which the builder leaves
-  them to because it does not know which schema or database a table is in. The hidden `OrderExpr::__from_macro_column` constructor
-  now panics on such text, like the hidden field-handle constructors.
+  own name, never an alias even when it spells the table's name; the
+  schema and catalog parts are verified by PostgreSQL, which the builder
+  leaves them to because it does not know which schema or database a table
+  is in. The hidden `OrderExpr::__from_macro_column` constructor accepts
+  only an unquoted identifier and panics on any other text, a padded or
+  quoted spelling included, like the hidden field-handle constructors.
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
   in typed bulk updates. A clear operation leaves subsequent bind positions intact.

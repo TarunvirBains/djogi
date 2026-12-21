@@ -298,8 +298,9 @@ async fn group_by_sets_emits_union_of_single_column_sets(mut ctx: djogi::DjogiCo
 }
 
 /// Grouping-set columns keep the spellings PostgreSQL reads as column
-/// names: double-quoted, qualified by the table, or by its schema too.
-/// Each spelling groups exactly as the bare names above do.
+/// names: padded with whitespace, double-quoted, Unicode-escaped with
+/// `U&"..."`, qualified by the table, or by its schema too. Each spelling
+/// groups exactly as the bare names above do.
 #[djogi::djogi_test(sync_models = [Order])]
 async fn grouping_sets_accept_quoted_and_qualified_column_names(mut ctx: djogi::DjogiContext) {
     for o in [
@@ -320,6 +321,12 @@ async fn grouping_sets_accept_quoted_and_qualified_column_names(mut ctx: djogi::
         [
             "orders_aggregate . org_id",
             "public .orders_aggregate. status",
+        ],
+        [" org_id ", "\tstatus\n"],
+        ["U&\"org_id\"", "u&\"st\\0061tus\""],
+        [
+            "U&\"orders_aggregate\".org_id",
+            "public.U&\"orders_aggregate\" . U&\"\\+000073tatus\"",
         ],
     ] {
         let rows: Vec<((), i64)> = Order::objects()
