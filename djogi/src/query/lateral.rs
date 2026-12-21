@@ -138,12 +138,17 @@ impl<L: Model + FromPgRow, R: Model + FromPgRow, M> LateralQuerySet<L, R, M> {
         Ok(inner_acc)
     }
 
+    /// Render the lateral statement — the row select, or its count when
+    /// `is_count` — after [`Self::validate`], the check every terminal runs,
+    /// so no caller (the SQL hooks among them) gets a statement a terminal
+    /// would refuse.
     pub(crate) fn build_sql(
         &self,
         is_left: bool,
         is_count: bool,
         final_tuple_limit: Option<i64>,
     ) -> Result<SqlAccumulator> {
+        self.validate()?;
         let mut acc = SqlAccumulator::new("");
 
         if is_count {
@@ -770,6 +775,68 @@ mod tests {
                     Ok(acc) => panic!("expected `secret` refused, rendered {}", acc.sql()),
                 }
             }
+        }
+
+        /// Every rendering of a lateral join — the select and count hooks of
+        /// both join kinds — checks both querysets first, as the terminals
+        /// do: the subquery's ordering and `DISTINCT ON` keys as well as its
+        /// filter, and the outer queryset's ordering.
+        #[test]
+        fn rendering_a_lateral_join_checks_both_querysets() {
+            // `token` is not an `entries` column: inside the subquery it is
+            // the outer relation's encrypted column.
+            let sorted = || {
+                QuerySet::<Entry>::new().order_by(|_| FieldRef::<Entry, String>::new("token").asc())
+            };
+            let keyed = || {
+                let mut qs = QuerySet::<Entry>::new();
+                qs.distinct = DistinctMode::On(vec!["token"]);
+                qs
+            };
+            let outer_sorted = || {
+                QuerySet::<Vault>::new().order_by(|_| FieldRef::<Vault, String>::new("token").asc())
+            };
+            let refused = |result: Result<String>| {
+                matches!(
+                    result,
+                    Err(DjogiError::ProtectedOperand(
+                        ProtectedOperandError::EncryptedColumn {
+                            column: "token",
+                            ..
+                        }
+                    ))
+                )
+            };
+            let mut failures = Vec::new();
+            for (shape, outer, inner) in [
+                ("subquery ordering", QuerySet::new(), sorted()),
+                ("subquery DISTINCT ON key", QuerySet::new(), keyed()),
+                ("outer ordering", outer_sorted(), QuerySet::new()),
+            ] {
+                let left = LateralQuerySet::<Vault, Entry, LeftLateral> {
+                    outer: outer.clone(),
+                    inner: inner.clone(),
+                    _mode: PhantomData,
+                };
+                let inner_join = lateral(outer, inner);
+                for (path, result) in [
+                    ("select", inner_join.__sql_for_test()),
+                    ("count", inner_join.__count_sql_for_test()),
+                    ("left select", left.__sql_for_test()),
+                    ("left count", left.__count_sql_for_test()),
+                ] {
+                    if !refused(result) {
+                        failures.push(format!("{shape}: {path}"));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            let plain = lateral(
+                QuerySet::new(),
+                QuerySet::<Entry>::new().order_by(|_| FieldRef::<Entry, String>::new("note").asc()),
+            );
+            let sql = plain.__sql_for_test().expect("a plain ordering renders");
+            assert!(sql.contains(" ORDER BY note ASC"), "{sql}");
         }
     }
 }
