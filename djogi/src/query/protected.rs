@@ -1762,6 +1762,36 @@ mod tests {
     }
 
     #[test]
+    fn a_proxys_physical_table_exposes_its_owners_columns() {
+        // The proxy's statement reads the physical table, so a column only
+        // its owner maps still resolves: a null test on it is admitted, and
+        // a plain column qualified by the table name compares as usual.
+        let null = field::<VaultLabel, Option<String>>("token").is_null();
+        let qs: QuerySet<VaultLabel> = QuerySet::new().filter(move |_| null);
+        assert_eq!(check_queryset(&qs), Ok(()));
+        let qualified = Condition::Leaf(Leaf::new(
+            "vaults.label",
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ));
+        let qs: QuerySet<VaultLabel> = QuerySet::new().filter(move |_| qualified);
+        assert_eq!(check_queryset(&qs), Ok(()));
+        let unknown = Condition::Leaf(Leaf::new(
+            "vaults.missing",
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ));
+        let qs: QuerySet<VaultLabel> = QuerySet::new().filter(move |_| unknown);
+        assert!(
+            matches!(
+                check_queryset(&qs),
+                Err(ProtectedOperandError::UnknownColumn { .. })
+            ),
+            "a column the table does not have is not resolved"
+        );
+    }
+
+    #[test]
     fn nested_expressions_and_both_comparison_sides_are_checked() {
         let token: Expr<String> = field::<Vault, String>("token").as_expr();
         let label: Expr<String> = field::<Vault, String>("label").as_expr();
