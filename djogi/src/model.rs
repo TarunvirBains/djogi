@@ -79,8 +79,8 @@ pub mod __sealed {
 ///   until a terminal method is called.
 /// - **Descriptor emission.** The macro emits a `ModelDescriptor` via
 ///   `inventory::submit!`, registering the struct with the workspace's
-///   migration differ, app registry, admin console, and shell bindings — all
-///   without any explicit registration call by the adopter.
+///   migration differ and app registry without any explicit registration
+///   call by the adopter (the planned admin console and shell will read it).
 /// - **Row decode.** A canonical `impl FromPgRow for Self` is emitted so any
 ///   raw-SQL escape hatch (under the bypass attribute — see
 ///   [`docs/spec/raw-sql-escape-hatches.md`](https://github.com/tarunvir/djogi/blob/main/docs/spec/raw-sql-escape-hatches.md))

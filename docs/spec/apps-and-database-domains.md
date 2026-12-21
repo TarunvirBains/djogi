@@ -110,15 +110,6 @@ pub struct Vehicle {
 
 Models without `#[model(app = ...)]` belong to the global/default bucket.
 
-This apps/domain declaration is distinct from the older runtime app-registration surface used for routes and descriptor discovery.
-
-The intended reconciliation is:
-
-- `djogi::apps!` declares compile-time schema ownership domains
-- `djogi::register_app!` registers runtime app modules/routes/descriptors
-
-They may often use the same human names, but they solve different problems and should not be conflated.
-
 ---
 
 ## Database Target Subscription

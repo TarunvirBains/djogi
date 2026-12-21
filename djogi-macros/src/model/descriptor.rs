@@ -3,9 +3,9 @@
 //! `ModelDescriptor::fields` is the **complete** schema contract.
 //! Framework-injected columns (`id`, `created_at`, `updated_at`) are emitted
 //! first (in injection order), followed by user-declared fields in source
-//! order. Downstream consumers (migration differ, admin UI, `djogi docs`, RLS
-//! generator) iterate `descriptor.fields` as the single schema source and
-//! never synthesize framework columns out-of-band.
+//! order. Downstream consumers (migration differ, `djogi docs`, RLS generator,
+//! and the planned admin UI) iterate `descriptor.fields` as the single schema
+//! source and never synthesize framework columns out-of-band.
 //! For `pk = None`, `id` is omitted from the framework prefix (the user's
 //! own PK field appears as a regular user field in declared order).
 //! The emitted submission uses defaults for every amended field

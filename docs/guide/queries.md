@@ -343,8 +343,8 @@ Short-circuit identities per terminal:
 The closure API is the preferred user surface, but three callers cannot
 write a Rust closure at compile time:
 
-- The Rhai **shell** — no Rust closures.
-- The admin UI — filter criteria arrive over HTTP as `(column, op, value)` triples.
+- The planned Rhai **shell** — no Rust closures.
+- The planned admin UI — filter criteria will arrive over HTTP as `(column, op, value)` triples.
 - Dynamic assemblers — search/export jobs built from a config file.
 
 The `#[model(table = "...")]` attribute macro emits a `{Model}Filter`
@@ -1155,7 +1155,7 @@ exposes the `.cache(&pool)?` modifier:
 ```rust
 use djogi::prelude::*;
 
-// `#[derive(Model)]` auto-emits `impl Cacheable for Post` on every
+// `#[model(...)]` auto-emits `impl Cacheable for Post` on every
 // default-deriving model, and the boot hook registers a per-context
 // `Punnu<Post>` at `DjogiContext::from_pool` time — so adopters get
 // the pool handle through `ctx.punnu::<Post>()` without manual glue.

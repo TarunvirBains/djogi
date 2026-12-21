@@ -7,11 +7,11 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Model-first web framework for Rust — web-framework-agnostic core; Axum integration opt-in via the `axum` feature flag"
+description = "Model-first, Postgres-native data engine for Rust — typed models, queries, relations, and migrations derived from your struct definitions; web-framework-agnostic"
 documentation = "https://docs.rs/djogi"
 readme = "../README.md"
-keywords = ["orm", "postgres", "web-framework", "model", "migrations"]
-categories = ["database", "web-programming", "asynchronous"]
+keywords = ["orm", "postgres", "postgresql", "model", "migrations"]
+categories = ["database", "asynchronous"]
 
 [features]
 # auth-argon2 — enables PasswordHash::hash (Argon2id hashing) and the
@@ -210,7 +210,7 @@ serial_test = { workspace = true }
 # Inputs are compile-fail `.rs` files with blessed `.stderr` snapshots
 # committed under each fixture directory.
 #
-# If a fixture exercises macro emission surfaces (`#[derive(Model)]`,
+# If a fixture exercises macro emission surfaces (`#[model(...)]`,
 # parse/validation/emission failures), it belongs in
 # `djogi-macros/Cargo.toml` with sibling fixture directories (currently
 # `tests/compile_fail*`) because those belong to the macro emission crate.

@@ -1,12 +1,12 @@
-//! Djogi — A Model-first web framework for Rust.
-//! Define your data schema as Rust structs, and the framework derives
-//! everything else: ORM, migrations, admin UI, audit trail, shell bindings,
-//! JSONB schema handling.
-//! Djogi's core is web-framework-agnostic — it owns the data layer and
-//! delegates HTTP routing/middleware/rendering to whichever Rust web
-//! framework the adopter chooses. Axum is the most-supported integration
-//! target today and ships behind the opt-in `axum` feature flag; it is not
-//! a core dependency.
+//! Djogi — a Model-first, Postgres-native data engine for Rust.
+//! Define your data schema as Rust structs, and Djogi derives the ORM, migrations,
+//! and JSONB schema handling from them. Opt-in `#[model(hooks)]` callbacks run around
+//! single-row `create` / `save` / `delete` (bulk operations bypass them), and
+//! `#[model(auditable)]` fills an unset `created_by` on create when the context has
+//! auth; automatic CRUD history is planned. The core is web-framework-agnostic: it
+//! owns the data layer and leaves HTTP routing, middleware, and rendering to your
+//! framework. There are no per-framework Cargo features: keep a pool in your shared
+//! state and build a [`DjogiContext`] per request. First-party adapters are planned.
 //! # Crate layout at a glance
 //! | Module | Role |
 //! |--------------|------|
@@ -103,7 +103,7 @@ pub use migrate::{DescriptorProvider, InventoryDescriptorProvider};
 // API; only the module it lives in is implementation-detail.
 pub use visage_boundary::DjogiVisageOf;
 
-// 4 — `SassiBootHook` re-export so `#[derive(Model)]`-emitted
+// 4 — `SassiBootHook` re-export so `#[model]`-emitted
 // `inventory::submit!` blocks can spell `::djogi::SassiBootHook` per
 // `feedback_macro_path_routing.md` (macro paths route through djogi only).
 // GH #125 — re-exported under `#[doc(hidden)]` to keep this link-time
@@ -281,7 +281,7 @@ pub mod __private {
         pub use crate::hooks::ModelHooks;
     }
 
-    /// Sealed macro-support surface for `#[derive(Model)]`-emitted CRUD
+    /// Sealed macro-support surface for `#[model]`-emitted CRUD
     /// bodies. Routed through `__private` so macro paths spell
     /// `::djogi::__private::MacroSupportExt` per
     /// `feedback_macro_path_routing.md`. Sealed; no stability guarantee.

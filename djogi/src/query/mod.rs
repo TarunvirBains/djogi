@@ -14,9 +14,9 @@
 //! `Q<T>`) and `FieldRef` lookup methods — **never** by
 //! constructing `Leaf`/`FilterValue`/`LookupOp` variants directly. The
 //! raw AST types remain reachable under [`internal`] for in-tree
-//! consumers (the SQL emitter, migration differ, shell bindings) and
-//! for integration tests that assert on the tree shape, but they are
-//! not peer public API with `Q` / `FieldRef`. Treat paths inside
+//! consumers (the SQL emitter, migration differ, and the planned shell
+//! bindings) and for integration tests that assert on the tree shape, but
+//! they are not peer public API with `Q` / `FieldRef`. Treat paths inside
 //! `internal` as unstable — variant names, payload shapes, and the
 //! module layout can shift across phases without a semver bump.
 //! # Substrate — Q<T> alongside Condition
@@ -254,9 +254,9 @@ pub use values::{
 };
 /// Raw Condition-AST surface — not peer public API with `Condition`.
 /// Holds `Leaf`, `FilterValue`, and `LookupOp` for framework-internal
-/// consumers (SQL emitter, differ, shell). User code that finds itself
-/// reaching for these is a sign the `FieldRef` API is missing a lookup
-/// method — please file an issue rather than building leaves by hand.
+/// consumers (SQL emitter, differ, and the planned shell). User code that
+/// finds itself reaching for these is a sign the `FieldRef` API is missing a
+/// lookup method — please file an issue rather than building leaves by hand.
 /// # Stability
 /// Items re-exported here follow the same variant-level `#[non_exhaustive]`
 /// guarantees as `FilterValue` / `LookupOp` themselves, but the **set of

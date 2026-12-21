@@ -238,7 +238,7 @@ Place::objects()
 
 ---
 
-## Non-point geometries (Phase 6.5)
+## Non-point geometries
 
 `GeoPoint` is one of six `GeographyValue` types Djogi ships. Each has an
 in-crate EWKB codec and a `postgres_types::{ToSql, FromSql}` impl against
@@ -278,7 +278,7 @@ Each constructor validates OGC Simple Features constraints (closed rings,
 minimum-point counts) and returns `Result<_, GeoError>` on malformed input.
 
 Polygon carries a single outer ring plus zero or more holes; use
-`Polygon::with_rings(outer, holes)` to attach holes.
+`Polygon::with_holes(outer, holes)` to attach holes.
 
 The macro's `Geography` descriptor emits `FieldSqlType::Geography {
 subtype: GeographySubtype::<Variant>, srid: 4326 }` automatically for each
@@ -308,7 +308,7 @@ an empty geography read from a column is an error rather than an empty value.
 
 ---
 
-## Shape predicates (Phase 6.5)
+## Shape predicates
 
 Any `FieldRef<M, G: GeographyValue>` exposes four shape predicates that
 compose into filter closures:
@@ -369,7 +369,7 @@ across geometry types (`contains(&point)`, `intersects(&polygon)`,
 
 ---
 
-## Bounding-box prefilter and `distance_to` (Phase 6.5)
+## Bounding-box prefilter and `distance_to`
 
 ### `bounded_by` — GiST-accelerated bbox prefilter
 
@@ -472,7 +472,7 @@ Spatial aggregates compose with every grouping mode — plain `group_by`,
 `group_by_region`, `cluster_by_proximity`, `bucket_by_cell`. The
 `cluster_by_proximity` examples in the next section show the pattern.
 
-### Other PostGIS aggregates (Cluster E)
+### Other PostGIS aggregates
 
 Cluster E (#88) extended the typed PostGIS aggregate surface beyond
 `convex_hull`. Each method returns `AggregateExpr<ReturnType>` and
@@ -572,7 +572,7 @@ column-shape aggregates.
 
 ---
 
-## Intersection expressions (Phase 8-Zero T17)
+## Intersection expressions
 
 Two static constructors on `Expr` expose PostGIS's `ST_Intersection` /
 `ST_Area` pair as typed expressions composable with `filter_expr` and
@@ -784,7 +784,7 @@ when an adopter models a per-elephant territory polygon).
 
 ---
 
-## Spatial grouping (Phase 6.5)
+## Spatial grouping
 
 Three entry points integrate spatial reasoning with the grouped-aggregation
 surface documented in the [query-aggregation guide](./query-aggregation.md).
@@ -905,7 +905,7 @@ regardless of call count.
 
 ---
 
-## `#[djogi_test(extensions = [...])]` (Phase 6.5)
+## `#[djogi_test(extensions = [...])]`
 
 The test harness macro accepts an `extensions` array of Postgres
 extension names. Each per-test database runs

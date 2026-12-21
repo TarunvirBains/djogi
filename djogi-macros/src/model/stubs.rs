@@ -38,8 +38,9 @@
 //! Lives in its own module: [`crate::model::filter`]. `{Model}Filter` is an
 //! **erased** counterpart to `{Model}Fields` — a runtime `Vec<FilterClause>`
 //! with one setter per user field, used with `QuerySet::filter_struct` for
-//! closure-free filtering (shell, admin, dynamic UI). Keeping the two in
-//! separate modules keeps this file focused on the typed-accessor surface.
+//! closure-free filtering (dynamic assemblers; the planned shell and admin
+//! UI). Keeping the two in separate modules keeps this file focused on the
+//! typed-accessor surface.
 //! # Path routing
 //! All emitted type references go through `::djogi::types::*` and
 //! `::djogi::query::*` rather than reaching into `heeranjid` / `time` /

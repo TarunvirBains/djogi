@@ -961,19 +961,19 @@ impl<T: Model> QuerySet<T> {
     /// fallback clauses remain a plain `Condition::Leaf` inside
     /// `Q::Condition(_)`, so SQL emission avoids redundant parentheses.
     /// This is the closure-free sibling of [`QuerySet::filter`]. Use this
-    /// method from shell bindings, admin UIs, any dynamic assembler that can't
-    /// write a `|f|` closure at compile time, and any new caller composing a
-    /// `Q<T>` directly through the public algebra.
+    /// method from any dynamic assembler that can't write a `|f|` closure at
+    /// compile time (the planned shell bindings and admin UI among them), and
+    /// any new caller composing a `Q<T>` directly through the public algebra.
     /// ```ignore
     /// // ModelFilter — closure-free
     /// let filter = PostFilter::new()
     ///     .published(Lookup::Eq(true))
     ///     .view_count(Lookup::Gte(50i32));
-    /// let rows = Post::objects().filter_struct(filter).fetch_all(&pool).await?;
+    /// let rows = Post::objects().filter_struct(filter).fetch_all(&mut ctx).await?;
     ///
     /// // Q<T> — public algebra
     /// let q: Q<Post> = Q::Ilike(Post::fields().title, "rust%".into());
-    /// let rows = Post::objects().filter_struct(q).fetch_all(&pool).await?;
+    /// let rows = Post::objects().filter_struct(q).fetch_all(&mut ctx).await?;
     /// ```
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn filter_struct<F: crate::query::IntoQ<T>>(mut self, filter: F) -> Self {
@@ -1307,7 +1307,7 @@ impl<T: Model> QuerySet<T> {
     /// let rows: Vec<PrefetchedRow<Vehicle>> = Vehicle::objects()
     ///     .filter(|f| f.make.eq("Toyota"))
     ///     .prefetch(VehicleRelated::owner())
-    ///     .fetch_all_prefetched(&pool).await?;
+    ///     .fetch_all_prefetched(&mut ctx).await?;
     ///
     /// for row in &rows {
     ///     let owner: &Owner = row.get(VehicleRelated::owner()).unwrap();
@@ -1388,7 +1388,7 @@ impl<T: Model> QuerySet<T> {
     /// let rows: Vec<JoinedRow<Vehicle>> = Vehicle::objects()
     ///     .filter(|f| f.make.eq("Tesla"))
     ///     .select_related(VehicleRelated::owner())
-    ///     .fetch_all_joined(&pool).await?;
+    ///     .fetch_all_joined(&mut ctx).await?;
     ///
     /// for row in &rows {
     ///     let owner: &Owner = row.get(VehicleRelated::owner()).unwrap();
@@ -2091,7 +2091,7 @@ impl<M: crate::SoftDeletable + 'static> QuerySet<M> {
 // Bound `T: Model + sassi::Cacheable` is split into a dedicated impl
 // block for the same reason `not_deleted` lives in its own block: the
 // extra trait bound is opt-in. Models that don't go through
-// `#[derive(Model)]` (and therefore don't pick up the auto-emitted
+// `#[model(...)]` (and therefore don't pick up the auto-emitted
 // `Cacheable` impl) keep the existing `impl<T: Model> QuerySet<T>`
 // surface unchanged — `.cache(...)` simply doesn't compile for them,
 // matching the spec contract that the cache modifier is opt-in.
@@ -2183,7 +2183,7 @@ impl<T: Model + crate::types::Cacheable + Clone> QuerySet<T> {
     /// target needs its own copy of each row to feed into `Punnu::insert`,
     /// while the caller still gets the original. Sassi's `Cacheable` does
     /// not include `Clone` as a supertrait, so the bound is added explicitly
-    /// here. Every model that goes through `#[derive(Model)]` already has
+    /// here. Every model that goes through `#[model(...)]` already has
     /// `#[derive(Clone)]` in the canonical recipe so this bound is satisfied
     /// by construction for every realistic adopter.
     /// # Why opt-in
