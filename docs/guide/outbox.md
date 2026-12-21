@@ -222,11 +222,12 @@ has a payload of unknown provenance: before version 1, a model's payload
 was its serialized row, and an encrypted field's decrypted value could
 reach it.
 
-Such a row is *unverified*; a row stamped with at least the current
-version is a *current-version* row. The version records which writer
-produced the payload: it is a compatibility check on the writer, not a
-verification of the payload's content. The worker never hands an
-unverified row to a publisher:
+Such a row is *unverified*; a row whose version is at least the current
+`PAYLOAD_VERSION` is a *current-version* row. The version is the payload
+format a row is stamped with, not a record of who wrote the payload:
+framework writers stamp it on insert, and `release_quarantined_insecurely`
+re-stamps the reviewed rows it releases. It does not verify the payload's
+content. The worker never hands an unverified row to a publisher:
 
 - `claim_pending` claims only current-version rows, and first moves every
   unverified `pending` row — including one waiting out a retry backoff —
@@ -302,7 +303,9 @@ remediation:
 Both outbox emitters — `emit_event` for single-row writes and
 `emit_events_batch` for the bulk and queryset writes — build each payload
 through the model's `djogi::outbox::EventPayload` impl, which
-`#[model(events)]` generates, so every action shares one shape. Generated
+`#[model(events)]` generates for a storage owner with a primary key (a
+keyless `pk = None` model has no `Model` impl, so it builds no payload), so
+every action shares one shape. Generated
 events owners use the generated projection. Generated proxies and models
 without `events` do not qualify — a hand-written impl for one of them does
 not compile, and one for an events owner conflicts with the generated impl —

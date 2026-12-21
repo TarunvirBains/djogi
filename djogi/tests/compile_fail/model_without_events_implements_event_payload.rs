@@ -1,6 +1,6 @@
 // A generated model that does not declare `#[model(events)]` has no outbox,
 // and a hand-written `EventPayload` impl for it does not compile:
-// `#[model(events)]` implements the trait for the storage owner.
+// `#[model(events)]` implements the trait for a keyed storage owner.
 
 use djogi::DjogiError;
 use djogi::__private::serde_json;

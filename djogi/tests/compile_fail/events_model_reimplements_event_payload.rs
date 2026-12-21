@@ -1,4 +1,4 @@
-// `#[model(events)]` implements `EventPayload` for the storage owner; a
+// `#[model(events)]` implements `EventPayload` for a keyed storage owner; a
 // second, hand-written impl that would replace the generated payload
 // conflicts with it.
 

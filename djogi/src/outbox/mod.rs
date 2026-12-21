@@ -71,7 +71,8 @@
 //! notification commit together.
 //! # Payload construction
 //! Every payload comes from the row's [`EventPayload`] impl, which
-//! `#[model(events)]` generates; [`emit_event`] and
+//! `#[model(events)]` generates for a storage owner with a primary key;
+//! [`emit_event`] and
 //! [`emit_events_batch`] both call it, so single-row and batched
 //! events share one shape. Generated events owners use the generated
 //! projection, which omits encrypted columns. Generated proxies and
@@ -414,7 +415,8 @@ fn insert_sql(outbox_table: &str) -> String {
 /// The outbox payload of one row of an `#[model(events)]` model.
 ///
 /// # What
-/// `#[model(events)]` implements this trait, and both outbox emitters —
+/// `#[model(events)]` implements this trait for a storage owner with a
+/// primary key, and both outbox emitters —
 /// [`emit_event`] for single-row writes and [`emit_events_batch`] for the
 /// bulk writes — call it for every row they write, so
 /// single and batched events share one payload shape. Application code does
@@ -439,8 +441,8 @@ fn insert_sql(outbox_table: &str) -> String {
 ///   give the type a `Serialize` impl.
 ///
 /// # Implementations
-/// `#[model(events)]` implements this trait for the storage owner that
-/// declares `events`. Its supertrait lives in a private module and is
+/// `#[model(events)]` implements this trait for a storage owner with a
+/// primary key that declares `events`. Its supertrait lives in a private module and is
 /// satisfied by a model whose storage classification — macro support that
 /// `#[model]` generates — publishes events, so for the types `#[model]`
 /// generates a hand-written impl does not compile: on a proxy (which
@@ -458,8 +460,8 @@ fn insert_sql(outbox_table: &str) -> String {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` builds no outbox events of its own",
     label = "`{Self}` is not a `#[model(events)]` storage owner",
-    note = "`#[model(events)]` implements `EventPayload` for the storage owner that declares \
-            `events`; a proxy or a model without events builds no payload of its own"
+    note = "`#[model(events)]` implements `EventPayload` for a storage owner with a primary key \
+            that declares `events`; a proxy or a model without events builds no payload of its own"
 )]
 pub trait EventPayload: Model + sealed::Sealed {
     /// Build this row's outbox payload.
@@ -505,8 +507,9 @@ mod sealed {
         message = "the model builds no outbox events: `#[model]` classified its storage as \
                    `{Self}`",
         label = "classified `{Self}`",
-        note = "`#[model(events)]` implements `EventPayload` for the storage owner that declares \
-                `events`; a proxy, or a model without events, builds no payload of its own"
+        note = "`#[model(events)]` implements `EventPayload` for a storage owner with a primary \
+                key that declares `events`; a proxy, or a model without events, builds no \
+                payload of its own"
     )]
     pub trait PublishesEvents {}
 

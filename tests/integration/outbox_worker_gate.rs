@@ -1,4 +1,5 @@
-//! The outbox worker publishes only payloads a current writer produced.
+//! The outbox worker publishes only rows stamped with at least the current
+//! payload version.
 //!
 //! Every framework writer stamps an outbox row with
 //! `djogi::outbox::PAYLOAD_VERSION`; rows with a lower version — written

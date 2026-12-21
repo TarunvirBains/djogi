@@ -3636,14 +3636,14 @@ pub fn expand(
         #insecurely_impl
         #soft_deletable_bypass_impl
 
-        // Satisfy the `Model: __sealed::Sealed` supertrait. The sealed
-        // module is `#[doc(hidden)] pub`, so downstream hand-rolled
-        // `impl Model for T` without an accompanying `impl Sealed`
-        // fails to compile — closing the hostile-Model vector
-        // flagged on de42874 (malicious `table_name()` /
-        // `descriptor().fields[].name` strings flowing into the SQL
-        // emitter). The macro is the only supported emitter of both
-        // impls.
+        // Satisfy the `Model: __sealed::Sealed` supertrait. The marker is
+        // `#[doc(hidden)] pub` so this expansion can name it, which keeps
+        // an accidental hand-rolled `impl Model for T` from compiling; a
+        // deliberate one that also implements the marker is outside the
+        // supported surface. Djogi trusts the `table_name()` and
+        // `descriptor().fields[].name` strings a model supplies (its
+        // identifier validators check spelling, not provenance), and the
+        // macro is the supported emitter of both impls.
         impl #impl_generics ::djogi::model::__sealed::Sealed for #name #ty_generics #where_clause {}
 
         impl #impl_generics ::djogi::model::Model for #name #ty_generics #where_clause {

@@ -1,5 +1,5 @@
 // A proxy has no outbox payload of its own: `#[model(events)]` implements
-// `EventPayload` for the storage owner that declares `events`, so a
+// `EventPayload` for a storage owner with a primary key and `events`, so a
 // hand-written impl on a generated proxy — here one that would hand the
 // emitters the decrypted value of an encrypted column — does not compile.
 

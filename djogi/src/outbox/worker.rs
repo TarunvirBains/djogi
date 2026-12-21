@@ -83,11 +83,12 @@ pub const MAX_RETRY_COUNT: i32 = 10;
 /// to correlate with the source table.
 ///
 /// Only [`claim_pending`] constructs an `OutboxRow` (the type is
-/// `#[non_exhaustive]`), and it claims only rows stamped with at least the
-/// current [`PAYLOAD_VERSION`], so a [`Publisher`](crate::outbox::Publisher)
-/// receives only payloads a current or newer writer stamped. The version is
-/// a compatibility check on the writer, not a verification of the payload's
-/// content.
+/// `#[non_exhaustive]`), and it claims only rows whose `payload_version` is
+/// at least [`PAYLOAD_VERSION`], so a [`Publisher`](crate::outbox::Publisher)
+/// receives only such rows. The version is the payload format a row is
+/// stamped with, not a record of who wrote the payload: framework writers
+/// stamp it on insert, and [`release_quarantined_insecurely`] re-stamps the
+/// reviewed rows it releases. It does not verify the payload's content.
 ///
 /// `Debug` shows the row's metadata and the payload's size, never the
 /// payload itself.

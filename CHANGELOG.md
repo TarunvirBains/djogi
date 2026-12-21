@@ -227,9 +227,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of re-queuing it; `djogi-outbox-relay` quarantines every
   unverified `pending` / `processing` row at startup. `OutboxRow` gains
   `payload_version`, is `#[non_exhaustive]` (only `claim_pending` builds
-  one, so a `Publisher` receives current-version payloads only; the version
-  is a compatibility check on the writer, not a verification of the
-  payload's content) and its `Debug` omits the payload. New
+  one, so a `Publisher` receives only rows whose version is at least
+  `PAYLOAD_VERSION`; the version is the payload format a row is stamped
+  with — `release_quarantined_insecurely` re-stamps the reviewed rows it
+  releases — not a verification of the payload's content) and its `Debug`
+  omits the payload. New
   `worker::quarantine_unverified`, `worker::quarantined_rows`,
   `worker::purge_unverified` and
   `worker::release_quarantined_insecurely` serve remediation. A release runs
@@ -301,7 +303,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and rejects `#[model(watermark_field = "...")]` (#515).
 
 - **Outbox payloads come from `EventPayload`.** `#[model(events)]` now
-  implements the new `djogi::outbox::EventPayload` trait, and
+  implements the new `djogi::outbox::EventPayload` trait for a storage
+  owner with a primary key (a keyless `pk = None` model has no `Model`
+  impl and builds no payload), and
   `outbox::emit_event` / `emit_save_events_batch` take `T: EventPayload`
   instead of `T: Model + Serialize`, so single-row and batched events build
   each payload the same way. The payload of a model without encrypted
