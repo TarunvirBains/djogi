@@ -141,10 +141,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[model(fts = ...)]` generates is listed among its table's columns), a
   bare name two relations of one query level expose, which PostgreSQL
   rejects as ambiguous (`AmbiguousColumn`), and any string that is not a
-  plain, optionally qualified identifier (`InvalidReference`) — a padded,
-  quoted, cast or commented spelling, an expression, or a name PostgreSQL
-  would truncate, any of which PostgreSQL could still resolve to an
-  encrypted column. The hidden `OrderExpr::__from_macro_column` constructor
+  column name as PostgreSQL reads one (`InvalidReference`) — a padded,
+  cast or commented spelling, an expression, or a name PostgreSQL would
+  truncate, any of which PostgreSQL could still resolve to an encrypted
+  column. A column name may be double-quoted and qualified by its relation,
+  schema and catalog (`"region"`, `sales.region`, `public.sales.region`):
+  an unquoted part folds to lowercase and a quoted part compares exactly,
+  so grouping-set columns keep the spellings PostgreSQL accepts. The hidden `OrderExpr::__from_macro_column` constructor
   now panics on such text, like the hidden field-handle constructors.
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`

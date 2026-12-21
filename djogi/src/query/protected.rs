@@ -39,15 +39,20 @@
 //! folds an unquoted identifier's ASCII letters to lowercase, so every name
 //! compares ASCII case-insensitively: `TOKEN` refers to the column `token`.
 //!
-//! - Every reference must have the shape generated SQL addresses unquoted:
-//!   a name — an ASCII letter or underscore followed by ASCII letters,
-//!   digits or underscores, at most 63 bytes — optionally qualified by one
-//!   such name. Anything else (whitespace, quotes, an expression, a cast, a
-//!   comment, a longer name PostgreSQL would truncate) is SQL text, not a
-//!   column name, and fails closed with
-//!   [`ProtectedOperandError::InvalidReference`]: PostgreSQL could resolve
-//!   it to a column the comparison below never saw. Arbitrary SQL belongs
-//!   on the raw SQL surface.
+//! - Every reference must be a column name as PostgreSQL reads one: up to
+//!   four parts joined by `.` with nothing between them —
+//!   `[[catalog.]schema.]relation.column` — each an unquoted identifier (an
+//!   ASCII letter or underscore followed by ASCII letters, digits or
+//!   underscores, at most 63 bytes) or a non-empty double-quoted one of at
+//!   most 63 bytes. An unquoted part folds to lowercase; a quoted part
+//!   compares exactly, so `"token"` names `token` while `"TOKEN"` names no
+//!   column generated SQL creates. A schema-qualified relation is a table
+//!   the statement reads under its own name, never an alias or a CTE.
+//!   Anything else (whitespace, an expression, a cast, a comment, a longer
+//!   name PostgreSQL would truncate) is SQL text, not a column name, and
+//!   fails closed with [`ProtectedOperandError::InvalidReference`]:
+//!   PostgreSQL could resolve it to a column the comparison below never
+//!   saw. Arbitrary SQL belongs on the raw SQL surface.
 //! - A relation is visible under the name the statement gives it: an alias
 //!   hides the table it aliases, so a table that happens to be named like
 //!   another relation's alias (`l`, `r`, `t`, `cte`, `rel_<column>`) never
@@ -258,14 +263,16 @@ pub enum ProtectedOperandError {
         /// How the query used it.
         usage: OperandUse,
     },
-    /// A column reference is not a plain, optionally qualified identifier,
-    /// so it is SQL text PostgreSQL could resolve to any column. The text is
+    /// A column reference is not a column name as PostgreSQL reads one —
+    /// up to four dot-separated parts, each an unquoted identifier or a
+    /// double-quoted one — so it is SQL text PostgreSQL could resolve to any
+    /// column. The text is
     /// not repeated: it can carry anything.
     #[error(
         "a column reference used as {usage} in a query on `{model}` (table `{table}`) is not \
-         a plain identifier — an ASCII letter or underscore followed by ASCII letters, digits \
-         or underscores, at most 63 bytes, optionally qualified by one such name — so it \
-         cannot be classified; SQL text belongs on the raw SQL surface"
+         a column name — up to four parts joined by `.`, each an ASCII letter or underscore \
+         followed by ASCII letters, digits or underscores, or a double-quoted name, at most 63 \
+         bytes — so it cannot be classified; SQL text belongs on the raw SQL surface"
     )]
     #[non_exhaustive]
     InvalidReference {
@@ -460,6 +467,12 @@ impl Relation {
             name: RelationName::Fixed(name),
             columns: Columns::Opaque,
         }
+    }
+
+    /// Whether this is a table the statement reads under its own name, the
+    /// only kind of relation a schema-qualified name can reach.
+    fn is_own_table(&self) -> bool {
+        matches!(&self.columns, Columns::Table(storage) if self.name.spells(storage.table))
     }
 
     fn find(&self, column: &str) -> Found {
@@ -713,28 +726,46 @@ impl OperandScope {
     /// Resolve `reference`, a name of the given kind, as PostgreSQL resolves
     /// the SQL the statement renders it into.
     fn resolve(&self, reference: &'static str, kind: NameKind) -> Resolution {
-        let Some((qualifier, column)) = parse_reference(reference) else {
+        let Some(Reference {
+            qualifier,
+            column,
+            schema_qualified,
+        }) = parse_reference(reference)
+        else {
             return Resolution::Invalid;
         };
         let qualifier = match (qualifier, kind, self.fields) {
             (Some(qualifier), _, _) => Some(qualifier),
-            (None, NameKind::Field, FieldNames::Qualified(qualifier)) => Some(qualifier),
+            (None, NameKind::Field, FieldNames::Qualified(qualifier)) => {
+                Some(Part::Name(qualifier))
+            }
             (None, _, _) => None,
         };
-        match qualifier {
-            Some(qualifier) => self.resolve_qualified(qualifier, column),
-            None => self.resolve_bare(column),
+        match (qualifier, column) {
+            (Some(Part::Name(qualifier)), column) => {
+                self.resolve_qualified(qualifier, column, schema_qualified)
+            }
+            (Some(Part::Foreign), _) => Resolution::Unresolved,
+            (None, Part::Name(column)) => self.resolve_bare(column),
+            (None, Part::Foreign) => Resolution::Unknown,
         }
     }
 
     /// `qualifier.column`: the nearest level with a relation named
-    /// `qualifier` decides, with no fallback to an outer one.
-    fn resolve_qualified(&self, qualifier: &str, column: &str) -> Resolution {
+    /// `qualifier` decides, with no fallback to an outer one. A
+    /// schema-qualified name (`schema.qualifier.column`) reaches only a
+    /// table the statement reads under its own name — never an alias, a
+    /// CTE or another derived relation — as in PostgreSQL.
+    fn resolve_qualified(
+        &self,
+        qualifier: &str,
+        column: Part<'_>,
+        schema_qualified: bool,
+    ) -> Resolution {
         for level in self.levels.iter().rev() {
-            let mut named = level
-                .relations
-                .iter()
-                .filter(|relation| relation.name.spells(qualifier));
+            let mut named = level.relations.iter().filter(|relation| {
+                relation.name.spells(qualifier) && (!schema_qualified || relation.is_own_table())
+            });
             let Some(relation) = named.next() else {
                 continue;
             };
@@ -743,6 +774,9 @@ impl OperandScope {
             if named.next().is_some() {
                 return Resolution::Ambiguous;
             }
+            let Part::Name(column) = column else {
+                return Resolution::Unknown;
+            };
             return match relation.find(column) {
                 Found::Column(storage, declared) => Resolution::Column(storage, declared),
                 Found::Plain | Found::Unrecorded => Resolution::Plain,
@@ -788,16 +822,98 @@ impl OperandScope {
     }
 }
 
-/// `reference` split into its optional qualifier and its column, when both
-/// have the shape generated SQL addresses unquoted (see the module docs).
-fn parse_reference(reference: &str) -> Option<(Option<&str>, &str)> {
+/// One dot-separated part of a column reference, as PostgreSQL reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part<'a> {
+    /// A name generated SQL can spell: an unquoted identifier, which
+    /// PostgreSQL folds to lowercase and so compares ASCII
+    /// case-insensitively, or a double-quoted one spelling such a name in
+    /// lowercase, which therefore compares the same way.
+    Name(&'a str),
+    /// A double-quoted identifier no unquoted name folds to — it has an
+    /// uppercase letter, an escaped quote or a character an unquoted name
+    /// cannot hold. Generated SQL names every table, alias and column
+    /// unquoted, so no relation or column it renders is named this.
+    Foreign,
+}
+
+/// A column reference read as PostgreSQL reads one:
+/// `[[catalog.]schema.]relation.column`, or a bare `column`.
+struct Reference<'a> {
+    /// The relation part, when the reference names one.
+    qualifier: Option<Part<'a>>,
+    /// The column part.
+    column: Part<'a>,
+    /// Whether a schema (and perhaps a catalog) qualifies the relation.
+    schema_qualified: bool,
+}
+
+/// Read `reference` part by part, a byte at a time: at most four parts
+/// joined by `.` with nothing between them, each an unquoted identifier —
+/// an ASCII letter or underscore followed by ASCII letters, digits or
+/// underscores, at most 63 bytes — or a non-empty double-quoted identifier
+/// of at most 63 bytes, in which `""` stands for one `"`. `None` for
+/// anything else (see the module docs).
+fn parse_reference(reference: &str) -> Option<Reference<'_>> {
     let plain = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
-    match reference.split_once('.') {
-        Some((qualifier, column)) => {
-            (plain(qualifier) && plain(column)).then_some((Some(qualifier), column))
+    let bytes = reference.as_bytes();
+    let mut parts: Vec<Part<'_>> = Vec::with_capacity(2);
+    let mut at = 0;
+    loop {
+        if parts.len() == 4 {
+            return None;
         }
-        None => plain(reference).then_some((None, reference)),
+        let part = if bytes.get(at) == Some(&b'"') {
+            let start = at + 1;
+            let mut end = start;
+            let mut escaped = false;
+            loop {
+                match bytes.get(end)? {
+                    b'"' if bytes.get(end + 1) == Some(&b'"') => {
+                        escaped = true;
+                        end += 2;
+                    }
+                    b'"' => break,
+                    _ => end += 1,
+                }
+            }
+            let content = &reference[start..end];
+            at = end + 1;
+            // PostgreSQL refuses an empty quoted name and truncates a long
+            // one, which could then match a name it did not spell.
+            if content.is_empty() || content.len() > 63 {
+                return None;
+            }
+            if !escaped && plain(content) && !content.bytes().any(|b| b.is_ascii_uppercase()) {
+                Part::Name(content)
+            } else {
+                Part::Foreign
+            }
+        } else {
+            let start = at;
+            while at < bytes.len() && bytes[at] != b'.' {
+                at += 1;
+            }
+            let name = &reference[start..at];
+            if !plain(name) {
+                return None;
+            }
+            Part::Name(name)
+        };
+        parts.push(part);
+        match bytes.get(at) {
+            None => break,
+            Some(b'.') => at += 1,
+            Some(_) => return None,
+        }
     }
+    let column = parts.pop()?;
+    let qualifier = parts.pop();
+    Some(Reference {
+        qualifier,
+        column,
+        schema_qualified: !parts.is_empty(),
+    })
 }
 
 enum Resolution {
@@ -902,7 +1018,7 @@ fn check_qualified(
     let subject = scope.subject;
     let valid = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
     let resolution = if valid(qualifier) && valid(column) {
-        scope.resolve_qualified(qualifier, column)
+        scope.resolve_qualified(qualifier, Part::Name(column), false)
     } else {
         Resolution::Invalid
     };
@@ -1998,10 +2114,72 @@ mod tests {
         );
     }
 
+    /// PostgreSQL reads a double-quoted part exactly and an unquoted one
+    /// folded to lowercase, and a column reference may name the relation's
+    /// schema and catalog too: each spelling resolves to the column it
+    /// names, and a quoted part no generated name folds to names nothing.
+    #[test]
+    fn quoted_and_schema_qualified_references_resolve_to_their_columns() {
+        let scope = OperandScope::of::<Vault>();
+        let grouping = |reference| check_column(&scope, reference, OperandUse::Grouping);
+        for plain in [
+            "\"label\"",
+            "vaults.\"label\"",
+            "\"vaults\".label",
+            "VAULTS.\"label\"",
+            "public.vaults.label",
+            "\"public\".\"vaults\".\"label\"",
+            "djogi_test.public.vaults.label",
+        ] {
+            assert_eq!(grouping(plain), Ok(()), "{plain}");
+        }
+        for encrypted in [
+            "\"token\"",
+            "vaults.\"token\"",
+            "public.vaults.token",
+            "\"public\".vaults.\"token\"",
+        ] {
+            assert_encrypted(grouping(encrypted), "token", OperandUse::Grouping);
+        }
+        for unknown in [
+            "\"TOKEN\"",
+            "\"Label\"",
+            "vaults.\"Token\"",
+            "\"lab\"\"el\"",
+        ] {
+            assert!(
+                matches!(
+                    grouping(unknown),
+                    Err(ProtectedOperandError::UnknownColumn { .. })
+                ),
+                "{unknown}"
+            );
+        }
+        assert!(matches!(
+            grouping("\"Vaults\".label"),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
+        // A schema qualifies a table the statement reads under its own name,
+        // never an alias.
+        let aliased = OperandScope::new(
+            Vault::__djogi_table_storage(),
+            vec![Relation::model_as::<Vault>("l")],
+            FieldNames::Bare,
+        );
+        assert_eq!(
+            check_column(&aliased, "l.label", OperandUse::Grouping),
+            Ok(())
+        );
+        assert!(matches!(
+            check_column(&aliased, "public.l.label", OperandUse::Grouping),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
+    }
+
     /// Every spelling PostgreSQL could resolve to a column without matching
-    /// a declared name — whitespace, quotes, expressions, casts, comments,
-    /// a name it would truncate, a doubly qualified name — fails closed,
-    /// and the refusal never repeats the text.
+    /// a declared name — whitespace, an empty or unterminated quoted name,
+    /// expressions, casts, comments, a name it would truncate, more than
+    /// four parts — fails closed, and the refusal never repeats the text.
     #[test]
     fn references_that_are_not_plain_identifiers_are_refused() {
         let scope = OperandScope::of::<Vault>();
@@ -2009,16 +2187,19 @@ mod tests {
         for reference in [
             "token ",
             " token",
-            "\"token\"",
-            "\"TOKEN\"",
+            "\"\"",
+            "\"token",
+            "\"token\"x",
+            "x\"token\"",
             "lower(token)",
             "token::text",
             "(token)",
             "token -- comment",
             "token/**/",
             "vaults . token",
-            "vaults.\"token\"",
-            "public.vaults.token",
+            "vaults.",
+            ".token",
+            "a.b.public.vaults.token",
             "1",
             "",
             "token,label",

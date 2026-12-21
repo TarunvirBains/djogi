@@ -2167,11 +2167,12 @@ async fn forged_operands_on_encrypted_columns_are_refused_before_sql(mut ctx: dj
 }
 
 /// A string operand PostgreSQL would resolve to an encrypted column without
-/// it matching the declared name — padded, quoted, inside an expression,
-/// cast, commented — is not a plain identifier and is refused, as is a name
-/// no table in the query declares, qualified or not. Each is refused before
-/// any SQL, a `none()` queryset included, and the refusal never repeats the
-/// rejected text.
+/// it matching the declared name — padded, inside an expression, cast,
+/// commented — is not a column name and is refused, as is a name no table
+/// in the query declares, qualified or not, while a quoted or qualified
+/// spelling of the encrypted column is refused as that column. Each is
+/// refused before any SQL, a `none()` queryset included, and the refusal
+/// never repeats the rejected text.
 #[djogi::djogi_test(sync_models = [SecretBox])]
 async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djogi::DjogiContext) {
     use djogi::query::{Direction, NullsOrder, OrderExpr, ProtectedOperandError};
@@ -2185,6 +2186,16 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
             other => {
                 panic!("expected an invalid-reference refusal for {rejected:?}, got {other:?}")
             }
+        }
+    }
+    #[track_caller]
+    fn encrypted<T: std::fmt::Debug>(result: Result<T, DjogiError>, spelling: &str) {
+        match result {
+            Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                ..
+            })) => {}
+            other => panic!("expected {spelling:?} refused as `token`, got {other:?}"),
         }
     }
     #[track_caller]
@@ -2204,7 +2215,6 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
     for spelling in [
         "token ",
         " token",
-        "\"token\"",
         "lower(token)",
         "token::text",
         "(token)",
@@ -2234,10 +2244,36 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
         });
         assert!(constructed.is_err(), "{spelling:?} built an ordering");
     }
+    // Spelled as PostgreSQL reads a column name — quoted, or qualified by
+    // the table or its schema — the reference names `token` itself.
+    for spelling in [
+        "\"token\"",
+        "secret_box_371.\"token\"",
+        "public.secret_box_371.token",
+    ] {
+        for qs in [SecretBox::objects(), SecretBox::objects().none()] {
+            encrypted(
+                qs.clone()
+                    .group_by_sets(|_| [spelling])
+                    .annotate(|f| f.id().count())
+                    .fetch_all(&mut ctx)
+                    .await,
+                spelling,
+            );
+            encrypted(
+                qs.grouping_sets(|_| vec![vec![spelling]])
+                    .annotate(|f| f.id().count())
+                    .fetch_all(&mut ctx)
+                    .await,
+                spelling,
+            );
+        }
+    }
     for name in [
         "no_such_column",
         "secret_box_371.no_such_column",
         "elsewhere.token",
+        "\"TOKEN\"",
     ] {
         for qs in [SecretBox::objects(), SecretBox::objects().none()] {
             unknown(

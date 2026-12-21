@@ -177,11 +177,16 @@ query (a lateral join's outer relation, a CTE, a `MERGE` source) exposes only
 the columns it projects. Unquoted names fold case, so `TOKEN` names `token`.
 A reference that cannot be classified is refused rather than trusted:
 
-- a string that is not a plain, optionally qualified identifier — padded
-  (`"token "`), quoted (`"\"token\""`), an expression (`"lower(token)"`), a
-  cast, a comment, a name longer than PostgreSQL keeps — is SQL text
-  PostgreSQL could still resolve to `token`, so it fails with
-  `ProtectedOperandError::InvalidReference`, which does not repeat the text.
+- a string that is not a column name as PostgreSQL reads one — padded
+  (`"token "`), an expression (`"lower(token)"`), a cast, a comment, a name
+  longer than PostgreSQL keeps — is SQL text PostgreSQL could still resolve
+  to `token`, so it fails with `ProtectedOperandError::InvalidReference`,
+  which does not repeat the text. A column name may be double-quoted and
+  qualified by its relation, schema and catalog, as in SQL
+  (`"\"token\""`, `"accounts.token"`, `"public.accounts.token"` all name
+  `token`): an unquoted part folds to lowercase and a quoted part compares
+  exactly, and a schema-qualified relation is a table the statement reads
+  under its own name.
   The hidden ordering constructor refuses such text when it is built, as the
   hidden field-handle constructors do;
 - a name no relation in scope exposes, bare or qualified, fails with

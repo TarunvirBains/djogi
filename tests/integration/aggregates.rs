@@ -297,6 +297,50 @@ async fn group_by_sets_emits_union_of_single_column_sets(mut ctx: djogi::DjogiCo
     assert_eq!(sums, vec![20, 30, 100, 110]);
 }
 
+/// Grouping-set columns keep the spellings PostgreSQL reads as column
+/// names: double-quoted, qualified by the table, or by its schema too.
+/// Each spelling groups exactly as the bare names above do.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn grouping_sets_accept_quoted_and_qualified_column_names(mut ctx: djogi::DjogiContext) {
+    for o in [
+        order(1, 10, "ok", 10),
+        order(1, 11, "pending", 20),
+        order(2, 20, "ok", 100),
+    ] {
+        Order::create(&mut ctx, o).await.expect("create order");
+    }
+
+    for spelling in [
+        ["\"org_id\"", "\"status\""],
+        ["orders_aggregate.org_id", "public.orders_aggregate.status"],
+        [
+            "\"orders_aggregate\".org_id",
+            "public.\"orders_aggregate\".\"status\"",
+        ],
+    ] {
+        let rows: Vec<((), i64)> = Order::objects()
+            .group_by_sets(move |_| spelling)
+            .annotate(|f| f.amount().sum())
+            .fetch_all(&mut ctx)
+            .await
+            .unwrap_or_else(|e| panic!("{spelling:?}: {e:?}"));
+        let mut sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+        sums.sort();
+        assert_eq!(sums, vec![20, 30, 100, 110], "{spelling:?}");
+    }
+
+    let rows: Vec<((), i64)> = Order::objects()
+        .grouping_sets(|_| vec![vec!["\"org_id\"", "public.orders_aggregate.status"], vec![]])
+        .annotate(|f| f.amount().sum())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("multi-column grouping sets with quoted and qualified names");
+    let mut sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+    sums.sort();
+    // (1, ok) = 10, (1, pending) = 20, (2, ok) = 100, and the grand total.
+    assert_eq!(sums, vec![10, 20, 100, 130]);
+}
+
 // ---------------------------------------------------------------------------
 // Scenario 6 — windowed aggregate (running total)
 // ---------------------------------------------------------------------------
