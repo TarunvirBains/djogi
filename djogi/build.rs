@@ -1005,16 +1005,20 @@ fn json_is_geography_index_metadata_upgrade(
     let JsonValue::Array(table_columns) = json_field(table, "columns") else {
         return false;
     };
-    table_columns.iter().any(|candidate| {
-        let JsonValue::Object(candidate) = candidate else {
-            return false;
-        };
-        json_is_str(json_field(candidate, "name"), column_name)
-            && matches!(
+    // The first column of that name decides, as in the typed predicate.
+    table_columns
+        .iter()
+        .filter_map(|candidate| match candidate {
+            JsonValue::Object(candidate) => Some(candidate),
+            _ => None,
+        })
+        .find(|candidate| json_is_str(json_field(candidate, "name"), column_name))
+        .is_some_and(|candidate| {
+            matches!(
                 json_field(candidate, "sql_type"),
                 JsonValue::String(sql_type) if is_scalar_geography_sql_type(sql_type)
             )
-    })
+        })
 }
 
 /// `obj[key]`, reading an absent key as `null`: for an optional field an
