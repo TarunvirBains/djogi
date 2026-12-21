@@ -63,6 +63,11 @@ pub(crate) struct CteCycle {
 /// namespace.
 type CteRender = Box<dyn Fn(&[CteDeclaration]) -> Result<SqlAccumulator, DjogiError> + Send + Sync>;
 
+/// Checks a CTE body passes whatever CTEs its statement declares: its shape,
+/// and for a set operation the refusal to deduplicate an encrypted
+/// projection. Run when the term is added.
+type CteGate = Box<dyn Fn() -> Result<(), DjogiError> + Send + Sync>;
+
 /// Validates a CTE body's column operands against columns encrypted at rest,
 /// given the CTE declarations visible inside it.
 type CteCheck =
@@ -76,9 +81,11 @@ pub(crate) struct CteTerm {
     pub(crate) name: &'static str,
     pub(crate) recursive: bool,
     pub(crate) body: CteRender,
-    /// Validates the body in the scope the statement renders it in. Run when
-    /// the term is added — with the declarations visible so far — and by
-    /// every terminal, once the statement's whole `WITH` clause is known.
+    /// Validates the body in the scope the statement renders it in. Run by
+    /// every terminal, once the statement's whole `WITH` clause is known: a
+    /// recursive term makes every name visible in every body, so a body may
+    /// read a term declared after it, and what its references resolve to is
+    /// settled only then.
     pub(crate) check: CteCheck,
     pub(crate) cycle: Option<CteCycle>,
 }
@@ -246,11 +253,13 @@ mod sealed {
     impl<M: super::Model> Sealed for super::SetOpQuerySet<M> {}
 }
 
-/// A CTE body ready to render, with its operand validation.
+/// A CTE body ready to render, with its operand validation and the checks
+/// it passes whatever CTEs its statement declares.
 #[doc(hidden)]
 pub struct CteBodyRecipe {
     render: CteRender,
     check: CteCheck,
+    gate: CteGate,
 }
 
 /// Sealed conversion trait for non-recursive CTE bodies.
@@ -259,9 +268,10 @@ pub struct CteBodyRecipe {
 /// [`QuerySet::with`](crate::query::QuerySet::with) and the bound is
 /// satisfied automatically.
 pub trait IntoCteBody<M: Model>: sealed::Sealed {
-    /// Turn the body into its rendering recipe and its operand validation,
+    /// Turn the body into its rendering recipe, its operand validation —
     /// which checks the body against columns encrypted at rest given the
-    /// CTE declarations visible inside it.
+    /// CTE declarations visible inside it — and the checks it passes
+    /// whatever CTEs its statement declares.
     #[doc(hidden)]
     fn into_cte_body_recipe(self) -> CteBodyRecipe;
 }
@@ -281,6 +291,9 @@ impl<M: Model + FromPgRow> IntoCteBody<M> for QuerySet<M> {
                     &checked,
                 )
             }),
+            // Every check of a queryset body resolves names, so all wait for
+            // the complete statement.
+            gate: Box::new(|| Ok(())),
         }
     }
 }
@@ -289,11 +302,15 @@ impl<M: Model + FromPgRow> IntoCteBody<M> for SetOpQuerySet<M> {
     fn into_cte_body_recipe(self) -> CteBodyRecipe {
         let body = std::sync::Arc::new(self);
         let checked = std::sync::Arc::clone(&body);
+        let shaped = std::sync::Arc::clone(&body);
         CteBodyRecipe {
             render: Box::new(move |ctes| build_set_op_select_with_ctes(&body, ctes)),
             // A body gets the set operation's whole terminal validation,
             // including its refusal to deduplicate an encrypted projection.
             check: Box::new(move |ctes| checked.check_terminal_with_ctes(ctes)),
+            // Its arms' shapes and the deduplication refusal depend on no
+            // CTE, so they are checked as soon as the body is added.
+            gate: Box::new(move || shaped.check_shape()),
         }
     }
 }
@@ -477,11 +494,14 @@ impl<M: Model> CteQuerySet<M> {
         ensure_cte_name_not_model_table(name, M::table_name())?;
         ensure_unique_term_name(&[], name)?;
         validate_cte_consumer(&consumer, "QuerySet::with(...)")?;
-        let CteBodyRecipe { render, check } = body.into_cte_body_recipe();
-        // The first term sees no other CTE; both run among the same ones.
-        let visible: Vec<CteDeclaration> = Vec::new();
-        check(&visible)?;
-        render(&visible)?;
+        let CteBodyRecipe {
+            render,
+            check,
+            gate,
+        } = body.into_cte_body_recipe();
+        // A later recursive term could make any name visible here, so only
+        // the checks no CTE can change run now; the terminal runs the rest.
+        gate()?;
         Ok(Self {
             terms: vec![CteTerm {
                 name,
@@ -534,10 +554,14 @@ impl<M: Model> CteQuerySet<M> {
         validate_cte_name(name)?;
         ensure_cte_name_not_model_table(name, M::table_name())?;
         ensure_unique_term_name(&self.terms, name)?;
-        let CteBodyRecipe { render, check } = body.into_cte_body_recipe();
-        let visible = self.declarations_visible_in(self.terms.len());
-        check(&visible)?;
-        render(&visible)?;
+        let CteBodyRecipe {
+            render,
+            check,
+            gate,
+        } = body.into_cte_body_recipe();
+        // A later recursive term could make any name visible here, so only
+        // the checks no CTE can change run now; the terminal runs the rest.
+        gate()?;
         self.terms.push(CteTerm {
             name,
             recursive: false,
@@ -615,17 +639,21 @@ impl<M: Model> CteQuerySet<M> {
             let (anchor, arm) = &*parts;
             build_recursive_cte_body(anchor, arm, name, ctes)
         });
-        // A recursive term makes the statement `WITH RECURSIVE`, so every
-        // term — this one included — is visible in its body.
-        let mut ctes = self.declarations_visible_in(self.terms.len());
-        ctes.push(CteDeclaration::new(
-            name,
-            M::__djogi_table_storage(),
-            <M as FromPgRow>::COLUMNS,
-            Vec::new(),
-        ));
-        check(&ctes)?;
-        render(&ctes)?;
+        // The join keys resolve in `t` and `cte`, which no other CTE can
+        // shadow, so they are checked now. The anchor and the arm's filter
+        // may read any term of the statement, later ones included; the
+        // terminal checks them once the `WITH` clause is complete.
+        {
+            use crate::query::OperandUse;
+            use crate::query::protected::check_column;
+            let arm_scope = recursive_arm_scope::<M>(name, &[]);
+            check_column(&arm_scope, table_col, OperandUse::JoinKey)?;
+            check_column(
+                &arm_scope.rendering_fields(FieldNames::Qualified(ARM_CTE_ALIAS)),
+                cte_col,
+                OperandUse::JoinKey,
+            )?;
+        }
         self.terms.push(CteTerm {
             name,
             recursive: true,
@@ -2560,14 +2588,24 @@ mod namespace_tests {
                 .expect("valid self-edge")
                 .filter(move |_| condition())
         };
+        // The arm's filter is checked once the statement is complete, by its
+        // terminal, among `t` and `cte`.
         let walk = |arm: RecursiveArm<Vault>| {
-            QuerySet::<Vault>::new().with_recursive("walk", QuerySet::<Vault>::new(), arm)
+            QuerySet::<Vault>::new()
+                .with_recursive("walk", QuerySet::<Vault>::new(), arm)
+                .expect("added")
+                .from_cte("walk")
+                .expect("declared")
         };
-        assert!(walk(arm(|| leaf("cte.label"))).is_ok());
-        assert!(walk(arm(|| leaf("t.label"))).is_ok());
-        // `cte.token` and `t.secret` are encrypted wherever they are read.
+        assert_eq!(walk(arm(|| leaf("cte.label"))).check_operands(), Ok(()));
+        assert_eq!(walk(arm(|| leaf("t.label"))).check_operands(), Ok(()));
+        // `cte.token` is encrypted wherever it is read.
         assert!(matches!(
-            walk(arm(|| leaf("cte.token"))),
+            walk(arm(|| leaf("cte.token"))).check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        assert!(matches!(
+            walk(arm(|| leaf("cte.token"))).__sql_for_test(),
             Err(DjogiError::ProtectedOperand(
                 ProtectedOperandError::EncryptedColumn { .. }
             ))
@@ -2581,10 +2619,8 @@ mod namespace_tests {
             )
         };
         assert!(matches!(
-            walk(arm(bare)),
-            Err(DjogiError::ProtectedOperand(
-                ProtectedOperandError::AmbiguousColumn { .. }
-            ))
+            walk(arm(bare)).check_operands(),
+            Err(ProtectedOperandError::AmbiguousColumn { .. })
         ));
     }
 
@@ -2684,6 +2720,75 @@ mod namespace_tests {
             })
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
+    fn a_body_may_read_a_recursive_term_declared_after_it() {
+        // `WITH RECURSIVE named AS (... EXISTS (SELECT 1 FROM walk WHERE
+        // is_cycle = $1)), walk AS (...) CYCLE ...`: a recursive term makes
+        // every name visible in every body, later ones included.
+        let arm = RecursiveArm::<Shadowed>::referencing("walk")
+            .join_on("id", "id")
+            .expect("valid self-edge");
+        let statement = QuerySet::<Shadowed>::new()
+            .with(
+                "named",
+                QuerySet::<Shadowed>::new().filter(|_| exists_cycle_row()),
+            )
+            .expect("the body may read a later term")
+            .with_recursive("walk", QuerySet::<Shadowed>::new(), arm)
+            .expect("recursive term")
+            .cycle(&["id"], "is_cycle", "path")
+            .expect("cycle")
+            .from_cte("named")
+            .expect("declared");
+        assert_eq!(statement.check_operands(), Ok(()));
+        let sql = statement.__sql_for_test().expect("renders");
+        assert!(
+            sql.contains("EXISTS (SELECT 1 FROM walk WHERE is_cycle = $"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_later_terms_encrypted_column_is_refused_in_an_earlier_body() {
+        // The same forward reference reading the later term's `token`, which
+        // is encrypted, is refused once the statement is complete — though
+        // the physical table `walk` holds a plain `token`.
+        let token_compared = || {
+            let inner: QuerySet<WalkTable> = QuerySet::new().filter(|_| leaf("token"));
+            Condition::Expr(Exists::new(inner).as_expr())
+        };
+        let statement = QuerySet::<Vault>::new()
+            .with(
+                "named",
+                QuerySet::<Vault>::new().filter(move |_| token_compared()),
+            )
+            .expect("added")
+            .with_recursive("walk", QuerySet::<Vault>::new(), walk_arm())
+            .expect("recursive term")
+            .from_cte("named")
+            .expect("declared");
+        assert!(
+            matches!(
+                statement.check_operands(),
+                Err(ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                })
+            ),
+            "{:?}",
+            statement.check_operands()
+        );
+        assert!(matches!(
+            statement.__sql_for_test(),
+            Err(DjogiError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                }
+            ))
+        ));
     }
 
     #[test]

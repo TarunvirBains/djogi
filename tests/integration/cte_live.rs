@@ -254,3 +254,59 @@ async fn a_later_body_reads_an_earlier_terms_cycle_mark(mut ctx: djogi::DjogiCon
         .expect("count with a cycle");
     assert_eq!(after, 3);
 }
+
+/// The same statement with the later body declared first: `named` reads
+/// the cycle mark of `ancestors`, a recursive term declared after it, which
+/// `WITH RECURSIVE` makes visible to every body.
+fn nodes_once_a_cycle_is_found_declared_first(
+    leaf: &TreeNode,
+) -> djogi::query::CteQuerySet<TreeNode> {
+    let leaf_id = leaf.id;
+    let anchor = TreeNode::objects().filter(move |f| f.id().eq(leaf_id));
+    let up = RecursiveArm::<TreeNode>::referencing("ancestors")
+        .join_on("id", "parent_id")
+        .expect("join_on");
+    TreeNode::objects()
+        .with(
+            "named",
+            TreeNode::objects().filter_expr(|_| {
+                Exists::new(AncestorsTable::objects().filter_struct(
+                    djogi::FilterClause::from_lookup("is_cycle", Lookup::Eq(true)).into_condition(),
+                ))
+                .as_expr()
+            }),
+        )
+        .expect("a body may read a recursive term declared after it")
+        .with_recursive("ancestors", anchor, up)
+        .expect("with_recursive")
+        .cycle(&["id"], "is_cycle", "cycle_path")
+        .expect("cycle")
+        .from_cte("named")
+        .expect("from_cte")
+}
+
+#[djogi::djogi_test(sync_models = [TreeNode])]
+async fn an_earlier_body_reads_a_later_terms_cycle_mark(mut ctx: djogi::DjogiContext) {
+    let leaf = seed_chain(&mut ctx).await;
+
+    let before = nodes_once_a_cycle_is_found_declared_first(&leaf)
+        .count(&mut ctx)
+        .await
+        .expect("count without a cycle");
+    assert_eq!(before, 0);
+
+    let mut root = TreeNode::objects()
+        .filter(|f| f.parent_id().is_null())
+        .first(&mut ctx)
+        .await
+        .expect("query root")
+        .expect("root exists");
+    root.parent_id = Some(leaf.id.as_i64());
+    root.save(&mut ctx).await.expect("close cycle");
+
+    let after = nodes_once_a_cycle_is_found_declared_first(&leaf)
+        .count(&mut ctx)
+        .await
+        .expect("count with a cycle");
+    assert_eq!(after, 3);
+}

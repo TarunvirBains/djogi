@@ -235,6 +235,34 @@ impl<T: Model + FromPgRow> SetOpQuerySet<T> {
         check_orderings(&output, &self.ordering)
     }
 
+    /// The checks a set operation passes whatever namespace it renders in:
+    /// each arm's shape and the outer ordering at every nesting level, and
+    /// the refusal to deduplicate an encrypted projection. A CTE body runs
+    /// them when it is added; its operand checks wait until the statement's
+    /// `WITH` clause is complete.
+    pub(crate) fn check_shape(&self) -> Result<(), DjogiError> {
+        self.check_arm_shapes()?;
+        if self.deduplicates() {
+            crate::query::protected::check_projection(
+                T::__djogi_table_storage(),
+                <T as FromPgRow>::COLUMNS,
+                crate::query::protected::OperandUse::SetOperation,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn check_arm_shapes(&self) -> Result<(), DjogiError> {
+        validate_outer_ordering::<T>(&self.ordering)?;
+        for (arm, side) in [(&self.left, "left"), (&self.right, "right")] {
+            match arm {
+                SetOpArm::QuerySet(qs) => validate_arm(qs, side)?,
+                SetOpArm::Nested(nested) => nested.check_arm_shapes()?,
+            }
+        }
+        Ok(())
+    }
+
     /// Whether this operation or a nested one deduplicates rows.
     fn deduplicates(&self) -> bool {
         let nested = |arm: &SetOpArm<T>| match arm {
