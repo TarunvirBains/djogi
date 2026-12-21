@@ -63,6 +63,22 @@ impl MultiLineString {
     }
 
     /// Decode an EWKB buffer into a `MultiLineString`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GeoError::MalformedEwkb`] when the buffer is truncated, is not
+    /// little-endian, carries a different geometry type, contains an invalid
+    /// coordinate or an invalid decoded geometry, or declares more elements than
+    /// the remaining bytes can hold. Each declared count is checked against the
+    /// remaining input before storage for its elements is reserved, so memory
+    /// use stays proportional to the input size. Returns
+    /// [`GeoError::UnexpectedSrid`] when the SRID is not 4326.
+    ///
+    /// Only two-dimensional values are accepted: a geometry with Z or M ordinates
+    /// carries a different type word and is rejected as a different geometry type.
+    /// An empty `MultiLineString` fails the same validation as
+    /// [`MultiLineString::new`], so an empty geography is an error rather than an
+    /// empty value.
     pub fn from_ewkb_bytes(bytes: &[u8]) -> Result<Self, GeoError> {
         ewkb::decode_multilinestring(bytes)
     }

@@ -240,10 +240,9 @@ Place::objects()
 
 ## Non-point geometries (Phase 6.5)
 
-`GeoPoint` is one of six `GeographyValue` types Djogi ships. Each has a
-manual EWKB codec in `djogi::geo::ewkb` and a `postgres_types::{ToSql,
-FromSql}` impl against the matching PostGIS `GEOGRAPHY(<subtype>, 4326)`
-column type.
+`GeoPoint` is one of six `GeographyValue` types Djogi ships. Each has an
+in-crate EWKB codec and a `postgres_types::{ToSql, FromSql}` impl against
+the matching PostGIS `GEOGRAPHY(<subtype>, 4326)` column type.
 
 | Rust type | PostGIS subtype |
 |---|---|
@@ -285,6 +284,27 @@ The macro's `Geography` descriptor emits `FieldSqlType::Geography {
 subtype: GeographySubtype::<Variant>, srid: 4326 }` automatically for each
 of these types; the same GiST `IndexSpec` is emitted (out-of-transaction,
 `extension_dependency = Some("postgis")`).
+
+### Decoding bytes you did not produce
+
+`from_ewkb_bytes` on `LineString`, `Polygon`, `MultiPoint`, `MultiLineString`
+and `MultiPolygon` checks each length header against the bytes that remain
+before reserving storage for its elements, and returns `GeoError::MalformedEwkb` when a
+header declares more elements than the buffer can hold. Memory use is
+proportional to the buffer you pass in, not to the counts it claims. The
+`FromSql` impls decode through the same path, so values read from a
+`geography` column get the same checks. `GeoPoint` is a fixed 25-byte value
+with no length header; it reports an out-of-range coordinate as
+`GeoError::InvalidLatitude` or `GeoError::InvalidLongitude` instead.
+
+Only a narrow subset of EWKB is accepted: little-endian, two-dimensional
+values with SRID 4326. Any other SRID is reported as
+`GeoError::UnexpectedSrid`. Geometries with Z or M ordinates are not
+supported; they carry a different type word and are rejected as
+`GeoError::MalformedEwkb`. Empty collections are rejected as `MalformedEwkb`
+too, by the same non-empty rules the constructors enforce (two points for a
+`LineString`, one ring for a `Polygon`, one member for each `Multi*` type), so
+an empty geography read from a column is an error rather than an empty value.
 
 ---
 

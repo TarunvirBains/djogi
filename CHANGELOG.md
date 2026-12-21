@@ -107,6 +107,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guard fires for all three wrapper permutations; one compile-pass fixture
   verifies canonical narrowing still compiles.
 
+### Security
+
+- EWKB decoding for `LineString`, `Polygon`, `MultiPoint`, `MultiLineString`
+  and `MultiPolygon` now validates every element count against the bytes that
+  remain, and reserves storage fallibly, before decoding the elements. A buffer
+  whose header declared up to about 4.29 billion points, rings or members could
+  previously make a decoder request tens of gigabytes at once (panicking or
+  aborting the process); such buffers are now rejected with
+  `GeoError::MalformedEwkb`. Valid geometries decode exactly as before (#507).
+
 ## [0.1.0-alpha.17] - 2026-06-15
 
 ### Added
