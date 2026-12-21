@@ -240,6 +240,9 @@ where
             // AnnotatedQuerySet::fetch_all, so a colliding alias produces
             // an ambiguous outer-WHERE at execute time.
             qs.aggregates.check_no_column_collision(T::COLUMNS)?;
+            if let Some(condition) = &qs.qualify {
+                condition.check_alias_names_no_column("", T::COLUMNS)?;
+            }
 
             // Pair-tuple aggregates are not legal on the single-Model
             // annotated path (would require pair-tuple `l.` / `r.`
@@ -338,6 +341,9 @@ where
             // the same spatial SQL builder that emits the __djogi_q
             // outer-WHERE wrap (djogi/src/query/sql.rs:1804-1813).
             qs.aggregates.check_no_column_collision(T::COLUMNS)?;
+            if let Some(condition) = &qs.qualify {
+                condition.check_alias_names_no_column("", T::COLUMNS)?;
+            }
 
             if qs.aggregates.requires_pair_tuple_scope()
                 || qs.aggregates.requires_closure_pair_join()

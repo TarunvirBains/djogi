@@ -1060,6 +1060,14 @@ where
             // Validate window/aggregate legality (alias presence, distinct
             // modifiers) before SQL build.
             aggregates.check_legality()?;
+            // The qualify wrap's rows expose each side's columns as
+            // `l_<column>` / `r_<column>`.
+            if let Some(condition) = &qualify {
+                condition
+                    .check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
+                condition
+                    .check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
+            }
 
             // Pre-build closure-pair-join requirement check. Replaces
             // an at-execute-time Postgres `42P01 missing FROM-clause`

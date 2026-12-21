@@ -109,3 +109,39 @@ async fn rank_and_dense_rank_handle_ties_differently(mut ctx: djogi::DjogiContex
     assert_eq!(rank_values, vec![1, 1, 3]);
     assert_eq!(dense_rank_values, vec![1, 1, 2]);
 }
+
+#[djogi::djogi_test(sync_models = [WindowElephant])]
+async fn a_qualify_alias_naming_a_model_column_is_refused(mut ctx: djogi::DjogiContext) {
+    seed_elephants(&mut ctx, &[(1, 100, "a1"), (1, 90, "a2")]).await;
+
+    // The condition comes from a window function outside the annotation
+    // tuple, aliased like the model's `score`: the outer `WHERE score <= $n`
+    // would compare the column, not a window annotation, so the terminal
+    // refuses it before any SQL.
+    let refused = WindowElephant::objects()
+        .annotate(|e| RowNumber::new().order_by(e.score().desc()).alias("rank"))
+        .qualify(|_| {
+            RowNumber::new()
+                .order_by(WindowElephantFields.score().desc())
+                .alias("score")
+                .lte(1)
+        })
+        .fetch_all(&mut ctx)
+        .await;
+    match refused {
+        Err(djogi::DjogiError::Validation(message)) => {
+            assert!(message.contains("`score`"), "{message}");
+        }
+        other => panic!("expected the `score` qualify refused, got {other:?}"),
+    }
+
+    // Qualifying on the annotation itself runs.
+    let top: Vec<(WindowElephant, i64)> = WindowElephant::objects()
+        .annotate(|e| RowNumber::new().order_by(e.score().desc()).alias("rank"))
+        .qualify(|rank| rank.lte(1))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("qualify on the annotation");
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0].0.label, "a1");
+}

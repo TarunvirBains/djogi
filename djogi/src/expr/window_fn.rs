@@ -82,6 +82,42 @@ impl QualifyOp {
 }
 
 impl QualifyCondition {
+    /// Refuse this condition when its alias names one of the columns the
+    /// statement's derived table `__djogi_q` exposes for the queried rows —
+    /// each of `columns` under `prefix` (empty for a model's own columns,
+    /// `l_` / `r_` for a pair side's). The outer `WHERE` names the alias
+    /// bare, so such a column — ciphertext included — would be compared
+    /// instead of a window annotation. A condition built from a window
+    /// function outside the annotation tuple can carry any alias, so the
+    /// tuple's own alias checks do not cover it. Every terminal that
+    /// renders a qualify wrap runs this before any SQL.
+    ///
+    /// # Errors
+    ///
+    /// [`DjogiError::Validation`](crate::DjogiError::Validation) naming the
+    /// alias.
+    pub(crate) fn check_alias_names_no_column(
+        &self,
+        prefix: &str,
+        columns: &[&str],
+    ) -> Result<(), crate::DjogiError> {
+        let (alias, prefix_bytes) = (self.alias.as_bytes(), prefix.as_bytes());
+        let names_a_column = columns.iter().any(|column| {
+            alias.len() == prefix_bytes.len() + column.len()
+                && alias[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
+                && alias[prefix_bytes.len()..].eq_ignore_ascii_case(column.as_bytes())
+        });
+        if names_a_column {
+            return Err(crate::DjogiError::Validation(format!(
+                "qualify condition names `{}`, a column of the queried rows rather than a \
+                 window annotation; give the window function its own alias and qualify on \
+                 that annotation",
+                self.alias
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn push_outer_where(&self, acc: &mut SqlAccumulator) {
         acc.push_sql(self.alias);
         acc.push_sql(" ");
@@ -1116,3 +1152,53 @@ impl_value_window_operands!(
     LagWindow,
     NthValueWindow
 );
+
+/// A `QUALIFY` condition renders its alias bare over the derived table
+/// `__djogi_q`, which also exposes the queried rows' columns: an alias
+/// naming one of them would compare the column, not the window annotation.
+#[cfg(test)]
+mod qualify_alias_tests {
+    use super::*;
+
+    fn rank_lte(alias: &'static str) -> QualifyCondition {
+        QualifyCondition {
+            alias,
+            op: QualifyOp::Lte,
+            value: QualifyValue::Int(3),
+        }
+    }
+
+    #[test]
+    fn an_alias_naming_a_column_of_the_rows_is_refused() {
+        let columns = ["id", "label", "token"];
+        assert!(
+            rank_lte("rank")
+                .check_alias_names_no_column("", &columns)
+                .is_ok()
+        );
+        for alias in ["token", "LABEL"] {
+            match rank_lte(alias).check_alias_names_no_column("", &columns) {
+                Err(crate::DjogiError::Validation(message)) => {
+                    assert!(message.contains(alias), "{message}");
+                }
+                other => panic!("expected `{alias}` refused, got {other:?}"),
+            }
+        }
+        // A pair's rows expose each side's columns under its prefix.
+        assert!(
+            rank_lte("l_token")
+                .check_alias_names_no_column("l_", &columns)
+                .is_err()
+        );
+        assert!(
+            rank_lte("l_token")
+                .check_alias_names_no_column("r_", &columns)
+                .is_ok()
+        );
+        assert!(
+            rank_lte("token")
+                .check_alias_names_no_column("l_", &columns)
+                .is_ok()
+        );
+    }
+}
