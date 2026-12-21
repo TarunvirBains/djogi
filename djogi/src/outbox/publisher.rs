@@ -43,9 +43,13 @@ use async_trait::async_trait;
 /// - Wrap a provider's own error in `PublishError::Provider` rather than
 ///   copying its text into a reason: the text can quote the payload.
 /// # Payload provenance
-/// A publisher only ever receives rows [`claim_pending`](super::worker::claim_pending)
-/// returned — `OutboxRow` cannot be built elsewhere — so every payload it
-/// sees carries the current payload version.
+/// The relay hands a publisher rows
+/// [`claim_pending`](super::worker::claim_pending) returned, whose
+/// `payload_version` is at least
+/// [`PAYLOAD_VERSION`](super::PAYLOAD_VERSION) — `OutboxRow` cannot be
+/// built elsewhere. The type does not hold that for every call: a claimed
+/// row's fields are public, so code holding one can change them, and any
+/// code may call [`publish`](Self::publish) with a row it holds.
 #[async_trait]
 pub trait Publisher: Send + Sync + 'static {
     /// Publish one outbox row. Called by the relay loop after `claim_pending`

@@ -233,13 +233,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of re-queuing it; `djogi-outbox-relay` quarantines every
   unverified `pending` / `processing` row at startup. `OutboxRow` gains
   `payload_version`, is `#[non_exhaustive]` (only `claim_pending` builds
-  one, so a `Publisher` receives only rows whose version is at least
-  `PAYLOAD_VERSION`; the version is the payload format a row is stamped
-  with — `release_quarantined_insecurely` re-stamps the reviewed rows it
-  releases — not a verification of the payload's content) and its `Debug`
-  omits the payload. New
-  `worker::quarantine_unverified`, `worker::quarantined_rows`,
-  `worker::purge_unverified` and
+  one, so the rows the relay hands a `Publisher` have a version of at least
+  `PAYLOAD_VERSION`, though code holding a row can change its public
+  fields; the version is the payload format a row is stamped with, which
+  `release_quarantined_insecurely` re-stamps on the reviewed rows it
+  releases, not a verification of the payload's content) and its `Debug`
+  omits the payload. New `worker::quarantine_unverified`,
+  `worker::quarantined_rows`, `worker::purge_unverified` and
   `worker::release_quarantined_insecurely` serve remediation. A release runs
   only on the table's storage owner — a proxy is refused, since the outbox
   belongs to the table — and only when no column of the table is encrypted

@@ -238,9 +238,12 @@ content. The worker never hands an unverified row to a publisher:
 - a retry (`mark_failed`) returns a row to `pending`, where the claim
   gate applies again.
 
-`OutboxRow` can only be built by `claim_pending`, so a `Publisher` —
-including one you write — only ever receives current-version payloads,
-and its `Debug` output shows the payload's size, never its content.
+`OutboxRow` can only be built by `claim_pending`, so the rows the relay
+hands a `Publisher` — including one you write — are current-version rows.
+That holds for the relay's path, not for every call: a claimed row is
+`Clone` with public fields, so code holding one can change them, and any
+code may call `Publisher::publish` with a row it holds. An `OutboxRow`'s
+`Debug` output shows the payload's size, never its content.
 
 Quarantined rows wait for an operator:
 

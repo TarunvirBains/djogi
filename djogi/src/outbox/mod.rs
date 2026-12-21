@@ -461,7 +461,10 @@ fn insert_sql(outbox_table: &str) -> String {
     message = "`{Self}` builds no outbox events of its own",
     label = "`{Self}` is not a `#[model(events)]` storage owner",
     note = "`#[model(events)]` implements `EventPayload` for a storage owner with a primary key \
-            that declares `events`; a proxy or a model without events builds no payload of its own"
+            that declares `events`; a proxy or a model without events builds no payload of its \
+            own. The trait follows the storage classification `#[model]` generates, so this \
+            refuses a type `#[model]` classified otherwise; it does not stop a hand-written \
+            implementation of that macro support, which is outside the supported surface"
 )]
 pub trait EventPayload: Model + sealed::Sealed {
     /// Build this row's outbox payload.
@@ -509,7 +512,10 @@ mod sealed {
         label = "classified `{Self}`",
         note = "`#[model(events)]` implements `EventPayload` for a storage owner with a primary \
                 key that declares `events`; a proxy, or a model without events, builds no \
-                payload of its own"
+                payload of its own. The sealed supertrait is met through the storage \
+                classification `#[model]` generates, so this refuses a type `#[model]` \
+                classified otherwise; it does not stop a hand-written implementation of that \
+                macro support, which is outside the supported surface"
     )]
     pub trait PublishesEvents {}
 

@@ -11,7 +11,7 @@ help: the trait `EventPayload` is not implemented for `QuietNote`
     |
   9 | pub struct QuietNote {
     | ^^^^^^^^^^^^^^^^^^^^
-    = note: `#[model(events)]` implements `EventPayload` for a storage owner with a primary key that declares `events`; a proxy or a model without events builds no payload of its own
+    = note: `#[model(events)]` implements `EventPayload` for a storage owner with a primary key that declares `events`; a proxy or a model without events builds no payload of its own. The trait follows the storage classification `#[model]` generates, so this refuses a type `#[model]` classified otherwise; it does not stop a hand-written implementation of that macro support, which is outside the supported surface
 note: required by a bound in `emit_event`
    --> djogi/src/outbox/mod.rs:218:28
     |

@@ -84,11 +84,15 @@ pub const MAX_RETRY_COUNT: i32 = 10;
 ///
 /// Only [`claim_pending`] constructs an `OutboxRow` (the type is
 /// `#[non_exhaustive]`), and it claims only rows whose `payload_version` is
-/// at least [`PAYLOAD_VERSION`], so a [`Publisher`](crate::outbox::Publisher)
-/// receives only such rows. The version is the payload format a row is
-/// stamped with, not a record of who wrote the payload: framework writers
-/// stamp it on insert, and [`release_quarantined_insecurely`] re-stamps the
-/// reviewed rows it releases. It does not verify the payload's content.
+/// at least [`PAYLOAD_VERSION`], so the rows the relay hands a
+/// [`Publisher`](crate::outbox::Publisher) carry such a version. That holds
+/// for the relay's path, not for every call: a claimed row is `Clone` with
+/// public fields, so code holding one can change them, and any code may
+/// call `Publisher::publish` with a row it holds. The version is the
+/// payload format a row is stamped with, not a record of who wrote the
+/// payload: framework writers stamp it on insert, and
+/// [`release_quarantined_insecurely`] re-stamps the reviewed rows it
+/// releases. It does not verify the payload's content.
 ///
 /// `Debug` shows the row's metadata and the payload's size, never the
 /// payload itself.
