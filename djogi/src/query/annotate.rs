@@ -1181,8 +1181,11 @@ where
                 qualify,
                 ..
             } = self;
-            crate::query::protected::check_queryset(&qs)?;
-            aggregates.__check_operands(&crate::query::protected::OperandScope::of::<T>())?;
+            // The statement renders `FROM <table> AS t`; the filter, ordering
+            // and annotations are validated where they render.
+            let scope = crate::query::sql::annotated_scope::<T>();
+            crate::query::protected::check_queryset_in(&scope, &qs)?;
+            aggregates.__check_operands(&scope)?;
             // Short-circuit: `QuerySet::none()` yields an empty result
             // with no SQL round trip — same contract as `fetch_all`.
             if qs.is_empty() {

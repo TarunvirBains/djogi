@@ -45,7 +45,7 @@ use crate::ident::check_user_supplied_ident;
 use crate::model::Model;
 use crate::pg::accumulator::{SqlAccumulator, as_params};
 use crate::pg::decode::FromPgRow;
-use crate::query::portable::SqlEmitContext;
+use crate::query::protected::{CteDeclaration, FieldNames, OperandScope, Relation};
 use crate::query::queryset::QuerySet;
 use crate::query::set_op::{SetOpQuerySet, build_set_op_select};
 
@@ -57,6 +57,14 @@ pub(crate) struct CteCycle {
     pub(crate) path_column: &'static str,
 }
 
+/// Renders a CTE body afresh on every call.
+type CteRender = Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync>;
+
+/// Validates a CTE body's column operands against columns encrypted at rest,
+/// given the CTE declarations visible inside it.
+type CteCheck =
+    Box<dyn Fn(&[CteDeclaration]) -> Result<(), crate::query::ProtectedOperandError> + Send + Sync>;
+
 /// One pending CTE term in a [`CteQuerySet<M>`].
 /// The body is stored as a rebuild recipe because emitted bind values live in
 /// `Box<dyn ToSql>` containers, which are not clonable. Each render reruns the
@@ -64,7 +72,11 @@ pub(crate) struct CteCycle {
 pub(crate) struct CteTerm {
     pub(crate) name: &'static str,
     pub(crate) recursive: bool,
-    pub(crate) body: Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync>,
+    pub(crate) body: CteRender,
+    /// Validates the body in the scope the statement renders it in. Run when
+    /// the term is added — with the declarations visible so far — and by
+    /// every terminal, once the statement's whole `WITH` clause is known.
+    pub(crate) check: CteCheck,
     pub(crate) cycle: Option<CteCycle>,
 }
 
@@ -228,46 +240,118 @@ mod sealed {
     impl<M: super::Model> Sealed for super::SetOpQuerySet<M> {}
 }
 
+/// A CTE body ready to render, with its operand validation.
+#[doc(hidden)]
+pub struct CteBodyRecipe {
+    render: CteRender,
+    check: CteCheck,
+}
+
 /// Sealed conversion trait for non-recursive CTE bodies.
 /// Adopters never implement this directly; they pass either a plain
 /// [`QuerySet<M>`] or a [`SetOpQuerySet<M>`] to
 /// [`QuerySet::with`](crate::query::QuerySet::with) and the bound is
 /// satisfied automatically.
 pub trait IntoCteBody<M: Model>: sealed::Sealed {
+    /// Turn the body into its rendering recipe and its operand validation,
+    /// which checks the body against columns encrypted at rest given the
+    /// CTE declarations visible inside it.
     #[doc(hidden)]
-    fn into_cte_body_recipe(
-        self,
-    ) -> Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync>;
-
-    /// Validate the body's column operands against columns encrypted at
-    /// rest; the CTE constructors call this before accepting the body.
-    #[doc(hidden)]
-    fn __check_operands(&self) -> Result<(), crate::query::ProtectedOperandError>;
+    fn into_cte_body_recipe(self) -> CteBodyRecipe;
 }
 
 impl<M: Model + FromPgRow> IntoCteBody<M> for QuerySet<M> {
-    fn into_cte_body_recipe(
-        self,
-    ) -> Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync> {
-        Box::new(move || build_cte_queryset_body(&self))
-    }
-
-    fn __check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
-        crate::query::protected::check_queryset(self)
+    fn into_cte_body_recipe(self) -> CteBodyRecipe {
+        let body = std::sync::Arc::new(self);
+        let checked = std::sync::Arc::clone(&body);
+        CteBodyRecipe {
+            render: Box::new(move || build_cte_queryset_body(&body)),
+            // The body selects from `M`'s table, which no CTE name shadows
+            // (see `ensure_cte_name_not_model_table`); the visible CTEs reach
+            // its subqueries.
+            check: Box::new(move |ctes| {
+                crate::query::protected::check_queryset_in(
+                    &crate::query::protected::OperandScope::of::<M>().with_ctes(ctes.to_vec()),
+                    &checked,
+                )
+            }),
+        }
     }
 }
 
 impl<M: Model + FromPgRow> IntoCteBody<M> for SetOpQuerySet<M> {
-    fn into_cte_body_recipe(
-        self,
-    ) -> Box<dyn Fn() -> Result<SqlAccumulator, DjogiError> + Send + Sync> {
-        Box::new(move || build_set_op_select(&self))
-    }
-
-    fn __check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
-        self.check_operands()
+    fn into_cte_body_recipe(self) -> CteBodyRecipe {
+        let body = std::sync::Arc::new(self);
+        let checked = std::sync::Arc::clone(&body);
+        CteBodyRecipe {
+            render: Box::new(move || build_set_op_select(&body)),
+            check: Box::new(move |ctes| checked.check_operands_with_ctes(ctes)),
+        }
     }
 }
+
+/// The declaration of the CTE `term` over `M`: every term projects `M`'s
+/// columns, and a `CYCLE` clause adds its mark and path.
+fn declaration<M: Model + FromPgRow>(term: &CteTerm) -> CteDeclaration {
+    let added = term
+        .cycle
+        .as_ref()
+        .map(|cycle| vec![cycle.mark_column, cycle.path_column])
+        .unwrap_or_default();
+    CteDeclaration::new(
+        term.name,
+        M::__djogi_table_storage(),
+        <M as FromPgRow>::COLUMNS,
+        added,
+    )
+}
+
+/// The CTE declarations visible inside the body of the term at `index` of
+/// `terms`: every term once any of them is recursive (the statement renders
+/// `WITH RECURSIVE`, where every name is visible in every body), otherwise
+/// the terms declared before it.
+fn declarations_visible_in<M: Model + FromPgRow>(
+    terms: &[CteTerm],
+    index: usize,
+) -> Vec<CteDeclaration> {
+    let visible = if terms.iter().any(|term| term.recursive) {
+        terms
+    } else {
+        &terms[..index]
+    };
+    visible.iter().map(declaration::<M>).collect()
+}
+
+/// The scope of a recursive arm, `FROM <table> t JOIN <name> cte ON ...
+/// WHERE ...`: `M`'s table under `t` and the CTE's own rows under `cte` —
+/// both aliases hide the names they alias — with the arm's column names
+/// qualified `t.`.
+fn recursive_arm_scope<M: Model + FromPgRow>(
+    name: &'static str,
+    ctes: &[CteDeclaration],
+) -> OperandScope {
+    let own = CteDeclaration::new(
+        name,
+        M::__djogi_table_storage(),
+        <M as FromPgRow>::COLUMNS,
+        Vec::new(),
+    );
+    OperandScope::new(
+        M::__djogi_table_storage(),
+        vec![
+            Relation::model_as::<M>(ARM_TABLE_ALIAS),
+            own.relation(ARM_CTE_ALIAS),
+        ],
+        FieldNames::Qualified(ARM_TABLE_ALIAS),
+    )
+    .with_ctes(ctes.to_vec())
+}
+
+/// The alias a recursive arm gives the model's table.
+const ARM_TABLE_ALIAS: &str = "t";
+
+/// The alias a recursive arm gives the CTE's own rows.
+const ARM_CTE_ALIAS: &str = "cte";
 
 /// The recursive term of a `WITH RECURSIVE` CTE.
 /// Build it with [`referencing`](Self::referencing), then
@@ -385,14 +469,15 @@ impl<M: Model> CteQuerySet<M> {
         ensure_cte_name_not_model_table(name, M::table_name())?;
         ensure_unique_term_name(&[], name)?;
         validate_cte_consumer(&consumer, "QuerySet::with(...)")?;
-        body.__check_operands()?;
-        let recipe = body.into_cte_body_recipe();
-        recipe()?;
+        let CteBodyRecipe { render, check } = body.into_cte_body_recipe();
+        check(&[])?;
+        render()?;
         Ok(Self {
             terms: vec![CteTerm {
                 name,
                 recursive: false,
-                body: recipe,
+                body: render,
+                check,
                 cycle: None,
             }],
             from: None,
@@ -432,17 +517,21 @@ impl<M: Model> CteQuerySet<M> {
         mut self,
         name: &'static str,
         body: B,
-    ) -> Result<Self, DjogiError> {
+    ) -> Result<Self, DjogiError>
+    where
+        M: FromPgRow,
+    {
         validate_cte_name(name)?;
         ensure_cte_name_not_model_table(name, M::table_name())?;
         ensure_unique_term_name(&self.terms, name)?;
-        body.__check_operands()?;
-        let recipe = body.into_cte_body_recipe();
-        recipe()?;
+        let CteBodyRecipe { render, check } = body.into_cte_body_recipe();
+        check(&self.declarations_visible_in(self.terms.len()))?;
+        render()?;
         self.terms.push(CteTerm {
             name,
             recursive: false,
-            body: recipe,
+            body: render,
+            check,
             cycle: None,
         });
         Ok(self)
@@ -492,23 +581,45 @@ impl<M: Model> CteQuerySet<M> {
         let (table_col, cte_col) = arm.join.expect("checked above");
         validate_recursive_join_columns::<M>(table_col, cte_col)?;
         validate_recursive_anchor(&anchor)?;
-        {
+        let parts = std::sync::Arc::new((anchor, arm));
+        let checked = std::sync::Arc::clone(&parts);
+        let check: CteCheck = Box::new(move |ctes| {
             use crate::query::OperandUse;
-            use crate::query::protected::{OperandScope, check_column, check_queryset};
-            check_queryset(&anchor)?;
-            check_queryset(&arm.arm_filter)?;
-            // The CTE projects the model's own columns, so both join
-            // columns classify against the model's table.
-            let scope = OperandScope::of::<M>();
-            check_column(&scope, table_col, OperandUse::JoinKey)?;
-            check_column(&scope, cte_col, OperandUse::JoinKey)?;
-        }
-        let recipe = Box::new(move || build_recursive_cte_body(&anchor, &arm, name));
-        recipe()?;
+            use crate::query::protected::{check_column, check_queryset_in};
+            let (anchor, arm) = &*checked;
+            // The anchor selects from `M`'s table; the arm renders `FROM
+            // <table> t JOIN <name> cte ON t.<table_col> = cte.<cte_col>`
+            // with its filter's column names qualified `t.`.
+            check_queryset_in(&OperandScope::of::<M>().with_ctes(ctes.to_vec()), anchor)?;
+            let arm_scope = recursive_arm_scope::<M>(name, ctes);
+            check_queryset_in(&arm_scope, &arm.arm_filter)?;
+            check_column(&arm_scope, table_col, OperandUse::JoinKey)?;
+            check_column(
+                &arm_scope.rendering_fields(FieldNames::Qualified(ARM_CTE_ALIAS)),
+                cte_col,
+                OperandUse::JoinKey,
+            )
+        });
+        let render: CteRender = Box::new(move || {
+            let (anchor, arm) = &*parts;
+            build_recursive_cte_body(anchor, arm, name)
+        });
+        // A recursive term makes the statement `WITH RECURSIVE`, so every
+        // term — this one included — is visible in its body.
+        let mut ctes = self.declarations_visible_in(self.terms.len());
+        ctes.push(CteDeclaration::new(
+            name,
+            M::__djogi_table_storage(),
+            <M as FromPgRow>::COLUMNS,
+            Vec::new(),
+        ));
+        check(&ctes)?;
+        render()?;
         self.terms.push(CteTerm {
             name,
             recursive: true,
-            body: recipe,
+            body: render,
+            check,
             cycle: None,
         });
         Ok(())
@@ -575,6 +686,49 @@ impl<M: Model> CteQuerySet<M> {
 }
 
 impl<M: Model + FromPgRow> CteQuerySet<M> {
+    /// The CTE declarations visible inside the body of the term at `index`
+    /// once it is added: every term, including the ones added later, when
+    /// the statement renders `WITH RECURSIVE`, otherwise the terms before
+    /// it.
+    fn declarations_visible_in(&self, index: usize) -> Vec<CteDeclaration> {
+        declarations_visible_in::<M>(&self.terms, index)
+    }
+
+    /// The scope of the consumer `SELECT ... FROM <from>`: the selected
+    /// CTE, which exposes `M`'s columns plus a `CYCLE` clause's mark and
+    /// path, with every term's name visible to its subqueries. `None`
+    /// before [`Self::from_cte`] selects a term.
+    pub(crate) fn consumer_scope(&self) -> Option<OperandScope> {
+        let from = self.from?;
+        let term = find_term(&self.terms, from)?;
+        let all = declarations_visible_in::<M>(&self.terms, self.terms.len());
+        Some(
+            OperandScope::new(
+                M::__djogi_table_storage(),
+                vec![declaration::<M>(term).relation(from)],
+                FieldNames::Bare,
+            )
+            .with_ctes(all),
+        )
+    }
+
+    /// Validate every term's body and the consumer against columns
+    /// encrypted at rest, each in the scope the statement renders it in —
+    /// with the CTE names its `WITH` clause makes visible there, which
+    /// shadow a table of the same name in a subquery's `FROM`. Every
+    /// terminal runs this before any SQL or tenant work. A consumer with no
+    /// selected term renders nothing (the builders refuse it), so only the
+    /// bodies are checked then.
+    pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        for (index, term) in self.terms.iter().enumerate() {
+            (term.check)(&self.declarations_visible_in(index))?;
+        }
+        if let Some(scope) = self.consumer_scope() {
+            crate::query::protected::check_queryset_in(&scope, &self.consumer)?;
+        }
+        Ok(())
+    }
+
     /// Attach a Postgres `CYCLE` clause to the most recently added term, which
     /// must be recursive.
     /// A term has at most one `CYCLE` clause, so list every tracked column in a
@@ -726,7 +880,7 @@ fn emit_cte_preamble<M: Model>(
     Ok(())
 }
 
-fn push_consumer_where<M: Model>(
+fn push_consumer_where<M: Model + FromPgRow>(
     acc: &mut SqlAccumulator,
     cte: &CteQuerySet<M>,
 ) -> Result<(), DjogiError> {
@@ -765,15 +919,16 @@ fn push_consumer_where<M: Model>(
             acc.push_sql(mark);
         }
         (None, true) => {
-            // The consumer reads one relation projecting `M`'s columns, the
-            // scope its terminal validated the filter in.
-            crate::query::sql::push_where_with_ctx(
-                acc,
-                &cte.consumer,
-                SqlEmitContext::root(),
-                &crate::query::protected::OperandScope::of::<M>(),
-            )
-            .map_err(DjogiError::from)?;
+            // The consumer reads the selected CTE, the scope its terminal
+            // validated the filter in.
+            let scope = cte.consumer_scope().ok_or_else(|| {
+                DjogiError::Validation(
+                    "CTE query has no consumer target — call `.from_cte(<name>)` before a terminal"
+                        .to_string(),
+                )
+            })?;
+            crate::query::sql::push_where_in(acc, &cte.consumer, &scope)
+                .map_err(DjogiError::from)?;
         }
         (None, false) => {}
     }
@@ -835,23 +990,30 @@ pub(crate) fn build_recursive_cte_body<M: Model + FromPgRow>(
     anchor_no_order.ordering.clear();
     acc.extend_with(build_cte_queryset_body(&anchor_no_order)?);
     acc.push_sql(" UNION ALL SELECT ");
-    push_qualified_columns_for_arm::<M>(&mut acc, "t");
+    push_qualified_columns_for_arm::<M>(&mut acc, ARM_TABLE_ALIAS);
     acc.push_sql(" FROM ");
     acc.push_sql(M::table_name());
-    acc.push_sql(" t JOIN ");
+    acc.push_sql(" ");
+    acc.push_sql(ARM_TABLE_ALIAS);
+    acc.push_sql(" JOIN ");
     acc.push_sql(cte_name);
-    acc.push_sql(" cte ON t.");
+    acc.push_sql(" ");
+    acc.push_sql(ARM_CTE_ALIAS);
+    acc.push_sql(" ON ");
+    acc.push_sql(ARM_TABLE_ALIAS);
+    acc.push_sql(".");
     acc.push_sql(table_col);
-    acc.push_sql(" = cte.");
+    acc.push_sql(" = ");
+    acc.push_sql(ARM_CTE_ALIAS);
+    acc.push_sql(".");
     acc.push_sql(cte_col);
-    // The arm's filter renders next to `cte`, which projects the same
-    // columns as `t`, so a bare outer name of `M` is ambiguous there and the
-    // arm validates in `M`'s scope, as its terminal did.
-    crate::query::sql::push_where_with_ctx(
+    // The arm's filter renders next to `cte`, from the arm's scope — the one
+    // the CTE's terminal validates it in. The CTE names visible to its
+    // subqueries do not change how it renders, so none are needed here.
+    crate::query::sql::push_where_in(
         &mut acc,
         &arm.arm_filter,
-        SqlEmitContext::joined("t"),
-        &crate::query::protected::OperandScope::of::<M>(),
+        &recursive_arm_scope::<M>(cte_name, &[]),
     )
     .map_err(DjogiError::from)?;
     Ok(acc)
@@ -932,7 +1094,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
-            crate::query::protected::check_queryset(&self.consumer)?;
+            self.check_operands()?;
             if self.consumer.is_empty() {
                 return Ok(vec![]);
             }
@@ -957,7 +1119,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
-            crate::query::protected::check_queryset(&self.consumer)?;
+            self.check_operands()?;
             if self.consumer.is_empty() {
                 return Ok(None);
             }
@@ -987,7 +1149,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
-            crate::query::protected::check_queryset(&self.consumer)?;
+            self.check_operands()?;
             if self.consumer.is_empty() {
                 return Ok(0_i64);
             }
@@ -1011,7 +1173,7 @@ where
     {
         async move {
             // TASK6:empty_contract — consumer is structural-none; no SQL issued.
-            crate::query::protected::check_queryset(&self.consumer)?;
+            self.check_operands()?;
             if self.consumer.is_empty() {
                 return Ok(false);
             }
@@ -1148,6 +1310,7 @@ mod tests {
                 body.push_bind(7_i64);
                 Ok(body)
             }),
+            check: Box::new(|_| Ok(())),
             cycle: None,
         };
         assert_eq!(term.name, "my_cte");
@@ -2184,5 +2347,215 @@ mod tests {
         let (sql, _binds) = build_cte_exists(&cte).expect("exists build").into_parts();
         assert!(sql.starts_with("SELECT EXISTS (WITH recent AS ("), "{sql}");
         assert!(sql.contains(" SELECT 1 FROM recent LIMIT 1)"), "{sql}");
+    }
+}
+
+/// A CTE statement's references resolve in the relations each of its parts
+/// renders over: the consumer reads the selected CTE, a recursive arm `t`
+/// and `cte`, and a CTE name shadows a table of the same name in the
+/// subqueries it is visible to.
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use crate::expr::subquery::Exists;
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::{Condition, FilterValue, Leaf, LookupOp};
+    use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+    use crate::storage_identity::StorageColumn;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+
+    /// A plain `token` column.
+    static PLAIN_TOKEN: [StorageColumn; 3] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("label", None, false),
+        StorageColumn::new("token", None, true),
+    ];
+    fake_storage_model!(Shadowed, "shadowed", PLAIN_TOKEN);
+    // Models whose tables are named like the recursive arm's aliases.
+    fake_storage_model!(TableCte, "cte", PLAIN_TOKEN);
+
+    fn leaf(column: &'static str) -> Condition {
+        Condition::Leaf(Leaf::new(
+            column,
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ))
+    }
+
+    /// `EXISTS (SELECT 1 FROM shadowed WHERE token = 'x')`.
+    fn exists_shadowed_token() -> Condition {
+        let inner: QuerySet<Shadowed> = QuerySet::new().filter(|_| leaf("token"));
+        Condition::Expr(Exists::new(inner).as_expr())
+    }
+
+    fn walk_arm() -> RecursiveArm<Vault> {
+        RecursiveArm::referencing("walk")
+            .join_on("id", "id")
+            .expect("valid self-edge")
+    }
+
+    #[test]
+    fn a_cte_name_shadows_another_models_table_in_a_subquery() {
+        // `WITH shadowed AS (SELECT ... FROM vaults) SELECT ... FROM shadowed
+        // WHERE EXISTS (SELECT 1 FROM shadowed WHERE token = $1)`: the
+        // subquery reads the CTE — vault rows, whose `token` is encrypted —
+        // not the plain table `shadowed`.
+        let cte = QuerySet::<Vault>::new()
+            .with("shadowed", QuerySet::<Vault>::new())
+            .expect("cte")
+            .from_cte("shadowed")
+            .expect("declared")
+            .filter(|_| exists_shadowed_token());
+        match cte.check_operands() {
+            Err(ProtectedOperandError::EncryptedColumn {
+                table: "vaults",
+                column: "token",
+                ..
+            }) => {}
+            other => panic!("expected the CTE's `token` refused, got {other:?}"),
+        }
+        // A body sees the CTE too once the statement is recursive …
+        let recursive = QuerySet::<Vault>::new()
+            .with(
+                "first",
+                QuerySet::<Vault>::new().filter(|_| exists_shadowed_token()),
+            )
+            .expect("plain table at this point")
+            .with_recursive("shadowed", QuerySet::<Vault>::new(), {
+                RecursiveArm::referencing("shadowed")
+                    .join_on("id", "id")
+                    .expect("valid self-edge")
+            })
+            .expect("added")
+            .from_cte("first")
+            .expect("declared");
+        assert!(
+            matches!(
+                recursive.check_operands(),
+                Err(ProtectedOperandError::EncryptedColumn { .. })
+            ),
+            "{:?}",
+            recursive.check_operands()
+        );
+        // … but not a non-recursive body declared before it, where the
+        // subquery still reads the plain table.
+        let earlier = QuerySet::<Vault>::new()
+            .with(
+                "first",
+                QuerySet::<Vault>::new().filter(|_| exists_shadowed_token()),
+            )
+            .expect("plain table")
+            .with("shadowed", QuerySet::<Vault>::new())
+            .expect("added")
+            .from_cte("first")
+            .expect("declared");
+        assert_eq!(earlier.check_operands(), Ok(()));
+    }
+
+    #[test]
+    fn the_consumer_reads_the_selected_cte() {
+        let consumer = |condition: fn() -> Condition| {
+            QuerySet::<Vault>::new()
+                .with("open_vaults", QuerySet::<Vault>::new())
+                .expect("cte")
+                .from_cte("open_vaults")
+                .expect("declared")
+                .filter(move |_| condition())
+        };
+        // Qualified by the CTE's name, a plain column resolves; an encrypted
+        // one is refused.
+        assert_eq!(
+            consumer(|| leaf("open_vaults.label")).check_operands(),
+            Ok(())
+        );
+        assert!(matches!(
+            consumer(|| leaf("OPEN_VAULTS.token")).check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        // The model's table is not in the consumer's `FROM`.
+        assert!(matches!(
+            consumer(|| leaf("vaults.label")).check_operands(),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
+    }
+
+    #[test]
+    fn a_cycle_consumer_sees_the_mark_and_path() {
+        let walk = |condition: fn() -> Condition| {
+            QuerySet::<Vault>::new()
+                .with_recursive("walk", QuerySet::<Vault>::new(), walk_arm())
+                .expect("cte")
+                .cycle(&["id"], "is_cycle", "cycle_path")
+                .expect("cycle")
+                .from_cte("walk")
+                .expect("declared")
+                .filter(move |_| condition())
+        };
+        assert_eq!(walk(|| leaf("walk.is_cycle")).check_operands(), Ok(()));
+        assert_eq!(walk(|| leaf("cycle_path")).check_operands(), Ok(()));
+        // The same reference with cycle-row exclusion.
+        let excluded = walk(|| leaf("walk.label"))
+            .exclude_cycle_rows()
+            .expect("excluded");
+        assert_eq!(excluded.check_operands(), Ok(()));
+        assert!(matches!(
+            walk(|| leaf("token"))
+                .exclude_cycle_rows()
+                .expect("excluded")
+                .check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+    }
+
+    #[test]
+    fn a_recursive_arm_reads_t_and_cte() {
+        let arm = |condition: fn() -> Condition| {
+            RecursiveArm::<Vault>::referencing("walk")
+                .join_on("id", "id")
+                .expect("valid self-edge")
+                .filter(move |_| condition())
+        };
+        let walk = |arm: RecursiveArm<Vault>| {
+            QuerySet::<Vault>::new().with_recursive("walk", QuerySet::<Vault>::new(), arm)
+        };
+        assert!(walk(arm(|| leaf("cte.label"))).is_ok());
+        assert!(walk(arm(|| leaf("t.label"))).is_ok());
+        // `cte.token` and `t.secret` are encrypted wherever they are read.
+        assert!(matches!(
+            walk(arm(|| leaf("cte.token"))),
+            Err(DjogiError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn { .. }
+            ))
+        ));
+        // A bare outer name both `t` and `cte` expose is ambiguous.
+        let bare = || {
+            Condition::Expr(
+                crate::expr::subquery::__macro_support::__make_outer_ref::<Vault, String>("label")
+                    .as_expr()
+                    .eq(crate::expr::Expr::literal("x".to_string())),
+            )
+        };
+        assert!(matches!(
+            walk(arm(bare)),
+            Err(DjogiError::ProtectedOperand(
+                ProtectedOperandError::AmbiguousColumn { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn a_table_named_cte_is_hidden_by_the_arms_alias() {
+        // `FROM cte t JOIN walk cte`: `cte.token` is the CTE's column — the
+        // table `cte` is visible only as `t` — and both are plain here.
+        let arm = RecursiveArm::<TableCte>::referencing("walk")
+            .join_on("id", "id")
+            .expect("valid self-edge")
+            .filter(|_| leaf("cte.token"));
+        assert!(
+            QuerySet::<TableCte>::new()
+                .with_recursive("walk", QuerySet::<TableCte>::new(), arm)
+                .is_ok()
+        );
     }
 }

@@ -100,33 +100,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grouped queries, CTEs, recursive walks, pair joins and `VALUES` joins —
   now validates its whole operation against columns encrypted at rest
   before building SQL, setting the tenant, or returning early for empty
-  input or a `none()` queryset, and the `WHERE` emitter re-checks every
-  rendered filter against the same tables, so it accepts exactly what the
-  terminal accepted. An encrypted column used as anything but the operand of
-  `IS NULL` / `IS NOT NULL` — through an erased `FilterClause`, a condition,
-  expression, ordering or assignment built from another model's fields, a
-  hidden handle constructor, a grouping-set or join-key string, a subquery,
-  or a correlated outer reference — fails with the new
+  input or a `none()` queryset; builders that use the shared checked
+  `WHERE` renderer repeat that check before binding. An encrypted column
+  used as anything but the operand of `IS NULL` / `IS NOT NULL` — through an
+  erased `FilterClause`, a condition, expression, ordering or assignment
+  built from another model's fields, a hidden handle constructor, a
+  grouping-set or join-key string, a subquery, or a correlated outer
+  reference — fails with the new
   `DjogiError::ProtectedOperand(ProtectedOperandError)`, which names the
-  model, table, column and use and never a value. References resolve as
-  PostgreSQL resolves them, against every table of the statement the
-  reference is rendered into — names compare ASCII case-insensitively
-  because generated SQL is unquoted, so `TOKEN` reaches the column `token`,
-  and a bare outer reference (`OuterRef::as_expr()`) reaches a column only
-  another table of the statement declares: the outer relation of a lateral
-  join, the other side of a pair join, a child joined by `select_related`,
-  or the region `group_by_region` joins, where such a statement keeps running
-  unless that column is encrypted — and every reference that cannot be
-  classified fails closed: a qualified reference to a table outside the
-  query (`UnresolvedColumn`), a name no table in the query declares
-  (`UnknownColumn`; the tsvector column
-  `#[model(fts = ...)]` generates is listed among its table's columns), and
-  any string that is not a plain, optionally
-  qualified identifier (`InvalidReference`) — a padded, quoted, cast or
-  commented spelling, an expression, or a name PostgreSQL would truncate,
-  any of which PostgreSQL could still resolve to an encrypted column. The
-  hidden `OrderExpr::__from_macro_column` constructor now panics on such
-  text, like the hidden field-handle constructors.
+  model, table, column and use and never a value. References resolve in the
+  namespace of the SQL the statement renders, as PostgreSQL resolves them:
+  names compare ASCII case-insensitively because generated SQL is unquoted,
+  so `TOKEN` reaches the column `token`; a relation is visible only under
+  the name the statement gives it, so a table named like another relation's
+  alias (`l`, `r`, `t`, `cte`, `rel_<column>`) never stands in for it, and a
+  CTE name shadows a table of the same name in the subqueries it reaches; a
+  qualified reference resolves in the nearest query level with a relation
+  of that name, a bare one in the nearest level whose relations expose it,
+  and a relation derived from a query (a lateral join's outer relation, a
+  CTE, a `MERGE` source, a recursive walk's rows) exposes only the columns
+  it projects. A bare outer reference (`OuterRef::as_expr()`) can so reach a
+  column only another relation of the statement exposes — the outer
+  relation of a lateral join, the other side of a pair join, a child joined
+  by `select_related`, the region `group_by_region` joins, a CTE or a
+  `VALUES` list — where such a statement keeps running unless that column
+  is encrypted. Every reference that cannot be classified fails closed: a
+  qualifier naming no relation visible there (`UnresolvedColumn`), a name
+  no visible relation exposes (`UnknownColumn`; the tsvector column
+  `#[model(fts = ...)]` generates is listed among its table's columns), a
+  bare name two relations of one query level expose, which PostgreSQL
+  rejects as ambiguous (`AmbiguousColumn`), and any string that is not a
+  plain, optionally qualified identifier (`InvalidReference`) — a padded,
+  quoted, cast or commented spelling, an expression, or a name PostgreSQL
+  would truncate, any of which PostgreSQL could still resolve to an
+  encrypted column. The hidden `OrderExpr::__from_macro_column` constructor
+  now panics on such text, like the hidden field-handle constructors.
 
 - Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
   in typed bulk updates. A clear operation leaves subsequent bind positions intact.

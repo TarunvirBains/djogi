@@ -418,13 +418,11 @@ where
         T::Pk: Clone + Send + Sync + 'static,
     {
         async move {
-            // The filter renders next to the joined children, so a bare outer
-            // reference to a child's column resolves there; `build_select_joined`
-            // re-checks the filter in this same scope.
+            // The filter, ordering and distinct keys render next to the joined
+            // children, so they are validated in the statement's scope, the
+            // one `build_select_joined` renders them from.
             crate::query::protected::check_queryset_in(
-                &crate::query::protected::OperandScope::select_related::<T>(
-                    &self.select_related_paths,
-                ),
+                &crate::relation::select_related::operand_scope::<T>(&self.select_related_paths),
                 &self,
             )?;
             // TASK6:empty_contract — structural-none queryset returns

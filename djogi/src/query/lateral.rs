@@ -9,10 +9,9 @@ use crate::query::joined::{
     push_aliased_columns,
 };
 use crate::query::lock::LockMode;
-use crate::query::portable::SqlEmitContext;
 use crate::query::queryset::DistinctMode;
 use crate::query::queryset::QuerySet;
-use crate::query::sql::{build_select, push_tail_with_ctx};
+use crate::query::sql::{build_select, push_tail_in};
 use crate::query::terminal::auto_set_tenant;
 use std::marker::PhantomData;
 
@@ -30,13 +29,30 @@ pub struct LateralQuerySet<L: Model, R: Model, M = InnerLateral> {
 }
 
 impl<L: Model + FromPgRow, R: Model + FromPgRow, M> LateralQuerySet<L, R, M> {
-    /// The operand scope of the lateral subquery: a bare name resolves to
-    /// `R` first and then to the outer relation (alias `l`), which the
-    /// subquery can reference. [`Self::validate`] checks the subquery in
-    /// it, and the `WHERE` emitter re-checks the subquery's filter in it
-    /// as it renders it, so both accept exactly the same references.
+    /// The operand scope of the lateral subquery. The statement renders
+    /// `FROM (<outer select>) AS l JOIN LATERAL (SELECT ... FROM <R table>
+    /// WHERE ...) AS r`, so the subquery is a query level of its own over
+    /// `R`'s table, nested in the level of the outer relation `l` — which
+    /// exposes only the columns the outer select projects, classified by
+    /// `L`'s table — and `r` is not visible inside it. A bare name resolves
+    /// in `R`'s table first, then in `l`; a lateral outer reference renders
+    /// `l.<column>` and resolves to the nearest relation named `l`.
+    /// [`Self::validate`] checks the subquery in this scope, and the
+    /// subquery's `WHERE` renders from it.
     fn inner_scope() -> crate::query::protected::OperandScope {
-        crate::query::protected::OperandScope::lateral::<L, R>(LEFT_ALIAS)
+        use crate::query::protected::{FieldNames, OperandScope, Relation};
+        OperandScope::new(
+            R::__djogi_table_storage(),
+            vec![Relation::derived(
+                LEFT_ALIAS,
+                L::__djogi_table_storage(),
+                <L as FromPgRow>::COLUMNS,
+                Vec::new(),
+            )],
+            FieldNames::Bare,
+        )
+        .with_inner_level(vec![Relation::model::<R>()], FieldNames::Bare)
+        .with_lateral_outer::<L>(LEFT_ALIAS)
     }
 
     /// Validate both querysets, then their compatibility with a lateral
@@ -117,12 +133,7 @@ impl<L: Model + FromPgRow, R: Model + FromPgRow, M> LateralQuerySet<L, R, M> {
         }
         inner_acc.push_sql(" FROM ");
         inner_acc.push_sql(R::table_name());
-        push_tail_with_ctx(
-            &mut inner_acc,
-            inner,
-            SqlEmitContext::lateral_inner_scope::<L>(LEFT_ALIAS),
-            &Self::inner_scope(),
-        )?;
+        push_tail_in(&mut inner_acc, inner, &Self::inner_scope())?;
 
         Ok(inner_acc)
     }
@@ -570,6 +581,145 @@ mod tests {
                     .as_expr()
                     .eq(FieldRef::<Entry, String>::new("note").as_expr())
             })
+        }
+
+        /// A plain `token` column.
+        static PLAIN_TOKEN: [crate::storage_identity::StorageColumn; 2] = [
+            crate::storage_identity::StorageColumn::new("id", None, false),
+            crate::storage_identity::StorageColumn::new("token", None, true),
+        ];
+        /// An encrypted `token` column.
+        static ENCRYPTED_TOKEN: [crate::storage_identity::StorageColumn; 2] = [
+            crate::storage_identity::StorageColumn::new("id", None, false),
+            crate::storage_identity::StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+        ];
+        fake_storage_model!(PlainToken, "plain_tokens", PLAIN_TOKEN);
+        // Real tables named like the lateral outer alias.
+        fake_storage_model!(EncryptedL, "l", ENCRYPTED_TOKEN);
+        fake_storage_model!(PlainL, "l", PLAIN_TOKEN);
+        /// A table with an `extra` plain column its proxy does not map.
+        static OWNER_COLUMNS: [crate::storage_identity::StorageColumn; 3] = [
+            crate::storage_identity::StorageColumn::new("id", None, false),
+            crate::storage_identity::StorageColumn::new("label", None, false),
+            crate::storage_identity::StorageColumn::new("extra", None, false),
+        ];
+        fake_storage_model!(
+            LabelProxy,
+            "owners",
+            OWNER_COLUMNS,
+            projection = ["id", "label"]
+        );
+
+        /// A lateral join of `L` with `R` whose subquery compares the lateral
+        /// outer reference to `O`'s `column` — rendered `l.<column>` — with a
+        /// literal.
+        fn lateral_of<L: Model + FromPgRow, R: Model + FromPgRow, O: Model>(
+            column: &'static str,
+        ) -> LateralQuerySet<L, R> {
+            let inner = QuerySet::<R>::new().filter_expr(move |_| {
+                crate::expr::subquery::__macro_support::__make_outer_ref::<O, String>(column)
+                    .as_lateral_outer_expr()
+                    .eq(crate::expr::Expr::literal("x".to_string()))
+            });
+            LateralQuerySet {
+                outer: QuerySet::new(),
+                inner,
+                _mode: PhantomData,
+            }
+        }
+
+        #[test]
+        fn a_nearer_table_named_l_decides_a_lateral_outer_reference() {
+            // `FROM (...) AS l JOIN LATERAL (SELECT ... FROM l WHERE l.token
+            // = $1)`: the inner `FROM l` is the nearer `l`, so the rendered
+            // `l.token` is the inner table's encrypted column, although the
+            // reference was built for the plain outer model.
+            match lateral_of::<PlainToken, EncryptedL, PlainToken>("token").validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    table: "l",
+                    column: "token",
+                    ..
+                })) => {}
+                other => panic!("expected the inner `l.token` refused, got {other:?}"),
+            }
+            // The inverse: an outer model's encrypted column is refused as a
+            // property of the reference, whatever the inner table holds.
+            match lateral_of::<Vault, PlainL, Vault>("token").validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    table: "vaults",
+                    column: "token",
+                    ..
+                })) => {}
+                other => panic!("expected the outer `token` refused, got {other:?}"),
+            }
+            // A qualified name never falls back to an outer relation: the
+            // inner `l` has no `label`, so `l.label` cannot be resolved, even
+            // though the outer relation `l` projects one.
+            match lateral_of::<Vault, PlainL, Vault>("label").validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::UnknownColumn {
+                    reference: "label",
+                    ..
+                })) => {}
+                other => panic!("expected `l.label` unresolved in the inner `l`, got {other:?}"),
+            }
+            // Without a nearer `l`, the same reference reaches the outer
+            // relation's plain column.
+            assert!(
+                lateral_of::<Vault, Entry, Vault>("label")
+                    .validate()
+                    .is_ok(),
+                "{:?}",
+                lateral_of::<Vault, Entry, Vault>("label").validate()
+            );
+        }
+
+        #[test]
+        fn a_subquery_inside_the_lateral_body_shadows_the_outer_alias_too() {
+            use crate::expr::subquery::Exists;
+            // `... JOIN LATERAL (SELECT ... FROM entries WHERE EXISTS (SELECT
+            // 1 FROM l WHERE l.token = $1))`: the subquery's `FROM l` is the
+            // nearest `l`.
+            let nested = QuerySet::<EncryptedL>::new().filter_expr(|_| {
+                crate::expr::subquery::__macro_support::__make_outer_ref::<PlainToken, String>(
+                    "token",
+                )
+                .as_lateral_outer_expr()
+                .eq(crate::expr::Expr::literal("x".to_string()))
+            });
+            let inner = QuerySet::<Entry>::new()
+                .filter(move |_| Condition::Expr(Exists::new(nested).as_expr()));
+            let lateral: LateralQuerySet<PlainToken, Entry> = LateralQuerySet {
+                outer: QuerySet::new(),
+                inner,
+                _mode: PhantomData,
+            };
+            match lateral.validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    table: "l",
+                    column: "token",
+                    ..
+                })) => {}
+                other => panic!("expected the nested `l.token` refused, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn the_outer_relation_exposes_only_the_columns_its_select_projects() {
+            // `l` is `(SELECT id, label FROM owners)`: `extra` is a column of
+            // the outer model's table, but not of the relation the lateral
+            // subquery sees.
+            match lateral_of::<LabelProxy, Entry, LabelProxy>("extra").validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::UnknownColumn {
+                    reference: "extra",
+                    ..
+                })) => {}
+                other => panic!("expected `l.extra` unknown, got {other:?}"),
+            }
+            assert!(
+                lateral_of::<LabelProxy, Entry, LabelProxy>("label")
+                    .validate()
+                    .is_ok()
+            );
         }
 
         #[test]

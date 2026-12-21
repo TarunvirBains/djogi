@@ -157,9 +157,11 @@ where
     T: Model + FromPgRow,
     A: IntoAggregateTuple,
 {
-    use crate::query::protected::{OperandScope, OperandUse, check_projection, check_queryset};
-    check_queryset(&aqs.qs)?;
-    aqs.aggregates.__check_operands(&OperandScope::of::<T>())?;
+    use crate::query::protected::{OperandUse, check_projection, check_queryset_in};
+    // The inner select renders `FROM <table> AS t`.
+    let scope = crate::query::sql::annotated_scope::<T>();
+    check_queryset_in(&scope, &aqs.qs)?;
+    aqs.aggregates.__check_operands(&scope)?;
     check_projection(
         T::__djogi_table_storage(),
         <T as FromPgRow>::COLUMNS,

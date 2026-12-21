@@ -284,26 +284,38 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
     /// ordering are checked against the source model.
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::protected::{
-            OperandScope, OperandUse, check_column, check_expr, check_queryset,
+            FieldNames, OperandScope, OperandUse, check_column, check_expr, check_queryset,
         };
+        // The source's own filter and ordering render inside its subquery,
+        // over the source table alone.
         check_queryset(&self.source)?;
+        // `UPDATE SET <column>` and `INSERT (<column>)` name the target
+        // table's columns, unqualified.
         let target = OperandScope::of::<T>();
-        let source = OperandScope::of::<S>();
-        let statement = OperandScope::merge::<T, S>(TGT_ALIAS, SRC_ALIAS);
-        for on in &self.on {
-            check_column(&target, on.target_col, OperandUse::JoinKey)?;
-            check_column(&source, on.source_col, OperandUse::JoinKey)?;
+        // `ON tgt.<column> = __djogi_src.<column>` sees both relations.
+        let on = merge_scope::<S, T>(None);
+        let target_keys = on.rendering_fields(FieldNames::Qualified(TGT_ALIAS));
+        let source_keys = on.rendering_fields(FieldNames::Qualified(SRC_ALIAS));
+        for key in &self.on {
+            check_column(&target_keys, key.target_col, OperandUse::JoinKey)?;
+            check_column(&source_keys, key.source_col, OperandUse::JoinKey)?;
         }
-        let check_value = |value: &MergeValue<S, T>| match value {
-            MergeValue::Literal(..) => Ok(()),
-            MergeValue::SourceField(column, _) => {
-                check_column(&source, column, OperandUse::CopySource)
-            }
-            MergeValue::TargetExpr(node, _) => check_expr(&statement, node, OperandUse::Expression),
-        };
         for branch in &self.branches {
+            // A branch condition and action expression render with the
+            // target's column names qualified `tgt.`, among the relations
+            // the branch kind makes visible; a source field renders
+            // `__djogi_src.<column>`.
+            let scope = merge_scope::<S, T>(Some(branch.match_kind));
+            let sources = scope.rendering_fields(FieldNames::Qualified(SRC_ALIAS));
+            let check_value = |value: &MergeValue<S, T>| match value {
+                MergeValue::Literal(..) => Ok(()),
+                MergeValue::SourceField(column, _) => {
+                    check_column(&sources, column, OperandUse::CopySource)
+                }
+                MergeValue::TargetExpr(node, _) => check_expr(&scope, node, OperandUse::Expression),
+            };
             if let Some(condition) = &branch.condition {
-                check_expr(&statement, &condition.node, OperandUse::Predicate)?;
+                check_expr(&scope, &condition.node, OperandUse::Predicate)?;
             }
             match &branch.action {
                 MergeAction::Update(updates) => {
@@ -333,7 +345,6 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
         if let Some(model) = crate::outbox::events_model_written_by::<T>() {
             return Err(DjogiError::event_write_unsupported(model, "MERGE"));
         }
-        self.check_operands()?;
         let target_table = T::table_name();
         if self.on.is_empty() {
             return Err(DjogiError::MergeNoBranches {
@@ -511,6 +522,11 @@ impl<S: Model + FromPgRow, T: Model> MergeStmt<S, T> {
             }
         }
 
+        // Column operands last: the structural checks above name a misplaced
+        // reference (a source field in a `BY SOURCE` branch, a target field
+        // in a `NOT MATCHED` one) more precisely than the namespace that
+        // cannot resolve it. All of it runs before any SQL.
+        self.check_operands()?;
         Ok(())
     }
 }
@@ -630,6 +646,42 @@ fn check_source_only_expr(
             reason: format!("{context} uses an unsupported expression shape"),
         }),
     }
+}
+
+/// The scope of a clause of `MERGE INTO <target> AS tgt USING (<source
+/// select>) AS __djogi_src`, whose target's column names render qualified
+/// `tgt.`: the target table under its alias, which hides the table name,
+/// and the source relation, which exposes only the columns the source
+/// select projects (classified by the source table). The `ON` clause
+/// (`branch` `None`) and a `WHEN MATCHED` branch see both; a `WHEN NOT
+/// MATCHED [BY TARGET]` branch sees only the source, a `WHEN NOT MATCHED BY
+/// SOURCE` branch only the target, as PostgreSQL scopes them.
+pub(crate) fn merge_scope<S: Model + FromPgRow, T: Model>(
+    branch: Option<MergeMatchKind>,
+) -> crate::query::protected::OperandScope {
+    use crate::query::protected::{FieldNames, OperandScope, Relation};
+    let (target, source) = match branch {
+        None | Some(MergeMatchKind::Matched) => (true, true),
+        Some(MergeMatchKind::NotMatchedByTarget) => (false, true),
+        Some(MergeMatchKind::NotMatchedBySource) => (true, false),
+    };
+    let mut relations = Vec::with_capacity(2);
+    if target {
+        relations.push(Relation::model_as::<T>(TGT_ALIAS));
+    }
+    if source {
+        relations.push(Relation::derived(
+            SRC_ALIAS,
+            S::__djogi_table_storage(),
+            <S as FromPgRow>::COLUMNS,
+            Vec::new(),
+        ));
+    }
+    OperandScope::new(
+        T::__djogi_table_storage(),
+        relations,
+        FieldNames::Qualified(TGT_ALIAS),
+    )
 }
 
 pub struct MergeBranch<S: Model, T: Model> {
@@ -2005,6 +2057,120 @@ mod tests {
                     }
                     other => panic!("expected EventWriteUnsupported, got {other:?}"),
                 }
+            }
+        }
+
+        /// A plain `token` column.
+        static PLAIN_TOKEN: [crate::storage_identity::StorageColumn; 3] = [
+            crate::storage_identity::StorageColumn::new("id", None, false),
+            crate::storage_identity::StorageColumn::new("label", None, false),
+            crate::storage_identity::StorageColumn::new("token", None, true),
+        ];
+        // A real table named like the target alias.
+        fake_storage_model!(TableTgt, "tgt", PLAIN_TOKEN);
+        // A source decoding fewer columns than its table holds.
+        fake_storage_model!(TgtLabels, "tgt", PLAIN_TOKEN, projection = ["id", "label"]);
+
+        fn condition<S: Model, T: Model>(node: ExprNode) -> Option<MergeWhenCondition<S, T>> {
+            Some(MergeWhenCondition {
+                node,
+                _marker: PhantomData,
+            })
+        }
+
+        /// `<M's table>.<column> = 'x'`, the qualified outer reference.
+        fn qualified<M: Model>(column: &'static str) -> ExprNode {
+            crate::expr::subquery::__macro_support::__make_outer_ref::<M, String>(column)
+                .as_qualified_expr()
+                .eq(crate::expr::Expr::literal("x".to_string()))
+                .node
+        }
+
+        #[test]
+        fn branch_references_resolve_in_the_relations_the_branch_sees() {
+            // `MERGE INTO vaults AS tgt USING (SELECT ... FROM tgt) AS
+            // __djogi_src`: in a matched branch `tgt.token` is the target's
+            // encrypted column — the source table `tgt` is visible only as
+            // `__djogi_src`.
+            let into = |source: QuerySet<TableTgt>| {
+                source.merge_into::<Vault, _, _>(|_, _| {
+                    field::<Vault, String>("label").merge_on_eq(field::<TableTgt, String>("label"))
+                })
+            };
+            refused(
+                into(QuerySet::new())
+                    .when_matched_and_delete(condition(qualified::<TableTgt>("token"))),
+                "token",
+                OperandUse::Predicate,
+            );
+            // A bare outer name both relations declare is ambiguous there.
+            let bare =
+                crate::expr::subquery::__macro_support::__make_outer_ref::<TableTgt, String>(
+                    "label",
+                )
+                .as_expr()
+                .eq(crate::expr::Expr::literal("x".to_string()))
+                .node;
+            match into(QuerySet::new())
+                .when_matched_and_delete(condition(bare))
+                .validate()
+            {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::AmbiguousColumn {
+                    reference: "label",
+                    ..
+                })) => {}
+                other => panic!("expected `label` ambiguous, got {other:?}"),
+            }
+            // A `NOT MATCHED` branch sees only the source, whose `label` is
+            // plain.
+            let source_label = ExprNode::Cmp {
+                op: CmpOp::Eq,
+                lhs: Box::new(ExprNode::OuterRefColumn {
+                    table: SRC_ALIAS,
+                    column: "label",
+                }),
+                rhs: Box::new(ExprNode::Literal(
+                    crate::query::condition::FilterValue::String("x".into()),
+                )),
+            };
+            assert!(
+                into(QuerySet::new())
+                    .when_not_matched_then_insert(
+                        condition(source_label),
+                        vec![field::<Vault, String>("label").merge_insert_from(field::<
+                            TableTgt,
+                            String,
+                        >(
+                            "label"
+                        )),],
+                    )
+                    .validate()
+                    .is_ok()
+            );
+        }
+
+        #[test]
+        fn the_source_relation_exposes_only_the_columns_its_select_projects() {
+            // `__djogi_src` is `(SELECT id, label FROM tgt)`: `token` is a
+            // column of the source table, not of the relation the statement
+            // copies from.
+            let stmt = QuerySet::<TgtLabels>::new()
+                .merge_into::<Entry, _, _>(|_, _| {
+                    field::<Entry, String>("note").merge_on_eq(field::<TgtLabels, String>("label"))
+                })
+                .when_matched_and_update(
+                    None::<MergeWhenCondition<TgtLabels, Entry>>,
+                    vec![
+                        field::<Entry, String>("note")
+                            .merge_copy_from(field::<TgtLabels, String>("token")),
+                    ],
+                );
+            match stmt.validate() {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::UnknownColumn {
+                    reference: "token",
+                    ..
+                })) => {}
+                other => panic!("expected `__djogi_src.token` unknown, got {other:?}"),
             }
         }
 

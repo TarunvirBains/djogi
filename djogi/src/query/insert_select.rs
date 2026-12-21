@@ -1975,6 +1975,25 @@ impl<S: Model, T: Model> std::fmt::Debug for InsertSelectStmt<S, T> {
     }
 }
 
+/// The scope of an `ON CONFLICT ... DO UPDATE` clause's `SET` values and
+/// `WHERE`: the target table, named by its table name — which the statement
+/// qualifies the target's column names with — and `excluded`, the row
+/// proposed for insertion, which exposes the target's columns. A bare name
+/// both expose is ambiguous, as PostgreSQL reports it. The conflict
+/// target's inference predicate sees only the target table, the source
+/// projection and filter only the source table.
+pub(crate) fn conflict_update_scope<T: Model>() -> crate::query::protected::OperandScope {
+    use crate::query::protected::{EXCLUDED, FieldNames, OperandScope, Relation};
+    OperandScope::new(
+        T::__djogi_table_storage(),
+        vec![
+            Relation::model::<T>(),
+            Relation::table(EXCLUDED, T::__djogi_table_storage()),
+        ],
+        FieldNames::Qualified(T::table_name()),
+    )
+}
+
 impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// Validate every column the statement reads or writes against columns
     /// encrypted at rest.
@@ -2033,12 +2052,15 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
             where_clause,
         } = &clause.action
         {
+            // `SET <column>` names a target column, unqualified; the values
+            // and the `WHERE` render in the update's own scope.
+            let update = conflict_update_scope::<T>();
             for assignment in assignments {
                 check_column(&target, assignment.target_column, OperandUse::Assignment)?;
-                check_expr(&target, assignment.value_node(), OperandUse::Expression)?;
+                check_expr(&update, assignment.value_node(), OperandUse::Expression)?;
             }
             if let Some(condition) = where_clause {
-                check_expr(&target, &condition.node, OperandUse::Predicate)?;
+                check_expr(&update, &condition.node, OperandUse::Predicate)?;
             }
         }
         Ok(())
@@ -2067,7 +2089,6 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
                 "INSERT ... SELECT",
             ));
         }
-        self.check_operands()?;
 
         // Validation: empty column list.
         if self.columns.is_empty() {
@@ -2262,6 +2283,11 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
             }
         }
 
+        // Column operands last: the structural checks above name a misplaced
+        // reference (`EXCLUDED` in the arbiter's inference predicate) more
+        // precisely than the namespace that cannot resolve it. All of it runs
+        // before any SQL.
+        self.check_operands()?;
         Ok(())
     }
 
@@ -3726,5 +3752,83 @@ mod tests {
                 assert!(text.contains("label"), "{text}");
             }
         }
+    }
+}
+
+/// An `ON CONFLICT DO UPDATE` clause resolves among the target table and
+/// `excluded`; the proposed row is visible nowhere else.
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use crate::expr::node::{CmpOp, ExprNode};
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::FilterValue;
+    use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+    use crate::query::protected::{OperandScope, OperandUse, check_expr};
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+
+    fn equals(lhs: ExprNode) -> ExprNode {
+        ExprNode::Cmp {
+            op: CmpOp::Eq,
+            lhs: Box::new(lhs),
+            rhs: Box::new(ExprNode::Literal(FilterValue::String("x".into()))),
+        }
+    }
+
+    #[test]
+    fn excluded_resolves_only_in_the_update_clause() {
+        let update = conflict_update_scope::<Vault>();
+        let excluded = |column| equals(ExprNode::Excluded { column });
+        assert_eq!(
+            check_expr(&update, &excluded("label"), OperandUse::Predicate),
+            Ok(())
+        );
+        assert!(matches!(
+            check_expr(&update, &excluded("token"), OperandUse::Predicate),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        // Spelled as a qualified column, `excluded` resolves the same way.
+        assert_eq!(
+            check_expr(
+                &update,
+                &equals(ExprNode::Field {
+                    column: "EXCLUDED.label"
+                }),
+                OperandUse::Predicate
+            ),
+            Ok(())
+        );
+        // The target's own names render `vaults.<column>`.
+        assert_eq!(
+            check_expr(
+                &update,
+                &equals(ExprNode::Field { column: "label" }),
+                OperandUse::Predicate
+            ),
+            Ok(())
+        );
+        // A bare outer name both the target and `excluded` expose is
+        // ambiguous, as PostgreSQL reports it.
+        assert!(matches!(
+            check_expr(
+                &update,
+                &equals(ExprNode::OuterRef {
+                    column: "label",
+                    owner: <Vault as Model>::__djogi_table_storage(),
+                }),
+                OperandUse::Predicate
+            ),
+            Err(ProtectedOperandError::AmbiguousColumn { .. })
+        ));
+        // Outside the update clause the proposed row is not visible.
+        assert!(matches!(
+            check_expr(
+                &OperandScope::of::<Vault>(),
+                &excluded("label"),
+                OperandUse::Predicate
+            ),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
     }
 }

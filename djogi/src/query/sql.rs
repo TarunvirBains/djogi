@@ -1134,7 +1134,7 @@ pub(crate) fn emit_q<T: Model>(
 /// [`Condition::is_vacuously_true`] for the post-PR2b substrate so the
 /// `WHERE` emitter can omit the clause entirely on unfiltered querysets
 /// without round-tripping through the legacy bridge. Used by
-/// [`push_where_qualified`].
+/// [`push_where_in`].
 pub(crate) fn q_is_vacuously_true<T: Model>(q: &Q<T>) -> bool {
     match q {
         Q::Portable(p) => match p.inner_ref() {
@@ -1168,80 +1168,47 @@ pub(crate) fn q_is_vacuously_true<T: Model>(q: &Q<T>) -> bool {
 /// is omitted entirely rather than emitted as `WHERE TRUE` — same
 /// semantics, cleaner logs, and avoids touching the planner with a
 /// trivially-true predicate.
-/// The non-joined path (every caller in this file except
-/// [`build_select_joined`]) uses this shim, which forwards to
-/// [`push_where_qualified`] with `parent_table = None` — bare column
-/// references are emitted exactly as shipped.
+/// The single-table statements use this shim, which renders the filter in
+/// the scope of a query on `T` — bare column references.
 fn push_where<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
 ) -> Result<(), PortablePredicateError> {
-    push_where_qualified(acc, qs, None, &OperandScope::of::<T>())
+    push_where_in(acc, qs, &OperandScope::of::<T>())
 }
 
-/// Lowest-level WHERE helper — caller supplies the full SQL emission
-/// context, including joined-table qualification and any optional
-/// lateral scope metadata, and the operand scope of the statement the
-/// filter renders into: every table the filter's references can resolve
-/// to there, with `ctx`'s qualification of the model's own column names.
-/// A terminal validates its operation in that same scope
-/// ([`OperandScope`]) before it builds SQL.
-pub(crate) fn push_where_with_ctx<T: Model>(
+/// Lowest-level WHERE helper: renders the filter in `scope`, the operand
+/// scope of the statement the filter renders into — the relations its
+/// references can resolve to there and how the clause qualifies the
+/// model's own column names ([`OperandScope::emit_context`]). The
+/// statement's terminal validates its operation in that same scope before
+/// it builds SQL.
+pub(crate) fn push_where_in<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
-    ctx: SqlEmitContext,
     scope: &OperandScope,
 ) -> Result<(), PortablePredicateError> {
     if q_is_vacuously_true(&qs.condition) {
         return Ok(());
     }
     // Terminals validate the whole operation before they build SQL; this
-    // re-check keeps every statement that renders a model filter — from any
-    // builder — from binding a value against an encrypted column. It runs
-    // in the statement's scope, so it accepts exactly what the terminal
-    // accepted: a reference to a column of another table the statement
-    // renders the filter next to resolves there.
+    // builder repeats the filter's check in the statement's scope before it
+    // binds anything, whichever path reached it.
     crate::query::protected::check_q(scope, &qs.condition)?;
     acc.push_sql(" WHERE ");
-    emit_q::<T>(acc, &qs.condition, ctx)
+    emit_q::<T>(acc, &qs.condition, scope.emit_context())
 }
 
-/// Qualification-aware variant of [`push_where`]. When `parent_table`
-/// is `Some(table)`, every bare column reference in the emitted `WHERE`
-/// clause is prefixed as `{table}.{column}` so Postgres does not raise
-/// `42702 column reference "X" is ambiguous` under `LEFT JOIN`-ed
-/// children that share the same column name (`id`, `created_at`,
-/// `updated_at`). `None` preserves the bare-name emission.
-/// Direct-`Q<T>` emission via [`emit_q`]. The
-/// `q_is_vacuously_true` short-circuit replaces the legacy
-/// `q_to_condition_ref(...).is_vacuously_true()` round-trip; the SQL
-/// emit path no longer builds a throw-away `Condition` shadow tree.
-fn push_where_qualified<T: Model>(
-    acc: &mut SqlAccumulator,
-    qs: &QuerySet<T>,
-    parent_table: Option<&'static str>,
-    scope: &OperandScope,
-) -> Result<(), PortablePredicateError> {
-    let ctx = match parent_table {
-        Some(t) => SqlEmitContext::joined(t),
-        None => SqlEmitContext::root(),
-    };
-    push_where_with_ctx(acc, qs, ctx, scope)
-}
-
-/// Shared tail emitted by SELECT variants: `ORDER BY ...`, `LIMIT $n`,
-/// `OFFSET $n`. `WHERE` is emitted separately so count/exists builders can
-/// reuse `push_where` without taking the ordering/limit tail.
-/// Fallible because the inner `WHERE` helper
-/// propagates `PortablePredicateError`. Callers `?` through to the
-/// builder's `Result<SqlAccumulator, _>` return.
-/// Shim for the non-joined path — forwards to [`push_tail_qualified`]
-/// with `parent_table = None`.
+/// Shared tail emitted by SELECT variants: `WHERE ...`, `ORDER BY ...`,
+/// `LIMIT $n`, `OFFSET $n`, rendered in the scope of a query on `T`.
+/// Fallible because the inner `WHERE` helper propagates
+/// `PortablePredicateError`. Callers `?` through to the builder's
+/// `Result<SqlAccumulator, _>` return.
 fn push_tail<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
 ) -> Result<(), PortablePredicateError> {
-    push_tail_qualified(acc, qs, None, &OperandScope::of::<T>())
+    push_tail_in(acc, qs, &OperandScope::of::<T>())
 }
 
 fn push_order_limit_offset<T: Model>(
@@ -1290,20 +1257,16 @@ pub(crate) fn push_consumer_order_limit_offset<T: Model>(
     push_order_limit_offset(acc, qs, SqlEmitContext::root());
 }
 
-/// Emit the consumer-side tail for a CTE query's outer SELECT.
-/// Row locks are intentionally excluded from the CTE consumer surface.
-/// Lowest-level tail helper — caller supplies the full SQL emission
-/// context, including joined-table qualification and any optional
-/// lateral scope metadata, and the statement's operand scope (see
-/// [`push_where_with_ctx`]).
-pub(crate) fn push_tail_with_ctx<T: Model>(
+/// Lowest-level tail helper: `WHERE`, `ORDER BY`, `LIMIT`, `OFFSET` and the
+/// row lock, rendered in `scope`, the statement's operand scope (see
+/// [`push_where_in`]).
+pub(crate) fn push_tail_in<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
-    ctx: SqlEmitContext,
     scope: &OperandScope,
 ) -> Result<(), PortablePredicateError> {
-    push_where_with_ctx(acc, qs, ctx, scope)?;
-    push_order_limit_offset(acc, qs, ctx);
+    push_where_in(acc, qs, scope)?;
+    push_order_limit_offset(acc, qs, scope.emit_context());
     // Row-lock tail — `FOR UPDATE [NOWAIT|SKIP LOCKED]` — is the last
     // thing Postgres accepts on a SELECT, after `LIMIT`/`OFFSET`.
     // `LockMode::None` is a no-op so the SELECT shape without row-lock is
@@ -1311,24 +1274,6 @@ pub(crate) fn push_tail_with_ctx<T: Model>(
     // lock builders.
     qs.lock.push_tail(acc);
     Ok(())
-}
-
-/// Qualification-aware variant of [`push_tail`]. `parent_table` threads
-/// through to both the `WHERE` helper and the ordering emission so
-/// `ORDER BY id` on a joined query renders as `ORDER BY {table}.id`.
-/// `LIMIT` / `OFFSET` need no qualification — they carry no column
-/// references.
-pub(crate) fn push_tail_qualified<T: Model>(
-    acc: &mut SqlAccumulator,
-    qs: &QuerySet<T>,
-    parent_table: Option<&'static str>,
-    scope: &OperandScope,
-) -> Result<(), PortablePredicateError> {
-    let ctx = match parent_table {
-        Some(t) => SqlEmitContext::joined(t),
-        None => SqlEmitContext::root(),
-    };
-    push_tail_with_ctx(acc, qs, ctx, scope)
 }
 
 /// Emit the shared HAVING / ORDER BY / LIMIT / OFFSET tail for grouped-aggregate
@@ -1454,10 +1399,11 @@ pub(crate) fn build_select_joined<T: Model>(
     // parent table name. Without this, Postgres raises `42702 column
     // reference "X" is ambiguous` on the first framework column that
     // also appears on a joined child (most commonly `id`,
-    // `created_at`, `updated_at`). The parent table itself is always
-    // a `&'static str` from the `#[model]` macro, so qualification is
-    // safe without quoting.
-    let parent_table: Option<&'static str> = Some(T::table_name());
+    // `created_at`, `updated_at`). The qualifier comes from the
+    // statement's operand scope, the one the joined terminal validated
+    // these clauses in.
+    let scope = crate::relation::select_related::operand_scope::<T>(&qs.select_related_paths);
+    let ctx = scope.emit_context();
     match &qs.distinct {
         DistinctMode::None => {
             acc.push_sql("SELECT ");
@@ -1479,10 +1425,9 @@ pub(crate) fn build_select_joined<T: Model>(
                 // so `SELECT DISTINCT ON (id) ...` on a joined query
                 // becomes `SELECT DISTINCT ON (vehicles.id) ...` and
                 // sidesteps the same ambiguity Postgres raises on bare
-                // `WHERE id = ...`.
-                acc.push_sql(T::table_name());
-                acc.push_sql(".");
-                acc.push_sql(c);
+                // `WHERE id = ...`; a key that already names its
+                // relation renders as written.
+                ctx.push_column(&mut acc, c);
             }
             acc.push_sql(") ");
             acc.push_sql(&col_list);
@@ -1491,10 +1436,7 @@ pub(crate) fn build_select_joined<T: Model>(
     }
     acc.push_sql(T::table_name());
     crate::relation::select_related::push_joins::<T>(&mut acc, &qs.select_related_paths);
-    // The filter renders next to the joined children, so it is re-checked
-    // in the scope the joined terminal validated it in.
-    let scope = OperandScope::select_related::<T>(&qs.select_related_paths);
-    push_tail_qualified(&mut acc, qs, parent_table, &scope)?;
+    push_tail_in(&mut acc, qs, &scope)?;
     Ok(acc)
 }
 
@@ -1779,6 +1721,25 @@ pub(crate) fn build_aggregate_select<T: Model>(
     Ok(acc)
 }
 
+/// The alias annotated statements give the model's table
+/// (`FROM <table> AS t`).
+pub(crate) const ANNOTATED_ALIAS: &str = "t";
+
+/// The scope an annotated statement — an annotated read, a whole-row export
+/// — renders its filter, ordering and annotations in: the model's table
+/// under [`ANNOTATED_ALIAS`], which hides the table name, with column names
+/// rendered bare. The terminals validate in it and the builders render
+/// from it.
+pub(crate) fn annotated_scope<T: Model>() -> OperandScope {
+    OperandScope::new(
+        T::__djogi_table_storage(),
+        vec![crate::query::protected::Relation::model_as::<T>(
+            ANNOTATED_ALIAS,
+        )],
+        crate::query::protected::FieldNames::Bare,
+    )
+}
+
 /// Build `SELECT t.*, <agg_0> AS __djogi_agg_0, <agg_1> AS __djogi_agg_1
 /// FROM <table> [WHERE ...] [ORDER BY ...] [LIMIT $n] [OFFSET $n]`
 /// the annotation terminal for
@@ -1828,8 +1789,10 @@ where
     push_columns(&mut acc);
     acc.push_sql(" FROM ");
     acc.push_sql(T::table_name());
-    acc.push_sql(" AS t");
-    push_tail(&mut acc, qs)?;
+    acc.push_sql(" AS ");
+    acc.push_sql(ANNOTATED_ALIAS);
+    let scope = annotated_scope::<T>();
+    push_tail_in(&mut acc, qs, &scope)?;
     Ok(acc)
 }
 
@@ -1927,8 +1890,10 @@ where
     push_columns(&mut acc);
     acc.push_sql(" FROM ");
     acc.push_sql(T::table_name());
-    acc.push_sql(" AS t");
-    push_tail(&mut acc, qs)?;
+    acc.push_sql(" AS ");
+    acc.push_sql(ANNOTATED_ALIAS);
+    let scope = annotated_scope::<T>();
+    push_tail_in(&mut acc, qs, &scope)?;
     Ok(acc)
 }
 
@@ -1990,7 +1955,8 @@ where
     // Spatial sources above own their separate join aliases.
 
     // WHERE from the upstream queryset (filters set before .group_by)
-    push_where(&mut acc, &gaq.qs)?;
+    let filter_scope = gaq.clause_scopes().filter;
+    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
 
     // GROUP BY
     acc.push_sql(" GROUP BY ");
@@ -2080,7 +2046,8 @@ where
     // FROM <t-table> AS t
     acc.push_sql(" FROM ");
     acc.push_sql(T::table_name());
-    acc.push_sql(" AS t");
+    acc.push_sql(" AS ");
+    acc.push_sql(crate::query::spatial_grouping::DATA_ALIAS);
 
     // LEFT JOIN <r-table> AS r ON ST_Covers(r.<r-geo-col>, t.<t-geo-col>)
     // LEFT JOIN so unmatched rows (no containing region) appear in the result
@@ -2101,19 +2068,29 @@ where
     // under both functions for geography inputs).
     // The geography-native form keeps GiST-indexed bbox prefiltering active
     // under the JOIN.
+    let (data, region) = (
+        crate::query::spatial_grouping::DATA_ALIAS,
+        crate::query::spatial_grouping::REGION_ALIAS,
+    );
     acc.push_sql(" LEFT JOIN ");
     acc.push_sql(spec.r_table);
-    acc.push_sql(" AS r ON ST_Covers(r.");
+    acc.push_sql(" AS ");
+    acc.push_sql(region);
+    acc.push_sql(" ON ST_Covers(");
+    acc.push_sql(region);
+    acc.push_sql(".");
     acc.push_sql(spec.r_geo_col);
-    acc.push_sql(", t.");
+    acc.push_sql(", ");
+    acc.push_sql(data);
+    acc.push_sql(".");
     acc.push_sql(spec.t_geo_col);
     acc.push_sql(")");
 
     // WHERE from the upstream queryset — qualifies t.<col> references so
     // they don't collide with r.<col> under the JOIN. The filter renders next
-    // to the region, so it is re-checked in the scope the grouped terminal
-    // validated it in.
-    push_where_qualified(&mut acc, &gaq.qs, Some("t"), &spec.filter_scope::<T>())?;
+    // to the region, from the scope the grouped terminal validated it in.
+    let filter_scope = gaq.clause_scopes().filter;
+    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
 
     // GROUP BY r.<pk-col>
     acc.push_sql(" GROUP BY ");
@@ -2210,10 +2187,12 @@ where
     acc.push_bind(spec.minpoints);
     acc.push_sql(") OVER () AS cluster_id FROM ");
     acc.push_sql(T::table_name());
-    acc.push_sql(" AS t");
+    acc.push_sql(" AS ");
+    acc.push_sql(crate::query::spatial_grouping::DATA_ALIAS);
 
     // WHERE from the upstream queryset — prunes BEFORE clustering.
-    push_where(&mut acc, &gaq.qs)?;
+    let filter_scope = gaq.clause_scopes().filter;
+    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
 
     acc.push_sql(") AS t");
 
@@ -2274,10 +2253,12 @@ where
     // FROM <table> AS t
     acc.push_sql(" FROM ");
     acc.push_sql(T::table_name());
-    acc.push_sql(" AS t");
+    acc.push_sql(" AS ");
+    acc.push_sql(crate::query::spatial_grouping::DATA_ALIAS);
 
     // WHERE from the upstream queryset.
-    push_where(&mut acc, &gaq.qs)?;
+    let filter_scope = gaq.clause_scopes().filter;
+    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
 
     // GROUP BY geohash (references the scalar-function alias)
     acc.push_sql(" GROUP BY geohash");
@@ -2514,10 +2495,13 @@ pub(crate) fn build_merge<S: Model + FromPgRow, T: Model>(
             MergeMatchKind::NotMatchedBySource => acc.push_sql("NOT MATCHED BY SOURCE"),
         }
 
+        // A branch's condition and action expressions render in the scope of
+        // its kind, with the target's column names qualified `tgt.`.
+        let branch_ctx =
+            crate::query::merge::merge_scope::<S, T>(Some(branch.match_kind)).emit_context();
         if let Some(cond) = &branch.condition {
             acc.push_sql(" AND ");
-            // Emit condition. Target fields are qualified with `tgt`.
-            crate::expr::sql::emit_expr(&mut acc, &cond.node, SqlEmitContext::joined(TGT_ALIAS))?;
+            crate::expr::sql::emit_expr(&mut acc, &cond.node, branch_ctx)?;
         }
 
         acc.push_sql(" THEN ");
@@ -2538,11 +2522,7 @@ pub(crate) fn build_merge<S: Model + FromPgRow, T: Model>(
                             acc.push_sql(col);
                         }
                         MergeValue::TargetExpr(node, _) => {
-                            crate::expr::sql::emit_expr(
-                                &mut acc,
-                                node,
-                                SqlEmitContext::joined(TGT_ALIAS),
-                            )?;
+                            crate::expr::sql::emit_expr(&mut acc, node, branch_ctx)?;
                         }
                     }
                 }
@@ -2572,11 +2552,7 @@ pub(crate) fn build_merge<S: Model + FromPgRow, T: Model>(
                         }
                         MergeValue::TargetExpr(node, _) => {
                             // Class Source references in VALUES must be qualified
-                            crate::expr::sql::emit_expr(
-                                &mut acc,
-                                node,
-                                SqlEmitContext::joined(TGT_ALIAS),
-                            )?;
+                            crate::expr::sql::emit_expr(&mut acc, node, branch_ctx)?;
                         }
                     }
                 }
@@ -2744,8 +2720,8 @@ where
 /// terminal.
 /// # Why not the joined-select tail
 /// `select_related_paths` is rejected at the terminal layer, so the
-/// emitter takes the bare [`push_tail`] (not [`push_tail_qualified`])
-/// path. No `LEFT JOIN`s, no column qualification — matches the
+/// emitter takes the bare [`push_tail`] (not the joined statement's
+/// scope) path. No `LEFT JOIN`s, no column qualification — matches the
 /// minimum coherent surface of the public API.
 /// # Invariants
 /// - `columns` is non-empty (the terminal's
@@ -2889,7 +2865,7 @@ fn push_conflict_do_update<S: Model, T: Model>(
     assignments: &[crate::query::insert_select::ConflictUpdate<S, T>],
     where_clause: Option<&crate::query::insert_select::ConflictCondition<T>>,
 ) -> Result<(), PortablePredicateError> {
-    let ctx = SqlEmitContext::joined(T::table_name());
+    let ctx = crate::query::insert_select::conflict_update_scope::<T>().emit_context();
     acc.push_sql(" DO UPDATE SET ");
     for (i, asgn) in assignments.iter().enumerate() {
         if i > 0 {
@@ -5193,7 +5169,8 @@ mod joined_filter_scope_tests {
     #[test]
     fn select_related_filters_resolve_outer_names_on_the_joined_child() {
         let qs = with_vault_joined(note_compared_with::<Vault>("label"));
-        let scope = OperandScope::select_related::<Entry>(&qs.select_related_paths);
+        let scope =
+            crate::relation::select_related::operand_scope::<Entry>(&qs.select_related_paths);
         assert_eq!(check_queryset_in(&scope, &qs), Ok(()));
         let sql = build_select_joined(&qs)
             .expect("rendered in the scope the joined terminal validated it in")
@@ -5294,5 +5271,90 @@ mod joined_filter_scope_tests {
             ),
             "token",
         );
+    }
+
+    // Real tables named like the aliases the statements give other tables.
+    fake_storage_model!(TableT, "t", PLAIN_TOKEN_COLUMNS);
+    fake_storage_model!(TableRelVaultId, "rel_vault_id", PLAIN_TOKEN_COLUMNS);
+
+    /// `<M's table>.token = 'x'`, the qualified outer reference.
+    fn qualified_token<M: Model, N: Model>() -> QuerySet<N> {
+        QuerySet::new().filter_expr(|_| {
+            __make_outer_ref::<M, String>("token")
+                .as_qualified_expr()
+                .eq(crate::expr::Expr::literal("x".to_string()))
+        })
+    }
+
+    fn refused_vault_token(result: Result<(), ProtectedOperandError>) {
+        match result {
+            Err(ProtectedOperandError::EncryptedColumn {
+                table: "vaults",
+                column: "token",
+                ..
+            }) => {}
+            other => panic!("expected `vaults.token` refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_child_table_named_like_another_childs_alias_is_hidden_by_its_own() {
+        // `LEFT JOIN vaults rel_vault_id ... LEFT JOIN rel_vault_id
+        // rel_owner_id`: `rel_vault_id.token` names the vault child's
+        // encrypted column — the table `rel_vault_id` is visible only as
+        // `rel_owner_id` — whichever child was registered last.
+        fn plain_child_descriptor() -> &'static crate::descriptor::ModelDescriptor {
+            static DESCRIPTOR: crate::descriptor::ModelDescriptor =
+                crate::descriptor::model_descriptor(
+                    "TableRelVaultId",
+                    "rel_vault_id",
+                    crate::descriptor::PkType::HeerId,
+                    &[],
+                );
+            &DESCRIPTOR
+        }
+        let mut qs = with_vault_joined(qualified_token::<TableRelVaultId, Entry>());
+        qs.select_related_paths.push(ErasedSelectRelated {
+            source_column: "owner_id",
+            child_table: "rel_vault_id",
+            decoder: no_child_row,
+            child_descriptor: plain_child_descriptor,
+            child_storage: <TableRelVaultId as Model>::__djogi_table_storage,
+        });
+        let scope =
+            crate::relation::select_related::operand_scope::<Entry>(&qs.select_related_paths);
+        refused_vault_token(check_queryset_in(&scope, &qs));
+        // The parent is visible by its table name, a child only by its alias.
+        let hidden_child = with_vault_joined(qualified_token::<Vault, Entry>());
+        let scope = crate::relation::select_related::operand_scope::<Entry>(
+            &hidden_child.select_related_paths,
+        );
+        assert!(
+            matches!(
+                check_queryset_in(&scope, &hidden_child),
+                Err(ProtectedOperandError::UnresolvedColumn { .. })
+            ),
+            "{:?}",
+            check_queryset_in(&scope, &hidden_child)
+        );
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn a_region_table_named_like_the_data_alias_is_hidden_by_its_own() {
+        use crate::query::spatial_grouping::SpatialJoinSpec;
+        // `FROM vaults AS t LEFT JOIN t AS r`: `t.token` names the grouped
+        // model's encrypted column.
+        let spec = SpatialJoinSpec {
+            t_geo_col: "label",
+            r_table: "t",
+            r_geo_col: "token",
+            r_pk_col: "id",
+            r_storage: <TableT as Model>::__djogi_table_storage(),
+        };
+        refused_vault_token(check_queryset_in(
+            &spec.filter_scope::<Vault>(),
+            &qualified_token::<TableT, Vault>(),
+        ));
     }
 }

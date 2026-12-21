@@ -192,25 +192,52 @@ pub enum SetOpArm<T: Model> {
     Nested(Box<SetOpQuerySet<T>>),
 }
 
-impl<T: Model> SetOpArm<T> {
-    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+impl<T: Model + FromPgRow> SetOpArm<T> {
+    /// Validate the arm in its own query level — each arm selects from
+    /// `T`'s table and sees no sibling arm — with the CTEs `ctes` visible
+    /// to its subqueries.
+    fn check_operands(
+        &self,
+        ctes: &[crate::query::protected::CteDeclaration],
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{OperandScope, check_queryset_in};
         match self {
-            SetOpArm::QuerySet(qs) => crate::query::protected::check_queryset(qs),
-            SetOpArm::Nested(nested) => nested.check_operands(),
+            SetOpArm::QuerySet(qs) => {
+                check_queryset_in(&OperandScope::of::<T>().with_ctes(ctes.to_vec()), qs)
+            }
+            SetOpArm::Nested(nested) => nested.check_operands_with_ctes(ctes),
         }
     }
 }
 
-impl<T: Model> SetOpQuerySet<T> {
+impl<T: Model + FromPgRow> SetOpQuerySet<T> {
     /// Validate every arm's column operands and the outer ordering against
     /// columns encrypted at rest.
     pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
-        self.left.check_operands()?;
-        self.right.check_operands()?;
-        crate::query::protected::check_orderings(
-            &crate::query::protected::OperandScope::of::<T>(),
-            &self.ordering,
+        self.check_operands_with_ctes(&[])
+    }
+
+    /// [`Self::check_operands`] for a set operation rendered inside a `WITH`
+    /// clause, where the CTEs `ctes` are visible to the arms' subqueries.
+    /// The outer ordering renders bare over the operation's result, which
+    /// exposes `T`'s columns under no name.
+    pub(crate) fn check_operands_with_ctes(
+        &self,
+        ctes: &[crate::query::protected::CteDeclaration],
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{FieldNames, OperandScope, Relation, check_orderings};
+        self.left.check_operands(ctes)?;
+        self.right.check_operands(ctes)?;
+        let output = OperandScope::new(
+            T::__djogi_table_storage(),
+            vec![Relation::set_result(
+                T::__djogi_table_storage(),
+                <T as FromPgRow>::COLUMNS,
+            )],
+            FieldNames::Bare,
         )
+        .with_ctes(ctes.to_vec());
+        check_orderings(&output, &self.ordering)
     }
 
     /// Whether this operation or a nested one deduplicates rows.
@@ -229,10 +256,7 @@ impl<T: Model> SetOpQuerySet<T> {
     /// operator compares whole rows, and randomized ciphertext makes the
     /// comparison meaningless. `UNION ALL` compares nothing and decodes
     /// every row as `T`, so it stays available.
-    pub(crate) fn check_terminal(&self) -> Result<(), crate::query::ProtectedOperandError>
-    where
-        T: FromPgRow,
-    {
+    pub(crate) fn check_terminal(&self) -> Result<(), crate::query::ProtectedOperandError> {
         self.check_operands()?;
         if self.deduplicates() {
             crate::query::protected::check_projection(
@@ -1292,6 +1316,23 @@ mod tests {
                 .union_all(vaults())
                 .order_by(|_| FieldRef::<Vault, String>::new("TOKEN").asc());
             refused(ordered, "token", OperandUse::Ordering);
+        }
+
+        #[test]
+        fn the_outer_ordering_resolves_in_the_unnamed_result() {
+            let ordered = |column| {
+                vaults()
+                    .union_all(vaults())
+                    .order_by(move |_| FieldRef::<Vault, String>::new(column).asc())
+                    .check_terminal()
+            };
+            assert_eq!(ordered("label"), Ok(()));
+            // A set operation's result has no name: a qualifier reaches
+            // nothing.
+            assert!(matches!(
+                ordered("vaults.label"),
+                Err(ProtectedOperandError::UnresolvedColumn { .. })
+            ));
         }
     }
 }

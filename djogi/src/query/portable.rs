@@ -201,6 +201,17 @@ pub(crate) struct LateralOuterScope {
     pub(crate) model_name: &'static str,
 }
 
+impl LateralOuterScope {
+    /// The lateral outer relation over `L`, visible as `alias`.
+    pub(crate) fn of<L: Model>(alias: &'static str) -> Self {
+        Self {
+            alias,
+            model_type: TypeId::of::<L>(),
+            model_name: std::any::type_name::<L>(),
+        }
+    }
+}
+
 /// Trust marker threaded through SQL emission to gate `LookupOp::Json`
 /// lowering against forged Sassi JSON predicates.
 /// # Why this exists
@@ -304,11 +315,21 @@ impl SqlEmitContext {
     pub fn lateral_inner_scope<L: Model>(alias: &'static str) -> Self {
         Self {
             parent_table: None,
-            lateral_outer: Some(LateralOuterScope {
-                alias,
-                model_type: TypeId::of::<L>(),
-                model_name: std::any::type_name::<L>(),
-            }),
+            lateral_outer: Some(LateralOuterScope::of::<L>(alias)),
+        }
+    }
+
+    /// The context an operand scope renders a clause with
+    /// ([`OperandScope::emit_context`](crate::query::protected::OperandScope::emit_context)):
+    /// the qualifier of the query's own column names, and the lateral outer
+    /// relation, if any.
+    pub(crate) const fn from_parts(
+        parent_table: Option<&'static str>,
+        lateral_outer: Option<LateralOuterScope>,
+    ) -> Self {
+        Self {
+            parent_table,
+            lateral_outer,
         }
     }
 

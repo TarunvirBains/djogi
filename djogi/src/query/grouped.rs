@@ -284,14 +284,18 @@ pub(crate) enum SpatialGroupSource {
 
 #[cfg(feature = "spatial")]
 impl SpatialGroupSource {
-    /// Validate the grouped model's geography column and, for a region
-    /// join, the region model's columns.
+    /// Validate the grouped model's geography column — which the statement
+    /// renders qualified by the data alias, `t.<column>` — and, for a
+    /// region join, the region model's columns.
     fn check_operands(
         &self,
         scope: &crate::query::protected::OperandScope,
     ) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::OperandUse;
-        use crate::query::protected::check_column;
+        use crate::query::protected::{FieldNames, check_column};
+        let scope = &scope.rendering_fields(FieldNames::Qualified(
+            crate::query::spatial_grouping::DATA_ALIAS,
+        ));
         match self {
             SpatialGroupSource::Join(spec) => {
                 check_column(scope, spec.t_geo_col, OperandUse::Grouping)?;
@@ -516,29 +520,69 @@ impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTup
 
 // ── GroupedAnnotatedQuerySet::fetch_all terminal ─────────────────────────
 
+/// The scopes a grouped statement renders its clauses in
+/// ([`GroupedAnnotatedQuerySet::clause_scopes`]).
+pub(crate) struct GroupedScopes {
+    /// The `WHERE` clause's scope.
+    pub(crate) filter: crate::query::protected::OperandScope,
+    /// The scope of the grouping keys and sets, aggregates, `HAVING` and
+    /// ordering, which render column names bare.
+    pub(crate) grouped: crate::query::protected::OperandScope,
+}
+
 impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTuple>
     GroupedAnnotatedQuerySet<T, K, A>
 {
+    /// The scopes the grouped statement renders its clauses in:
+    /// - the filter's: the statement's `FROM` — the model's table (aliased
+    ///   `t` under a spatial grouping) and, under a region join, the region
+    ///   table `r` — with the model's column names qualified the way the
+    ///   `WHERE` renders them;
+    /// - the grouped clauses' (grouping keys and sets, aggregates,
+    ///   `HAVING`, ordering), which render column names bare over the same
+    ///   relations.
+    ///
+    /// The terminal validates each clause in its scope and the builders
+    /// render the filter from the first.
+    pub(crate) fn clause_scopes(&self) -> GroupedScopes {
+        use crate::query::protected::OperandScope;
+        #[cfg(feature = "spatial")]
+        if let Some(source) = &self.spatial_source {
+            use crate::query::protected::{FieldNames, Relation};
+            use crate::query::spatial_grouping::DATA_ALIAS;
+            let filter = match source {
+                SpatialGroupSource::Join(spec) => spec.filter_scope::<T>(),
+                SpatialGroupSource::Cluster(_) | SpatialGroupSource::Geohash(_) => {
+                    OperandScope::new(
+                        T::__djogi_table_storage(),
+                        vec![Relation::model_as::<T>(DATA_ALIAS)],
+                        FieldNames::Bare,
+                    )
+                }
+            };
+            let grouped = filter.rendering_fields(FieldNames::Bare);
+            return GroupedScopes { filter, grouped };
+        }
+        GroupedScopes {
+            filter: OperandScope::of::<T>(),
+            grouped: OperandScope::of::<T>(),
+        }
+    }
+
     /// Validate the grouped query's filter, grouping keys and sets,
     /// aggregates, `HAVING`, ordering and spatial source column against
-    /// columns encrypted at rest.
+    /// columns encrypted at rest, each in the scope its clause renders in
+    /// ([`Self::clause_scopes`]).
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::OperandUse;
         use crate::query::protected::{
-            OperandScope, check_column, check_expr, check_orderings, check_queryset_in,
+            check_column, check_expr, check_orderings, check_queryset_in,
         };
-        // The filter renders into the statement's `WHERE`, next to the region
-        // a region join adds; the `WHERE` emitter re-checks it in the same
-        // scope.
-        #[cfg(feature = "spatial")]
-        let filter_scope = match &self.spatial_source {
-            Some(SpatialGroupSource::Join(spec)) => spec.filter_scope::<T>(),
-            _ => OperandScope::of::<T>(),
-        };
-        #[cfg(not(feature = "spatial"))]
-        let filter_scope = OperandScope::of::<T>();
+        let GroupedScopes {
+            filter: filter_scope,
+            grouped: scope,
+        } = self.clause_scopes();
         check_queryset_in(&filter_scope, &self.qs)?;
-        let scope = OperandScope::of::<T>();
         self.keys.__check_operands(&scope)?;
         if let GroupingMode::Sets(sets) = &self.grouping {
             for column in sets.iter().flatten() {

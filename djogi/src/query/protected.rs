@@ -18,26 +18,23 @@
 //! ordering, distinct keys, assignments, grouping keys, aggregates, join
 //! keys and subqueries — before it builds SQL, sets the tenant, or returns
 //! early for an empty input or a [`QuerySet::none`](crate::query::QuerySet::none)
-//! queryset, and the `WHERE` emitter checks the filter again as it renders
-//! it. A rejected operation fails with
+//! queryset. Builders that use the shared checked `WHERE` renderer repeat
+//! that check before binding. A rejected operation fails with
 //! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
 //! sends nothing to the database.
 //!
 //! # Resolving a reference
 //!
-//! Column references are resolved the way PostgreSQL resolves the SQL they
-//! are emitted into, against the query's scope: every table of the statement
-//! the reference is rendered into — the model the query runs on and,
-//! depending on the statement, the outer relation of a lateral join, the
-//! other side of a pair join, the children `select_related` joins, the
-//! region `group_by_region` joins or a `MERGE` source — and, inside a
-//! subquery, the subquery's model nested within them. A terminal validates
-//! its operation in that scope, and the `WHERE` emitter re-checks the filter
-//! in the same scope as it renders it, so the two accept exactly the same
-//! references. Generated SQL names columns, tables and aliases unquoted, and
-//! PostgreSQL folds an unquoted identifier's ASCII letters to lowercase, so
-//! every name compares ASCII case-insensitively: `TOKEN` refers to the
-//! column `token`.
+//! A column reference is resolved in the namespace of the SQL it is
+//! rendered into ([`OperandScope`]), the way PostgreSQL resolves it: a stack
+//! of query levels — the statement's own, and one per subquery nested in it
+//! — each holding the relations its `FROM` clause makes visible, under the
+//! names that clause makes visible. A statement builds this scope once,
+//! next to its SQL; its terminal validates in it and its builder renders
+//! the clause from it, so validation and SQL qualify a name the same way.
+//! Generated SQL names columns, tables and aliases unquoted, and PostgreSQL
+//! folds an unquoted identifier's ASCII letters to lowercase, so every name
+//! compares ASCII case-insensitively: `TOKEN` refers to the column `token`.
 //!
 //! - Every reference must have the shape generated SQL addresses unquoted:
 //!   a name — an ASCII letter or underscore followed by ASCII letters,
@@ -48,30 +45,40 @@
 //!   [`ProtectedOperandError::InvalidReference`]: PostgreSQL could resolve
 //!   it to a column the comparison below never saw. Arbitrary SQL belongs
 //!   on the raw SQL surface.
-//! - A bare name resolves as the statement renders it. A column name of the
-//!   query's own model that the statement qualifies with its table or alias
-//!   (a pair side, a query rendered with `select_related` or
-//!   `group_by_region` joins, a `MERGE` target) resolves there only. Any
-//!   other bare name resolves innermost-first — the first table in scope
-//!   that declares the column decides its classification — and among tables
-//!   joined at one level, where PostgreSQL requires a single declaring
-//!   table, it is checked against every table that declares it, an
-//!   encrypted declaration first. A name no table in scope declares fails
-//!   closed with [`ProtectedOperandError::UnknownColumn`]: every operand the
-//!   typed surface builds names a declared column, and a synthetic column a
-//!   table physically holds — the tsvector `#[model(fts = ...)]` generates —
-//!   is listed among the table's columns.
-//! - A qualified name (`table.column`, or `alias.column`) resolves through
-//!   the table or alias it names, and the column must be one that table
-//!   declares. A qualifier naming nothing in scope fails closed with
-//!   [`ProtectedOperandError::UnresolvedColumn`]: the reference cannot be
-//!   classified, so it is not trusted.
-//! - An outer reference carries the model it was built for and is
-//!   classified against that model's table as well; it must name a column
-//!   of that table. Its name is rendered bare, so it is also classified
-//!   where PostgreSQL resolves it, which can be any table in scope — the
-//!   outer relation of a lateral join, the other side of a pair join, a
-//!   joined child or region.
+//! - A relation is visible under the name the statement gives it: an alias
+//!   hides the table it aliases, so a table that happens to be named like
+//!   another relation's alias (`l`, `r`, `t`, `cte`, `rel_<column>`) never
+//!   stands in for it, and a CTE name shadows a table of the same name in
+//!   the subqueries it is visible to.
+//! - A column name of the query's own model renders as its clause renders
+//!   it — qualified by a relation's name in a pair side, a query rendered
+//!   with `select_related` or `group_by_region` joins, a VALUES join, a
+//!   recursive arm or a `MERGE` branch, bare elsewhere — and resolves as
+//!   rendered.
+//! - A qualified name (`table.column`, or `alias.column`) resolves in the
+//!   nearest level that has a relation of that name, and the column must be
+//!   one that relation exposes; an outer relation of the same name is never
+//!   consulted. A qualifier naming nothing in scope fails closed with
+//!   [`ProtectedOperandError::UnresolvedColumn`].
+//! - A bare name resolves in the nearest level where some relation exposes
+//!   it. When more than one relation of that level does, PostgreSQL refuses
+//!   it as ambiguous, and so does this validation
+//!   ([`ProtectedOperandError::AmbiguousColumn`]), whatever an outer level
+//!   declares. A name no relation in scope exposes fails closed with
+//!   [`ProtectedOperandError::UnknownColumn`]: every operand the typed
+//!   surface builds names a declared column, and a synthetic column a table
+//!   physically holds — the tsvector `#[model(fts = ...)]` generates — is
+//!   listed among the table's columns.
+//! - A physical table exposes every column its storage records; a derived
+//!   relation — a lateral join's outer relation, a CTE, a `MERGE` source, a
+//!   recursive walk's rows, a set operation's result — exposes only the
+//!   columns it projects, classified where it takes them from, plus the
+//!   plain columns it adds (a `CYCLE` mark, a walk's depth); every column of
+//!   an inline `VALUES` list holds a bound value and is plain.
+//! - An outer reference carries the model it was built for, and is checked
+//!   against that model's table as a policy on the typed handle — it must
+//!   name a column of that table — and, separately, where PostgreSQL
+//!   resolves the name the statement renders.
 //!
 //! A table's classification comes from its `#[model]` storage record —
 //! for a proxy, its storage owner's full column set — so a column the
@@ -182,12 +189,14 @@ pub enum ProtectedOperandError {
         /// How the query used it.
         usage: OperandUse,
     },
-    /// A qualified column reference names a table or alias outside the
-    /// query, so whether it is encrypted cannot be established.
+    /// A qualified column reference names no relation the statement makes
+    /// visible where it is rendered — a table the statement aliases is
+    /// visible only under its alias — or one whose columns cannot be
+    /// classified, so whether it is encrypted cannot be established.
     #[error(
         "column reference `{reference}` used as {usage} in a query on `{model}` (table \
-         `{table}`) names a table outside the query, so its at-rest classification \
-         cannot be checked"
+         `{table}`) names no relation the statement makes visible there, so its at-rest \
+         classification cannot be checked"
     )]
     #[non_exhaustive]
     UnresolvedColumn {
@@ -216,6 +225,27 @@ pub enum ProtectedOperandError {
         /// That model's table.
         table: &'static str,
         /// The unknown reference as written.
+        reference: &'static str,
+        /// How the query used it.
+        usage: OperandUse,
+    },
+    /// A column reference resolves to more than one relation of the query
+    /// level that decides it — a bare name two joined relations both
+    /// declare, or a qualifier two relations share — so PostgreSQL would
+    /// refuse it as ambiguous and its at-rest classification cannot be
+    /// established. An outer level never settles it.
+    #[error(
+        "column reference `{reference}` used as {usage} in a query on `{model}` (table \
+         `{table}`) is ambiguous: more than one relation the statement makes visible there \
+         declares it — reference the column through the model's field handles"
+    )]
+    #[non_exhaustive]
+    AmbiguousColumn {
+        /// Rust type name of the model the query runs on.
+        model: &'static str,
+        /// That model's table.
+        table: &'static str,
+        /// The ambiguous reference as written.
         reference: &'static str,
         /// How the query used it.
         usage: OperandUse,
@@ -258,347 +288,495 @@ pub enum ProtectedOperandError {
     },
 }
 
-/// One table in a query's scope.
-#[derive(Debug, Clone, Copy)]
-struct Frame {
-    storage: TableStorage,
-    /// The alias the statement names the table by, besides its table name.
-    alias: Option<Alias>,
+/// The name a statement makes a relation visible under. PostgreSQL
+/// resolves a qualifier against these names only: a relation the statement
+/// aliases is visible under its alias, never under its table name.
+#[derive(Debug, Clone)]
+enum RelationName {
+    /// A name the statement spells out: a table name, a fixed alias, a CTE
+    /// name.
+    Fixed(&'static str),
+    /// A name supplied at run time: an inline `VALUES` relation's alias.
+    Owned(Box<str>),
+    /// A fixed prefix followed by a stem: `rel_<source column>`, the alias
+    /// of a child `select_related` joins.
+    Prefixed {
+        prefix: &'static str,
+        stem: &'static str,
+    },
+    /// No name: a set operation's result, which only bare names reach.
+    Anonymous,
 }
 
-impl Frame {
-    /// A table the statement names by its table name only.
-    const fn table(storage: TableStorage) -> Self {
-        Self {
-            storage,
-            alias: None,
-        }
-    }
-
-    /// A table the statement names by `alias`.
-    const fn aliased(storage: TableStorage, alias: Alias) -> Self {
-        Self {
-            storage,
-            alias: Some(alias),
-        }
-    }
-
-    /// Whether `qualifier` names this table or its alias. Qualifiers are
-    /// emitted unquoted, so they compare ASCII case-insensitively.
-    fn is_named(&self, qualifier: &str) -> bool {
-        self.storage.is_named(qualifier) || self.alias.is_some_and(|alias| alias.spells(qualifier))
-    }
-}
-
-/// The alias a statement gives a table: a fixed name (`l`, `tgt`), or a
-/// fixed prefix followed by a column name (`rel_<column>`, the alias of a
-/// child `select_related` joins).
-#[derive(Debug, Clone, Copy)]
-struct Alias {
-    prefix: &'static str,
-    name: &'static str,
-}
-
-impl Alias {
-    const fn named(name: &'static str) -> Self {
-        Self { prefix: "", name }
-    }
-
-    /// Whether `qualifier` spells this alias, compared the way PostgreSQL
-    /// folds an unquoted identifier.
+impl RelationName {
+    /// Whether `qualifier` spells this name once PostgreSQL folds the
+    /// unquoted identifier's ASCII letters to lowercase.
     fn spells(&self, qualifier: &str) -> bool {
-        let (qualifier, prefix, name) = (
-            qualifier.as_bytes(),
-            self.prefix.as_bytes(),
-            self.name.as_bytes(),
-        );
-        qualifier.len() == prefix.len() + name.len()
-            && qualifier[..prefix.len()].eq_ignore_ascii_case(prefix)
-            && qualifier[prefix.len()..].eq_ignore_ascii_case(name)
+        match self {
+            Self::Fixed(name) => name.eq_ignore_ascii_case(qualifier),
+            Self::Owned(name) => name.eq_ignore_ascii_case(qualifier),
+            Self::Prefixed { prefix, stem } => {
+                let (qualifier, prefix, stem) =
+                    (qualifier.as_bytes(), prefix.as_bytes(), stem.as_bytes());
+                qualifier.len() == prefix.len() + stem.len()
+                    && qualifier[..prefix.len()].eq_ignore_ascii_case(prefix)
+                    && qualifier[prefix.len()..].eq_ignore_ascii_case(stem)
+            }
+            Self::Anonymous => false,
+        }
     }
 }
 
-/// How a name the statement renders unqualified resolves among the tables
-/// in scope.
+/// The columns a relation exposes, and where each one is classified.
+#[derive(Debug, Clone)]
+enum Columns {
+    /// A physical table: every column its storage records — for a proxy's
+    /// table, its storage owner's full column set.
+    Table(TableStorage),
+    /// A derived relation (a subquery, a CTE, a `VALUES` list): the storage
+    /// columns it projects, classified by `storage`, and the plain columns
+    /// it adds that no storage records.
+    Derived {
+        storage: Option<TableStorage>,
+        projected: &'static [&'static str],
+        added: Vec<&'static str>,
+    },
+    /// A relation whose columns cannot be classified, which may declare any
+    /// name.
+    Opaque,
+}
+
+/// One relation a query level makes visible: the name a qualifier reaches
+/// it by and the columns it exposes.
+#[derive(Debug, Clone)]
+pub(crate) struct Relation {
+    name: RelationName,
+    columns: Columns,
+}
+
+/// How a column name resolves in one relation.
+enum Found {
+    Column(TableStorage, &'static StorageColumn),
+    /// A plain column a derived relation adds.
+    Plain,
+    /// A column of a hand-written fixture model, which records no storage:
+    /// any well-formed name may be one of its plain columns.
+    Unrecorded,
+    /// The relation may declare the name but cannot classify it.
+    Opaque,
+    Missing,
+}
+
+impl Relation {
+    /// The physical table `storage` describes, named `name` — a `FROM
+    /// <table>` entry without an alias.
+    pub(crate) fn table(name: &'static str, storage: TableStorage) -> Self {
+        Self {
+            name: RelationName::Fixed(name),
+            columns: Columns::Table(storage),
+        }
+    }
+
+    /// `M`'s physical table, named by its table name.
+    pub(crate) fn model<M: Model>() -> Self {
+        Self::table(M::table_name(), M::__djogi_table_storage())
+    }
+
+    /// `M`'s physical table under `alias` — `FROM <table> AS <alias>`,
+    /// which hides the table name.
+    pub(crate) fn model_as<M: Model>(alias: &'static str) -> Self {
+        Self::table(alias, M::__djogi_table_storage())
+    }
+
+    /// The physical table `storage` describes under `prefix` followed by
+    /// `stem`.
+    pub(crate) fn table_prefixed(
+        prefix: &'static str,
+        stem: &'static str,
+        storage: TableStorage,
+    ) -> Self {
+        Self {
+            name: RelationName::Prefixed { prefix, stem },
+            columns: Columns::Table(storage),
+        }
+    }
+
+    /// A derived relation named `name` that projects `projected` — names
+    /// `storage` classifies — and adds the plain columns `added`.
+    pub(crate) fn derived(
+        name: &'static str,
+        storage: TableStorage,
+        projected: &'static [&'static str],
+        added: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            name: RelationName::Fixed(name),
+            columns: Columns::Derived {
+                storage: Some(storage),
+                projected,
+                added,
+            },
+        }
+    }
+
+    /// The unnamed result of a set operation projecting `projected`, which
+    /// `storage` classifies.
+    pub(crate) fn set_result(storage: TableStorage, projected: &'static [&'static str]) -> Self {
+        Self {
+            name: RelationName::Anonymous,
+            columns: Columns::Derived {
+                storage: Some(storage),
+                projected,
+                added: Vec::new(),
+            },
+        }
+    }
+
+    /// An inline `VALUES` relation (or its typed empty stand-in) named
+    /// `alias`: every column it exposes holds a bound value, so all are
+    /// plain.
+    pub(crate) fn values(alias: &str, columns: Vec<&'static str>) -> Self {
+        Self {
+            name: RelationName::Owned(alias.into()),
+            columns: Columns::Derived {
+                storage: None,
+                projected: &[],
+                added: columns,
+            },
+        }
+    }
+
+    /// A relation named `name` whose columns cannot be classified.
+    pub(crate) fn opaque(name: &'static str) -> Self {
+        Self {
+            name: RelationName::Fixed(name),
+            columns: Columns::Opaque,
+        }
+    }
+
+    fn find(&self, column: &str) -> Found {
+        match &self.columns {
+            Columns::Table(storage) => match storage.column(column) {
+                Some(declared) => Found::Column(*storage, declared),
+                None if !storage.classified => Found::Unrecorded,
+                None => Found::Missing,
+            },
+            Columns::Derived {
+                storage,
+                projected,
+                added,
+            } => {
+                if projected
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(column))
+                {
+                    return match storage {
+                        Some(storage) => match storage.column(column) {
+                            Some(declared) => Found::Column(*storage, declared),
+                            None if !storage.classified => Found::Unrecorded,
+                            // A projected name the storage does not record
+                            // cannot be classified.
+                            None => Found::Opaque,
+                        },
+                        None => Found::Plain,
+                    };
+                }
+                if added.iter().any(|name| name.eq_ignore_ascii_case(column)) {
+                    Found::Plain
+                } else {
+                    Found::Missing
+                }
+            }
+            Columns::Opaque => Found::Opaque,
+        }
+    }
+}
+
+/// A CTE a statement's `WITH` clause declares: the name a `FROM` clause
+/// reaches it by — which shadows a table of the same name — and the
+/// columns it then exposes.
+#[derive(Debug, Clone)]
+pub(crate) struct CteDeclaration {
+    name: &'static str,
+    storage: TableStorage,
+    projected: &'static [&'static str],
+    added: Vec<&'static str>,
+}
+
+impl CteDeclaration {
+    /// A CTE named `name` projecting `projected` — names `storage`
+    /// classifies — plus the plain columns `added` (a `CYCLE` clause's mark
+    /// and path).
+    pub(crate) fn new(
+        name: &'static str,
+        storage: TableStorage,
+        projected: &'static [&'static str],
+        added: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            name,
+            storage,
+            projected,
+            added,
+        }
+    }
+
+    /// The relation a `FROM` entry naming this CTE introduces, visible as
+    /// `name`.
+    pub(crate) fn relation(&self, name: &'static str) -> Relation {
+        Relation::derived(name, self.storage, self.projected, self.added.clone())
+    }
+}
+
+/// One query level: the relations its `FROM` clause makes visible, and
+/// the CTEs a `WITH` clause attached to it declares.
+#[derive(Debug, Clone, Default)]
+struct Level {
+    relations: Vec<Relation>,
+    ctes: Vec<CteDeclaration>,
+}
+
+/// How a clause renders the column names of the query's own model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Bare {
-    /// Innermost table first, as PostgreSQL resolves names in nested
-    /// queries.
-    InnermostFirst,
-    /// The tables are joined at one level — the two sides of a pair join,
-    /// a query and the children `select_related` joins to it, a query and
-    /// the region `group_by_region` joins to it, a `MERGE` target and its
-    /// source — where PostgreSQL resolves an unqualified name to the one
-    /// table that declares it. The name is checked against every table
-    /// that declares it, an encrypted declaration first.
-    EverySide,
+pub(crate) enum FieldNames {
+    /// Unqualified: `<column>`.
+    Bare,
+    /// Qualified by a relation's visible name: `<qualifier>.<column>`.
+    Qualified(&'static str),
 }
 
 /// The kind of column name a reference carries, which decides how the
 /// statement renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameKind {
-    /// A column of the query's own model — a field handle, a filter
-    /// clause, an ordering, grouping or distinct key. A statement that
-    /// qualifies these names renders `<table or alias>.<column>`, so the
-    /// name resolves only in that table ([`OperandScope::fields_in`]).
+    /// A column name of the query's own model — a field handle, a filter
+    /// clause, an ordering, grouping or distinct key — which the clause
+    /// renders through its [`FieldNames`]: qualified when it qualifies
+    /// them, unless the name already carries a qualifier.
     Field,
-    /// The name of an outer reference (`OuterRef::as_expr`), which every
-    /// statement renders unqualified, so PostgreSQL resolves it among all
-    /// the tables in scope.
-    Unqualified,
+    /// A name the statement renders exactly as written: an outer
+    /// reference's bare name, a window term already qualified by its pair
+    /// alias.
+    AsWritten,
 }
 
-/// The tables a query's column references can resolve to, outermost first:
-/// every table of the statement the query's filter, ordering and keys are
-/// rendered into, and inside a subquery the subquery's table nested within
-/// them.
+/// The SQL namespace a query's column references resolve in, as PostgreSQL
+/// resolves them: a stack of query levels — the statement's own, then one
+/// per subquery nested in it — each with the relations its `FROM` clause
+/// makes visible under their visible names.
 ///
-/// A terminal validates its operation in the scope of the statement it
-/// builds, and the `WHERE` emitter re-checks the filter in that same scope
-/// as it renders it, so the two accept exactly the same references.
+/// - A qualified reference resolves in the nearest level that has a
+///   relation of that name, and the column must be one that relation
+///   exposes; an outer relation of the same name is never consulted.
+/// - A bare name resolves in the nearest level where some relation exposes
+///   it; when more than one relation of that level does, the reference is
+///   ambiguous and refused, whatever an outer level declares.
+/// - A physical table exposes every column its storage records; a derived
+///   relation exposes only the columns it projects — classified where it
+///   takes them from — and the plain columns it adds.
+///
+/// The same scope decides how a clause renders the model's own column
+/// names ([`FieldNames`]): a statement builds it once next to its SQL, its
+/// terminal validates the operation in it, and its builder renders the
+/// clause from it ([`Self::emit_context`]), so validation and SQL qualify a
+/// name the same way.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct OperandScope {
-    frames: Vec<Frame>,
-    /// The table the statement qualifies the query's own column names with,
-    /// when it qualifies them — a pair side's alias, a joined query's table,
-    /// a `MERGE` target's alias. Such a name resolves only there. `None`
-    /// when the statement renders them bare.
-    fields_in: Option<usize>,
+    /// Outermost first.
+    levels: Vec<Level>,
+    fields: FieldNames,
     /// The table of the model the query runs on, which an error that cannot
     /// name the column's own table names.
-    subject: usize,
-    bare: Bare,
+    subject: TableStorage,
+    /// The lateral outer relation a lateral subquery's outer references
+    /// render against.
+    lateral_outer: Option<crate::query::portable::LateralOuterScope>,
 }
 
 impl OperandScope {
-    /// The scope of a query on `T`.
+    /// A statement over `relations`, which render the query's own column
+    /// names as `fields` says; `subject` is the queried model's table.
+    pub(crate) fn new(subject: TableStorage, relations: Vec<Relation>, fields: FieldNames) -> Self {
+        Self {
+            levels: vec![Level {
+                relations,
+                ctes: Vec::new(),
+            }],
+            fields,
+            subject,
+            lateral_outer: None,
+        }
+    }
+
+    /// The scope of a query on `T`: its table, named by its table name,
+    /// with column names rendered bare.
     pub(crate) fn of<T: Model>() -> Self {
-        Self::root(T::__djogi_table_storage())
+        Self::new(
+            T::__djogi_table_storage(),
+            vec![Relation::model::<T>()],
+            FieldNames::Bare,
+        )
     }
 
-    /// The scope of a query on the table `storage` describes.
+    /// The scope of a statement on the table `storage` describes, named by
+    /// its table name, with column names rendered bare.
     pub(crate) fn root(storage: TableStorage) -> Self {
+        Self::new(
+            storage,
+            vec![Relation::table(storage.table, storage)],
+            FieldNames::Bare,
+        )
+    }
+
+    /// This scope with the CTEs `ctes` declared at its outermost level.
+    #[must_use]
+    pub(crate) fn with_ctes(mut self, ctes: Vec<CteDeclaration>) -> Self {
+        self.levels[0].ctes = ctes;
+        self
+    }
+
+    /// This scope with an inner query level over `relations` — a subquery
+    /// the statement renders inside it — whose clause renders the query's
+    /// own column names as `fields` says.
+    #[must_use]
+    pub(crate) fn with_inner_level(mut self, relations: Vec<Relation>, fields: FieldNames) -> Self {
+        self.levels.push(Level {
+            relations,
+            ctes: Vec::new(),
+        });
+        self.fields = fields;
+        self
+    }
+
+    /// This scope with the lateral outer relation `L` (visible as `alias`)
+    /// that `OuterRef::as_lateral_outer_expr` references render against.
+    #[must_use]
+    pub(crate) fn with_lateral_outer<L: Model>(mut self, alias: &'static str) -> Self {
+        self.lateral_outer = Some(crate::query::portable::LateralOuterScope::of::<L>(alias));
+        self
+    }
+
+    /// The same namespace, in a clause that renders the query's own column
+    /// names as `fields` says.
+    #[must_use]
+    pub(crate) fn rendering_fields(&self, fields: FieldNames) -> Self {
         Self {
-            frames: vec![Frame::table(storage)],
-            fields_in: None,
-            subject: 0,
-            bare: Bare::InnermostFirst,
+            fields,
+            ..self.clone()
         }
     }
 
-    /// The two sides of a pair join of `L` (alias `left_alias`) with `R`
-    /// (alias `right_alias`).
-    fn pair_frames<L: Model, R: Model>(
-        left_alias: &'static str,
-        right_alias: &'static str,
-    ) -> Vec<Frame> {
-        vec![
-            Frame::aliased(L::__djogi_table_storage(), Alias::named(left_alias)),
-            Frame::aliased(R::__djogi_table_storage(), Alias::named(right_alias)),
-        ]
-    }
-
-    /// The scope of an expression over a pair join of `L` (alias
-    /// `left_alias`) with `R` (alias `right_alias`) — a pair aggregate or
-    /// annotation built from either side's fields, whose names the
-    /// statement renders bare, so each is checked against every side.
-    pub(crate) fn pair<L: Model, R: Model>(
-        left_alias: &'static str,
-        right_alias: &'static str,
-    ) -> Self {
-        Self {
-            frames: Self::pair_frames::<L, R>(left_alias, right_alias),
-            fields_in: None,
-            subject: 0,
-            bare: Bare::EverySide,
-        }
-    }
-
-    /// The scope of one side's queryset in a pair join of `L` (alias
-    /// `left_alias`) with `R` (alias `right_alias`). The statement renders
-    /// the side's own column names qualified by its alias, so they resolve
-    /// on that side only; an outer reference's name is rendered bare and
-    /// resolves to whichever side declares it.
-    pub(crate) fn pair_side<L: Model, R: Model>(
-        left_alias: &'static str,
-        right_alias: &'static str,
-        side: crate::query::joined::PairSide,
-    ) -> Self {
-        let at = match side {
-            crate::query::joined::PairSide::Left => 0,
-            crate::query::joined::PairSide::Right => 1,
+    /// The SQL emission context of a clause rendered in this scope: the
+    /// qualifier of the query's own column names and the lateral outer
+    /// relation. Every builder renders a clause it validates in this scope
+    /// through this context.
+    pub(crate) fn emit_context(&self) -> crate::query::portable::SqlEmitContext {
+        let qualifier = match self.fields {
+            FieldNames::Bare => None,
+            FieldNames::Qualified(qualifier) => Some(qualifier),
         };
-        Self {
-            frames: Self::pair_frames::<L, R>(left_alias, right_alias),
-            fields_in: Some(at),
-            subject: at,
-            bare: Bare::EverySide,
-        }
+        crate::query::portable::SqlEmitContext::from_parts(qualifier, self.lateral_outer)
     }
 
-    /// The scope of a `MERGE` into `T` (alias `target_alias`) from a
-    /// source relation over `S` (alias `source_alias`). The statement
-    /// renders a target field as `<target_alias>.<column>`, and source
-    /// columns are referenced only through `source_alias`.
-    pub(crate) fn merge<T: Model, S: Model>(
-        target_alias: &'static str,
-        source_alias: &'static str,
-    ) -> Self {
-        Self {
-            frames: vec![
-                Frame::aliased(T::__djogi_table_storage(), Alias::named(target_alias)),
-                Frame::aliased(S::__djogi_table_storage(), Alias::named(source_alias)),
-            ],
-            fields_in: Some(0),
-            subject: 0,
-            bare: Bare::EverySide,
-        }
+    /// The scope inside a subquery whose `FROM` names `table` — which
+    /// `storage` describes, unless a CTE visible there has that name — and
+    /// which renders its own column names bare.
+    fn nested(&self, table: &'static str, storage: TableStorage) -> Self {
+        let relation = match self.visible_cte(table) {
+            Some(cte) => cte.relation(table),
+            None => Relation::table(table, storage),
+        };
+        self.clone()
+            .with_inner_level(vec![relation], FieldNames::Bare)
     }
 
-    /// The scope inside a `LATERAL` subquery on `R` joined to an outer
-    /// relation over `L` (alias `outer_alias`): a bare name resolves to
-    /// `R` first and then to the outer relation, which a lateral subquery
-    /// can reference.
-    pub(crate) fn lateral<L: Model, R: Model>(outer_alias: &'static str) -> Self {
-        Self {
-            frames: vec![
-                Frame::aliased(L::__djogi_table_storage(), Alias::named(outer_alias)),
-                Frame::table(R::__djogi_table_storage()),
-            ],
-            fields_in: None,
-            subject: 0,
-            bare: Bare::InnermostFirst,
-        }
+    /// The CTE a `FROM` entry naming `table` reaches here, if any: the
+    /// nearest level's declaration.
+    fn visible_cte(&self, table: &str) -> Option<&CteDeclaration> {
+        self.levels.iter().rev().find_map(|level| {
+            level
+                .ctes
+                .iter()
+                .find(|cte| cte.name.eq_ignore_ascii_case(table))
+        })
     }
 
-    /// The scope of a query on `T` rendered with the children `paths`
-    /// joins (`QuerySet::select_related`): `T` named by its table, which
-    /// the statement qualifies `T`'s column names with, and each child by
-    /// the alias its join gives it. An outer reference's name resolves to
-    /// whichever of them declares it.
-    pub(crate) fn select_related<T: Model>(
-        paths: &[crate::relation::select_related::ErasedSelectRelated],
-    ) -> Self {
-        let mut frames = Vec::with_capacity(1 + paths.len());
-        frames.push(Frame::table(T::__djogi_table_storage()));
-        frames.extend(paths.iter().map(|path| {
-            Frame::aliased(
-                (path.child_storage)(),
-                Alias {
-                    prefix: crate::relation::select_related::CHILD_ALIAS_PREFIX,
-                    name: path.source_column,
-                },
-            )
-        }));
-        Self {
-            frames,
-            fields_in: Some(0),
-            subject: 0,
-            bare: Bare::EverySide,
-        }
-    }
-
-    /// The scope of a query on `T` (alias `data_alias`) rendered joined
-    /// with the region table `region` describes (alias `region_alias`), as
-    /// `QuerySet::group_by_region` renders it. The statement qualifies
-    /// `T`'s column names with `data_alias`; an outer reference's name
-    /// resolves to whichever of the two declares it.
-    #[cfg(feature = "spatial")]
-    pub(crate) fn region_join<T: Model>(
-        data_alias: &'static str,
-        region: TableStorage,
-        region_alias: &'static str,
-    ) -> Self {
-        Self {
-            frames: vec![
-                Frame::aliased(T::__djogi_table_storage(), Alias::named(data_alias)),
-                Frame::aliased(region, Alias::named(region_alias)),
-            ],
-            fields_in: Some(0),
-            subject: 0,
-            bare: Bare::EverySide,
-        }
-    }
-
-    /// The scope inside a subquery on `storage`, whose own column names the
-    /// statement renders bare.
-    fn nested(&self, storage: TableStorage) -> Self {
-        let mut frames = self.frames.clone();
-        frames.push(Frame::table(storage));
-        Self {
-            frames,
-            fields_in: None,
-            subject: self.subject,
-            bare: Bare::InnermostFirst,
-        }
-    }
-
-    /// The outermost table: the target of the statement.
-    fn root_storage(&self) -> TableStorage {
-        self.frames[0].storage
-    }
-
-    /// The table of the model the query runs on.
-    fn subject_storage(&self) -> TableStorage {
-        self.frames[self.subject].storage
-    }
-
-    /// Resolve `reference`, a name of the given kind, as PostgreSQL would
-    /// resolve it where the statement renders it.
+    /// Resolve `reference`, a name of the given kind, as PostgreSQL resolves
+    /// the SQL the statement renders it into.
     fn resolve(&self, reference: &'static str, kind: NameKind) -> Resolution {
         let Some((qualifier, column)) = parse_reference(reference) else {
             return Resolution::Invalid;
         };
-        if let Some(qualifier) = qualifier {
-            let Some(frame) = self
-                .frames
-                .iter()
-                .rev()
-                .find(|frame| frame.is_named(qualifier))
-            else {
-                return Resolution::Unresolved;
-            };
-            return frame_column(&frame.storage, column);
+        let qualifier = match (qualifier, kind, self.fields) {
+            (Some(qualifier), _, _) => Some(qualifier),
+            (None, NameKind::Field, FieldNames::Qualified(qualifier)) => Some(qualifier),
+            (None, _, _) => None,
+        };
+        match qualifier {
+            Some(qualifier) => self.resolve_qualified(qualifier, column),
+            None => self.resolve_bare(column),
         }
-        let frames = match (kind, self.fields_in) {
-            (NameKind::Field, Some(at)) => &self.frames[at..=at],
-            _ => &self.frames[..],
-        };
-        let mut declaring =
-            frames
-                .iter()
-                .rev()
-                .filter_map(|frame| match frame_column(&frame.storage, column) {
-                    Resolution::Unknown => None,
-                    resolved => Some(resolved),
-                });
-        let resolved = if self.bare == Bare::EverySide {
-            // Prefer a side that declares the name encrypted.
-            let all: Vec<Resolution> = declaring.collect();
-            let encrypted = all
-                .iter()
-                .position(|r| matches!(r, Resolution::Column(_, c) if c.codec.is_some()));
-            match encrypted {
-                Some(at) => all.into_iter().nth(at),
-                None => all.into_iter().next(),
-            }
-        } else {
-            declaring.next()
-        };
-        resolved.unwrap_or(Resolution::Unknown)
     }
-}
 
-/// How `column` resolves in one table's storage.
-fn frame_column(storage: &TableStorage, column: &str) -> Resolution {
-    match storage.column(column) {
-        Some(declared) => Resolution::Column(*storage, declared),
-        // A hand-written fixture model lists no columns and can hold no
-        // ciphertext: any well-formed name is one of its plain columns.
-        None if !storage.classified => Resolution::Unclassified,
-        None => Resolution::Unknown,
+    /// `qualifier.column`: the nearest level with a relation named
+    /// `qualifier` decides, with no fallback to an outer one.
+    fn resolve_qualified(&self, qualifier: &str, column: &str) -> Resolution {
+        for level in self.levels.iter().rev() {
+            let mut named = level
+                .relations
+                .iter()
+                .filter(|relation| relation.name.spells(qualifier));
+            let Some(relation) = named.next() else {
+                continue;
+            };
+            // Two relations of one level under one name: PostgreSQL refuses
+            // the statement, so the reference cannot be classified.
+            if named.next().is_some() {
+                return Resolution::Ambiguous;
+            }
+            return match relation.find(column) {
+                Found::Column(storage, declared) => Resolution::Column(storage, declared),
+                Found::Plain | Found::Unrecorded => Resolution::Plain,
+                Found::Opaque => Resolution::Unclassifiable,
+                Found::Missing => Resolution::Unknown,
+            };
+        }
+        Resolution::Unresolved
+    }
+
+    /// A bare `column`: the nearest level where a relation exposes it
+    /// decides, and it must be exactly one relation of that level.
+    fn resolve_bare(&self, column: &str) -> Resolution {
+        for level in self.levels.iter().rev() {
+            let mut declared: Option<Resolution> = None;
+            let mut declaring = 0usize;
+            let mut opaque = 0usize;
+            let mut unrecorded = false;
+            for relation in &level.relations {
+                match relation.find(column) {
+                    Found::Column(storage, column) => {
+                        declaring += 1;
+                        declared = Some(Resolution::Column(storage, column));
+                    }
+                    Found::Plain => {
+                        declaring += 1;
+                        declared = Some(Resolution::Plain);
+                    }
+                    Found::Opaque => opaque += 1,
+                    Found::Unrecorded => unrecorded = true,
+                    Found::Missing => {}
+                }
+            }
+            match (declaring, opaque) {
+                (0, 0) if unrecorded => return Resolution::Plain,
+                (0, 0) => continue,
+                (1, 0) => return declared.unwrap_or(Resolution::Unknown),
+                (0, 1) => return Resolution::Unclassifiable,
+                _ => return Resolution::Ambiguous,
+            }
+        }
+        Resolution::Unknown
     }
 }
 
@@ -616,12 +794,17 @@ fn parse_reference(reference: &str) -> Option<(Option<&str>, &str)> {
 
 enum Resolution {
     Column(TableStorage, &'static StorageColumn),
-    /// A column of a table that lists no storage (a hand-written fixture).
-    Unclassified,
-    /// No table in scope declares the name.
+    /// A plain column: a bound value, a synthetic column, or a column of a
+    /// hand-written fixture model that records no storage.
+    Plain,
+    /// No relation the reference can reach exposes the name.
     Unknown,
-    /// The qualifier names nothing in scope.
+    /// The qualifier names no relation in scope.
     Unresolved,
+    /// The name reaches a relation whose columns cannot be classified.
+    Unclassifiable,
+    /// More than one relation of the deciding level matches.
+    Ambiguous,
     /// Not a plain, optionally qualified identifier.
     Invalid,
 }
@@ -667,17 +850,25 @@ fn check_resolved(
     usage: OperandUse,
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
-    let subject = scope.subject_storage();
+    let subject = scope.subject;
     match scope.resolve(reference, kind) {
         Resolution::Column(storage, column) => encrypted(storage, column, usage, null_test),
-        Resolution::Unclassified => Ok(()),
+        Resolution::Plain => Ok(()),
         Resolution::Unknown => Err(ProtectedOperandError::UnknownColumn {
             model: subject.model,
             table: subject.table,
             reference,
             usage,
         }),
-        Resolution::Unresolved => Err(ProtectedOperandError::UnresolvedColumn {
+        Resolution::Unresolved | Resolution::Unclassifiable => {
+            Err(ProtectedOperandError::UnresolvedColumn {
+                model: subject.model,
+                table: subject.table,
+                reference,
+                usage,
+            })
+        }
+        Resolution::Ambiguous => Err(ProtectedOperandError::AmbiguousColumn {
             model: subject.model,
             table: subject.table,
             reference,
@@ -691,9 +882,57 @@ fn check_resolved(
     }
 }
 
+/// Resolve `qualifier.column` — a reference the statement renders with
+/// that qualifier — without composing a string.
+fn check_qualified(
+    scope: &OperandScope,
+    qualifier: &'static str,
+    column: &'static str,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    let subject = scope.subject;
+    let valid = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
+    let resolution = if valid(qualifier) && valid(column) {
+        scope.resolve_qualified(qualifier, column)
+    } else {
+        Resolution::Invalid
+    };
+    match resolution {
+        Resolution::Column(storage, declared) => encrypted(storage, declared, usage, null_test),
+        Resolution::Plain => Ok(()),
+        Resolution::Unknown => Err(ProtectedOperandError::UnknownColumn {
+            model: subject.model,
+            table: subject.table,
+            reference: column,
+            usage,
+        }),
+        Resolution::Unresolved | Resolution::Unclassifiable => {
+            Err(ProtectedOperandError::UnresolvedColumn {
+                model: subject.model,
+                table: subject.table,
+                reference: column,
+                usage,
+            })
+        }
+        Resolution::Ambiguous => Err(ProtectedOperandError::AmbiguousColumn {
+            model: subject.model,
+            table: subject.table,
+            reference: column,
+            usage,
+        }),
+        Resolution::Invalid => Err(ProtectedOperandError::InvalidReference {
+            model: subject.model,
+            table: subject.table,
+            usage,
+        }),
+    }
+}
+
 /// Check `column` — a bare name — against the table `owner` describes: the
-/// table of the model a reference was built for, or the table a qualifier
-/// named. The column must be one that table declares.
+/// table of the model a reference was built for. The column must be one
+/// that table declares. This is a policy check on the typed handle; where
+/// the statement's SQL resolves the rendered name is checked separately.
 fn check_owner_column(
     owner: TableStorage,
     column: &'static str,
@@ -707,10 +946,10 @@ fn check_owner_column(
             usage,
         });
     }
-    match frame_column(&owner, column) {
-        Resolution::Column(storage, declared) => encrypted(storage, declared, usage, null_test),
-        Resolution::Unclassified => Ok(()),
-        _ => Err(ProtectedOperandError::UnknownColumn {
+    match Relation::table(owner.table, owner).find(column) {
+        Found::Column(storage, declared) => encrypted(storage, declared, usage, null_test),
+        Found::Plain | Found::Unrecorded => Ok(()),
+        Found::Opaque | Found::Missing => Err(ProtectedOperandError::UnknownColumn {
             model: owner.model,
             table: owner.table,
             reference: column,
@@ -720,9 +959,9 @@ fn check_owner_column(
 }
 
 /// An unqualified outer reference: every statement renders its name bare,
-/// and PostgreSQL resolves that name among all the tables in scope — not
+/// and PostgreSQL resolves that name among the relations in scope — not
 /// necessarily the one the reference was built for — so check it against
-/// that model and as PostgreSQL resolves it.
+/// that model and where PostgreSQL resolves it.
 fn check_outer_reference(
     scope: &OperandScope,
     owner: TableStorage,
@@ -731,7 +970,24 @@ fn check_outer_reference(
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
     check_owner_column(owner, column, usage, null_test)?;
-    check_resolved(scope, column, NameKind::Unqualified, usage, null_test)
+    check_resolved(scope, column, NameKind::AsWritten, usage, null_test)
+}
+
+/// A lateral outer reference (`OuterRef::as_lateral_outer_expr`): rendered
+/// `<alias>.<column>` against the lateral outer relation, so check it
+/// against the model it was built for and where PostgreSQL resolves the
+/// rendered qualifier — a nearer relation of the same name wins.
+fn check_lateral_outer_reference(
+    scope: &OperandScope,
+    owner: TableStorage,
+    alias: &'static str,
+    column: &'static str,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
+    check_owner_column(owner, column, usage, null_test)?;
+    let alias = scope.lateral_outer.map_or(alias, |outer| outer.alias);
+    check_qualified(scope, alias, column, usage, null_test)
 }
 
 /// Validate a queryset's filter, ordering and distinct keys against `T`.
@@ -952,18 +1208,20 @@ pub(crate) fn check_expr(
         ExprNode::OuterRef { column, owner } => {
             check_outer_reference(scope, *owner, column, usage, NullTest::No)
         }
-        // Emitted qualified by the lateral outer alias, so it resolves to
-        // the model it was built for and nothing else.
-        ExprNode::OuterRefAlias { column, owner, .. } => {
-            check_owner_column(*owner, column, usage, NullTest::No)
-        }
+        ExprNode::OuterRefAlias {
+            column,
+            owner,
+            alias,
+            ..
+        } => check_lateral_outer_reference(scope, *owner, alias, column, usage, NullTest::No),
         ExprNode::OuterRefColumn { table, column } => {
             check_qualified(scope, table, column, usage, NullTest::No)
         }
-        // `EXCLUDED.column` names the row proposed for the statement's
-        // target table, the outermost table in scope.
+        // Rendered `EXCLUDED.<column>`: it resolves where the statement makes
+        // the proposed row visible (an `ON CONFLICT DO UPDATE` clause) and
+        // nowhere else.
         ExprNode::Excluded { column } => {
-            check_owner_column(scope.root_storage(), column, usage, NullTest::No)
+            check_qualified(scope, EXCLUDED, column, usage, NullTest::No)
         }
         ExprNode::TsMatch { column, .. }
         | ExprNode::TsRank { column, .. }
@@ -995,43 +1253,30 @@ fn check_null_operand(
         ExprNode::OuterRef { column, owner } => {
             check_outer_reference(scope, *owner, column, usage, NullTest::Yes)
         }
-        ExprNode::OuterRefAlias { column, owner, .. } => {
-            check_owner_column(*owner, column, usage, NullTest::Yes)
-        }
+        ExprNode::OuterRefAlias {
+            column,
+            owner,
+            alias,
+            ..
+        } => check_lateral_outer_reference(scope, *owner, alias, column, usage, NullTest::Yes),
         ExprNode::OuterRefColumn { table, column } => {
             check_qualified(scope, table, column, usage, NullTest::Yes)
+        }
+        ExprNode::Excluded { column } => {
+            check_qualified(scope, EXCLUDED, column, usage, NullTest::Yes)
         }
         other => check_expr(scope, other, usage),
     }
 }
 
-/// Resolve `table.column` without composing a string.
-fn check_qualified(
-    scope: &OperandScope,
-    table: &'static str,
-    column: &'static str,
-    usage: OperandUse,
-    null_test: NullTest,
-) -> Result<(), ProtectedOperandError> {
-    let Some(frame) = scope
-        .frames
-        .iter()
-        .rev()
-        .find(|frame| frame.is_named(table))
-    else {
-        let subject = scope.subject_storage();
-        return Err(ProtectedOperandError::UnresolvedColumn {
-            model: subject.model,
-            table: subject.table,
-            reference: column,
-            usage,
-        });
-    };
-    check_owner_column(frame.storage, column, usage, null_test)
-}
+/// The qualifier `ExprNode::Excluded` renders, the name PostgreSQL gives
+/// the row an `ON CONFLICT DO UPDATE` clause proposed for insertion.
+pub(crate) const EXCLUDED: &str = "excluded";
 
+/// A subquery renders `FROM <table>` in a level of its own, nested in the
+/// enclosing statement's; its own column names render bare.
 fn check_subquery(scope: &OperandScope, node: &SubqueryNode) -> Result<(), ProtectedOperandError> {
-    let inner = scope.nested(node.storage);
+    let inner = scope.nested(node.table, node.storage);
     if let Some(column) = node.select_column {
         check_reference(&inner, column, OperandUse::Projection, NullTest::No)?;
     }
@@ -1078,10 +1323,21 @@ fn check_window(scope: &OperandScope, window: &WindowSpec) -> Result<(), Protect
         .chain(window.order_by.iter().map(|(term, _)| term))
     {
         match term {
-            WindowTerm::Column(column) => {
-                check_reference(scope, column, OperandUse::Window, NullTest::No)?
-            }
-            WindowTerm::Expr { node, .. } => check_expr(scope, node, OperandUse::Window)?,
+            // Rendered exactly as stored: bare, or already qualified by a
+            // pair alias.
+            WindowTerm::Column(column) => check_resolved(
+                scope,
+                column,
+                NameKind::AsWritten,
+                OperandUse::Window,
+                NullTest::No,
+            )?,
+            // Rendered with its own column names qualified by `alias`.
+            WindowTerm::Expr { node, alias } => check_expr(
+                &scope.rendering_fields(FieldNames::Qualified(alias)),
+                node,
+                OperandUse::Window,
+            )?,
         }
     }
     Ok(())
@@ -1271,8 +1527,19 @@ pub(crate) mod test_models {
     /// Declare a `Model` + `FromPgRow` over `$table` whose storage is
     /// `$columns`. Every method that would touch a database is
     /// unreachable; `descriptor = ...` supplies a descriptor for code that
-    /// reads one.
+    /// reads one, and `projection = ...` the columns the model decodes when
+    /// they are fewer than its table's (a proxy's).
     macro_rules! fake_storage_model {
+        ($name:ident, $table:literal, $columns:expr, projection = $projection:expr) => {
+            fake_storage_model!(@model $name, $table, $columns);
+            impl crate::pg::decode::FromPgRow for $name {
+                const COLUMNS: &'static [&'static str] = &$projection;
+                const COLUMN_LIST: &'static str = "*";
+                fn from_pg_row(_row: &tokio_postgres::Row) -> ::core::result::Result<Self, crate::DjogiError> {
+                    unreachable!()
+                }
+            }
+        };
         (@descriptor $name:ident, $table:literal) => {{
             // A minimal descriptor — no fields, no events — for code that
             // only reads model-level metadata.
@@ -1289,6 +1556,24 @@ pub(crate) mod test_models {
             $descriptor
         };
         ($name:ident, $table:literal, $columns:expr $(, descriptor = $descriptor:expr)?) => {
+            fake_storage_model!(@model $name, $table, $columns $(, descriptor = $descriptor)?);
+            impl crate::pg::decode::FromPgRow for $name {
+                const COLUMNS: &'static [&'static str] = &{
+                    let mut names = [""; $columns.len()];
+                    let mut i = 0;
+                    while i < names.len() {
+                        names[i] = $columns[i].name;
+                        i += 1;
+                    }
+                    names
+                };
+                const COLUMN_LIST: &'static str = "*";
+                fn from_pg_row(_row: &tokio_postgres::Row) -> ::core::result::Result<Self, crate::DjogiError> {
+                    unreachable!()
+                }
+            }
+        };
+        (@model $name:ident, $table:literal, $columns:expr $(, descriptor = $descriptor:expr)?) => {
             #[derive(Clone)]
             struct $name;
             impl crate::model::__sealed::Sealed for $name {}
@@ -1341,21 +1626,6 @@ pub(crate) mod test_models {
                 ) -> impl std::future::Future<Output = ::core::result::Result<Self, crate::DjogiError>> + Send + 'ctx
                 {
                     async { unreachable!() }
-                }
-            }
-            impl crate::pg::decode::FromPgRow for $name {
-                const COLUMNS: &'static [&'static str] = &{
-                    let mut names = [""; $columns.len()];
-                    let mut i = 0;
-                    while i < names.len() {
-                        names[i] = $columns[i].name;
-                        i += 1;
-                    }
-                    names
-                };
-                const COLUMN_LIST: &'static str = "*";
-                fn from_pg_row(_row: &tokio_postgres::Row) -> ::core::result::Result<Self, crate::DjogiError> {
-                    unreachable!()
                 }
             }
         };
@@ -1787,15 +2057,21 @@ mod tests {
         );
     }
 
+    /// `l` and `r` of a cross join of `L` with `R`.
+    fn pair<L: Model, R: Model>() -> crate::query::joined::JoinedQuerySet<L, R> {
+        QuerySet::<L>::new().cross_join_with(QuerySet::<R>::new())
+    }
+
     #[test]
-    fn pair_scopes_check_a_bare_name_against_both_sides() {
-        let scope = OperandScope::pair::<Entry, Vault>("l", "r");
+    fn pair_scopes_resolve_a_bare_name_on_the_one_side_that_declares_it() {
+        use crate::query::joined::PairShape;
+        let scope = pair::<Entry, Vault>().pair_scope(PairShape::Rows);
         assert_encrypted(
             check_column(&scope, "token", OperandUse::Aggregate),
             "token",
             OperandUse::Aggregate,
         );
-        let reversed = OperandScope::pair::<Vault, Entry>("l", "r");
+        let reversed = pair::<Vault, Entry>().pair_scope(PairShape::Rows);
         assert_encrypted(
             check_column(&reversed, "token", OperandUse::Aggregate),
             "token",
@@ -1825,8 +2101,8 @@ mod tests {
 
     #[test]
     fn pair_sides_keep_their_own_names_and_resolve_outer_names_on_either_side() {
-        use crate::query::joined::PairSide;
-        let right = OperandScope::pair_side::<Vault, Entry>("l", "r", PairSide::Right);
+        use crate::query::joined::{PairShape, PairSide};
+        let right = pair::<Vault, Entry>().side_scope(PairSide::Right, PairShape::Rows);
         // The statement qualifies a side's own names with its alias, so they
         // resolve on that side only — and an error names that side.
         assert_eq!(check_column(&right, "note", OperandUse::Predicate), Ok(()));
@@ -1860,7 +2136,7 @@ mod tests {
             OperandUse::Predicate,
         );
         // The left side mirrors it.
-        let left = OperandScope::pair_side::<Vault, Entry>("l", "r", PairSide::Left);
+        let left = pair::<Vault, Entry>().side_scope(PairSide::Left, PairShape::Rows);
         assert_encrypted(
             check_column(&left, "token", OperandUse::Predicate),
             "token",
@@ -1884,25 +2160,85 @@ mod tests {
     fake_storage_model!(PlainToken, "plain_tokens", PLAIN_TOKEN_COLUMNS);
 
     #[test]
-    fn an_outer_name_declared_on_both_joined_sides_is_checked_against_each() {
-        use crate::query::joined::PairSide;
+    fn an_outer_name_both_joined_sides_declare_is_ambiguous() {
+        use crate::query::joined::{PairShape, PairSide};
         // The outer reference is built for `PlainToken`, whose `token` is
-        // plain, but the other side declares `token` encrypted: PostgreSQL
-        // would find the bare name on both sides, so the encrypted
-        // declaration decides and the reference is refused.
-        let right = OperandScope::pair_side::<Vault, PlainToken>("l", "r", PairSide::Right);
+        // plain, but the other side declares `token` too: PostgreSQL finds
+        // the bare name on both sides and refuses it as ambiguous, so it is
+        // refused before any SQL is built.
+        let right = pair::<Vault, PlainToken>().side_scope(PairSide::Right, PairShape::Rows);
         let qs: QuerySet<PlainToken> = QuerySet::new().filter_expr(|_| {
             crate::expr::subquery::__macro_support::__make_outer_ref::<PlainToken, Vec<u8>>("token")
                 .as_expr()
                 .eq(field::<PlainToken, Vec<u8>>("id").as_expr())
         });
-        assert_encrypted(
-            check_queryset_in(&right, &qs),
-            "token",
-            OperandUse::Predicate,
+        assert!(
+            matches!(
+                check_queryset_in(&right, &qs),
+                Err(ProtectedOperandError::AmbiguousColumn {
+                    reference: "token",
+                    usage: OperandUse::Predicate,
+                    ..
+                })
+            ),
+            "{:?}",
+            check_queryset_in(&right, &qs)
         );
         // Alone, the same reference names a plain column.
         assert_eq!(check_queryset(&qs), Ok(()));
+    }
+
+    #[test]
+    fn a_subquerys_bare_name_keeps_its_outer_levels_ambiguity() {
+        use crate::expr::subquery::Exists;
+        use crate::query::joined::{PairShape, PairSide};
+        // `entries` has no `token`, so inside the subquery the bare name
+        // resolves in the enclosing level — where both pair sides declare
+        // it, so PostgreSQL refuses it as ambiguous instead of picking one.
+        let left = pair::<Vault, PlainToken>().side_scope(PairSide::Left, PairShape::Rows);
+        let missing_inside = |op| {
+            let inner: QuerySet<Entry> = QuerySet::new().filter(move |_| {
+                Condition::Leaf(Leaf::new("token", op, FilterValue::String("x".into())))
+            });
+            vault_qs(Condition::Expr(Exists::new(inner).as_expr()))
+        };
+        assert!(
+            matches!(
+                check_queryset_in(&left, &missing_inside(LookupOp::Eq)),
+                Err(ProtectedOperandError::AmbiguousColumn {
+                    reference: "token",
+                    ..
+                })
+            ),
+            "{:?}",
+            check_queryset_in(&left, &missing_inside(LookupOp::Eq))
+        );
+        // A null test does not settle the ambiguity either.
+        assert!(matches!(
+            check_queryset_in(&left, &missing_inside(LookupOp::IsNull)),
+            Err(ProtectedOperandError::AmbiguousColumn { .. })
+        ));
+        // A column the subquery's own table declares shadows both sides.
+        let shadowed: QuerySet<Entry> =
+            QuerySet::new().filter(|_| field::<Entry, String>("note").eq("x".to_string()));
+        assert_eq!(
+            check_queryset_in(
+                &left,
+                &vault_qs(Condition::Expr(Exists::new(shadowed).as_expr()))
+            ),
+            Ok(())
+        );
+        // An encrypted column the subquery's table declares is refused there.
+        let inner_encrypted: QuerySet<Vault> =
+            QuerySet::new().filter(|_| field::<Vault, String>("secret").eq("x".to_string()));
+        let scope = pair::<Entry, PlainToken>().side_scope(PairSide::Left, PairShape::Rows);
+        let outer: QuerySet<Entry> = QuerySet::new()
+            .filter(move |_| Condition::Expr(Exists::new(inner_encrypted).as_expr()));
+        assert_encrypted(
+            check_queryset_in(&scope, &outer),
+            "secret",
+            OperandUse::Predicate,
+        );
     }
 
     #[test]

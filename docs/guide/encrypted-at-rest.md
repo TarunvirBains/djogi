@@ -149,18 +149,28 @@ terminal — including set operations and both sides of a lateral join —
 validates its whole operation — filter, ordering, distinct keys,
 assignments, grouping, aggregates, windows, join keys and subqueries — before
 it builds SQL, sets the tenant, or returns early for empty input or a
-`none()` queryset. A refusal is `DjogiError::ProtectedOperand`, which names the
-model, table, column and use, never a value; nothing reaches the database.
-Column references resolve the way PostgreSQL resolves them, against every
-table of the statement they are rendered into (a subquery's own columns
-shadow the enclosing query's; a bare outer reference, `OuterRef::as_expr()`,
-reaches a column only another table of the statement declares — the outer
-relation of a lateral join, the other side of a pair join, a child joined by
-`select_related`, the region `group_by_region` joins — and is refused only if
-that column is encrypted; unquoted names fold case, so `TOKEN` names
-`token`). The `WHERE` emitter re-checks each filter against the same tables
-as it renders it. A reference that cannot be classified is refused rather
-than trusted:
+`none()` queryset. Builders that use the shared checked `WHERE` renderer
+repeat that check before binding. A refusal is `DjogiError::ProtectedOperand`,
+which names the model, table, column and use, never a value; nothing reaches
+the database.
+
+Column references resolve the way PostgreSQL resolves the SQL they are
+rendered into. Each query level — the statement's own, and one per subquery
+— exposes the relations its `FROM` clause names, under the names it gives
+them: an alias hides the table it aliases, so a table that happens to be
+named like an alias the statement uses (`l`, `r`, `t`, `cte`,
+`rel_<column>`) never stands in for it, and a CTE name shadows a table of the
+same name in the subqueries it reaches. A qualified name resolves in the
+nearest level that has a relation of that name; a bare name in the nearest
+level where a relation exposes it, so a subquery's own columns shadow the
+enclosing query's, and a bare outer reference, `OuterRef::as_expr()`, reaches
+a column only another relation of the statement exposes — the outer relation
+of a lateral join, the other side of a pair join, a child joined by
+`select_related`, the region `group_by_region` joins, a CTE, a `VALUES` list
+— and is refused only if that column is encrypted. A relation derived from a
+query (a lateral join's outer relation, a CTE, a `MERGE` source) exposes only
+the columns it projects. Unquoted names fold case, so `TOKEN` names `token`.
+A reference that cannot be classified is refused rather than trusted:
 
 - a string that is not a plain, optionally qualified identifier — padded
   (`"token "`), quoted (`"\"token\""`), an expression (`"lower(token)"`), a
@@ -169,11 +179,14 @@ than trusted:
   `ProtectedOperandError::InvalidReference`, which does not repeat the text.
   The hidden ordering constructor refuses such text when it is built, as the
   hidden field-handle constructors do;
-- a name no table in the query declares, bare or qualified, fails with
+- a name no relation in scope exposes, bare or qualified, fails with
   `ProtectedOperandError::UnknownColumn` (the tsvector column
   `#[model(fts = ...)]` generates counts as one of the table's columns);
-- a qualifier naming a table outside the query fails with
-  `ProtectedOperandError::UnresolvedColumn`.
+- a qualifier naming no relation visible there fails with
+  `ProtectedOperandError::UnresolvedColumn`;
+- a bare name two relations of the same query level expose — which
+  PostgreSQL rejects as ambiguous, whatever an outer level declares — fails
+  with `ProtectedOperandError::AmbiguousColumn`.
 
 These checks run before any early return too, so a `none()` queryset is
 refused the same way.

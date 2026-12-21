@@ -51,18 +51,36 @@ pub(crate) struct SpatialJoinSpec {
     pub(crate) r_storage: crate::storage_identity::TableStorage,
 }
 
+/// The alias a spatial grouping gives the grouped model's table
+/// (`FROM <table> AS t`).
+pub(crate) const DATA_ALIAS: &str = "t";
+
+/// The alias a region join gives the region table (`LEFT JOIN <region> AS
+/// r`).
+pub(crate) const REGION_ALIAS: &str = "r";
+
 impl SpatialJoinSpec {
     /// The operand scope the grouped query's filter on `T` renders into
-    /// under this region join: the data table (alias `t`), whose column
-    /// names the statement qualifies with `t`, and the region table (alias
-    /// `r`) — the aliases `build_spatial_join_grouped_select` gives them. A
-    /// bare outer reference to a column only the region declares resolves
-    /// there. The grouped terminal validates the filter in this scope and
-    /// the `WHERE` emitter re-checks it in the same one.
+    /// under this region join: the data table under [`DATA_ALIAS`], whose
+    /// column names the statement qualifies with that alias, and the region
+    /// table under [`REGION_ALIAS`] — the aliases
+    /// `build_spatial_join_grouped_select` gives them, which hide both
+    /// table names. A bare outer reference to a column only the region
+    /// declares resolves there; one both declare is ambiguous. The grouped
+    /// terminal validates the filter in this scope and the builder renders
+    /// the `WHERE` from it.
     pub(crate) fn filter_scope<T: crate::model::Model>(
         &self,
     ) -> crate::query::protected::OperandScope {
-        crate::query::protected::OperandScope::region_join::<T>("t", self.r_storage, "r")
+        use crate::query::protected::{FieldNames, OperandScope, Relation};
+        OperandScope::new(
+            T::__djogi_table_storage(),
+            vec![
+                Relation::model_as::<T>(DATA_ALIAS),
+                Relation::table(REGION_ALIAS, self.r_storage),
+            ],
+            FieldNames::Qualified(DATA_ALIAS),
+        )
     }
 
     /// Validate the region model's geometry and key columns against its

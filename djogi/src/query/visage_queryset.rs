@@ -466,7 +466,7 @@ fn push_visage_where<V: DjogiVisage>(
 /// Tail clauses shared by SELECT variants: `WHERE`, `ORDER BY`, `LIMIT`,
 /// `OFFSET`. Visage querysets do not carry select_related / prefetch /
 /// row-lock state, so this is shorter than the model-side
-/// `push_tail_qualified`.
+/// `push_tail_in`.
 fn push_visage_tail<V: DjogiVisage>(
     acc: &mut SqlAccumulator,
     qs: &VisageQuerySet<V>,

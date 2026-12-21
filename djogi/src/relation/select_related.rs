@@ -187,6 +187,33 @@ where
     Ok(Some(Box::new(child) as Box<dyn Any + Send + Sync>))
 }
 
+/// The operand scope of a query on `T` rendered with the children `paths`
+/// joins: `T`'s table, named by its table name — which the statement
+/// qualifies `T`'s own column names with — and each child's table under
+/// the alias its join gives it, `rel_<source column>`, which hides the
+/// child's table name. The joined terminal validates the query in this
+/// scope and [`crate::query::sql::build_select_joined`] renders its
+/// clauses from it.
+pub(crate) fn operand_scope<T: Model>(
+    paths: &[ErasedSelectRelated],
+) -> crate::query::protected::OperandScope {
+    use crate::query::protected::{FieldNames, OperandScope, Relation};
+    let mut relations = Vec::with_capacity(1 + paths.len());
+    relations.push(Relation::model::<T>());
+    relations.extend(paths.iter().map(|path| {
+        Relation::table_prefixed(
+            CHILD_ALIAS_PREFIX,
+            path.source_column,
+            (path.child_storage)(),
+        )
+    }));
+    OperandScope::new(
+        T::__djogi_table_storage(),
+        relations,
+        FieldNames::Qualified(T::table_name()),
+    )
+}
+
 /// Append the `LEFT JOIN` clauses for every registered select_related
 /// path to `acc`.
 /// Emits one `LEFT JOIN {child_table} rel_{source_column} ON
