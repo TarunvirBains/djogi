@@ -2420,6 +2420,20 @@ fn try_reduce_q_ref_to_basic<T: crate::model::Model>(
     }
 }
 
+/// Classify the reduced predicate's operands against columns encrypted at
+/// rest: a portable filter is evaluated in Rust against cached rows and
+/// rendered into a delta refresh's baseline SQL against the model's table,
+/// so its shape alone does not make it safe to compare.
+fn check_portable_operands<T: crate::model::Model>(
+    predicate: &sassi::BasicPredicate<T>,
+) -> Result<(), PortablePredicateError> {
+    crate::query::protected::check_basic_predicate(
+        &crate::query::protected::OperandScope::of::<T>(),
+        predicate,
+    )
+    .map_err(PortablePredicateError::from)
+}
+
 fn validate_portable_sql_emit<T: crate::model::Model>(
     predicate: &sassi::BasicPredicate<T>,
 ) -> Result<(), PortablePredicateError> {
@@ -2450,6 +2464,7 @@ impl<T: crate::model::Model> QuerySet<T> {
         } else {
             try_reduce_q_ref_to_basic(&self.condition)?
         };
+        check_portable_operands::<T>(&portable_predicate)?;
         validate_portable_sql_emit::<T>(&portable_predicate)
     }
 
@@ -2470,7 +2485,9 @@ impl<T: crate::model::Model> QuerySet<T> {
                 Err(err) => return Err((self, err)),
             }
         };
-        if let Err(err) = validate_portable_sql_emit::<T>(&portable_predicate) {
+        if let Err(err) = check_portable_operands::<T>(&portable_predicate)
+            .and_then(|()| validate_portable_sql_emit::<T>(&portable_predicate))
+        {
             return Err((self, err));
         }
         Ok(PortableQuerySet {
@@ -2659,7 +2676,12 @@ where
         auth: crate::auth::AuthContext,
     ) -> Result<sassi::DeltaRefreshHandle<T>, (Self, PortablePredicateError)> {
         match self.try_portable() {
-            Ok(portable) => Ok(portable.refresh_into(punnu, pool, auth)),
+            // The watermark is compared, ordered and aggregated on every
+            // tick; refuse an encrypted one before the subscription starts.
+            Ok(portable) => match crate::query::refresh::check_refresh_operands::<T>(None) {
+                Ok(()) => Ok(portable.refresh_into(punnu, pool, auth)),
+                Err(err) => Err((portable.inner, err.into())),
+            },
             Err((queryset, err)) => Err((queryset, err)),
         }
     }

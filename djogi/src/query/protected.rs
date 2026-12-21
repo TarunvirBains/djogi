@@ -1090,6 +1090,15 @@ fn check_portable<T>(
     }
 }
 
+/// Validate a reduced portable predicate — the filter a cache evaluates in
+/// Rust and a delta refresh pushes into its baseline SQL — in `scope`.
+pub(crate) fn check_basic_predicate<T>(
+    scope: &OperandScope,
+    predicate: &sassi::BasicPredicate<T>,
+) -> Result<(), ProtectedOperandError> {
+    check_portable(scope, predicate)
+}
+
 /// Validate a legacy condition tree.
 fn check_condition(
     scope: &OperandScope,
