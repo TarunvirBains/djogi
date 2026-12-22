@@ -577,6 +577,14 @@ impl LookupOp {
 #[non_exhaustive]
 pub enum FilterValue {
     String(String),
+    /// Recreate a unit variant at each bind site, retaining its checked
+    /// PostgreSQL enum codec when the query is cloned or retried.
+    PgEnum {
+        /// Wire label for text extractions such as JSONB paths.
+        label: &'static str,
+        /// Fresh typed parameter for a native enum column.
+        bind: fn() -> crate::descriptor::BoxedSqlBind,
+    },
     I16(i16),
     I32(i32),
     I64(i64),

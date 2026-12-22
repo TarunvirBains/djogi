@@ -233,8 +233,25 @@ pub trait GeographyValue: sealed_value::Sealed {
     fn to_ewkb_bytes(&self) -> Vec<u8>;
 
     /// Decode an EWKB buffer into `Self`.
-    /// Returns an error if the type word does not match `GEO_TYPE_WORD`,
-    /// the SRID is not 4326, or the coordinate data is structurally invalid.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GeoError::MalformedEwkb`] when the buffer is truncated, is not
+    /// little-endian, carries a different geometry type, contains an invalid
+    /// coordinate or an invalid decoded geometry, or declares more elements than
+    /// the remaining bytes can hold. Each declared count is checked against the
+    /// remaining input before storage for its elements is reserved, so memory
+    /// use stays proportional to the input size. Returns
+    /// [`GeoError::UnexpectedSrid`] when the SRID is not 4326.
+    ///
+    /// Only two-dimensional values are accepted: a geometry with Z or M ordinates
+    /// is not supported and is rejected as `MalformedEwkb`. An empty collection
+    /// fails the same validation as the type's constructor, so an empty geography
+    /// is an error rather than an empty value.
+    ///
+    /// `GeoPoint` reports an out-of-range coordinate as
+    /// [`GeoError::InvalidLatitude`] or [`GeoError::InvalidLongitude`]; the other
+    /// types wrap it in `MalformedEwkb`.
     fn from_ewkb_bytes(bytes: &[u8]) -> Result<Self, GeoError>
     where
         Self: Sized;

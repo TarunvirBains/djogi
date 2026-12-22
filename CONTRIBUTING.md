@@ -121,11 +121,12 @@ forms.
 
 ## What's in scope
 
-Djogi is a **Model-first framework** — it owns the data layer
-derivation chain (ORM, migrations, descriptors, audit trail,
-shell bindings). It explicitly does not wrap or compete with
-HTTP frameworks; integrations with Axum / Warp / Actix / etc.
-ship behind opt-in feature flags. See `README.md` and
+Djogi is a **Model-first data engine** — it owns the data layer
+derivation chain (ORM, migrations, descriptors, opt-in lifecycle hooks,
+and creator attribution; automatic CRUD history is planned). It
+explicitly does not wrap or compete with HTTP frameworks; it works
+alongside Axum / Warp / Actix / etc., and first-party adapters for them
+are planned but not available yet. See `README.md` and
 `docs/spec/scope.md` for the boundaries.
 
 ## Pre-publish framing

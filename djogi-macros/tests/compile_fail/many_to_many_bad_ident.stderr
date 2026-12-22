@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/many_to_many_bad_ident.rs:19:5
+error: many_to_many! `relation = "my-groups"` must be a valid Rust identifier (it becomes both a method name on `Person` and an entry in the relation registry)
+  --> $DIR/many_to_many_bad_ident.rs:49:16
    |
-19 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+49 |     relation = "my-groups"
+   |                ^^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

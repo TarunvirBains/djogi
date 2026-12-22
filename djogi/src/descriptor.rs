@@ -4,9 +4,10 @@
 //! # Why `ModelDescriptor` is the single source of truth
 //! The framework has several consumers that need to reason about a model's
 //! schema at runtime or build time: the migration differ compares the live
-//! set of `ModelDescriptor`s against `schema_snapshot.json`; the admin UI
-//! renders columns from them; `djogi docs` turns them into markdown; the
-//! RLS generator produces `CREATE POLICY` statements from `tenant_key`.
+//! set of `ModelDescriptor`s against `schema_snapshot.json`; `djogi docs`
+//! turns them into markdown; the RLS generator produces `CREATE POLICY`
+//! statements from `tenant_key`. A planned admin console is meant to render
+//! columns from the same descriptors.
 //! Rather than each subsystem re-parsing `#[model]` attributes, the proc
 //! macro emits one `inventory::submit!(ModelDescriptor { ... })` per model
 //! and every consumer iterates `inventory::iter::<ModelDescriptor>`.
@@ -20,8 +21,9 @@
 //! is designed to avoid.
 
 // Re-exports of relation enums used in `FieldDescriptor`. Downstream consumers
-// (migration differ, docs generator, admin UI) read `FieldDescriptor` and
-// expect the referenced enums in scope via the descriptor module; exporting
+// (migration differ, docs generator, and the planned admin UI) read
+// `FieldDescriptor` and expect the referenced enums in scope via the
+// descriptor module; exporting
 // them here keeps the single-source-of-truth story consistent and avoids
 // forcing every consumer to import from two paths.
 pub use crate::relation::{OnDelete, RelationKind};
@@ -2116,8 +2118,8 @@ pub enum RustSourceType {
 /// `ModelDescriptor::fields` is the complete schema contract — it
 /// INCLUDES the framework-injected columns (`id`, `created_at`,
 /// `updated_at`) before any user-declared fields. Consumers
-/// (migration differ, admin UI, `djogi docs`, RLS generator) iterate
-/// `descriptor.fields` as the single schema source and never
+/// (migration differ, `djogi docs`, RLS generator, and the planned admin UI)
+/// iterate `descriptor.fields` as the single schema source and never
 /// synthesize framework columns out-of-band.
 /// Field order: `id` (omitted for `pk = None`), then `created_at`,
 /// then `updated_at`, then user fields in source order.
@@ -2575,7 +2577,7 @@ impl Default for DefaultVolatility {
 }
 
 /// Sensitivity classification for protected fields. .
-/// Drives downstream policy: redaction (logs / admin UI), codec
+/// Drives downstream policy: redaction (logs / the planned admin UI), codec
 /// selection (at-rest encryption), retention (purge cadence). Ordered
 /// from least to most sensitive — `None` is the explicit "ordinary
 /// field" marker. Logging consumers compare ordinals to gate field
@@ -2607,7 +2609,7 @@ impl Default for Sensitivity {
 }
 
 /// Redaction policy applied when a protected field is rendered into
-/// logs, admin UI, or any downstream surface that the adopter has not
+/// logs, a planned admin UI, or any downstream surface that the adopter has not
 /// explicitly opted into. .
 /// `#[non_exhaustive]` so future strategies (tokenisation, format-
 /// preserving redaction, etc.) can be added without breaking matches.
@@ -2670,8 +2672,8 @@ impl Default for RetentionLabel {
 /// adopter never invoked `#[field(protected(...))]`, which keeps later
 /// auditing tools from confusing the two).
 /// Fields are transport-neutral — every consumer (classifier, logging
-/// projection, admin UI projection) reads the same struct without
-/// reinterpretation.
+/// projection, and the planned admin UI projection) reads the same struct
+/// without reinterpretation.
 /// `rationale` is a bare `&'static str` (not `Option<&'static str>`)
 /// to match the spec: when `sensitivity == None` the rationale is
 /// empty (`""`); when `sensitivity > None` the macro enforces a
@@ -2869,9 +2871,9 @@ pub struct ModelDescriptor {
     /// purely a marker carried in the descriptor for downstream consumers:
     /// - the migration differ can suppress standalone admin /
     ///   routing affordances for through tables (deferred).
-    /// - Human-facing tools (`djogi docs`, the shell's `.list_models`)
-    ///   can hide through tables from the primary model list.
-    ///   `#[derive(Model)]` without `through` sets this to `false`.
+    /// - Human-facing tools (`djogi docs`, and the planned shell's
+    ///   `.list_models`) can hide through tables from the primary model list.
+    ///   `#[model(...)]` without `through` sets this to `false`.
     pub is_through: bool,
 
     // ── Full-Text Search ──────────────────────────────────

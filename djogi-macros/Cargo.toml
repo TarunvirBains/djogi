@@ -13,9 +13,6 @@ readme = "README.md"
 keywords = ["djogi", "proc-macro", "derive", "model", "orm"]
 categories = ["database", "development-tools::procedural-macro-helpers"]
 
-[lints]
-workspace = true
-
 [lib]
 proc-macro = true
 
@@ -53,7 +50,7 @@ darling.workspace = true
 # directionality cargo restricts is the reverse: a non-proc-macro crate
 # cannot depend on a proc-macro crate as a runtime dep). The registry version
 # stays in lock-step with the `sassi` beta consumed by `djogi`.
-sassi-codegen = "0.1.0-beta.3"
+sassi-codegen = "0.1.0-beta.6"
 
 [dev-dependencies]
 # djogi as a dev-dep forms a cycle (djogi depends on djogi-macros as a
@@ -85,7 +82,7 @@ serde_json.workspace = true
 # / `IRegex` variants, so the fixture build MUST fail. Use the same published
 # beta as djogi's runtime dependency so fixture diagnostics exercise the
 # adopter-visible source.
-sassi = "0.1.0-beta.3"
+sassi = "0.1.0-beta.6"
 # uuid — needed by the typed-array compile-pass fixture (#171,
 # `typed_array_elements.rs`) which declares `Vec<uuid::Uuid>` model fields
 # and exercises the `contains`/`overlap` operators on them. `uuid` is

@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/227_duplicate_visage_scope.rs:2:5
+error: `visage_scopes(...)` scope key `support` declared twice
+ --> $DIR/227_duplicate_visage_scope.rs:6:38
   |
-2 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+6 |     visage_scopes(support = Support, support = SupportCopy)
+  |                                      ^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

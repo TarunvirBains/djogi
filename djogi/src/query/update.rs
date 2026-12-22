@@ -1,7 +1,7 @@
 //! Bulk update — `QuerySet::update(|f| f.col.set(v))` + `QuerySet::delete`.
 //! # What
 //! [`UpdateAssignment`] is a single `SET column = value` leaf produced by
-//! [`FieldRef::set`]. [`IntoAssignments`] is the closure-return shape — one
+//! a typed field method. [`IntoAssignments`] is the closure-return shape — one
 //! assignment or many — that [`QuerySet::update`] accepts. [`UpdateStmt`]
 //! is the terminal-pending struct the builder returns; the actual `UPDATE`
 //! runs when the caller invokes [`UpdateStmt::execute`] with an executor.
@@ -24,13 +24,10 @@
 //!   `validate_mutation_read_tail(...)` first (mirroring `insert_select.rs`),
 //!   then short-circuit on pure `none()` / empty assignments.
 //! # Constructor-only invariant on `UpdateAssignment`
-//! `UpdateAssignment`'s fields are `pub(crate)`; the only way to build one
-//! from outside this crate is [`FieldRef::set`], which funnels through
-//! [`IntoFilterValue`]. This mirrors [`crate::query::filter::FilterClause`]'s
-//! lock-down added in Task 8: there is no "build a raw assignment" escape
-//! hatch, so the column literal is always macro-baked and the value is
-//! always a structurally-valid scalar `FilterValue` (never a `List`, `Pair`,
-//! or `Null`, which the UPDATE emitter has no sensible rendering for).
+//! Field methods construct assignments with macro-generated column names.
+//! [`FieldRef::set`] and [`FieldRef::set_optional`] bind present values via
+//! [`IntoFilterValue`]. Only an optional field can be cleared with
+//! `set_optional(None)`, which emits a fixed SQL null literal.
 //! Users who need `col = col + N`, `col = other_col`, or other
 //! field-vs-field / arithmetic assignments reach for the expression
 //! builder [`FieldRef::set_expr`]: it wraps an [`crate::expr::Expr<V>`]
@@ -40,7 +37,9 @@
 //! `SqlAccumulator` escape hatch in [`crate::raw`] is still there.
 //! # `updated_at = now()` stamping
 //! The SQL emitter ([`build_update`]) always appends `updated_at = now()`
-//! to the SET list, even when the caller's closure omits it. Parity with
+//! to the SET list. Both update terminals reject manual assignments to this
+//! column and repeated targets before executing a query, including on
+//! `QuerySet::none()`. This preserves parity with
 //! the single-row [`crate::model::Model::save`] path, which also bumps
 //! `updated_at` on every write. Users who need to preserve `updated_at`
 //! across a bulk update reach for the raw escape hatch — same as any
@@ -64,7 +63,7 @@ use crate::model::Model;
 use crate::pg::accumulator::as_params;
 use crate::pg::decode::{FromJoinedPgRow, FromPgRow, decode_at};
 use crate::query::condition::FilterValue;
-use crate::query::field::{FieldRef, IntoFilterValue};
+use crate::query::field::{DjogiField, FieldRef, IntoFilterValue, IntoSqlField};
 use crate::query::queryset::QuerySet;
 use crate::query::returning::ReturningPair;
 use crate::query::sql::{
@@ -75,15 +74,14 @@ use crate::query::terminal::auto_set_tenant;
 use std::future::Future;
 use std::marker::PhantomData;
 
-/// A single `SET column = value` clause — produced by [`FieldRef::set`]
-/// (literal) or [`FieldRef::set_expr`] (expression IR).
+/// A typed `SET column = value` clause for a required or optional column.
 /// # Invariants
 /// Fields are `pub(crate)` so the only way to construct an
-/// `UpdateAssignment` from outside this crate is [`FieldRef::set`] or
-/// [`FieldRef::set_expr`]. The literal path funnels through
-/// [`IntoFilterValue`], so a `Literal` payload is always a structurally-
-/// valid scalar `FilterValue` (never `List`, `Pair`, or `Null`). The
-/// expression path takes a typed `Expr<V>` wrapper; the inner
+/// `UpdateAssignment` from outside this crate is through the typed field
+/// methods. [`FieldRef::set`] and the present case of [`FieldRef::set_optional`]
+/// use [`IntoFilterValue`] for a single value. An absent optional value
+/// uses the SQL null literal. [`FieldRef::set_expr`] takes a typed `Expr<V>`.
+/// The inner
 /// `ExprNode` is crate-private so downstream code cannot fabricate
 /// unsafe tree shapes. `column` is always a macro-baked `&'static str`.
 /// `Debug` + `Clone` are derived so callers can log pending assignments
@@ -102,7 +100,7 @@ pub struct UpdateAssignment {
 /// arithmetic combinations) is handled by the expression emitter.
 #[derive(Debug, Clone)]
 pub(crate) enum AssignmentValue {
-    /// Literal value — emitted as a single `$n` bind via
+    /// A single bind or a SQL null literal, emitted via
     /// [`crate::query::sql::push_filter_value`].
     Literal(FilterValue),
     /// Expression IR — emitted via
@@ -113,7 +111,7 @@ pub(crate) enum AssignmentValue {
 
 impl UpdateAssignment {
     /// Internal constructor for literal assignments — called only by
-    /// [`FieldRef::set`]. Kept `pub(crate)` because the public-API path
+    /// [`FieldRef::set`] and [`FieldRef::set_optional`]. Kept `pub(crate)` because the public-API path
     /// is the typed `FieldRef::set` surface; hand-building an assignment
     /// from downstream code would bypass the `V: IntoFilterValue` type
     /// check.
@@ -168,6 +166,42 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
     pub fn set(self, value: V) -> UpdateAssignment {
         UpdateAssignment::new(self.column(), value.into_filter_value())
+    }
+}
+
+impl<M: Model, V: IntoFilterValue> FieldRef<M, Option<V>> {
+    /// Assign a nullable column in a typed bulk update.
+    /// A present value uses the same binding as a non-nullable field.
+    /// An absent value emits SQL `NULL` without consuming a bind parameter.
+    #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
+    pub fn set_optional(self, value: Option<V>) -> UpdateAssignment {
+        UpdateAssignment::new(
+            self.column(),
+            value.map_or(FilterValue::Null, IntoFilterValue::into_filter_value),
+        )
+    }
+}
+
+impl<M: Model, V: IntoFilterValue> DjogiField<M, Option<V>> {
+    /// Assign or clear a nullable field inside [`crate::query::QuerySet::update`].
+    /// See [`FieldRef::set_optional`] for binding behavior.
+    ///
+    /// ```compile_fail
+    /// use djogi::{model::Model, query::DjogiField};
+    /// fn required<M: Model>(field: DjogiField<M, String>) {
+    ///     field.set_optional(None);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use djogi::{model::Model, query::DjogiField};
+    /// fn wrong_value<M: Model>(field: DjogiField<M, Option<i32>>) {
+    ///     field.set_optional(Some("not an integer"));
+    /// }
+    /// ```
+    #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
+    pub fn set_optional(self, value: Option<V>) -> crate::query::update::UpdateAssignment {
+        self.into_sql_field().set_optional(value)
     }
 }
 
@@ -355,9 +389,30 @@ impl<T: Model> std::fmt::Debug for UpdateStmt<T> {
 }
 
 impl<T: Model> UpdateStmt<T> {
+    // Validate once before tenant setup, the cache-aware path and either
+    // SQL emitter. Only macro-provided column names belong in diagnostics.
+    fn validate(&self, terminal: &str) -> Result<(), DjogiError> {
+        self.qs.validate_mutation_read_tail(terminal)?;
+        let mut targets = std::collections::HashSet::new();
+        for assignment in &self.assignments {
+            let column = assignment.column;
+            if column.eq_ignore_ascii_case("updated_at") {
+                return Err(DjogiError::Validation(format!(
+                    "{terminal} automatically sets `updated_at`. Remove the explicit assignment."
+                )));
+            }
+            if self.assignments.len() > 1 && !targets.insert(crate::ident::unquoted_key(column)) {
+                return Err(DjogiError::Validation(format!(
+                    "{terminal} assigns column `{column}` more than once"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Run the accumulated UPDATE and return the affected row count.
-    /// Validation for unsupported queryset read-tail state runs first, then
-    /// inert paths short-circuit.
+    /// Validation checks unsupported query modifiers, explicit `updated_at`
+    /// assignments and duplicate column targets before inert paths short-circuit.
     /// Short-circuits to `Ok(0)` when either:
     /// - The underlying queryset is `QuerySet::none()`-derived
     ///   (`is_empty()` is `true`), or
@@ -388,7 +443,7 @@ impl<T: Model> UpdateStmt<T> {
         T: 'ctx,
     {
         async move {
-            self.qs.validate_mutation_read_tail("update")?;
+            self.validate("update")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns
@@ -444,8 +499,8 @@ impl<T: Model> UpdateStmt<T> {
     /// rows are decoded using [`FromJoinedPgRow`] with the `"__djogi_old__"`
     /// and `"__djogi_new__"` prefixes.
     /// # Short-circuits
-    /// Validation for unsupported queryset read-tail state runs first, then
-    /// inert paths short-circuit.
+    /// Validation checks unsupported query modifiers, explicit `updated_at`
+    /// assignments and duplicate column targets before inert paths short-circuit.
     /// Returns `Ok(Vec::new())` without issuing any SQL when:
     /// - The underlying queryset is `QuerySet::none()`-derived.
     /// - The assignment list is empty (an UPDATE with an empty SET list is a
@@ -480,8 +535,7 @@ impl<T: Model> UpdateStmt<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
-            self.qs
-                .validate_mutation_read_tail("execute_returning_pairs")?;
+            self.validate("execute_returning_pairs")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns an
@@ -518,9 +572,10 @@ impl<T: Model> QuerySet<T> {
     /// statement. The closure receives the model's default-constructed
     /// `Fields` handle and returns one or more typed
     /// [`UpdateAssignment`]s (either a single assignment or a `Vec`).
-    /// Two assignment forms are accepted in the closure:
-    /// - Literal: `f.col().set(value)` where `value: V: IntoFilterValue`.
-    /// - Expression IR: `f.col().set_expr(expr)` for `col = col + 1`,
+    /// The closure can combine these forms.
+    /// - `f.col().set(value)` binds a typed value.
+    /// - `f.col().set_optional(option)` assigns or clears an optional column.
+    /// - `f.col().set_expr(expr)` supports `col = col + 1`,
     ///   `col = NOW()`, `col = other_col`, and similar shapes the
     ///   [`crate::expr`] builder supports.
     ///   For SQL the expression builder cannot express, reach for
@@ -757,6 +812,27 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].column(), "view_count");
         assert_eq!(out[1].column(), "published");
+    }
+
+    #[test]
+    fn target_validation_folds_unquoted_fields_for_both_terminals() {
+        let column: FieldRef<Fake, i32> = FieldRef::new("view_count");
+        let alias: FieldRef<Fake, i32> = FieldRef::new("VIEW_COUNT");
+        let clock: FieldRef<Fake, crate::prelude::DateTime> = FieldRef::new("UPDATED_AT");
+        for qs in [QuerySet::<Fake>::new(), QuerySet::<Fake>::new().none()] {
+            let duplicate = qs
+                .clone()
+                .update(|_| vec![column.set(1), alias.set_field(column)]);
+            let timestamp = qs.update(|_| clock.set(crate::prelude::DateTime::now_utc()));
+            for terminal in ["update", "execute_returning_pairs"] {
+                for stmt in [&duplicate, &timestamp] {
+                    assert!(matches!(
+                        stmt.validate(terminal),
+                        Err(DjogiError::Validation(_))
+                    ));
+                }
+            }
+        }
     }
 
     #[test]

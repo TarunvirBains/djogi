@@ -629,6 +629,59 @@ async fn bulk_update_none_short_circuits(mut ctx: djogi::DjogiContext) {
 }
 
 #[djogi::djogi_test(sync_models = [Post])]
+async fn bulk_update_target_validation_precedes_sql(mut ctx: djogi::DjogiContext) {
+    seed_posts(&mut ctx).await;
+    let original = Post::objects()
+        .order_by(|p| p.id().asc())
+        .fetch_all(&mut ctx)
+        .await
+        .unwrap();
+    for query in [Post::objects(), Post::objects().none()] {
+        let duplicate = query.clone().update(|p| {
+            vec![
+                p.title().set("private-one".to_string()),
+                p.view_count().set(27),
+                p.title().set("private-two".to_string()),
+            ]
+        });
+        let manual = query.update(|p| p.updated_at().set(DateTime::now_utc()));
+        for (statement, field) in [(duplicate, "title"), (manual, "updated_at")] {
+            let first = statement
+                .clone()
+                .execute(&mut ctx)
+                .await
+                .expect_err("invalid target");
+            let second = statement
+                .execute_returning_pairs(&mut ctx)
+                .await
+                .expect_err("invalid target");
+            for error in [first, second] {
+                let DjogiError::Validation(message) = error else {
+                    panic!("unexpected error {error:?}")
+                };
+                assert!(message.contains(field), "{message}");
+                assert!(
+                    !message.contains("private-"),
+                    "value leaked into diagnostics"
+                );
+            }
+        }
+    }
+    let remaining = Post::objects()
+        .order_by(|p| p.id().asc())
+        .fetch_all(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), original.len());
+    for (before, after) in original.iter().zip(remaining) {
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.title, after.title);
+        assert_eq!(before.view_count, after.view_count);
+        assert_eq!(before.updated_at, after.updated_at);
+    }
+}
+
+#[djogi::djogi_test(sync_models = [Post])]
 async fn bulk_update_none_with_limit_is_rejected_with_validation_error(
     mut ctx: djogi::DjogiContext,
 ) {

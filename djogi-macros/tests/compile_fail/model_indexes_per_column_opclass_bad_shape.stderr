@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/model_indexes_per_column_opclass_bad_shape.rs:5:5
+error: `opclass = "9starts_with_digit"` must start with an ASCII letter or underscore
+ --> $DIR/model_indexes_per_column_opclass_bad_shape.rs:8:5
   |
-5 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+8 |     index(fields = [(col = email, opclass = "9starts_with_digit")]),
+  |     ^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

@@ -12,7 +12,7 @@ For generated CRUD, model attributes,
 and field types, see the [models guide](./models.md); for the `QuerySet`
 builder consumed below, see the [queries guide](./queries.md); for roadmap
 features (`GenericForeignKey`, typed `IN` on FK PK sets, multi-hop prefetch),
-see [the relations roadmap](../roadmap/relations.md).
+see the relations roadmap (`docs/roadmap/relations.md`, TBD).
 
 ---
 
@@ -27,7 +27,21 @@ see [the relations roadmap](../roadmap/relations.md).
 | `many_to_many!(Source, Target, through = …, …)` | M2M via an explicit junction model | trait impl + `source.relation(&mut ctx) -> Vec<Target>` |
 
 Every relation type has a matching entry in `ModelDescriptor::relations` so
-admin/shell/migration tooling can enumerate them without parsing the struct.
+migration tooling (and the planned admin console and shell) can enumerate them
+without parsing the struct.
+
+### Upgrading an existing one-to-one relation
+
+Check older schema snapshots for a one-to-one column with `unique: false`.
+Composing the updated model adds a unique constraint. Before applying it,
+group the non-null foreign keys by owner and check for counts above one.
+Resolve conflicts using your application's ownership rules. A constraint
+violation leaves the conflicting rows in place. Avoid editing an applied
+migration or assuming that the newest row should win.
+
+Use `Option<OneToOneField<T>>` when a relation may be absent. PostgreSQL
+permits multiple nulls and only one occurrence of each non-null key. Use
+`ForeignKey<T>` for a relation that allows multiple rows per owner.
 
 ---
 
@@ -95,7 +109,7 @@ Only valid on `ForeignKey<T>` / `OneToOneField<T>` fields. Recorded in
 | `"cascade"` | `ON DELETE CASCADE` |
 | `"set_null"` | `ON DELETE SET NULL` (requires `Option<ForeignKey<T>>`) |
 | `"set_default"` | `ON DELETE SET DEFAULT` |
-| `"protect"` | `ON DELETE RESTRICT` (aliases `restrict` at the SQL layer but carries distinct intent in the descriptor for admin UIs) |
+| `"protect"` | `ON DELETE RESTRICT` (aliases `restrict` at the SQL layer but carries distinct intent in the descriptor for the planned admin UI) |
 | `"do_nothing"` | `ON DELETE NO ACTION` |
 
 Cascade is **opt-in** on every FK — bulk deletes must be explicit per edge.
@@ -328,8 +342,8 @@ The `through` flag on `#[model(..., through)]` is load-bearing, not
 cosmetic. Through models must declare **at least two `ForeignKey<T>`
 fields** or the macro rejects them at compile time
 (fixture: `invalid_through_model.rs`). The flag also sets
-`ModelDescriptor::is_through = true` so admin/migration tooling can
-surface junction models distinctly from application tables.
+`ModelDescriptor::is_through = true` so migration tooling (and the planned
+admin console) can surface junction models distinctly from application tables.
 
 ### Stamping out both directions
 
@@ -503,8 +517,9 @@ for desc in inventory::iter::<djogi::ModelDescriptor> {
 ```
 
 `RelationKind` has variants `FK`, `O2O`, `ReverseFK`, `ReverseO2O`,
-`M2M` — the migration differ, admin panel, and shell use this to render
-the relation graph without parsing struct sources.
+`M2M` — the migration differ uses this to render the relation graph without
+parsing struct sources, and the planned admin console and shell will do the
+same.
 
 ---
 
@@ -512,5 +527,5 @@ the relation graph without parsing struct sources.
 
 - [Models](./models.md) — model attributes, field attributes, descriptor basics
 - [Queries](./queries.md) — `QuerySet`, filters, `FieldRef` accessors
-- [Relations roadmap](../roadmap/relations.md) — multi-hop prefetch, generic FKs, typed `IN` on FK sets
+- Relations roadmap (`docs/roadmap/relations.md`, TBD) — multi-hop prefetch, generic FKs, typed `IN` on FK sets
 - [Relations spec](../spec/relations.md) — design rationale, invariants, rejected alternatives

@@ -42,15 +42,28 @@ impl LineString {
     /// supplied. Each `GeoPoint` is assumed to be valid (already constructed
     /// via `GeoPoint::new`).
     pub fn new(points: &[GeoPoint]) -> Result<Self, GeoError> {
-        if points.len() < 2 {
-            return Err(GeoError::InvalidLineString {
-                got: points.len(),
-                need: 2,
-            });
-        }
+        Self::check_point_count(points.len())?;
         Ok(Self {
             points: points.to_vec(),
         })
+    }
+
+    /// Build a `LineString` that takes ownership of `points` instead of copying a
+    /// slice. It applies exactly the validation [`LineString::new`] does, so the two
+    /// cannot disagree about what a valid `LineString` is. The EWKB decoder uses it
+    /// to keep the storage it reserved for the points rather than allocate a second
+    /// copy outside that fallible reservation.
+    pub(crate) fn from_points(points: Vec<GeoPoint>) -> Result<Self, GeoError> {
+        Self::check_point_count(points.len())?;
+        Ok(Self { points })
+    }
+
+    /// The minimum-point rule, shared by every constructor.
+    fn check_point_count(len: usize) -> Result<(), GeoError> {
+        if len < 2 {
+            return Err(GeoError::InvalidLineString { got: len, need: 2 });
+        }
+        Ok(())
     }
 
     /// Return a slice over the constituent points.
@@ -66,6 +79,22 @@ impl LineString {
     }
 
     /// Decode an EWKB buffer into a `LineString`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GeoError::MalformedEwkb`] when the buffer is truncated, is not
+    /// little-endian, carries a different geometry type, contains an invalid
+    /// coordinate or an invalid decoded geometry, or declares more elements than
+    /// the remaining bytes can hold. Each declared count is checked against the
+    /// remaining input before storage for its elements is reserved, so memory
+    /// use stays proportional to the input size. Returns
+    /// [`GeoError::UnexpectedSrid`] when the SRID is not 4326.
+    ///
+    /// Only two-dimensional values are accepted: a geometry with Z or M ordinates
+    /// carries a different type word and is rejected as a different geometry type.
+    /// Fewer than two points, an empty `LineString` included, fails the same
+    /// validation as [`LineString::new`], so an empty geography is an error rather
+    /// than an empty value.
     pub fn from_ewkb_bytes(bytes: &[u8]) -> Result<Self, GeoError> {
         ewkb::decode_linestring(bytes)
     }
@@ -195,5 +224,55 @@ mod tests {
         let mut out = BytesMut::new();
         ls.to_sql(&Type::BYTEA, &mut out).unwrap();
         assert_eq!(out.as_ref(), expected.as_slice());
+    }
+
+    #[test]
+    fn from_ewkb_bytes_rejects_oversized_count() {
+        use postgres_types::{FromSql, Type};
+
+        // A valid encoding cut down to its 9-byte header and 4-byte point count, with
+        // the count replaced by the largest `u32` and no point bytes after it.
+        let mut bytes = LineString::new(&[p(0.0, 0.0), p(1.0, 1.0)])
+            .unwrap()
+            .to_ewkb_bytes();
+        bytes.truncate(13);
+        bytes[9..13].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        assert!(matches!(
+            LineString::from_ewkb_bytes(&bytes),
+            Err(GeoError::MalformedEwkb(_))
+        ));
+        // The `FromSql` codec shares the decoder, so values read from a `geography`
+        // column get the same check.
+        assert!(<LineString as FromSql>::from_sql(&Type::BYTEA, &bytes).is_err());
+    }
+
+    #[test]
+    fn from_points_takes_ownership_without_copying() {
+        let mut points = Vec::with_capacity(8);
+        points.extend([p(0.0, 0.0), p(1.0, 1.0), p(2.0, 2.0)]);
+        let address = points.as_ptr();
+
+        let ls = LineString::from_points(points).unwrap();
+
+        assert_eq!(ls.points.as_ptr(), address, "the vector must be moved");
+        assert_eq!(ls.points.capacity(), 8, "its capacity must be untouched");
+        assert_eq!(ls.points().len(), 3);
+    }
+
+    #[test]
+    fn from_points_applies_the_validation_of_new() {
+        for len in 0..4 {
+            let points: Vec<GeoPoint> = (0..len).map(|i| p(f64::from(i), 0.0)).collect();
+            match (LineString::new(&points), LineString::from_points(points)) {
+                (Ok(by_slice), Ok(by_vec)) => assert_eq!(by_slice, by_vec),
+                (Err(by_slice), Err(by_vec)) => {
+                    assert_eq!(by_slice.to_string(), by_vec.to_string());
+                }
+                (by_slice, by_vec) => {
+                    panic!("constructors disagree for {len} point(s): {by_slice:?} vs {by_vec:?}")
+                }
+            }
+        }
     }
 }

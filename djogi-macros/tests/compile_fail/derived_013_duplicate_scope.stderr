@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/derived_013_duplicate_scope.rs:11:5
+error: duplicate scope `public` in `scopes = [...]` (E_DJG_VDF_013)
+  --> $DIR/derived_013_duplicate_scope.rs:18:23
    |
-11 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+18 |     scopes = [public, public],
+   |                       ^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

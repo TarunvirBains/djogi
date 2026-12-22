@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/strict_id_check_wrong_type.rs:11:5
+error: `#[field(strict_id_check)]` is only valid on HeerId / RanjId family fields (HeerId, HeerIdDesc, HeerIdRecencyBiased, RanjId, RanjIdDesc, RanjIdRecencyBiased) or relation fields (ForeignKey<T>, OneToOneField<T>), optionally wrapped in `Option<…>`. The structural CHECK applies to BIGINT (HeerId family) and UUID (RanjId family) columns; other column types have no HeerRanjID bit-layout invariant to enforce. Drop the attribute or use the model-wide `#[model(strict_ids)]` (which silently skips non-applicable fields).
+  --> $DIR/strict_id_check_wrong_type.rs:16:13
    |
-11 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+16 |     #[field(strict_id_check)]
+   |             ^^^^^^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

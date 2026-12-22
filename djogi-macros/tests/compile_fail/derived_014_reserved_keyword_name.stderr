@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/derived_014_reserved_keyword_name.rs:13:5
+error: `#[derived]` `name` `select` is a Postgres reserved keyword; it cannot appear unquoted in generated SQL (E_DJG_VDF_014)
+  --> $DIR/derived_014_reserved_keyword_name.rs:18:14
    |
-13 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+18 |     name   = select,
+   |              ^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

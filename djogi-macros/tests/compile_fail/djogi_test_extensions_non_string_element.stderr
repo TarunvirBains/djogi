@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/djogi_test_extensions_non_string_element.rs:5:3
+error: #[djogi_test] `extensions` array elements must be string literals, e.g. `"postgis"`
+ --> $DIR/djogi_test_extensions_non_string_element.rs:5:35
   |
 5 | #[djogi::djogi_test(extensions = [42])]
-  |   ^^^^^ can't find crate
+  |                                   ^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

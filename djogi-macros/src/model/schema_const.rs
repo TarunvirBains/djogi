@@ -138,7 +138,7 @@ fn render_user_fields(
         if !nullable {
             modifiers.push("NOT NULL");
         }
-        if fa.unique {
+        if fa.is_unique() {
             modifiers.push("UNIQUE");
         }
         if fa.version {
@@ -195,17 +195,15 @@ fn collect_indexes(
         };
         let col = name.to_string();
         let col = col.trim_start_matches("r#");
-        let mut modifiers: Vec<String> = Vec::new();
-        if fa.unique {
-            modifiers.push("UNIQUE".to_string());
+        // The inline column constraint and lookup index are independent
+        // database objects. Only the lookup uses the requested method.
+        if fa.is_unique() {
+            lines.push(format!("{col} (UNIQUE)"));
         }
         if let Some(method) = &fa.index_method {
-            modifiers.push(method.to_uppercase());
+            lines.push(format!("{col} ({})", method.to_uppercase()));
         } else if fa.index {
-            modifiers.push("BTREE".to_string());
-        }
-        if !modifiers.is_empty() {
-            lines.push(format!("{col} ({})", modifiers.join(" ")));
+            lines.push(format!("{col} (BTREE)"));
         }
     }
     lines

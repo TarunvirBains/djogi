@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/218_storage_params_injection.rs:1:5
+error: `storage_params` values must be bare words or decimal numbers; quotes, comments, commas, parentheses, semicolons, and SQL expressions are not supported.
+ --> $DIR/218_storage_params_injection.rs:3:45
   |
-1 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+3 | #[model(table = "widgets", storage_params = "fillfactor=70); DROP TABLE x; --")]
+  |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

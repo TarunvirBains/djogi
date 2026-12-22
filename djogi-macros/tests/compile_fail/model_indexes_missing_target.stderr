@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/model_indexes_missing_target.rs:2:5
+error: missing target — every index declaration must set either `fields = [..]` or `expr = ".."`
+ --> $DIR/model_indexes_missing_target.rs:5:5
   |
-2 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+5 |     index(using = "btree"),
+  |     ^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

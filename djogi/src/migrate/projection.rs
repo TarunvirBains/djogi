@@ -791,7 +791,8 @@ where
             // Preserving the explicit entry means the user's intent survives.
             for f in m.fields {
                 if f.indexed {
-                    let synthetic = project_field_level_index(f.name, f.index_type, m.table_name);
+                    let synthetic =
+                        project_field_level_index(f.name, f.index_type, m.table_name, &f.sql_type);
                     // Skip the synthetic when an explicit declaration already
                     // occupies the same canonical (table, name) slot.
                     if indexes
@@ -803,17 +804,12 @@ where
                     // Geography GiST de-dup (djogi#468). A geography field
                     // annotated `#[field(index)]` already carries an implicit
                     // spatial `_gix` (emitted by the macro for *every*
-                    // geography field) that owns this column's GiST index and
-                    // carries the required PostGIS metadata
-                    // (`extension_dependency: Some("postgis")`,
-                    // `requires_out_of_transaction: true`). The default-GiST
-                    // field-level synthetic here would be a *second* GiST index
-                    // on the same column with neither flag set — a metadata-poor
-                    // duplicate the migration emitter could create inside a
-                    // transaction and/or before PostGIS is installed. So when the
-                    // synthetic would itself be GiST and the covering `_gix` is
-                    // provably already present, suppress the synthetic and let
-                    // the `_gix` be the sole index for the column.
+                    // geography field) that owns this column's GiST index. The
+                    // default-GiST field-level synthetic here would be a
+                    // *second*, redundant GiST index on the same column. So when
+                    // the synthetic would itself be GiST and the covering `_gix`
+                    // is provably already present, suppress the synthetic and
+                    // let the `_gix` be the sole index for the column.
                     //
                     // The `Some(IndexType::Gist)` clause is load-bearing and
                     // deliberately narrow: an EXPLICIT non-GiST method on a
@@ -2326,18 +2322,26 @@ fn has_single_column_gist_index(indexes: &[IndexSchema], table: &str, column: &s
 /// `ColumnChange::SetIndexed` in the SQL emitter so that any outstanding
 /// pending migration serialised before this projection path landed still
 /// round-trips to the same index name.
+/// `sql_type` is the column's SQL type. An index on a geography column is
+/// created like the implicit spatial index the macro emits for the same
+/// column: it depends on the PostGIS extension and is built outside a
+/// transaction (`extension_dependency = Some("postgis")`,
+/// `requires_out_of_transaction = true`), whatever access method the field
+/// asks for. Every other column type gets `None` / `false`.
 fn project_field_level_index(
     col_name: &str,
     index_type: Option<IndexType>,
     table: &str,
+    sql_type: &FieldSqlType,
 ) -> IndexSchema {
     let name = crate::descriptor::index_name(
         table,
         crate::descriptor::IndexNameKind::NonUnique,
         crate::descriptor::IndexNameTarget::Columns(&[col_name]),
     );
+    let geography = matches!(sql_type, FieldSqlType::Geography { .. });
     IndexSchema {
-        extension_dependency: None,
+        extension_dependency: geography.then(|| "postgis".to_string()),
         include: Vec::new(),
         index_type: index_type
             .map(project_index_type)
@@ -2346,7 +2350,7 @@ fn project_field_level_index(
         name,
         nulls_not_distinct: false,
         predicate: None,
-        requires_out_of_transaction: false,
+        requires_out_of_transaction: geography,
         table: table.to_string(),
         target: IndexTargetSchema::Columns(vec![IndexColumnSchema {
             name: col_name.to_string(),
@@ -6575,11 +6579,10 @@ mod tests {
     // geography field) AND, before the suppression below, a synthetic
     // field-level `_idx`. The two name distinctly (`_gix` vs `_idx`), so
     // the explicit-wins de-dup guard never fired and both survived into the
-    // projected `AppliedSchema`. The synthetic `_idx` is metadata-poor
-    // (`extension_dependency: None`, `requires_out_of_transaction: false`),
-    // so the surviving duplicate is a migration hazard. These tests fence
-    // the suppression on both axes it discriminates — `sql_type` (geography
-    // vs not) and `index_type` (default-GiST vs explicit non-GiST).
+    // projected `AppliedSchema`, leaving two GiST indexes on one column.
+    // These tests fence the suppression on both axes it discriminates —
+    // `sql_type` (geography vs not) and `index_type` (default-GiST vs
+    // explicit non-GiST).
 
     /// Returns every projected `IndexSchema` in the global bucket that
     /// targets exactly the single column `column` on `table`.
@@ -6621,8 +6624,8 @@ mod tests {
 
     /// 4.2.1 (djogi#468) — PRIMARY regression guard. A geography field with
     /// `#[field(index)]` (default GiST) must project to exactly ONE index
-    /// on its column: the metadata-bearing implicit `_gix`. The synthetic
-    /// field-level `_idx`, a metadata-poor GiST duplicate, is suppressed.
+    /// on its column: the implicit `_gix`. The synthetic field-level
+    /// `_idx`, a redundant GiST duplicate, is suppressed.
     ///
     /// RED on the pre-fix tree: the synthesis loop pushes the `_idx`
     /// alongside the projected `_gix`, so the column carries TWO indexes and
@@ -6662,7 +6665,7 @@ mod tests {
             location.len(),
             1,
             "a geography field with #[field(index)] must project exactly ONE \
-             index on its column (the implicit _gix); the metadata-poor \
+             index on its column (the implicit _gix); the redundant \
              synthetic _idx must be suppressed. Found: {:?}",
             location.iter().map(|i| &i.name).collect::<Vec<_>>(),
         );
@@ -6716,6 +6719,9 @@ mod tests {
         );
         assert_eq!(label[0].name, "widgets_label_idx");
         assert_eq!(label[0].index_type, IndexTypeSchema::BTree);
+        // Only geography columns need PostGIS and a concurrent build.
+        assert_eq!(label[0].extension_dependency, None);
+        assert!(!label[0].requires_out_of_transaction);
     }
 
     /// 4.2.3 (djogi#468) — JSONB adjacent-class guard. A JSONB field with
@@ -6754,6 +6760,10 @@ mod tests {
         assert_eq!(
             payload[0].extension_dependency, None,
             "the JSONB GiN _idx carries no extension dependency",
+        );
+        assert!(
+            !payload[0].requires_out_of_transaction,
+            "the JSONB GiN _idx builds inside the migration transaction",
         );
     }
 
@@ -6869,12 +6879,107 @@ mod tests {
             .find(|i| i.name == "places_location_idx")
             .expect("user-requested SP-GiST _idx must survive");
         assert_eq!(idx.index_type, IndexTypeSchema::Spgist);
-        // The surviving SP-GiST synthetic carries no PostGIS metadata — a
-        // separate, pre-existing defect (project_field_level_index hardcodes
-        // extension_dependency: None / requires_out_of_transaction: false for
-        // every field-level synthetic). Asserted here as the current state so
-        // the future metadata fix flips this assertion and surfaces the coupling.
-        assert_eq!(idx.extension_dependency, None);
+        // An index on a geography column needs PostGIS and is built outside
+        // a transaction, exactly like the implicit `_gix` beside it.
+        assert_eq!(
+            idx.extension_dependency,
+            Some("postgis".to_string()),
+            "the SP-GiST _idx must carry the PostGIS extension dependency",
+        );
+        assert!(
+            idx.requires_out_of_transaction,
+            "the SP-GiST _idx must be built outside a transaction",
+        );
+    }
+
+    /// The PostGIS metadata follows the column's SQL type, not the presence
+    /// of an implicit `_gix`: a geography field index projected without any
+    /// spatial `IndexSpec` entry still carries it.
+    #[test]
+    fn geography_field_index_carries_postgis_metadata_without_a_spatial_index_entry() {
+        static FIELDS: &[FieldDescriptor] = &[FieldDescriptor {
+            indexed: true,
+            index_type: Some(IndexType::Brin),
+            ..field_descriptor(
+                "location",
+                FieldSqlType::Geography {
+                    subtype: GeographySubtype::Point,
+                    srid: 4326,
+                },
+                false,
+            )
+        }];
+        let m = ModelDescriptor {
+            fields: FIELDS,
+            ..synth_model("places", "Place")
+        };
+        let buckets = project_from_iters(
+            [&m],
+            std::iter::empty::<&EnumDescriptor>(),
+            std::iter::empty::<&AppDescriptor>(),
+            "2026-04-25T00:00:00Z".to_string(),
+        )
+        .expect("ok");
+
+        let location = indexes_for_column(&buckets, "places", "location");
+        assert_eq!(location.len(), 1, "{:?}", location);
+        assert_eq!(location[0].name, "places_location_idx");
+        assert_eq!(location[0].index_type, IndexTypeSchema::Brin);
+        assert_eq!(
+            location[0].extension_dependency,
+            Some("postgis".to_string())
+        );
+        assert!(location[0].requires_out_of_transaction);
+    }
+
+    /// An explicit `#[model(indexes(...))]` entry that occupies the same
+    /// canonical name as a geography field index still wins, and keeps
+    /// exactly the build metadata it declared.
+    #[test]
+    fn explicit_index_on_a_geography_column_keeps_its_own_build_metadata() {
+        static LOC_COLS: &[IndexColumnSpec] = &[IndexColumnSpec::simple("location")];
+        static EXPLICIT_IDX: &[IndexSpec] = &[IndexSpec {
+            name: "places_location_idx", // canonical name of the field-level index
+            target: IndexTarget::Columns(LOC_COLS),
+            kind: IndexKind::NonUnique,
+            index_type: IndexType::Brin,
+            predicate: None,
+            include: &[],
+            nulls_not_distinct: false,
+            requires_out_of_transaction: false,
+            extension_dependency: None,
+        }];
+        static FIELDS: &[FieldDescriptor] = &[FieldDescriptor {
+            indexed: true,
+            index_type: Some(IndexType::Spgist),
+            ..field_descriptor(
+                "location",
+                FieldSqlType::Geography {
+                    subtype: GeographySubtype::Point,
+                    srid: 4326,
+                },
+                false,
+            )
+        }];
+        let m = ModelDescriptor {
+            indexes: EXPLICIT_IDX,
+            fields: FIELDS,
+            ..synth_model("places", "Place")
+        };
+        let buckets = project_from_iters(
+            [&m],
+            std::iter::empty::<&EnumDescriptor>(),
+            std::iter::empty::<&AppDescriptor>(),
+            "2026-04-25T00:00:00Z".to_string(),
+        )
+        .expect("ok");
+
+        let location = indexes_for_column(&buckets, "places", "location");
+        assert_eq!(location.len(), 1, "{:?}", location);
+        // The explicit declaration, not the field-level synthetic.
+        assert_eq!(location[0].index_type, IndexTypeSchema::Brin);
+        assert_eq!(location[0].extension_dependency, None);
+        assert!(!location[0].requires_out_of_transaction);
     }
 
     #[test]

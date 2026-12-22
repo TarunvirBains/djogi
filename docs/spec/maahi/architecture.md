@@ -14,12 +14,7 @@ Because Dioxus components are pure Rust, the same component tree is reachable fr
 
 ## Web Framework Integration
 
-When Maahi ships, it is expected to require the `axum` feature flag in addition to `admin`. Dioxus full-stack runs as an Axum router; merging it into an adopter's existing Axum router is the planned integration path.
-
-```toml
-# Planned Cargo.toml shape; not available in v0.1.0-alpha.
-djogi = { version = "0.1", features = ["admin", "axum"] }
-```
+Maahi is planned as a Dioxus full-stack application, which runs as an Axum router. It is unavailable in the current release. The planned integration path is for an adopter to merge Maahi's router into their existing Axum router.
 
 Adopters on other web frameworks would run Maahi as a separate process and reverse-proxy `/_admin/` to it. The previous spec's per-framework integration story is narrowed: Maahi is Axum-only by design.
 

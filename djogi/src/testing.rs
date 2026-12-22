@@ -358,6 +358,22 @@ pub async fn setup_test_db() -> Result<(TestDbCleanup, DjogiContext), DjogiError
 pub async fn setup_test_db_with_extensions(
     extensions: &[&str],
 ) -> Result<(TestDbCleanup, DjogiContext), DjogiError> {
+    setup_test_db_with_extensions_checked(extensions, |_| Ok(())).await
+}
+
+/// Prepare an isolated database after applying the adopter's test policy.
+///
+/// The check receives exactly the `DATABASE_URL` that setup will use. It
+/// runs before opening a connection, provisioning extensions or creating
+/// a database. Return a static diagnostic without connection details.
+///
+/// # Errors
+/// Returns a database error on refusal, invalid configuration, or any
+/// setup failure described in [`setup_test_db_with_extensions`].
+pub async fn setup_test_db_with_extensions_checked(
+    extensions: &[&str],
+    before_setup: fn(&str) -> Result<(), &'static str>,
+) -> Result<(TestDbCleanup, DjogiContext), DjogiError> {
     // Validate extension names up front so we fail before CREATE DATABASE
     // when the attribute author made a typo. This means an invalid name
     // does not leak a stray `djogi_test_<uuid>` database.
@@ -372,6 +388,21 @@ pub async fn setup_test_db_with_extensions(
         ))
     })?;
 
+    before_setup(&database_url).map_err(|reason| {
+        DjogiError::Db(DbError::other(format!(
+            "test database policy refused setup: {reason}"
+        )))
+    })?;
+
+    // Generate a unique database name: djogi_test_ + 32 hex chars (UUID v4,
+    // simple format, no hyphens). Always fits in 63 bytes.
+    let unique_suffix = Uuid::new_v4().simple().to_string();
+    let db_name = format!("djogi_test_{unique_suffix}");
+
+    // Validate the complete destination before connecting or allocating
+    // a database, so invalid configuration cannot leave an orphan.
+    let test_url = replace_db_in_url(&database_url, &db_name)?;
+
     // Connect to the admin database to issue CREATE DATABASE.
     let (admin_client, admin_conn) = tokio_postgres::connect(&database_url, NoTls)
         .await
@@ -384,11 +415,6 @@ pub async fn setup_test_db_with_extensions(
         }
     });
 
-    // Generate a unique database name: djogi_test_ + 32 hex chars (UUID v4,
-    // simple format, no hyphens). Always fits in 63 bytes.
-    let unique_suffix = Uuid::new_v4().simple().to_string();
-    let db_name = format!("djogi_test_{unique_suffix}");
-
     // CREATE DATABASE — double-quoted to handle any future non-alphanumeric
     // characters in the prefix (currently not possible, but defensive).
     let create_sql = format!("CREATE DATABASE {}", quoted(&db_name));
@@ -396,9 +422,6 @@ pub async fn setup_test_db_with_extensions(
         .batch_execute(&create_sql)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("CREATE DATABASE failed: {e}"))))?;
-
-    // Build the per-test database URL by replacing the database component.
-    let test_url = replace_db_in_url(&database_url, &db_name)?;
 
     // Drop the admin client — runs against the per-test DB,
     // not the admin DB.
@@ -573,6 +596,10 @@ pub fn phase_zero_sql_for_testing(
 pub async fn connect_test_db_as_non_superuser(
     cleanup: &TestDbCleanup,
 ) -> Result<DjogiContext, DjogiError> {
+    // Derive both URLs before changing any roles or grants.
+    let test_admin_url = replace_db_in_url(&cleanup.admin_url, &cleanup.db_name)?;
+    let non_super_url = build_non_superuser_url(&cleanup.admin_url, &cleanup.db_name)?;
+
     // ── Step 1 — open the admin connection for cluster-level role work ─────
     let (admin_client, admin_conn) = tokio_postgres::connect(&cleanup.admin_url, NoTls)
         .await
@@ -633,7 +660,6 @@ pub async fn connect_test_db_as_non_superuser(
     drop(admin_client);
 
     // ── Step 3 — connect to the per-test DB and grant access ────────────────
-    let test_admin_url = replace_db_in_url(&cleanup.admin_url, &cleanup.db_name)?;
     let (test_admin_client, test_admin_conn) = tokio_postgres::connect(&test_admin_url, NoTls)
         .await
         .map_err(|e| {
@@ -662,7 +688,6 @@ pub async fn connect_test_db_as_non_superuser(
     drop(test_admin_client);
 
     // ── Step 4 — open a non-superuser pool against the per-test database ────
-    let non_super_url = build_non_superuser_url(&cleanup.admin_url, &cleanup.db_name)?;
     let pool = DjogiPool::connect(&non_super_url).await?;
     Ok(DjogiContext::from_pool(pool))
 }
@@ -732,6 +757,11 @@ fn build_non_superuser_url(admin_url: &str, db_name: &str) -> Result<String, Djo
     }
     let trailing = &body[path_end..]; // includes leading `?` when present.
     reject_identity_overriding_query_params(trailing)?;
+    if !crate::migrate::reset::has_unambiguous_route(admin_url) {
+        return Err(DjogiError::Db(DbError::other(
+            "DATABASE_URL query would override the test database endpoint",
+        )));
+    }
 
     Ok(format!(
         "{scheme}{role}:{password}@{host_and_port}/{db_name}{trailing}",
@@ -841,6 +871,11 @@ fn sql_string_literal(value: &str) -> String {
 /// Returns [`DjogiError::Db`] when the admin connection itself fails or
 /// the `pg_database` query fails.
 pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>, DjogiError> {
+    if !crate::migrate::reset::has_unambiguous_route(admin_url) {
+        return Err(DjogiError::Db(DbError::other(
+            "test database maintenance requires a single database endpoint",
+        )));
+    }
     let (client, conn) = tokio_postgres::connect(admin_url, NoTls)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("admin connect failed: {e}"))))?;
@@ -906,6 +941,11 @@ pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>
 /// Added but untested at unit level — a future integration-test pass should
 /// cover it.
 pub async fn cleanup_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>, DjogiError> {
+    if !crate::migrate::reset::has_unambiguous_route(admin_url) {
+        return Err(DjogiError::Db(DbError::other(
+            "test database maintenance requires a single database endpoint",
+        )));
+    }
     let (client, conn) = tokio_postgres::connect(admin_url, NoTls)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("admin connect failed: {e}"))))?;
@@ -1042,7 +1082,7 @@ fn validate_extension_name(name: &str) -> Result<(), DjogiError> {
 fn replace_db_in_url(url: &str, new_db: &str) -> Result<String, DjogiError> {
     crate::migrate::reset::replace_db_in_url(url, new_db).ok_or_else(|| {
         DjogiError::Db(DbError::other(
-            "DATABASE_URL does not contain a database name component; \
+            "DATABASE_URL must name one database without routing options; \
              cannot derive the per-test database URL",
         ))
     })
@@ -1093,10 +1133,9 @@ fn replace_db_in_url(url: &str, new_db: &str) -> Result<String, DjogiError> {
 /// or not the offending models happen to be in the `sync_models = [...]`
 /// set, since the underlying inventory is link-time-global.
 /// # Bucket ordering
-/// Buckets are walked in [`BucketKey`] order
-/// (`(database, app)` pair, alphabetically). A multi-bucket
-/// `sync_models` call therefore applies its DDL in a deterministic,
-/// reproducible order across runs.
+/// Tables and shared enum types are created in dependency order within each
+/// database. Independent apps are ordered alphabetically. A cycle fails
+/// planning before any DDL runs.
 /// # Errors
 /// Returns [`DjogiError::Db`] for:
 /// - Projection failures (unknown app label, duplicate type name,
@@ -1393,7 +1432,7 @@ pub fn build_sync_plans(
     // differ runs the closure unconditionally — the empty-target
     // path just happens to always produce `Additive` ops, but the
     // closure still validates the FK shape.
-    let deltas = diff_bucket_maps(&before, &target)
+    let mut deltas = diff_bucket_maps(&before, &target)
         .map_err(|e| DjogiError::Db(DbError::other(format!("sync_models differ failed: {e}"))))?;
 
     // ── Step 4 — invariant + classification check. The empty-target
@@ -1425,10 +1464,12 @@ pub fn build_sync_plans(
         }
     }
 
-    // ── Step 5 — lower each non-NoOp delta to a plan. Bucket order
-    // is the natural BTreeMap order (alphabetic by
-    // `(database, app)`), so multi-bucket runs are
-    // deterministic.
+    // Resolve foreign keys and shared enum ownership before emitting any DDL.
+    crate::migrate::compose::order_sync_deltas(&mut deltas, &target).map_err(|e| {
+        DjogiError::Db(DbError::other(format!(
+            "sync_models dependency planning failed: {e}"
+        )))
+    })?;
     let mut plans = Vec::new();
     for delta in &deltas {
         if matches!(delta.classification, Classification::NoOp) {
@@ -1593,6 +1634,40 @@ mod tests {
         let url = "postgres://user:pass@localhost:5432/old_db";
         let result = replace_db_in_url(url, "new_db").unwrap();
         assert_eq!(result, "postgres://user:pass@localhost:5432/new_db");
+    }
+
+    #[test]
+    fn test_urls_share_destination_validation() {
+        for key in ["dbname", "%64bname", "host", "hostaddr", "port"] {
+            let url = format!("postgres://localhost/app?application_name=fixture&{key}=other");
+            assert!(replace_db_in_url(&url, "djogi_test_one").is_err());
+            assert!(build_non_superuser_url(&url, "djogi_test_one").is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn maintenance_rejects_ambiguous_routes_before_connecting() {
+        use super::{
+            TestDbCleanup, cleanup_orphaned_test_databases, connect_test_db_as_non_superuser,
+            list_orphaned_test_databases,
+        };
+        let url = "postgres://one.invalid,two.invalid/main";
+        for result in [
+            list_orphaned_test_databases(url).await,
+            cleanup_orphaned_test_databases(url).await,
+        ] {
+            let err = result.expect_err("refuse multiple endpoints");
+            assert!(err.to_string().contains("single database endpoint"));
+        }
+        let cleanup = TestDbCleanup {
+            admin_url: "postgres://localhost:1/main?user=unused".into(),
+            db_name: "djogi_test_fixture".into(),
+        };
+        let err = connect_test_db_as_non_superuser(&cleanup)
+            .await
+            .err()
+            .expect("identity override");
+        assert!(err.to_string().contains("would override"));
     }
 
     #[test]

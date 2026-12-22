@@ -82,12 +82,12 @@ through 4.
 subquery.
 
 ```rust
-// Posts whose author has ≥ 10 followers.
+// Posts with an author_id: ForeignKey<Author> whose author has ≥ 10 followers.
 let subquery = Author::objects()
     .filter_expr(|f| {
         f.id()
             .as_expr()
-            .eq(PostOuterRef::author_id().as_qualified_expr())
+            .eq(PostOuterRef::author_id().as_qualified_pk_expr())
     })
     .filter(|f| f.follower_count().gte(10i64));
 
@@ -96,10 +96,12 @@ Post::objects()
     .fetch_all(ctx).await?;
 ```
 
-`PostOuterRef::author_id()` is the macro-emitted helper. It returns a
-typed outer reference bound to the enclosing `Post` query; the explicit
-`.as_qualified_expr()` form avoids ambiguity when both scopes expose an
-`id` column.
+Use `.as_qualified_pk_expr()` on an outer `ForeignKey<Author>` to compare
+its stored key to an inner author ID. For a scalar `author_id` that already
+has the same type as `Author::Pk`, use `.as_qualified_expr()`. Both qualify
+the reference with the outer table name so an identically named inner
+column cannot silently change the comparison. These forms require distinct
+tables with the outer table visible under its original name.
 
 Visage querysets reuse the same substrate. `IN` and `NOT IN` project one
 explicit exposed column:

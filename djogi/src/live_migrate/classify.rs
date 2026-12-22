@@ -829,8 +829,7 @@ fn parse_varchar(t: &str) -> Option<(&'static str, Option<u32>)> {
     } else if let Some(rest) = normalized.strip_prefix("character") {
         ("char", rest.trim_start())
     } else {
-        let rest = normalized.strip_prefix("char")?;
-        ("char", rest.trim_start())
+        ("char", normalized.strip_prefix("char")?.trim_start())
     };
     if rest.is_empty() {
         return Some((kind, None));

@@ -149,24 +149,48 @@ pub(crate) fn ascii_eq_ignore_case(a: &[u8], b: &[u8]) -> bool {
 /// is local for our purposes.
 const LOCALHOST_ALLOWLIST: &[&str] = &["", "127.0.0.1", "::1", "localhost"];
 
-/// Returns `true` when the supplied connection string resolves to the
-/// local machine. Recognises both forms:
-/// - libpq parameter form: `host=localhost user=foo dbname=bar`
-/// - URL form: `postgres://[user[:pass]@]host[:port][/db]` (and the
-///   `postgresql://` alias)
-///   The host extraction is byte-level — explicit forward scans, no
-///   regex. Comparisons against [`LOCALHOST_ALLOWLIST`] use binary
-///   search; addresses in the IPv4 `127.0.0.0/8` loopback range (e.g.
-///   `127.5.10.20`) match via the byte-level [`is_ipv4_loopback_range`]
-///   helper that walks the four octets without parsing into a numeric
-///   type.
-///   **Used by `attune --squash`, `db reset`, and `db seed`.** The
-///   squash path refuses to run when this returns `false`, so a
-///   misconfigured DATABASE_URL pointing at a shared dev server cannot
-///   accidentally rewrite history that other developers also pull
-///   from.
+/// Parse with the same driver used by the connection pool. Reject
+/// multiple destinations even if remote access was explicitly allowed.
+/// No explicit host retains the local socket convention.
+pub(super) fn single_endpoint(conn: &str) -> Option<tokio_postgres::Config> {
+    let config = conn.parse::<tokio_postgres::Config>().ok()?;
+    (config.get_hosts().len() <= 1
+        && config.get_ports().len() <= 1
+        && config.get_hostaddrs().is_empty())
+    .then_some(config)
+}
+
+/// Check the driver's selected host before a localhost-only operation.
+/// Accept libpq and PostgreSQL URL forms, local sockets and loopback
+/// addresses. Reject ambiguous hosts and URL routing options.
 pub fn is_localhost_connection(conn: &str) -> bool {
-    let host = extract_host(conn);
+    use tokio_postgres::config::Host;
+
+    let conn = conn.trim();
+    if strip_scheme(conn).is_some() && !super::reset::has_unambiguous_route(conn) {
+        return false;
+    }
+    let Some(config) = single_endpoint(conn) else {
+        return false;
+    };
+    let host = match config.get_hosts() {
+        [] => return extract_host(conn).is_empty(),
+        #[cfg(unix)]
+        [Host::Unix(path)] => return path.is_absolute(),
+        [Host::Tcp(host)] => {
+            // Preserve the accepted double-quoted libpq spelling only when
+            // both parsers agree on the complete hostname.
+            if strip_scheme(conn).is_none()
+                && let Some(quoted) = host.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                && quoted == extract_host(conn)
+            {
+                quoted
+            } else {
+                host.as_str()
+            }
+        }
+        _ => return false,
+    };
     if LOCALHOST_ALLOWLIST.binary_search(&host).is_ok() {
         return true;
     }
@@ -679,6 +703,34 @@ mod tests {
     #[test]
     fn is_localhost_connection_url_ipv6() {
         assert!(is_localhost_connection("postgres://[::1]:5432/test"));
+    }
+
+    #[test]
+    fn local_gates_reject_ambiguous_endpoints() {
+        for url in [
+            "postgres://localhost:5432,example.invalid/main",
+            "postgres://localhost/main?host=example.invalid",
+            "postgres://localhost/main?%68ostaddr=127.0.0.1",
+            "postgres://localhost/main?application_name=a@b",
+            "host=example.invalid host=localhost dbname=main",
+            "host=localhost hostaddr=127.0.0.1 dbname=main",
+        ] {
+            assert!(!is_localhost_connection(url));
+        }
+        assert!(is_localhost_connection(
+            "postgres://localhost/main?application_name=a%40b"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn driver_parsed_socket_is_local() {
+        assert!(is_localhost_connection(
+            "postgres://%2Fvar%2Frun%2Fpostgresql/main"
+        ));
+        assert!(is_localhost_connection(
+            "host=/var/run/postgresql dbname=test"
+        ));
     }
 
     #[test]

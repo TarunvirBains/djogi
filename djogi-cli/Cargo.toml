@@ -7,14 +7,11 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "CLI for the Djogi framework — migrations, shell, db reset, status"
+description = "CLI for the Djogi data engine — migrations, db reset and seed, verification, and schema docs"
 documentation = "https://docs.rs/djogi-cli"
 readme = "README.md"
 keywords = ["djogi", "cli", "migrate", "orm"]
 categories = ["command-line-utilities", "database"]
-
-[lints]
-workspace = true
 
 [[bin]]
 name = "djogi"

@@ -1,9 +1,12 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/derived_001_missing_required_key.rs:10:5
+error: `#[derived(...)]` missing required `name` key (E_DJG_VDF_001)
+  --> $DIR/derived_001_missing_required_key.rs:14:1
    |
-10 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+14 | / #[derived(
+15 | |     ty     = String,
+16 | |     scopes = [public],
+17 | |     sql    = "inbound_site",
+18 | |     rust   = "model.inbound_site.clone()",
+19 | | )]
+   | |__^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

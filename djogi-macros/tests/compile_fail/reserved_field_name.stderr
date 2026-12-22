@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/reserved_field_name.rs:4:5
+error: #[model] reserves the field name `created_at` — the macro injects it automatically. Rename your field or, if you need to control the primary key yourself, set `#[model(pk = None)]`.
+ --> $DIR/reserved_field_name.rs:9:5
   |
-4 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+9 |     pub created_at: String,
+  |     ^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

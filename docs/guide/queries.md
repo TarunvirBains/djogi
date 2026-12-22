@@ -343,8 +343,8 @@ Short-circuit identities per terminal:
 The closure API is the preferred user surface, but three callers cannot
 write a Rust closure at compile time:
 
-- The Rhai **shell** — no Rust closures.
-- The admin UI — filter criteria arrive over HTTP as `(column, op, value)` triples.
+- The planned Rhai **shell** — no Rust closures.
+- The planned admin UI — filter criteria will arrive over HTTP as `(column, op, value)` triples.
 - Dynamic assemblers — search/export jobs built from a config file.
 
 The `#[model(table = "...")]` attribute macro emits a `{Model}Filter`
@@ -448,10 +448,11 @@ let n = Post::objects()
 // UPDATE posts SET view_count = $1, updated_at = now() WHERE published = $2
 ```
 
-`updated_at = now()` is always appended to the SET list — parity with
-the single-row `save()` path, which also bumps `updated_at` on every
-write. Callers who need to preserve `updated_at` across a bulk update
-reach for the raw escape hatch below.
+Djogi sets `updated_at` automatically on every bulk update, just as
+`save()` does. Assign each business column once and omit `updated_at`.
+Both `execute` and `execute_returning_pairs` reject duplicate targets
+and explicit assignments to `updated_at` with `DjogiError::Validation`
+before sending a query. This check also applies to `QuerySet::none()`.
 
 The returned count is `u64` — `tokio_postgres::Client::execute`'s
 rows-affected return value passed through unchanged.
@@ -1184,7 +1185,7 @@ exposes the `.cache(&pool)?` modifier:
 ```rust
 use djogi::prelude::*;
 
-// `#[derive(Model)]` auto-emits `impl Cacheable for Post` on every
+// `#[model(...)]` auto-emits `impl Cacheable for Post` on every
 // default-deriving model, and the boot hook registers a per-context
 // `Punnu<Post>` at `DjogiContext::from_pool` time — so adopters get
 // the pool handle through `ctx.punnu::<Post>()` without manual glue.

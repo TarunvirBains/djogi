@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/field_brin_with_unique.rs:5:5
-  |
-5 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+error: `#[field(index = "brin", unique)]` on `happened_at`: PostgreSQL unique indexes are btree-only, so a non-btree `index = "brin"` combined with `unique` is ambiguous. Either: (a) use `#[field(index = "btree", unique)]` (or just `#[field(unique)]`), (b) drop `unique` if a non-unique `brin` lookup index is what you want, or (c) keep `#[field(unique)]` and declare the secondary `brin` index at the model level via `#[model(indexes(index(fields = [happened_at], using = "brin")))]`.
+  --> $DIR/field_brin_with_unique.rs:10:21
+   |
+10 |     #[field(index = "brin", unique)]
+   |                     ^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

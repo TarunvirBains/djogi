@@ -46,8 +46,7 @@
 //! `Model` trait shape (`model.rs`) and guarantees the returned future can
 //! be `.await`ed across task boundaries — required for any async runtime
 //! context that spawns terminals onto a multi-thread runtime (e.g. an Axum
-//! handler running on Tokio's multi-thread runtime under the opt-in `axum`
-//! feature).
+//! handler running on Tokio's multi-thread runtime).
 //! `clippy::manual_async_fn` fires on this pattern; the lint is allowed at
 //! the module level because the explicit-bound form is the deliberate
 //! choice, not an oversight.

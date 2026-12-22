@@ -71,6 +71,21 @@ pub struct TrackedPlace {
     pub location: Tracked<djogi::GeoPoint>,
 }
 
+/// Spatial model whose geography field asks for an explicit non-GiST index
+/// method. The macro emits the implicit spatial `_gix` for the column as
+/// well, so the projected schema carries both indexes.
+#[cfg(feature = "spatial")]
+// Never constructed: the tests read it only through the macro-emitted
+// descriptor and the projected schema.
+#[allow(dead_code)]
+#[model(table = "spgist_places", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct SpgistPlace {
+    pub name: String,
+    #[field(index = "spgist")]
+    pub location: djogi::GeoPoint,
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -213,7 +228,7 @@ fn tracked_geopoint_field_classifies_as_gist_not_btree() {
     // Exactly one IndexSpec may target `location` at the descriptor level
     // (the implicit `_gix`). This is a DESCRIPTOR-level guard: the macro
     // emits one `_gix` per geography field and no descriptor duplicate.
-    // The projection-layer dual-emission (the metadata-poor synthetic `_idx`
+    // The projection-layer dual-emission (the redundant synthetic `_idx`
     // that previously appeared alongside the `_gix` in the projected
     // `AppliedSchema`) is a SEPARATE concern, guarded by the projection unit
     // test `geography_field_index_emits_single_gist_not_duplicate` in
@@ -244,6 +259,65 @@ fn tracked_geopoint_field_classifies_as_gist_not_btree() {
         "spatial index on a Tracked<GeoPoint> field must use GiST; got {:?}",
         gix.index_type
     );
+}
+
+/// A geography field annotated `#[field(index = "spgist")]` projects BOTH
+/// the implicit spatial `_gix` and the requested SP-GiST `_idx` into the
+/// schema, and both carry the PostGIS dependency and the
+/// out-of-transaction requirement. The descriptor-level `_gix` checks above
+/// cannot see the field-level index, which only exists after projection.
+#[cfg(feature = "spatial")]
+#[test]
+fn spgist_field_index_projects_postgis_build_metadata_beside_the_spatial_index() {
+    use djogi::migrate::{BucketKey, IndexKindSchema, IndexTargetSchema, IndexTypeSchema};
+
+    let projected = djogi::migrate::project_from_inventory().expect("project the inventory");
+    let global = projected
+        .get(&BucketKey {
+            database: "main".to_string(),
+            app: String::new(),
+        })
+        .expect("global bucket is always present in any projection result");
+
+    let mut indexes: Vec<_> = global
+        .indexes
+        .iter()
+        .filter(|index| index.table == "spgist_places")
+        .collect();
+    indexes.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        indexes.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
+        ["spgist_places_location_gix", "spgist_places_location_idx"],
+        "the spatial index and the SP-GiST field index must both survive projection"
+    );
+
+    let (gix, idx) = (indexes[0], indexes[1]);
+    assert_eq!(gix.index_type, IndexTypeSchema::Gist);
+    assert_eq!(idx.index_type, IndexTypeSchema::Spgist);
+    for index in [gix, idx] {
+        assert_eq!(
+            index.extension_dependency.as_deref(),
+            Some("postgis"),
+            "{} must depend on PostGIS",
+            index.name
+        );
+        assert!(
+            index.requires_out_of_transaction,
+            "{} must be built outside a transaction",
+            index.name
+        );
+        assert_eq!(index.kind, IndexKindSchema::NonUnique, "{}", index.name);
+        assert!(
+            matches!(
+                &index.target,
+                IndexTargetSchema::Columns(columns)
+                    if columns.len() == 1 && columns[0].name == "location"
+            ),
+            "{} must target the single `location` column; got {:?}",
+            index.name,
+            index.target
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

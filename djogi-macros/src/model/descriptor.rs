@@ -3,9 +3,9 @@
 //! `ModelDescriptor::fields` is the **complete** schema contract.
 //! Framework-injected columns (`id`, `created_at`, `updated_at`) are emitted
 //! first (in injection order), followed by user-declared fields in source
-//! order. Downstream consumers (migration differ, admin UI, `djogi docs`, RLS
-//! generator) iterate `descriptor.fields` as the single schema source and
-//! never synthesize framework columns out-of-band.
+//! order. Downstream consumers (migration differ, `djogi docs`, RLS generator,
+//! and the planned admin UI) iterate `descriptor.fields` as the single schema
+//! source and never synthesize framework columns out-of-band.
 //! For `pk = None`, `id` is omitted from the framework prefix (the user's
 //! own PK field appears as a regular user field in declared order).
 //! The emitted submission uses defaults for every amended field
@@ -447,7 +447,7 @@ fn try_expand(
             } else {
                 field_sql_type_tokens(&inner_ty)
             };
-            let unique = fa.unique;
+            let unique = fa.inline_unique(model_attrs, &name);
             let indexed = fa.index || fa.index_method.is_some();
             let max_length = match fa.max_length {
                 Some(n) => quote! { Some(#n) },
@@ -938,11 +938,14 @@ fn try_expand(
     // The generated name `<table>_<col>_gix` is reserved against user-
     // declared collisions below.
     let mut reserved_generated_names: Vec<String> = Vec::new();
-    for (field, _fa) in user_fields.iter() {
+    for (field, fa) in user_fields.iter() {
+        let col = crate::syn_util::column_name_from_field(field);
+        if fa.inline_unique(model_attrs, &col) {
+            reserved_generated_names.push(super::indexes::unique_column_name(table_name, &col));
+        }
         if !is_geography_field_type(&field.ty) {
             continue;
         }
-        let col = crate::syn_util::column_name_from_field(field);
         let index_name = format!("{table_name}_{col}_gix");
         reserved_generated_names.push(index_name.clone());
         let col_str = col.as_str();
@@ -967,7 +970,7 @@ fn try_expand(
     // Lower every `#[model(indexes(...))]` declaration.
     // Column-name validation walks the user-declared field set (raw-ident-
     // stripped) to catch typos at macro-expansion time. Name collisions
-    // with the spatial GiST reserved names above are rejected in the
+    // with the reserved spatial and unique names above are rejected in the
     // lowerer so users cannot silently shadow framework-emitted indexes.
     let mut declared_columns: Vec<String> = user_fields
         .iter()

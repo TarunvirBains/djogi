@@ -29,12 +29,13 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | `Jsonb<T>` with unknown-field preservation | 5 | Both flat `.path::<V>("...")` and typed `#[derive(JsonbSchema)]`; keeps JSON-heavy query paths typed and native |
 | Multi-tenancy (RLS + `set_tenant`) | 5 | `#[model(tenant_key)]` + `ctx.set_tenant` |
 | `_insecurely()` bypass surface | 5 | Searchable + observable via `tracing::warn!` |
-| Outbox worker + publishers | 5 | Phase 5 v3 Task 11.5 — NOTIFY default; Redis / Kafka / NATS feature-gated; exponential backoff on retryable failures |
+| Outbox worker + publishers | 5 | `NotifyPublisher` (Postgres NOTIFY) plus the `Publisher` trait for custom transports; exponential backoff on retryable failures. Redis / Kafka / NATS publishers are not available yet |
 | Cursor-backed streaming terminals | 5 | `QuerySet::stream` / `DjogiContext::raw_stream` over Postgres named cursors; transaction-scoped |
 | Full-text search | 5 | `#[model(fts = { source, dictionary })]` + `TsVector` / `TsQuery`; GIN index emitted for the tsvector column |
-| Authentication + session management | 5.5 | `DjogiAuth` + `EnvAuth` + `SessionStore` |
+| Authentication substrate | 5.5 | `DjogiAuth` (`authenticate` / `verify`) + `AuthContext` + `AuthError`, attached to a context with `DjogiContext::with_auth` |
+| Session management | Planned | Session stores, token providers, and cookie handling are application-owned today; Djogi ships the authentication trait and context only |
 | Password hashing (Argon2) | 5.5 | `PasswordHash` (feature `auth-argon2`) |
-| Axum integration | 5.5 | `FromRequestParts` (feature `auth-axum`) |
+| Axum integration | Planned | Per-framework adapters (for example `FromRequestParts` for Axum) are planned; today adopters wire `DjogiContext` into their handlers directly |
 | Spatial (GeoPoint + ST_DWithin + GIST auto-index) | 6 | PostGIS-backed |
 | Production migrations | 7 | Descriptor differ + `djogi migrations apply`/`compose`/`status`/`attune`/`verify`/`repair`/`baseline`/`rollback`, and target-scoped ledger/snapshot |
 | Protected-data metadata + field codecs | 7.5 | `#[field(sensitive, codec)]` |
@@ -42,7 +43,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Online-safe staged live migrations | Deferred | Not safe to adopt until `djogi live run/resume/finalize` and daemon-mode resume are implemented, tested, and released |
 | Lifecycle hooks + computed properties + composition | 8 | `#[abstract_model]` + `SoftDeletable` / `Auditable` |
 | Partition-aware QuerySet | 8 | `#[model(partition_by)]` |
-| Shell + analyzer + djqry | 9 | Rhai REPL + static query analyzer + `djqry` SQL override registry |
+| Shell + analyzer + djqry | 9 | Rhai REPL (planned; `djogi shell` is not available in this release) + static query analyzer + `djqry` SQL override registry |
 | Lifecycle governance + data purge / anonymize / archive | 9.5 | `djogi plan` → `show` → `apply` |
 | Maahi (admin console) | 10 | Visage-RBAC, Dioxus full-stack, multi-tenancy, M2M with bulk threshold |
 | CRUD log + observability + optional Redis cache | 11 | Three-DB architecture + `#[model(cache_ttl)]` |

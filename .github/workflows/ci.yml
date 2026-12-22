@@ -271,6 +271,10 @@ jobs:
   lihaaf-gates:
     name: Lihaaf Gates
     runs-on: ubuntu-latest
+    env:
+      # lihaaf#100 resolves dependencies from Cargo's compiler artifacts,
+      # including the per-unit directories introduced in Rust 1.100.
+      LIHAAF_REV: cf8b8fe38aae7e659a1fd42191587b94cbaf06b2
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -342,81 +346,29 @@ jobs:
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
         with:
           path: target
-          key: ${{ runner.os }}-cargo-target-lihaaf-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-target-lihaaf-
+          key: ${{ runner.os }}-cargo-target-lihaaf-${{ env.LIHAAF_REV }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-target-lihaaf-${{ env.LIHAAF_REV }}-
 
-      # Install lihaaf, the sole compile-fixture CI gate for djogi (both
-      # macro fixtures in djogi-macros and the raw-SQL bypass fixtures in
-      # djogi). Pinned to the same version used to bless the committed
-      # `.stderr` snapshots under `djogi-macros/tests/compile_fail/` and
-      # `djogi/tests/compile_fail/`. Bump this pin when upgrading lihaaf
-      # and re-blessing snapshots locally.
-      #
-      # `--locked` ensures the install uses the exact dependency versions
-      # in lihaaf's published Cargo.lock rather than resolving fresh; this
-      # makes the install deterministic across CI runs.
       - name: Cache lihaaf binary
         id: cache-lihaaf
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: ~/.cargo/bin/lihaaf
-          key: ${{ runner.os }}-lihaaf-0.2.1-e9799e2
+          path: ~/.cargo/bin/cargo-lihaaf
+          key: ${{ runner.os }}-lihaaf-${{ env.LIHAAF_REV }}
 
       - name: Install lihaaf (compile-fixture CI gate)
         if: steps.cache-lihaaf.outputs.cache-hit != 'true'
-        run: cargo install --git https://github.com/TarunvirBains/lihaaf.git --rev e9799e23c9e2ef8ad2d0e969586ebfb627a2c824 lihaaf
+        run: cargo install --git https://github.com/TarunvirBains/lihaaf.git --rev "$LIHAAF_REV" --locked lihaaf
 
-      # Diagnostic: show what cargo rustc --crate-type=dylib produces in the
-      # lihaaf target dir. Used to debug the missing release/deps/ issue on
-      # Rust 1.100.0+ (lihaaf canonicalizes deps dir and fails if absent).
-      - name: Diagnose lihaaf dylib target layout
-        run: |
-          RUSTFLAGS="${RUSTFLAGS} -C prefer-dynamic" cargo rustc -p djogi --lib --release \
-            --crate-type=dylib --message-format=json-render-diagnostics \
-            --manifest-path djogi-macros/Cargo.toml \
-            --target-dir /tmp/lihaaf-diag 2>/dev/null \
-            | python3 -c "
-          import sys, json
-          for line in sys.stdin:
-              line = line.strip()
-              if not line.startswith('{'):
-                  continue
-              try:
-                  msg = json.loads(line)
-              except Exception:
-                  continue
-              if msg.get('reason') == 'compiler-artifact':
-                  t = msg.get('target', {})
-                  if 'dylib' in t.get('crate_types', []) or 'dylib' in t.get('kind', []):
-                      print('DYLIB ARTIFACT:', t.get('name'), msg.get('filenames'))
-          " || true
-          echo '=== /tmp/lihaaf-diag/release/ top-level ==='
-          ls /tmp/lihaaf-diag/release/ 2>/dev/null | head -20 || echo "release/ missing"
-          echo '=== release/deps/ exists? ==='
-          ls /tmp/lihaaf-diag/release/deps/ 2>/dev/null | head -5 || echo "release/deps/ missing"
-
-      # Macro-fixture gate — currently 323 proc-macro fixtures using
-      # lihaaf's build-once-dylib + per-fixture-rustc model:
-      #   • default suite: 318 fixtures (116 compile_pass + 202 compile_fail)
-      #   • named suites:    4 compile_pass_spatial, 1 compile_pass_network
-      #   • djogi is built once as a dylib per session
-      #   • per-fixture rustc invocations are parallel (-j 2 on 2-vCPU GHA)
-      #
-      # Committed `.stderr` snapshots mean `--bless` is never needed here.
-      # If this step fails with `SNAPSHOT_DIFF`, re-bless locally:
+      # Run the default, spatial and network macro suites. Review compiler
+      # diagnostic changes locally before refreshing committed snapshots.
       #   cargo lihaaf --manifest-path djogi-macros/Cargo.toml \
       #     --filter compile_fail --bless -j 4
-      # then commit the updated `.stderr` files alongside the macro change.
       - name: Macro fixture gate (lihaaf, djogi-macros)
         run: cargo lihaaf --manifest-path djogi-macros/Cargo.toml -j 2
 
-      # Raw-SQL bypass compile-fail gate — currently 42 fixtures pinning
-      # the `pool()` / `conn()` / `with_client` / `raw_*` private/extension-
-      # trait-gated APIs on `DjogiContext` and `DjogiPool`:
-      #   • default suite: 39 compile_fail fixtures
-      #   • named suite:    3 compile_fail_spatial fixtures
-      # Same dylib + per-fixture rustc shape as the macro gate; lihaaf
-      # reuses the djogi dylib it just built.
+      # Run all Djogi compile-fail fixtures, including the raw SQL access
+      # checks and the spatial and AES codec suites.
       - name: Raw-SQL bypass gate (lihaaf, djogi)
         run: cargo lihaaf --manifest-path djogi/Cargo.toml -j 2
 
@@ -597,7 +549,7 @@ jobs:
           key: ${{ runner.os }}-cargo-target-adopter-cli-1-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-target-adopter-cli-1-
       - name: Test
-        run: cargo test -p djogi-cli --test adopter_linked_cli -- adopter_binary_discovers_all_models binary_is_named_djogi_and_surface_matches link_unforced_crate_is_invisible_forced_is_visible dropguard_unlinked_app_refuses_even_with_allow_destructive djogi_cli_package_builds_both_djogi_and_cargo_djogi_bins parity_cargo_djogi_matches_direct_adopter_bin_compose parity_schema_and_compose_see_same_models discover_binary_path
+        run: cargo test -p djogi-cli --test adopter_linked_cli -- adopter_binary_discovers_all_models binary_is_named_djogi_and_surface_matches link_unforced_crate_is_invisible_forced_is_visible dropguard_unlinked_app_refuses_even_with_allow_destructive djogi_cli_package_builds_both_djogi_and_cargo_djogi_bins parity_cargo_djogi_matches_direct_adopter_bin_compose parity_schema_and_compose_see_same_models discover_binary_path parity_cargo_djogi_strips_cargo_inserted_subcommand_name
 
   adopter-cli-tests-2:
     name: Adopter CLI Tests (Part 2)

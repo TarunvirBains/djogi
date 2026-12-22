@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/exclusion_missing_using.rs:6:5
-  |
-6 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+error: exclusion(...) requires `using = ".."` — index method (e.g. `"gist"`) is required
+  --> $DIR/exclusion_missing_using.rs:11:5
+   |
+11 |     exclusion(
+   |     ^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

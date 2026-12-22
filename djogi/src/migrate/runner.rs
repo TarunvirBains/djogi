@@ -43,6 +43,11 @@
 //! [`MigrateConfig::strict_concurrent_warnings`] the warn upgrades
 //! to a hard `RunnerError::RelpagesThresholdExceeded`.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "RunnerError and RollbackError expose configuration and database errors by value"
+)]
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -2374,9 +2379,6 @@ pub async fn rollback_plan(
 /// This operates against the materialized replay plan (partition-expanded),
 /// not the original unexpanded plan, so per-leaf lossy markers are properly
 /// detected (GH #317).
-// RollbackError is a large enum by design; this sync helper returns it by
-// value and needs the suppression. Same rationale as handle_release_result.
-#[allow(clippy::result_large_err)]
 fn rollback_lossy_allow_reason(
     plan: &MigrationPlan,
     lossy_policy: &LossyRollbackPolicy,
@@ -3691,11 +3693,6 @@ pub(crate) async fn release_advisory_lock(ctx: &mut PinnedCtx<'_>, key: i64) -> 
 /// The `false` case on the success path is the hard correctness failure
 /// added by GH #274 / #280: it means the migration SQL may have run but
 /// the advisory lock was not protecting it on the correct session.
-// RunnerError is a large enum by design (it carries full operator context in
-// every variant). Async callers return it through boxed futures so clippy
-// does not flag them; this sync helper also returns it and needs the
-// suppression. Same rationale as reset.rs / compose.rs.
-#[allow(clippy::result_large_err)]
 pub(crate) fn handle_release_result<T>(
     result: Result<T, RunnerError>,
     released: bool,
@@ -4081,8 +4078,9 @@ fn segment_kind_name(kind: SegmentKind) -> &'static str {
     }
 }
 
-#[allow(clippy::result_large_err)]
-fn preflight_segment_sql_execution_compatibility(plan: &MigrationPlan) -> Result<(), RunnerError> {
+pub(super) fn preflight_segment_sql_execution_compatibility(
+    plan: &MigrationPlan,
+) -> Result<(), RunnerError> {
     for (segment_index, segment) in plan.segments.iter().enumerate() {
         if segment.kind == SegmentKind::MetadataOnly {
             continue;
@@ -4193,10 +4191,7 @@ fn skip_sql_leading_ws_and_comments(bytes: &[u8], idx: &mut usize) {
             *idx += 1;
         }
         if *idx + 1 < bytes.len() && bytes[*idx] == b'-' && bytes[*idx + 1] == b'-' {
-            *idx += 2;
-            while *idx < bytes.len() && bytes[*idx] != b'\n' {
-                *idx += 1;
-            }
+            *idx = super::replay_plan::skip_line_comment(bytes, *idx + 2);
             continue;
         }
         if *idx + 1 < bytes.len() && bytes[*idx] == b'/' && bytes[*idx + 1] == b'*' {
@@ -4909,9 +4904,6 @@ async fn lookup_partition_leaves(
 /// statement immediately after each leaf's CONCURRENTLY index build
 /// so the partitioned parent's UNIQUE index becomes valid as soon as
 /// the last leaf attaches.
-// RunnerError is a large enum by design; this sync helper returns it by
-// value and needs the suppression. Same rationale as handle_release_result.
-#[allow(clippy::result_large_err)]
 fn expand_partition_statement(
     stmt: &OperationSql,
     parent: &str,
@@ -8895,6 +8887,51 @@ mod tests {
         apply_plan(&mut ctx, &gamma_plan, &gamma_ctx, &guard)
             .await
             .expect("new bucket gamma must skip the gate for a Missing baseline");
+    }
+
+    /// Losing a column constraint must stop an upgrade before the next
+    /// migration is recorded or its statements are run.
+    #[allow(clippy::await_holding_lock)]
+    #[djogi_test]
+    async fn apply_refuses_missing_column_uniqueness(mut ctx: DjogiContext) {
+        let guard = acquire_test_workspace_guard();
+        let setup = single_table_plan("drift_handles");
+        let setup_ctx = runner_ctx_with_drift_baseline(
+            &setup,
+            "V20260613000052__drift_unique_setup",
+            DriftBaseline::Disabled,
+        );
+        apply_plan(&mut ctx, &setup, &setup_ctx, &guard)
+            .await
+            .unwrap();
+        let mut baseline =
+            crate::migrate::verify::live_schema_for_repair(&mut ctx, &setup.bucket, None)
+                .await
+                .unwrap();
+        baseline.models.get_mut("drift_handles").unwrap().columns[0].unique = true;
+        let next = single_table_plan("drift_after_handles");
+        let next_ctx = runner_ctx_with_drift_baseline(
+            &next,
+            "V20260613000053__drift_unique_next",
+            DriftBaseline::Snapshot(baseline),
+        );
+        let result = apply_plan(&mut ctx, &next, &next_ctx, &guard).await;
+        assert!(
+            matches!(result, Err(RunnerError::DriftDetected { ref report, .. })
+            if report.diagnostics.iter().any(|d| d.code == "D610")),
+            "{result:?}"
+        );
+        let after = crate::migrate::verify::live_schema_for_repair(&mut ctx, &setup.bucket, None)
+            .await
+            .unwrap();
+        assert!(!after.models.contains_key("drift_after_handles"));
+        assert_eq!(
+            crate::migrate::select_all_ledger_rows(&mut ctx)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     /// Advisory-only (warning-severity) divergence proceeds: an extra live

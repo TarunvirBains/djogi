@@ -343,8 +343,11 @@ pub fn derive_jsonb_schema(input: TokenStream) -> TokenStream {
 ///   name is validated against a strict ASCII-identifier rule at runtime
 ///   (letters / digits / underscores, 1..=63 bytes) before being
 ///   interpolated into SQL.
-///   Future versions may accept additional options such as
-///   `migrations = "path/to/sql"` to apply fixtures before the test body.
+/// - `sync_models = [Widget]` creates model tables after provisioning extensions.
+/// - `before_setup = crate::policy::check` applies a synchronous
+///   `fn(&str) -> Result<(), &'static str>` to the selected `DATABASE_URL`
+///   before connecting. A refusal stops setup. Use a static reason without
+///   credentials. Omitting the check preserves normal test setup.
 /// # Requirements
 /// - `DATABASE_URL` must be set to a Postgres connection URL pointing at a
 ///   cluster where the test runner has `CREATE DATABASE` / `DROP DATABASE`

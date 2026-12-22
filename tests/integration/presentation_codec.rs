@@ -58,11 +58,6 @@
 //!    installs a 64-hex-char key and allows `DjogiPool::connect` to succeed; a
 //!    `UserWithCodec::create` / fetch round-trip then works end-to-end.
 
-// The `#[model]` proc macro expansion contains unreachable code paths on
-// Rust 1.100.0+ for structs with `try_presentation_codec` fields; this file
-// intentionally contains partially-implemented feature stubs (see file header).
-#![allow(unreachable_code)]
-
 use djogi::prelude::*;
 use djogi::presentation::{
     PresentationCodecInfo, Queryability, Reversibility, TryPresentationCodec,

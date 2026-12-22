@@ -876,3 +876,72 @@ async fn update_returning_pair_handles_boundary_and_collision_oriented_aliases(
         "third long name should reflect new value"
     );
 }
+
+#[model(table = "optional_activity")]
+#[derive(Debug, Clone)]
+pub struct OptionalActivity {
+    pub label: String,
+    pub active_at: Option<DateTime>,
+    pub note: Option<String>,
+}
+
+#[djogi::djogi_test(sync_models = [OptionalActivity])]
+async fn typed_optional_updates_preserve_scope_and_bind_order(mut ctx: djogi::DjogiContext) {
+    let target = OptionalActivity::create(
+        &mut ctx,
+        OptionalActivity {
+            label: "selected".into(),
+            note: Some("clear me".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let untouched = OptionalActivity::create(
+        &mut ctx,
+        OptionalActivity {
+            label: "unchanged".into(),
+            note: Some("keep me".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let at = DateTime::from_unix_timestamp(1_700_000_001).unwrap();
+    let selected = OptionalActivity::objects().filter(|f| f.id().eq(target.id));
+    let changed = selected
+        .clone()
+        .update(|f| {
+            vec![
+                f.note().set_optional(None),
+                f.active_at().set_optional(Some(at)),
+                f.label().set("updated".into()),
+            ]
+        })
+        .execute(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+    let current = OptionalActivity::get(&mut ctx, target.id).await.unwrap();
+    assert_eq!(current.label, "updated");
+    assert_eq!(current.active_at, Some(at));
+    assert_eq!(current.note, None);
+    selected
+        .update(|f| {
+            vec![
+                f.note().set_optional(Some("a 'quoted' value".into())),
+                f.active_at().set_optional(None),
+            ]
+        })
+        .execute(&mut ctx)
+        .await
+        .unwrap();
+    let current = OptionalActivity::get(&mut ctx, target.id).await.unwrap();
+    assert_eq!(current.note.as_deref(), Some("a 'quoted' value"));
+    assert_eq!(current.active_at, None);
+    assert_eq!(current.label, "updated");
+    let other = OptionalActivity::get(&mut ctx, untouched.id).await.unwrap();
+    assert_eq!(other.label, "unchanged");
+    assert_eq!(other.note.as_deref(), Some("keep me"));
+    assert_eq!(other.active_at, None);
+}

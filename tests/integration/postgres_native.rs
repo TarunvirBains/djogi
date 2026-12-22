@@ -21,6 +21,9 @@ pub enum VehicleStatus {
     Retired,
 }
 
+// A project can opt into comparing enum labels extracted from JSON.
+impl djogi::jsonb::JsonbPathComparable for VehicleStatus {}
+
 #[model(table = "vehicles", pk = HeerId, no_default)]
 #[derive(Debug, Clone)]
 pub struct Vehicle {
@@ -285,6 +288,82 @@ async fn vehicle_status_all_variants_round_trip(mut ctx: djogi::DjogiContext) {
     }
 }
 
+#[djogi::djogi_test(sync_models = [Vehicle])]
+async fn enum_update_keeps_the_database_type_and_wire_label(mut ctx: djogi::DjogiContext) {
+    let vehicle = Vehicle::create(&mut ctx, make_vehicle(VehicleStatus::Active))
+        .await
+        .unwrap();
+    let count = Vehicle::objects()
+        .filter(|f| f.id().eq(vehicle.id))
+        .update(|f| f.status().set(VehicleStatus::Retired))
+        .execute(&mut ctx)
+        .await
+        .expect("bind the enum to the native vehicle_status column");
+    assert_eq!(count, 1);
+    let saved = Vehicle::get(&mut ctx, vehicle.id).await.unwrap();
+    assert_eq!(saved.status, VehicleStatus::Retired);
+}
+
+#[djogi::djogi_test(sync_models = [Vehicle])]
+async fn enum_explicit_postgres_predicate_keeps_the_native_type(mut ctx: djogi::DjogiContext) {
+    let keep = Vehicle::create(&mut ctx, make_vehicle(VehicleStatus::InMaintenance))
+        .await
+        .unwrap();
+    Vehicle::create(&mut ctx, make_vehicle(VehicleStatus::Retired))
+        .await
+        .unwrap();
+    let found = Vehicle::objects()
+        .filter(|f| {
+            f.status()
+                .explicit_pg_predicate()
+                .eq(VehicleStatus::InMaintenance)
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("bind a native enum in a filter");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, keep.id);
+}
+
+#[djogi::djogi_test(sync_models = [Vehicle])]
+async fn enum_membership_and_updates_reuse_native_binds(mut ctx: djogi::DjogiContext) {
+    for status in [
+        VehicleStatus::Active,
+        VehicleStatus::InMaintenance,
+        VehicleStatus::Retired,
+    ] {
+        Vehicle::create(&mut ctx, make_vehicle(status))
+            .await
+            .unwrap();
+    }
+    let eligible = Vehicle::objects()
+        .filter(|f| {
+            f.status()
+                .explicit_pg_predicate()
+                .in_list([VehicleStatus::Active, VehicleStatus::Retired])
+        })
+        .filter(|f| {
+            f.status()
+                .explicit_pg_predicate()
+                .not_in_list([VehicleStatus::InMaintenance])
+        });
+    assert_eq!(eligible.clone().count(&mut ctx).await.unwrap(), 2);
+    let affected = eligible
+        .clone()
+        .update(|f| f.status().set(VehicleStatus::InMaintenance))
+        .execute(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(affected, 2);
+    assert!(!eligible.exists(&mut ctx).await.unwrap());
+    let count = Vehicle::objects()
+        .filter(|f| f.status().eq(VehicleStatus::InMaintenance))
+        .count(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+}
+
 #[test]
 fn vehicle_status_enum_descriptor_registered() {
     let desc = inventory::iter::<djogi::descriptor::EnumDescriptor>()
@@ -353,6 +432,41 @@ async fn array_contains_overlap_and_len_filters(mut ctx: djogi::DjogiContext) {
         long_arrays.iter().map(|post| post.id).collect::<Vec<_>>(),
         vec![rust.id]
     );
+}
+
+#[djogi::djogi_test(sync_models = [Post])]
+async fn jsonb_enum_paths_still_compare_text_labels(mut ctx: djogi::DjogiContext) {
+    let retired = Post::create(
+        &mut ctx,
+        make_post_with_specs("retired", serde_json::json!({"status":"decommissioned"})),
+    )
+    .await
+    .expect("create post with a renamed wire label");
+    Post::create(
+        &mut ctx,
+        make_post_with_specs("mismatch", serde_json::json!({"status":"retired"})),
+    )
+    .await
+    .expect("create post with an unmatched label");
+
+    let found = Post::objects()
+        .filter(|f| {
+            f.specs()
+                .explicit_pg_predicate()
+                .path::<VehicleStatus>("status")
+                .eq(VehicleStatus::Retired)
+        })
+        .filter(|f| {
+            f.specs()
+                .explicit_pg_predicate()
+                .path::<VehicleStatus>("status")
+                .in_list([VehicleStatus::InMaintenance, VehicleStatus::Retired])
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("JSON text should accept scalar and list labels without an enum in the database");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, retired.id);
 }
 
 #[djogi::djogi_test(sync_models = [Post])]

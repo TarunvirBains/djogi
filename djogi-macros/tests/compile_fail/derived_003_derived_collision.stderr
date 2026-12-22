@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/derived_003_derived_collision.rs:13:5
+error: derived `name = facility_site` declared twice in scope `public` — each derived entry's name must be unique within every scope it targets (E_DJG_VDF_003)
+  --> $DIR/derived_003_derived_collision.rs:25:14
    |
-13 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+25 |     name   = facility_site,
+   |              ^^^^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

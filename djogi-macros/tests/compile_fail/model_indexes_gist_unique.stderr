@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/model_indexes_gist_unique.rs:11:5
+error: `unique(..., using = "gist")` is rejected: PostgreSQL unique indexes are btree-only. Either use `using = "btree"` (or omit `using`), or drop `unique` if a non-unique `gist` lookup index is what you want.
+  --> $DIR/model_indexes_gist_unique.rs:14:5
    |
-11 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+14 |     unique(fields = [location], using = "gist"),
+   |     ^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

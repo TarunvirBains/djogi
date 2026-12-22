@@ -1,3 +1,8 @@
+#![allow(
+    clippy::redundant_field_names,
+    reason = "Darling generates explicit field names for multiple renamed attributes"
+)]
+
 //! Attribute parsing for `#[model(table = "...", pk = X)]`
 //! and `#[field(unique, index, max_length = N, renamed_from = "...", on_delete = "...")]`.
 //! `pk` takes a bare identifier — `HeerId`,
@@ -12,11 +17,6 @@
 //! keys, type mismatches, and duplicate keys for free — matching the prior
 //! hand-rolled behaviour without each new key duplicating the same
 //! `Meta::NameValue` match arm.
-// Darling's #[derive(FromField)] emits struct-initialization syntax of the
-// form `field_name: field_name` using the user's source span. Rust 1.100.0
-// clippy now lints proc-macro–generated code at those spans; suppress here
-// since the redundancy is in darling's emitter, not in handwritten code.
-#![allow(clippy::redundant_field_names)]
 
 use std::collections::BTreeSet;
 
@@ -1694,8 +1694,6 @@ impl FtsSpec {
 // use by later / codegen). Suppress dead_code at struct
 // granularity so new fields don't spuriously re-trip the lint.
 #[allow(dead_code)]
-// darling's FromField derive emits `field: field` initializations on Rust 1.100.0+
-#[allow(clippy::redundant_field_names)]
 #[derive(Debug, FromField)]
 #[darling(attributes(field), allow_unknown_fields)]
 pub struct FieldAttrs {
@@ -3239,6 +3237,23 @@ impl FieldAttrs {
         }
 
         Ok(attrs)
+    }
+
+    /// Effective cardinality shown in the generated schema description.
+    pub(super) fn is_unique(&self) -> bool {
+        self.unique
+            || detect_relation(&self.ty).is_some_and(|r| matches!(r.kind, RelationKind::OneToOne))
+    }
+
+    /// Only add an implicit constraint when the model does not already
+    /// enforce one-to-one ownership. Preserve explicit field declarations.
+    pub(super) fn inline_unique(&self, model: &ModelAttrs, column: &str) -> bool {
+        self.unique
+            || (self.is_unique()
+                && !model
+                    .indexes
+                    .iter()
+                    .any(|index| index.covers_unique_column(column)))
     }
 }
 

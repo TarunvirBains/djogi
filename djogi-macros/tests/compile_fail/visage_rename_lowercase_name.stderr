@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/visage_rename_lowercase_name.rs:2:5
+error: `visage_names(...)` custom name `userSummary` must start with an uppercase ASCII letter (matching the `Public` / `SelfView` casing convention)
+ --> $DIR/visage_rename_lowercase_name.rs:4:77
   |
-2 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+4 | #[model(table = "visage_rename_lowercase_name_users", visage_names(public = userSummary))]
+  |                                                                             ^^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

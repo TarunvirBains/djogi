@@ -7,14 +7,11 @@ repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Model-first web framework for Rust — web-framework-agnostic core; Axum integration opt-in via the `axum` feature flag"
+description = "Model-first, Postgres-native data engine for Rust — typed models, queries, relations, and migrations derived from your struct definitions; web-framework-agnostic"
 documentation = "https://docs.rs/djogi"
 readme = "../README.md"
-keywords = ["orm", "postgres", "web-framework", "model", "migrations"]
-categories = ["database", "web-programming", "asynchronous"]
-
-[lints]
-workspace = true
+keywords = ["orm", "postgres", "postgresql", "model", "migrations"]
+categories = ["database", "asynchronous"]
 
 [features]
 # auth-argon2 — enables PasswordHash::hash (Argon2id hashing) and the
@@ -28,16 +25,14 @@ auth-argon2 = ["dep:argon2", "dep:password-hash"]
 # side is behind this flag.
 outbox = []
 
-# outbox-redis — Redis publisher stub. Depends on outbox being enabled.
-# The actual `redis` crate dependency ships in a future task when the full
-# integration is built; today the stub body is unimplemented!().
-outbox-redis = ["outbox"]
-
-# outbox-kafka — Kafka publisher stub (via rdkafka). Same deferral as Redis.
-outbox-kafka = ["outbox"]
-
-# outbox-nats — NATS publisher stub (via async-nats). Same deferral.
-outbox-nats = ["outbox"]
+# Internal placeholders for outbox transports that are not available yet
+# (Redis, Kafka, NATS). They are NOT part of the public feature set: they are
+# undocumented, unsupported, may be renamed or removed at any time, and
+# enabling one compiles a publisher whose `publish` panics. Only
+# `NotifyPublisher` (under `outbox`) ships. Do not enable these.
+__unstable-outbox-redis = ["outbox"]
+__unstable-outbox-kafka = ["outbox"]
+__unstable-outbox-nats = ["outbox"]
 
 # notify — gates the in-process model-event NOTIFY surface: the synchronous
 # publisher hook in `emit_event` (fires `pg_notify('djogi_<table>',
@@ -154,8 +149,9 @@ heeranjid.workspace = true
 # sassi — sibling Rust crate providing the universal predicate algebra
 # (`BasicPredicate<T>`), the typed in-memory pool (`Punnu<T>`), and
 # cross-runtime trait queries. Djogi consumes the published beta so local
-# development, CI, and adopters resolve the same registry source. Beta.3
-# contains the JSahibON + WirePortable API surface that `MirJzSON` builds on.
+# development, CI, and adopters resolve the same registry source. Beta.6
+# replaces the unmaintained im snapshot dependencies and retains the
+# JSahibON + WirePortable API surface that MirJzSON builds on.
 # `watermark-time` opts the `time`-crate-backed `MonotonicWatermark`
 # impl in (matches djogi's `time` crate baseline); default features
 # (`serde`, `runtime-tokio`) stay enabled.
@@ -164,7 +160,7 @@ heeranjid.workspace = true
 # routes its `MirJzSON` codec through (#195). Sassi owns the
 # numeric carrier-selection rules and the structural-equality contract;
 # Djogi never reimplements them.
-sassi = { version = "0.1.0-beta.5", features = ["watermark-time", "serde-json-bridge"] }
+sassi = { version = "0.1.0-beta.6", features = ["watermark-time", "serde-json-bridge"] }
 tokio-postgres.workspace = true
 postgres-types.workspace = true
 deadpool-postgres.workspace = true
@@ -212,7 +208,7 @@ serial_test = { workspace = true }
 # Inputs are compile-fail `.rs` files with blessed `.stderr` snapshots
 # committed under each fixture directory.
 #
-# If a fixture exercises macro emission surfaces (`#[derive(Model)]`,
+# If a fixture exercises macro emission surfaces (`#[model(...)]`,
 # parse/validation/emission failures), it belongs in
 # `djogi-macros/Cargo.toml` with sibling fixture directories (currently
 # `tests/compile_fail*`) because those belong to the macro emission crate.
@@ -1322,4 +1318,9 @@ required-features = ["aes-codec"]
 [[test]]
 name = "verify_outbox_scoping"
 path = "../tests/integration/verify_outbox_scoping.rs"
+harness = true
+
+[[test]]
+name = "verify_column_unique"
+path = "../tests/integration/verify_column_unique.rs"
 harness = true

@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/jsonb_per_audience_fail_001_double_exposure.rs:8:5
-  |
-8 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+error: derived `name = metadata` collides with the exposed model column `metadata` in scope `public` (E_DJG_VDF_002)
+  --> $DIR/jsonb_per_audience_fail_001_double_exposure.rs:24:14
+   |
+24 |     name   = metadata,
+   |              ^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

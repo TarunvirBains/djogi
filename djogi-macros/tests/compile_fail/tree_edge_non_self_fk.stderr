@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/tree_edge_non_self_fk.rs:11:5
+error: `tree_edge = "owner_id"` must name a self-FK field; the column exists on `NonSelfFkNode` but its target type is not `NonSelfFkNode`. Tree-recursive queries walk a self-referential parent edge — point `tree_edge` at a `ForeignKey<NonSelfFkNode>` or `Option<ForeignKey<NonSelfFkNode>>` field on the same struct
+  --> $DIR/tree_edge_non_self_fk.rs:28:17
    |
-11 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+28 |     tree_edge = "owner_id",
+   |                 ^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

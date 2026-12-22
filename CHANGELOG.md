@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `#[derive(Model)]` generates `{field}_is_null()` and `{field}_is_not_null()`
+  on `{Model}Filter` for every `Option<T>` field. They need no
+  `IntoFilterValue` impl on `T`, so columns such as `Option<Jsonb<P>>` can be
+  null-checked through the filter struct. A method whose name matches another
+  field's setter is not generated; use the closure form
+  (`|f| f.field_name().is_null()`) for that column (#318).
+
+- Added `migrate::select_migration_records` for read-only comparison of both checksums and lifecycle state in each app stream (#548).
+- Added `migrate::fetch_seed_record` to check the status and checksum of a seed without running it or bootstrapping the ledger (#546).
+
+- Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
+  in typed bulk updates. A clear operation leaves subsequent bind positions intact.
+
+- `#[djogi_test(before_setup = path)]` accepts an optional synchronous check
+  of the test database URL before connecting or allocating a database.
+
 - **Automatic soft-delete default filter:** `objects()` on a
   `#[model(soft_deletable)]` model now excludes `deleted_at IS NOT NULL`
   rows by default — no manual `.not_deleted()` call required. The filter
@@ -42,10 +58,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identifiers change; any existing `schema_snapshot.json` containing shortened
   names will report a one-time index/constraint rename on next
   `djogi migrations compose` (#493).
+- The crate description, keywords, categories and crate-level documentation
+  no longer advertise `axum` / `auth-axum` Cargo features (which have never
+  existed), an admin UI, shell bindings, or an automatic audit trail, and no
+  longer label Djogi a web framework. The `web-framework` keyword is replaced
+  by `postgresql` and the `web-programming` category is dropped, so the
+  published metadata describes a Postgres data engine. Djogi's core is
+  web-framework-agnostic and ships no per-framework features; first-party
+  framework adapters, the shell, the admin console, and automatic CRUD history
+  are planned (#553).
+- Documentation corrections: the README attributes model generation to
+  `#[model(...)]` rather than the no-op `#[derive(Model)]` stub, the adoption
+  matrix lists the shipped `DjogiAuth` / `AuthContext` substrate instead of the
+  nonexistent `EnvAuth` and `SessionStore`, and the specs and guides no longer
+  describe `register_app!`, `App::routes()`, `DjogiAuth::from_request`, or
+  `Polygon::with_rings`, none of which exist (`Polygon::with_holes` is the real
+  constructor) (#553).
+- `djogi shell` is hidden from `djogi --help` and now refuses with exit code 2
+  and the message "djogi shell: not available in this release" instead of
+  printing a notice and exiting 0. The README and the `djogi-cli` package
+  description now identify the interactive shell as unavailable in this
+  release (#551).
+
+### Removed
+
+- The Cargo features `outbox-redis`, `outbox-kafka` and `outbox-nats` are no
+  longer part of the public feature set. They enabled placeholder publishers
+  whose `publish` panicked (`unimplemented!`); the placeholders are now private
+  and compiled only under internal, unsupported features, so downstream crates
+  cannot call them. Dependents that list the old features now fail at
+  dependency resolution; remove the feature. `NotifyPublisher` and the
+  `Publisher` trait are unchanged; implement `Publisher` to deliver rows to
+  other transports (#551).
 
 ### Fixed
 
-- fix(#468): the geography index classifiers in the `#[derive(Model)]` macro
+- `PreflightReport::minor`, the `detected_minor` field of
+  `DjogiError::UnsupportedPostgresVersion` and that error's message now report
+  the real minor release. PostgreSQL 10 and later encode `server_version_num`
+  as `major * 10000 + minor`, but the preflight discarded the two lowest
+  digits, which hold the minor, so it was always reported as `.0`: the report
+  for an 18.7 server said minor `0`, and a rejected 17.12 server was described
+  as "PostgreSQL 17.0" (#523).
+- Field-level indexes on geography columns, such as
+  `#[field(index = "spgist")]`, now carry the PostGIS extension dependency and
+  are built outside a transaction (`CREATE INDEX CONCURRENTLY`), exactly like
+  the implicit spatial index. Previously the projection recorded them with no
+  extension dependency and as in-transaction, so a migration creating one
+  built the index inside the migration transaction, unlike the implicit
+  spatial index. An index already recorded in the applied snapshot with the
+  older metadata is the same physical index, so no migration is composed for
+  it: the differ, `djogi migrations compose` and the build-time drift check
+  treat it as unchanged, the snapshot file is not rewritten, and the next
+  migration you apply records the current metadata. Until then — and again
+  after a snapshot is rebuilt from the live catalog — removing such an index
+  uses the transactional `DROP INDEX` that was recorded. Only the exact older
+  metadata on a plain single-column index of a scalar geography column
+  qualifies; any other difference still replaces the index. As with the
+  implicit spatial index, the down statement of a migration that creates a
+  concurrent index is `DROP INDEX CONCURRENTLY`, which `djogi migrations
+  rollback` refuses to run; roll such a migration back through the library
+  entry point `djogi::migrate::rollback_plan` (#494).
+- `djogi migrations compose` now refuses a delta that drops and re-adds an
+  index of the same name when the new index builds outside a transaction. The
+  create is planned before the drop, so it would fail on the existing name,
+  and the steps that ran before it may already have committed. Compose the
+  change as two migrations (remove the index and apply, then add it back) or
+  give the new index a different name. Replacements that build inside a
+  transaction are unchanged, and the check runs before any file, including
+  the bootstrap migration, is written. Ordering of same-name replacements in
+  general is tracked in #567.
+- `cargo djogi <subcommand>` no longer forwards the subcommand name that Cargo
+  inserts when it runs `cargo-djogi`. The adopter-linked `djogi` binary
+  previously received a leading `djogi` argument and refused every invocation
+  as an unknown subcommand. Supported direct invocations of `cargo-djogi`
+  remain unchanged (#551).
+
+- Schema verification and migration preflight report D610 when a column is
+  missing its inline UNIQUE constraint. PostgreSQL-generated alternate names
+  still receive the existing advisory check (#539).
+
+- Test, seed and maintenance database routing now validates the destination
+  before connecting. Non-routing options are preserved and database command
+  diagnostics omit connection strings. Use one PostgreSQL host for
+  derived connections. Set `CRUD_LOG_URL` explicitly if the application
+  uses a multi-host URL and requires an audit database.
+
+- Migration verification now recognizes PostGIS type modifier spacing and matching single-column UNIQUE constraints. Independent indexes and spatial type changes still report drift.
+
+- fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
   transparent `Tracked<_>` wrappers (alongside the existing `Option<_>`
   stripping) via `unwrap_schema_type` before matching the geometry type name.
@@ -70,10 +171,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Covers all wrapper nestings (`GeoPoint`, `Option<GeoPoint>`,
   `Tracked<GeoPoint>`, `Option<Tracked<GeoPoint>>`, `Tracked<Option<GeoPoint>>`).
   SP-GiST annotations on geography columns (`#[field(index = "spgist")]`) are
-  unaffected — the suppression only applies to implicit-GiST fields. The known
-  gap that explicit geography field-level synthetics (SP-GiST and any future
-  non-GiST annotations) inherit no PostGIS extension metadata is tracked
-  separately in #494.
+  unaffected — the suppression only applies to implicit-GiST fields. The gap
+  that explicit geography field-level indexes (SP-GiST and any other non-GiST
+  annotation) inherited no PostGIS extension metadata is fixed under #494
+  above.
 
 - fix(#312): the E_DJG_VDF_017 guard that rejects `Jsonb<T>` storage columns
   in visage `#[derived]` fields now strips transparent `Tracked<_>` wrappers
@@ -86,19 +187,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guard fires for all three wrapper permutations; one compile-pass fixture
   verifies canonical narrowing still compiles.
 
-## [0.1.0-alpha.18] — 2026-11-15
+### Security
 
-### Added
-
-- **IS NULL / IS NOT NULL filter methods:** `#[derive(Model)]` now generates
-  `{field}_is_null()` and `{field}_is_not_null()` convenience methods on
-  `{Model}Filter` for every field typed `Option<T>`. These methods build the
-  correct `IS NULL` / `IS NOT NULL` SQL predicates without a `$N` parameter
-  bind, composing with all other filter conditions via the standard `AND`
-  chain. If a generated method name would collide with the name of another
-  field's setter, that method is suppressed and the closure-based API
-  (`|f| f.field_name().is_null()`) remains available as the fallback.
-  (Closes #318)
+- EWKB decoding for `LineString`, `Polygon`, `MultiPoint`, `MultiLineString`
+  and `MultiPolygon` now validates every element count against the bytes that
+  remain, and reserves storage fallibly, before decoding the elements. A buffer
+  whose header declared up to about 4.29 billion points, rings or members could
+  previously make a decoder request tens of gigabytes at once (panicking or
+  aborting the process); such buffers are now rejected with
+  `GeoError::MalformedEwkb`. Valid geometries decode exactly as before (#507).
 
 ## [0.1.0-alpha.17] - 2026-06-15
 
@@ -425,6 +522,12 @@ and (opt-in) an admin console. Djogi is Postgres-only by design and targets
 Postgres 18 or later. The HTTP layer is intentionally out of scope; per-framework
 integrations ship behind sub-feature flags so adopters keep whichever Rust web
 framework fits their app.
+
+*Correction (#553): the introduction above overstated this release. Shell
+bindings, the admin console, and automatic CRUD history were not shipped, no
+per-framework Cargo features exist, and Djogi is a data engine rather than a
+web framework. Framework adapters, the shell, the admin console, and automatic
+CRUD history are planned.*
 
 ### Added
 

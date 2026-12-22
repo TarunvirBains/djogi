@@ -451,6 +451,40 @@ fn build_cargo_djogi_binary() -> PathBuf {
     path
 }
 
+/// Serializes `cargo-djogi` wrapper runs. They all build into one shared target
+/// directory (see [`run_cargo_djogi`]); two concurrent builds there would race
+/// over the uplifted `debug/djogi` that each run goes on to execute.
+static CARGO_DJOGI_WRAPPER_RUNS: Mutex<()> = Mutex::new(());
+
+/// Run the `cargo-djogi` wrapper in `workspace` with `args` and return its
+/// output.
+///
+/// The wrapper builds the adopter binary into `$CARGO_TARGET_DIR` when that
+/// variable is set and into a `target/` inside the workspace otherwise. Neither
+/// suits a test. A shared `$CARGO_TARGET_DIR` lets the fixture's `djogi`
+/// overwrite the standalone `djogi` that other tests execute from
+/// `$CARGO_TARGET_DIR/debug/`, and the workspace is a temporary copy that
+/// nothing removes, so its `target/` would strand a full dependency build on
+/// every run. The wrapper therefore always builds into one absolute directory
+/// under this repository's `target/`, where the other test-built binaries
+/// already live; every wrapper test and every later run reuses it. A configured
+/// `CARGO_TARGET_DIR` is deliberately not consulted, so a relative value cannot
+/// resolve against the wrapper's working directory.
+fn run_cargo_djogi(wrapper_bin: &Path, workspace: &Path, args: &[&str]) -> std::process::Output {
+    let target_dir = workspace_root()
+        .join("target")
+        .join("cargo-djogi-wrapper-fixture");
+    let _one_at_a_time = CARGO_DJOGI_WRAPPER_RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Command::new(wrapper_bin)
+        .args(args)
+        .current_dir(workspace)
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .unwrap_or_else(|err| panic!("run {}: {err}", wrapper_bin.display()))
+}
+
 // ── Fixture / binary builders ────────────────────────────────────────────────
 
 /// Build the named fixture's `djogi` binary and return its path.
@@ -991,11 +1025,11 @@ fn parity_cargo_djogi_matches_direct_adopter_bin_compose() {
         String::from_utf8_lossy(&direct_out.stderr)
     );
 
-    let wrapper_out = Command::new(&wrapper_bin)
-        .args(["migrations", "compose", "--name", "parity"])
-        .current_dir(&wrapper_workspace)
-        .output()
-        .expect("run cargo-djogi compose");
+    let wrapper_out = run_cargo_djogi(
+        &wrapper_bin,
+        &wrapper_workspace,
+        &["migrations", "compose", "--name", "parity"],
+    );
     assert!(
         wrapper_out.status.success(),
         "cargo djogi compose must succeed: {}",
@@ -1013,6 +1047,41 @@ fn parity_cargo_djogi_matches_direct_adopter_bin_compose() {
         "wrapper compose must create up-SQL artifacts"
     );
     assert_eq!(direct_sql, wrapper_sql, "compose output through cargo djogi should match direct adopter djogi");
+}
+
+/// Cargo runs `cargo djogi <args>` as `cargo-djogi djogi <args>`: the
+/// subcommand name is the first argument after the executable. The wrapper
+/// must not forward it, or the adopter binary rejects the leading `djogi` as
+/// an unknown subcommand. The parity test above invokes the wrapper directly
+/// without that argument, so it cannot catch this.
+///
+/// `shell` is the probe because its refusal is the only exit-2 outcome with
+/// an exact, distinguishable message: an unknown-subcommand parse error also
+/// exits 2, so the message (and an empty stdout) is what proves the adopter
+/// binary received `shell` and not `djogi shell`.
+#[test]
+fn parity_cargo_djogi_strips_cargo_inserted_subcommand_name() {
+    let wrapper_bin = build_cargo_djogi_binary();
+    let workspace = copy_fixture_to_temp("adopter_app");
+    write_minimal_djogi_toml_with_cli(
+        &workspace,
+        "postgres://localhost/none",
+        "adopter-app-bin",
+        "djogi",
+    );
+
+    let out = run_cargo_djogi(&wrapper_bin, &workspace, &["djogi", "shell"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "djogi shell: not available in this release",
+        "the adopter binary must receive `shell`, not `djogi shell`"
+    );
 }
 
 #[test]

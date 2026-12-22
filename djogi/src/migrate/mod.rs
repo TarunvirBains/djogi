@@ -124,11 +124,11 @@ pub use guard::{
 pub use ledger::{
     CHECKSUM_LEN, CHECKSUM_PREFIX, ChecksumFormatError, ChecksumFormatErrorKind, ChecksumMismatch,
     ChecksumSide, ExecutionMode, LEDGER_TABLE_DDL, LedgerRow, LedgerStatus, LedgerSummaryRow,
-    SHA256_HEX_LEN, VerifyError, bootstrap as bootstrap_ledger, compute_checksum,
+    MigrationRecord, SHA256_HEX_LEN, VerifyError, bootstrap as bootstrap_ledger, compute_checksum,
     insert_pending as insert_pending_ledger_row, mark_applied as mark_ledger_applied,
     mark_failed as mark_ledger_failed, mark_partial as mark_ledger_partial,
-    select_all as select_all_ledger_rows, update_progress as update_ledger_progress,
-    validate_checksum_format, verify_checksum,
+    select_all as select_all_ledger_rows, select_migration_records,
+    update_progress as update_ledger_progress, validate_checksum_format, verify_checksum,
 };
 pub use naming::{
     MAX_SLUG_LEN, down_filename, pending_json_filename, phase_zero_pending_json_filename,
@@ -178,10 +178,10 @@ pub use schema::{
 // unambiguous names ensure `use` lines and match arms cannot mix
 // them up.
 pub use seed::{
-    DiscoveredSeed, SEED_LEDGER_TABLE_DDL, SEEDS_DIRNAME, SeedError, SeedOutcome, SeedReport,
-    SeedReportEntry, bootstrap as bootstrap_seed_ledger, compute_seed_checksum,
-    derive_per_database_url, discover_seeds,
-    fetch_recorded_checksum as fetch_recorded_seed_checksum,
+    DiscoveredSeed, SEED_LEDGER_TABLE_DDL, SEEDS_DIRNAME, SeedError, SeedLedgerStatus, SeedOutcome,
+    SeedRecord, SeedReport, SeedReportEntry, bootstrap as bootstrap_seed_ledger,
+    compute_seed_checksum, derive_per_database_url, discover_seeds,
+    fetch_recorded_checksum as fetch_recorded_seed_checksum, fetch_seed_record,
     insert_recorded as insert_recorded_seed, run_seeds,
 };
 pub use segment::{MigrationPlan, Segment, SegmentKind, plan_delta};

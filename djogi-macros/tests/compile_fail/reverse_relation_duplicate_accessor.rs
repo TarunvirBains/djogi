@@ -4,7 +4,7 @@
 // its impl (GH issue #39 — coherence-rule rationale, see
 // `djogi-macros/src/reverse_relation.rs` module docs), so two macros
 // that would produce the same trait name on the same source hit
-// rustc's E0428 / E0119 duplicate-definition errors directly.
+// rustc's E0428 duplicate-definition error directly.
 //
 // ## Collision-coverage scope (matters for whoever audits this fixture)
 //
@@ -16,7 +16,7 @@
 // - one `reverse_one_to_many!` + one `reverse_one_to_one!` sharing the
 //   same `(Receiver, method)`,
 //
-// both trip the same E0428 / E0119 errors at the trait layer.
+// both trip the same E0428 error at the trait layer.
 //
 // What rustc DOES NOT catch is the cross-suffix case — a
 // `reverse_one_to_many!` (or `reverse_one_to_one!`) plus a
@@ -49,8 +49,8 @@ djogi::reverse_one_to_many!(Owner, cars -> Vehicle by owner_id);
 // Second declaration with the same method name on the same receiver.
 // The emitted per-relation trait `OwnerCarsReverseRelation` (and its
 // `impl ... for Owner`) is defined twice, tripping rustc's
-// duplicate-definition check (E0428 on the trait, E0119 on the impl)
-// and failing the build here.
+// duplicate-definition check (E0428). Earlier compilers also reported
+// the conflicting impl (E0119).
 djogi::reverse_one_to_many!(Owner, cars -> Vehicle by owner_id);
 
 fn main() {}

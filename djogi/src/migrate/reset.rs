@@ -35,8 +35,8 @@
 //! `db reset` pre-flight reads `djogi_schema_migrations.applied_at`
 //! BEFORE the drop, then uses that order during replay; versions
 //! absent from the historical order (typically disk files added after
-//! the last apply) sort lexically afterwards. Fresh DBs with no
-//! ledger fall back to lexical sort safely.
+//! the last apply) sort by version afterwards. Resolving different
+//! apps at one version requires a known historical dependency order.
 //! # Historical-order capture error policy
 //! The pre-flight capture step has TWO qualitatively different
 //! failure modes that previously collapsed to the same outcome:
@@ -82,7 +82,6 @@ use crate::pg::pool::DjogiPool;
 
 use super::common;
 use super::compose::{
-    DATE_ARRAY_HELPER_PRELUDE, NUMERIC_ARRAY_HELPER_PRELUDE, TSTZ_ARRAY_HELPER_PRELUDE,
     date_array_helper_operation, numeric_array_helper_operation, tstz_array_helper_operation,
 };
 use super::ledger::compute_checksum;
@@ -92,12 +91,15 @@ use super::projection::BucketKey;
 use super::replay_plan::{
     ReplayPlanLoadStatus,
     find_non_transactional_statement_shape as replay_find_non_transactional_statement_shape,
-    load_committed_replay_plan,
+    is_comment_only_sql, read_committed_replay_plan,
 };
 use super::runner::{DriftBaseline, RunnerCtx, RunnerIdentity, apply_plan};
 use super::segment::{MigrationPlan, Segment, SegmentKind};
 use super::sql::OperationSql;
-use super::target::{app_dirname, bucket_dir, migrations_root};
+use super::target::{app_dirname, migrations_root};
+
+mod preflight;
+use preflight::*;
 
 // ── Public types ──────────────────────────────────────────────────────────
 
@@ -245,7 +247,7 @@ pub struct ResetReplaySemanticsIssue {
     pub bucket: BucketKey,
     /// Migration version that cannot be replayed safely from disk.
     pub version: String,
-    /// Statement class that requires non-transactional replay semantics.
+    /// Statement shape or artifact mismatch detected before replay.
     pub statement_shape: String,
     /// Why reset could not recover a committed replay plan.
     pub problem: ResetReplaySemanticsProblem,
@@ -341,6 +343,8 @@ pub enum ResetRefusal {
     ReplaySemantics {
         issues: Vec<ResetReplaySemanticsIssue>,
     },
+    /// The committed migrations cannot be ordered safely on a fresh database.
+    UnreplayableHistory { reason: String },
     /// Reset requires explicit node identity for identity-bearing
     /// replay operations, but none was provided. The operator must
     /// pass `--single-node-dev` (the only permitted fallback for
@@ -393,10 +397,10 @@ impl std::fmt::Display for ResetError {
                  has been recreated but is now in a partial state — fix the \
                  underlying issue and re-run db reset",
             ),
-            ResetError::DatabaseUrlMalformed { database_url } => write!(
+            ResetError::DatabaseUrlMalformed { .. } => write!(
                 f,
-                "db reset: DATABASE_URL `{database_url}` does not contain a \
-                 database-name component (no `/` after the host); db reset \
+                "db reset: DATABASE_URL must have an unambiguous \
+                 database-name component without routing options; db reset \
                  cannot derive the database name to drop"
             ),
             ResetError::InvalidDatabaseName { name } => write!(
@@ -426,9 +430,9 @@ impl std::fmt::Display for ResetError {
 impl std::fmt::Display for ResetRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ResetRefusal::NotLocalhost { database_url } => write!(
+            ResetRefusal::NotLocalhost { .. } => write!(
                 f,
-                "DATABASE_URL is not localhost (got `{database_url}`); db reset is \
+                "DATABASE_URL is not localhost; db reset is \
                  a destructive operation and must not be invoked against a remote \
                  database"
             ),
@@ -469,6 +473,10 @@ impl std::fmt::Display for ResetRefusal {
                      has a committed replay manifest or is replay-safe as a single transactional plan"
                 )
             }
+            ResetRefusal::UnreplayableHistory { reason } => write!(
+                f,
+                "cannot safely replay this database after reset ({reason})"
+            ),
             ResetRefusal::MissingNodeIdentity => f.write_str(
                 "db reset requires explicit node identity for identity-bearing \
                  replay operations — pass `--single-node-dev` (the only permitted \
@@ -516,9 +524,14 @@ impl std::error::Error for ResetError {
 pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, ResetError> {
     // 1. Triple gate — every gate runs BEFORE any I/O so a refusal
     // leaves zero side effects on the workspace OR the database.
+    if !has_unambiguous_route(req.database_url) {
+        return Err(ResetError::DatabaseUrlMalformed {
+            database_url: "<redacted>".into(),
+        });
+    }
     if !is_localhost_connection(req.database_url) {
         return Err(ResetError::Refused(ResetRefusal::NotLocalhost {
-            database_url: req.database_url.to_string(),
+            database_url: "<redacted>".into(),
         }));
     }
     if req.profile == "production" {
@@ -568,7 +581,7 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
     // default `postgres`) so it's validated separately.
     let database =
         extract_database_from_url(req.database_url).ok_or(ResetError::DatabaseUrlMalformed {
-            database_url: req.database_url.to_string(),
+            database_url: "<redacted>".into(),
         })?;
     if !is_valid_pg_identifier(&database) {
         return Err(ResetError::InvalidDatabaseName { name: database });
@@ -580,7 +593,7 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
     }
     let maintenance_url = replace_db_in_url(req.database_url, req.maintenance_database).ok_or(
         ResetError::DatabaseUrlMalformed {
-            database_url: req.database_url.to_string(),
+            database_url: "<redacted>".into(),
         },
     )?;
 
@@ -625,14 +638,13 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
             return Err(ResetError::HistoricalOrderCaptureFailed { source: e });
         }
     };
-    preflight_reset_checksum_parity(
+    let prepared = prepare_replay(
         req.workspace_root,
         &database,
         &historical_entries,
         req.allow_checksum_drift_reset,
     )?;
-    preflight_reset_replay_semantics(req.workspace_root, &database)?;
-    let historical_order = build_historical_order(&historical_entries);
+    validate_replay_sequence(&prepared, &historical_entries)?;
 
     // 5. Drop + recreate the application database via the maintenance
     // connection. A fresh tokio_postgres client is opened just for
@@ -647,29 +659,20 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
         .map_err(|e| ResetError::AppConnectFailed { source: e })?;
     let mut ctx = DjogiContext::from_pool(pool);
 
-    let buckets = scan_committed_migrations(req.workspace_root, &database)?;
-    // Replay order = historical apply order
-    // (`applied_at` ascending) for versions that have a historical
-    // entry; lexical-after-historical for versions that do not.
-    let replay_plan = build_replay_plan(&buckets, &historical_order);
-    let mut replayed: Vec<ReplayedMigration> = Vec::new();
-
-    for (bucket, version) in replay_plan {
+    let mut replayed = Vec::with_capacity(prepared.len());
+    for migration in prepared {
+        let bucket = migration.plan.bucket.clone();
+        let version = migration.version.clone();
         replay_one_migration(
             &mut ctx,
-            req.workspace_root,
-            &bucket,
-            &version,
+            migration,
             &req.migrate_config,
             &_guard,
             req.audit_pool.as_ref(),
             req.runner_identity,
         )
         .await?;
-        replayed.push(ReplayedMigration {
-            bucket: bucket.clone(),
-            version,
-        });
+        replayed.push(ReplayedMigration { bucket, version });
     }
 
     Ok(ResetReport {
@@ -729,23 +732,24 @@ struct HistoricalReplayEntry {
 ///   (caller falls back to lexical).
 /// - Anything else → `Err(HistoricalCaptureError::Transient(..))`
 ///   (caller propagates and refuses the destructive drop).
-///   Only `Applied` / `Faked` / `Baseline` rows participate — `Pending`,
-///   `Failed`, `RolledBack` do not represent migrations whose effect
-///   the live DB carries forward.
+///   Capture incomplete rows so preflight can reject them. The only
+///   history excluded here is a completed rollback.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 async fn capture_historical_apply_order(
     database_url: &str,
-) -> Result<BTreeMap<(BucketKey, String), u64>, HistoricalCaptureError> {
+) -> Result<BTreeMap<(BucketKey, String), usize>, HistoricalCaptureError> {
     let entries = capture_historical_replay_entries(database_url).await?;
     Ok(build_historical_order(&entries))
 }
 
-fn build_historical_order(entries: &[HistoricalReplayEntry]) -> BTreeMap<(BucketKey, String), u64> {
+fn build_historical_order(
+    entries: &[HistoricalReplayEntry],
+) -> BTreeMap<(BucketKey, String), usize> {
     entries
         .iter()
         .enumerate()
-        .map(|(rank, entry)| ((entry.bucket.clone(), entry.version.clone()), rank as u64))
+        .map(|(rank, entry)| ((entry.bucket.clone(), entry.version.clone()), rank))
         .collect()
 }
 
@@ -814,7 +818,7 @@ async fn capture_historical_replay_entries(
         .query(
             "SELECT version, app_label, status, checksum_up, checksum_down \
              FROM djogi_schema_migrations \
-             WHERE status IN ('applied', 'faked', 'baseline') \
+             WHERE status <> 'rolled_back' \
              ORDER BY applied_at ASC, id ASC",
             &[],
         )
@@ -868,136 +872,6 @@ async fn capture_historical_replay_entries(
     Ok(out)
 }
 
-fn preflight_reset_checksum_parity(
-    workspace_root: &Path,
-    database: &str,
-    historical_entries: &[HistoricalReplayEntry],
-    allow_checksum_drift_reset: bool,
-) -> Result<(), ResetError> {
-    let issues = collect_checksum_parity_issues(workspace_root, database, historical_entries)?;
-    if issues.is_empty() || allow_checksum_drift_reset {
-        return Ok(());
-    }
-    Err(ResetError::Refused(ResetRefusal::ChecksumParity { issues }))
-}
-
-fn collect_checksum_parity_issues(
-    workspace_root: &Path,
-    database: &str,
-    historical_entries: &[HistoricalReplayEntry],
-) -> Result<Vec<ResetChecksumParityIssue>, ResetError> {
-    let ws_canon =
-        workspace_root
-            .canonicalize()
-            .map_err(|err| ResetError::MigrationScanFailed {
-                path: workspace_root.to_path_buf(),
-                source: err,
-            })?;
-    let scan_dir = migrations_root(workspace_root).join(database);
-    let on_disk = super::target::scan_filesystem_with_files(workspace_root, Some(database))
-        .map_err(|err| ResetError::MigrationScanFailed {
-            path: scan_dir,
-            source: err,
-        })?;
-    let mut issues = Vec::new();
-
-    for entry in historical_entries {
-        if entry.status == "baseline" {
-            issues.push(ResetChecksumParityIssue {
-                bucket: entry.bucket.clone(),
-                version: entry.version.clone(),
-                sql_side: ResetSqlSide::Up,
-                ledger_checksum: entry.checksum_up.clone(),
-                on_disk_checksum: None,
-                problem: ResetChecksumParityProblem::UnsupportedBaseline,
-            });
-            continue;
-        }
-
-        let up_path = on_disk
-            .get(&entry.bucket)
-            .and_then(|versions| versions.get(&entry.version))
-            .cloned()
-            .unwrap_or_else(|| {
-                bucket_dir(workspace_root, &entry.bucket).join(up_filename(&entry.version))
-            });
-        push_checksum_issue_if_needed(
-            &mut issues,
-            entry,
-            ResetSqlSide::Up,
-            &entry.checksum_up,
-            &up_path,
-            &ws_canon,
-        )?;
-
-        if let Some(ledger_checksum_down) = entry.checksum_down.as_deref() {
-            let down_path =
-                bucket_dir(workspace_root, &entry.bucket).join(down_filename(&entry.version));
-            push_checksum_issue_if_needed(
-                &mut issues,
-                entry,
-                ResetSqlSide::Down,
-                ledger_checksum_down,
-                &down_path,
-                &ws_canon,
-            )?;
-        }
-    }
-
-    Ok(issues)
-}
-
-fn push_checksum_issue_if_needed(
-    issues: &mut Vec<ResetChecksumParityIssue>,
-    entry: &HistoricalReplayEntry,
-    sql_side: ResetSqlSide,
-    ledger_checksum: &str,
-    path: &Path,
-    ws_canon: &Path,
-) -> Result<(), ResetError> {
-    let path = match common::resolve_existing_workspace_path(ws_canon, path) {
-        Ok(path) => path,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            issues.push(ResetChecksumParityIssue {
-                bucket: entry.bucket.clone(),
-                version: entry.version.clone(),
-                sql_side,
-                ledger_checksum: ledger_checksum.to_string(),
-                on_disk_checksum: None,
-                problem: ResetChecksumParityProblem::MissingFile,
-            });
-            return Ok(());
-        }
-        Err(source) => {
-            return Err(ResetError::SqlReadFailed {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let on_disk_sql = match fs::read_to_string(&path) {
-        Ok(sql) => sql,
-        Err(e) => {
-            return Err(ResetError::SqlReadFailed {
-                path: path.clone(),
-                source: e,
-            });
-        }
-    };
-    let on_disk_checksum = compute_committed_sql_checksum(&on_disk_sql, sql_side);
-    if on_disk_checksum != ledger_checksum {
-        issues.push(ResetChecksumParityIssue {
-            bucket: entry.bucket.clone(),
-            version: entry.version.clone(),
-            sql_side,
-            ledger_checksum: ledger_checksum.to_string(),
-            on_disk_checksum: Some(on_disk_checksum),
-            problem: ResetChecksumParityProblem::Drift,
-        });
-    }
-    Ok(())
-}
-
 fn render_checksum_parity_issue(issue: &ResetChecksumParityIssue) -> String {
     let version_path = format!(
         "{}/{}/{}",
@@ -1025,90 +899,6 @@ fn render_checksum_parity_issue(issue: &ResetChecksumParityIssue) -> String {
     }
 }
 
-fn preflight_reset_replay_semantics(
-    workspace_root: &Path,
-    database: &str,
-) -> Result<(), ResetError> {
-    let buckets = scan_committed_migrations(workspace_root, database)?;
-    let mut issues = Vec::new();
-
-    for (bucket, versions) in &buckets {
-        for version in versions {
-            let replay_sql = read_replay_sql_files(workspace_root, bucket, version)?;
-            let plan_status =
-                replay_plan_status_for_reset(workspace_root, bucket, version, &replay_sql);
-            if let Some(issue) =
-                replay_semantics_issue_for_plan_status(bucket, version, &replay_sql, &plan_status)
-            {
-                issues.push(issue);
-            }
-        }
-    }
-
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ResetError::Refused(ResetRefusal::ReplaySemantics {
-            issues,
-        }))
-    }
-}
-
-fn replay_plan_status_for_reset(
-    workspace_root: &Path,
-    bucket: &BucketKey,
-    version: &str,
-    replay_sql: &ReplaySqlFiles,
-) -> ReplayPlanLoadStatus {
-    load_committed_replay_plan(
-        workspace_root,
-        bucket,
-        version,
-        &replay_sql.checksum_up,
-        replay_sql.checksum_down.as_deref(),
-    )
-}
-
-fn load_reset_replay_plan(
-    workspace_root: &Path,
-    bucket: &BucketKey,
-    version: &str,
-    replay_sql: &ReplaySqlFiles,
-) -> Result<Option<MigrationPlan>, ResetError> {
-    let plan_status = replay_plan_status_for_reset(workspace_root, bucket, version, replay_sql);
-    if let Some(issue) =
-        replay_semantics_issue_for_plan_status(bucket, version, replay_sql, &plan_status)
-    {
-        return Err(ResetError::Refused(ResetRefusal::ReplaySemantics {
-            issues: vec![issue],
-        }));
-    }
-    match plan_status {
-        ReplayPlanLoadStatus::Loaded(plan) => Ok(Some(plan)),
-        ReplayPlanLoadStatus::Missing | ReplayPlanLoadStatus::Invalid(_) => Ok(None),
-    }
-}
-
-fn replay_semantics_issue_for_plan_status(
-    bucket: &BucketKey,
-    version: &str,
-    replay_sql: &ReplaySqlFiles,
-    plan_status: &ReplayPlanLoadStatus,
-) -> Option<ResetReplaySemanticsIssue> {
-    let statement_shape = replay_find_non_transactional_statement_shape(&replay_sql.up_sql)?;
-    let problem = match plan_status {
-        ReplayPlanLoadStatus::Loaded(_) => return None,
-        ReplayPlanLoadStatus::Missing => ResetReplaySemanticsProblem::MissingReplayPlan,
-        ReplayPlanLoadStatus::Invalid(_) => ResetReplaySemanticsProblem::InvalidReplayPlan,
-    };
-    Some(ResetReplaySemanticsIssue {
-        bucket: bucket.clone(),
-        version: version.to_string(),
-        statement_shape: statement_shape.to_string(),
-        problem,
-    })
-}
-
 fn render_replay_semantics_issue(issue: &ResetReplaySemanticsIssue) -> String {
     let version_path = format!(
         "{}/{}/{}",
@@ -1132,8 +922,8 @@ fn render_replay_semantics_issue(issue: &ResetReplaySemanticsIssue) -> String {
 /// historical apply order, produce the deterministic replay plan as a
 /// flat `Vec<(BucketKey, String)>` in the order migrations should be
 /// re-applied.
-/// **Sort key** (lower wins): `(historical_rank.unwrap_or(u64::MAX),
-/// bucket.database, bucket.app, version)`. Versions WITH a historical
+/// **Sort key** (lower wins): `(historical_rank.unwrap_or(usize::MAX),
+/// bucket.database, version, bucket.app)`. Versions WITH a historical
 /// rank apply first (in apply-order); versions WITHOUT (typically
 /// disk files added after the last historical apply) apply last,
 /// sorted lexically among themselves so re-running the reset
@@ -1142,7 +932,7 @@ fn render_replay_semantics_issue(issue: &ResetReplaySemanticsIssue) -> String {
 /// case without standing up a live connection.
 fn build_replay_plan(
     buckets: &BTreeMap<BucketKey, Vec<String>>,
-    historical_order: &BTreeMap<(BucketKey, String), u64>,
+    historical_order: &BTreeMap<(BucketKey, String), usize>,
 ) -> Vec<(BucketKey, String)> {
     let mut flat: Vec<(BucketKey, String)> = Vec::new();
     for (bucket, versions) in buckets {
@@ -1154,15 +944,15 @@ fn build_replay_plan(
         let ra = historical_order
             .get(&(a.0.clone(), a.1.clone()))
             .copied()
-            .unwrap_or(u64::MAX);
+            .unwrap_or(usize::MAX);
         let rb = historical_order
             .get(&(b.0.clone(), b.1.clone()))
             .copied()
-            .unwrap_or(u64::MAX);
+            .unwrap_or(usize::MAX);
         ra.cmp(&rb)
             .then_with(|| a.0.database.cmp(&b.0.database))
-            .then_with(|| a.0.app.cmp(&b.0.app))
             .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.app.cmp(&b.0.app))
     });
     flat
 }
@@ -1321,7 +1111,10 @@ pub fn compute_committed_sql_checksum(sql: &str, side: ResetSqlSide) -> String {
 /// caller's concern, not handled here.
 pub fn compute_committed_down_sql_checksum(sql: &str) -> Option<String> {
     if let Some(fragments) = canonical_composed_sql_fragments(sql, ResetSqlSide::Down) {
-        if fragments.iter().all(|fragment| fragment.starts_with("--")) {
+        if fragments
+            .iter()
+            .all(|fragment| is_comment_only_sql(fragment))
+        {
             None
         } else {
             Some(compute_checksum(fragments.iter().map(String::as_str)))
@@ -1331,13 +1124,6 @@ pub fn compute_committed_down_sql_checksum(sql: &str) -> Option<String> {
     } else {
         Some(compute_checksum([sql]))
     }
-}
-
-fn is_comment_only_sql(sql: &str) -> bool {
-    sql.lines()
-        .map(str::trim_start)
-        .filter(|line| !line.trim().is_empty())
-        .all(|line| line.starts_with("--"))
 }
 
 /// One statement fragment recovered from a committed composed SQL
@@ -1352,9 +1138,7 @@ struct CommittedSqlFragment {
 }
 
 /// Canonical, labeled recovery of a composed migration file's fragments.
-/// This function preserves helper prelude provenance by emitting synthetic
-/// labels (`NumericArrayHelperPrelude`, etc.) for fragments that are
-/// rendered without label lines in the SQL file.
+/// Recover the exact planner labels for helper preludes without SQL label lines.
 fn canonical_composed_labeled_fragments(
     sql: &str,
     side: ResetSqlSide,
@@ -1367,51 +1151,26 @@ fn canonical_composed_labeled_fragments(
         return None;
     }
 
-    let (_, mut body) =
+    let (header, mut body) =
         sql.split_once("-- DO NOT EDIT — regenerate via `djogi migrations compose`.\n\n")?;
 
+    if !header.ends_with('\n') || !is_comment_only_sql(header) {
+        return None;
+    }
+
     let mut fragments = Vec::new();
-    let helper_pairs: [(&str, &'static str, String); 3] = match side {
-        ResetSqlSide::Up => [
-            (
-                NUMERIC_ARRAY_HELPER_PRELUDE,
-                "NumericArrayHelperPrelude",
-                NUMERIC_ARRAY_HELPER_PRELUDE.to_string(),
-            ),
-            (
-                DATE_ARRAY_HELPER_PRELUDE,
-                "DateArrayHelperPrelude",
-                DATE_ARRAY_HELPER_PRELUDE.to_string(),
-            ),
-            (
-                TSTZ_ARRAY_HELPER_PRELUDE,
-                "TstzArrayHelperPrelude",
-                TSTZ_ARRAY_HELPER_PRELUDE.to_string(),
-            ),
-        ],
-        ResetSqlSide::Down => [
-            (
-                NUMERIC_ARRAY_HELPER_PRELUDE,
-                "NumericArrayHelperPrelude",
-                numeric_array_helper_operation().down,
-            ),
-            (
-                DATE_ARRAY_HELPER_PRELUDE,
-                "DateArrayHelperPrelude",
-                date_array_helper_operation().down,
-            ),
-            (
-                TSTZ_ARRAY_HELPER_PRELUDE,
-                "TstzArrayHelperPrelude",
-                tstz_array_helper_operation().down,
-            ),
-        ],
-    };
-    for (rendered_prelude, label, checksum_fragment) in helper_pairs {
-        if let Some(rest) = body.strip_prefix(rendered_prelude) {
+    for helper in [
+        numeric_array_helper_operation(),
+        date_array_helper_operation(),
+        tstz_array_helper_operation(),
+    ] {
+        if let Some(rest) = body.strip_prefix(&helper.up) {
             fragments.push(CommittedSqlFragment {
-                label: label.to_string(),
-                sql: checksum_fragment,
+                label: helper.label,
+                sql: match side {
+                    ResetSqlSide::Up => helper.up,
+                    ResetSqlSide::Down => helper.down,
+                },
             });
             body = rest.strip_prefix('\n').unwrap_or(rest);
         }
@@ -1443,6 +1202,9 @@ fn parse_composed_operation_fragments(
     loop {
         let after_dashes = rest.strip_prefix("-- ")?;
         let (label, after_label) = after_dashes.split_once('\n')?;
+        if label.is_empty() || label.contains('\r') {
+            return None;
+        }
         let (fragment, next) = match after_label.find("\n\n-- ") {
             Some(next_label) => (
                 &after_label[..next_label],
@@ -1450,12 +1212,15 @@ fn parse_composed_operation_fragments(
             ),
             None => (after_label, None),
         };
-        let sql = if side == ResetSqlSide::Down {
-            fragment
-                .lines()
-                .filter(|line| !line.starts_with("-- LOSSY:"))
-                .collect::<Vec<_>>()
-                .join("\n")
+        // Only the first line can be a compose-generated loss marker.
+        // Preserve the rest byte for byte, including embedded line endings.
+        let sql = if side == ResetSqlSide::Down && fragment.starts_with("-- LOSSY:") {
+            let split = fragment.find(['\r', '\n'])?;
+            let line_end = &fragment[split..];
+            line_end
+                .strip_prefix("\r\n")
+                .unwrap_or(&line_end[1..])
+                .to_owned()
         } else {
             fragment.to_string()
         };
@@ -1644,60 +1409,27 @@ fn read_replay_sql_files(
     })
 }
 
-/// Read one migration's committed SQL and apply it through the runner.
-/// Manifest-backed migrations replay the committed segment plan so
-/// non-transactional statements keep their original execution shape.
-/// Legacy migrations without a manifest fall back to a single
-/// transactional segment. In both paths, the runner receives the same
-/// canonical operation-fragment checksum domain that compose records
-/// in the ledger.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "reset replay bridges committed-file context into the runner without hiding ownership"
-)]
+/// Apply exactly the operations validated before the destructive step.
 async fn replay_one_migration(
     ctx: &mut DjogiContext,
-    workspace_root: &Path,
-    bucket: &BucketKey,
-    version: &str,
+    migration: PreparedMigration,
     migrate_config: &MigrateConfig,
     guard: &super::guard::WorkspaceGuard,
     audit_pool: Option<&deadpool_postgres::Pool>,
     runner_identity: Option<RunnerIdentity>,
 ) -> Result<(), ResetError> {
-    let replay_sql = read_replay_sql_files(workspace_root, bucket, version)?;
-
-    let plan = match load_reset_replay_plan(workspace_root, bucket, version, &replay_sql)? {
-        Some(plan) => plan,
-        None => {
-            canonical_fallback_replay_plan(
-                bucket,
-                version,
-                &replay_sql.up_sql,
-                &replay_sql.down_sql,
-            )
-            .map_err(
-                |FallbackReplayPlanError::NonTransactionalStatement { shape }| {
-                    ResetError::Refused(ResetRefusal::ReplaySemantics {
-                        issues: vec![ResetReplaySemanticsIssue {
-                            bucket: bucket.clone(),
-                            version: version.to_string(),
-                            statement_shape: shape.to_string(),
-                            problem: ResetReplaySemanticsProblem::MissingReplayPlan,
-                        }],
-                    })
-                },
-            )?
-            .plan
-        }
-    };
-
+    let PreparedMigration {
+        version,
+        plan,
+        checksum_up,
+        checksum_down,
+    } = migration;
     let runner_ctx = RunnerCtx {
-        bucket: bucket.clone(),
-        version: version.to_string(),
+        bucket: plan.bucket.clone(),
+        version: version.clone(),
         description: format!("db reset replay of {version}"),
-        checksum_up: replay_sql.checksum_up,
-        checksum_down: replay_sql.checksum_down,
+        checksum_up,
+        checksum_down,
         snapshot: None,
         snapshot_path: None,
         // `MigrateConfig` does not derive `Clone` (the type carries
@@ -1711,11 +1443,7 @@ async fn replay_one_migration(
             pk_flip_long_tx_threshold_secs: migrate_config.pk_flip_long_tx_threshold_secs,
             pk_flip_join_table_option: migrate_config.pk_flip_join_table_option,
         },
-        // Replay applies in lexical order, so the runner's
-        // out-of-order detection should never trip — but supplying
-        // `AllowWithDiagnostic` matches the usual dev default and
-        // means a bug here surfaces as a warning rather than a hard
-        // failure during the time-sensitive reset window.
+        // Preserve historical hotfix order even when versions are non-monotonic.
         out_of_order_policy: OutOfOrderPolicy::AllowWithDiagnostic,
         // Production wire-up. When the
         // caller supplied an audit pool on `ResetRequest::audit_pool`
@@ -1808,9 +1536,7 @@ fn extract_database_from_url(url: &str) -> Option<String> {
 /// exactly two hex digits (case-insensitive ASCII); any other shape
 /// returns `None`. Output is treated as UTF-8 — non-UTF-8 byte
 /// sequences also return `None`.
-/// Kept private to this module so the destructive `db reset` path is
-/// the only consumer; if a future caller needs the same primitive we
-/// can promote it without churning the public surface.
+/// Shared by the database path and connection-option name checks.
 fn percent_decode_strict(bytes: &[u8]) -> Option<String> {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
@@ -1878,40 +1604,66 @@ fn is_valid_pg_identifier(name: &str) -> bool {
     true
 }
 
-/// Replace the database-name component in a Postgres URL with a new
-/// value. Preserves the scheme, authority, and any trailing query
-/// string.
-/// Returns `None` when the URL has no recognisable database component.
-/// Visible to the rest of the crate so the seed runner (
-/// can reuse the same splice — `db seed --database <name>` derives
-/// the per-database connection URL from the application URL by
-/// replacing the path component in place.
-pub fn replace_db_in_url(url: &str, new_db: &str) -> Option<String> {
-    let body = url
-        .strip_prefix("postgres://")
-        .or_else(|| url.strip_prefix("postgresql://"))?;
-    let scheme = if url.starts_with("postgres://") {
-        "postgres://"
-    } else {
-        "postgresql://"
-    };
-    // Find the path slash.
-    let mut idx = 0usize;
-    let body_bytes = body.as_bytes();
-    while idx < body_bytes.len() && body_bytes[idx] != b'/' {
-        idx += 1;
+/// Reject ambiguous destinations before opening a connection. PostgreSQL
+/// accepts connection options after the path, including routing settings.
+/// Decode option names just as the driver does. Preserve other options
+/// byte-for-byte when deriving a URL.
+pub(crate) fn has_unambiguous_route(url: &str) -> bool {
+    // Single-host validation also applies when the operator explicitly
+    // allows a remote database. All derived URLs must use the same server.
+    if super::policy::single_endpoint(url).is_none() {
+        return false;
     }
-    if idx >= body_bytes.len() {
+    // The PostgreSQL driver looks for the first unescaped @ across the
+    // full URL. Do not allow a path or option to be parsed as credentials.
+    if let Some(body) = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"))
+    {
+        let (authority, tail) = body.split_at(body.find(['/', '?']).unwrap_or(body.len()));
+        if tail.contains('@')
+            || authority.matches('@').count() > 1
+            || body.contains('#')
+            || body.chars().any(char::is_control)
+        {
+            return false;
+        }
+    }
+    let Some((_, query)) = url.split_once('?') else {
+        return true;
+    };
+    query.split('&').all(|option| {
+        let key = option.split_once('=').map_or(option, |(key, _)| key);
+        percent_decode_strict(key.as_bytes()).is_some_and(|name| {
+            !matches!(
+                name.to_ascii_lowercase().as_str(),
+                "dbname" | "host" | "hostaddr" | "port" | "service" | "servicefile"
+            )
+        })
+    })
+}
+
+/// Replace the database path in a PostgreSQL URL, preserving the scheme,
+/// authority and non-routing options. Return `None` for a missing path,
+/// ambiguous destination or a replacement that is not a single path segment.
+pub fn replace_db_in_url(url: &str, new_db: &str) -> Option<String> {
+    if new_db.is_empty()
+        || matches!(new_db, "." | "..")
+        || new_db.contains(['@', '/', '?', '#', '%', '\\'])
+        || new_db.chars().any(char::is_control)
+        || !has_unambiguous_route(url)
+    {
         return None;
     }
-    let authority = &body[..idx];
-    // Capture any trailing `?query` from the original path.
-    let path_start = idx + 1;
-    let mut path_end = path_start;
-    while path_end < body_bytes.len() && body_bytes[path_end] != b'?' {
-        path_end += 1;
+    let prefix = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"))?;
+    let (authority_and_path, trailing) = prefix.split_at(prefix.find('?').unwrap_or(prefix.len()));
+    let (authority, path) = authority_and_path.split_once('/')?;
+    if path.is_empty() || path.contains('/') {
+        return None;
     }
-    let trailing = &body[path_end..]; // includes leading `?` if present, else empty.
+    let scheme = &url[..url.len() - prefix.len()];
     Some(format!("{scheme}{authority}/{new_db}{trailing}"))
 }
 
@@ -2027,7 +1779,7 @@ mod tests {
         .await;
         match res {
             Err(ResetError::Refused(ResetRefusal::NotLocalhost { database_url })) => {
-                assert_eq!(database_url, "postgres://prod.example.com:5432/main");
+                assert_eq!(database_url, "<redacted>");
             }
             other => panic!("expected NotLocalhost refusal, got {other:?}"),
         }
@@ -2336,6 +2088,64 @@ mod tests {
     }
 
     #[test]
+    fn derived_database_requires_one_destination() {
+        for key in [
+            "dbname",
+            "host",
+            "hostaddr",
+            "port",
+            "service",
+            "servicefile",
+            "%64bname",
+            "ho%73t",
+            "%zz",
+        ] {
+            let url = format!("postgres://localhost/main?sslmode=disable&{key}=other");
+            assert!(replace_db_in_url(&url, "test").is_none());
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "second/path",
+            "ambiguous@name",
+            "ambiguous?option",
+            "one#two",
+            "invalid%name",
+        ] {
+            assert!(replace_db_in_url("postgres://localhost/main", name).is_none());
+        }
+        for url in [
+            "postgres://localhost/main?application_name=a@b",
+            "postgres://localhost/name@other",
+            "postgres://one@two@localhost/main",
+            "postgres://localhost/main#fragment",
+            "postgres://localhost:5432,other.invalid:5432/main",
+            "postgres://[::1],localhost/main",
+            "postgres://one.invalid,two.invalid/main",
+            "postgres://one.invalid/main?hostaddr=127.0.0.1",
+        ] {
+            assert!(replace_db_in_url(url, "test").is_none());
+        }
+        for authority in [
+            "example.invalid:5432",
+            "user%40example:p%40ss@[::1]:5544",
+            "",
+        ] {
+            let url = format!("postgres://{authority}/main?sslmode=disable");
+            assert_eq!(
+                replace_db_in_url(&url, "test"),
+                Some(format!("postgres://{authority}/test?sslmode=disable"))
+            );
+        }
+        let url = "postgres://localhost/main?application_name=a%20b&sslmode=disable";
+        assert_eq!(
+            replace_db_in_url(url, "test").as_deref(),
+            Some("postgres://localhost/test?application_name=a%20b&sslmode=disable")
+        );
+    }
+
+    #[test]
     fn replace_db_in_url_round_trips() {
         assert_eq!(
             replace_db_in_url("postgres://localhost/main", "postgres"),
@@ -2493,7 +2303,7 @@ mod tests {
             "CREATE TABLE widgets (id BIGINT PRIMARY KEY);",
         );
 
-        let err = preflight_reset_checksum_parity(
+        let err = prepare_replay(
             &work,
             "main",
             &[historical_entry(
@@ -2561,7 +2371,7 @@ mod tests {
             "DROP TABLE widgets;",
         );
 
-        let err = preflight_reset_checksum_parity(
+        let err = prepare_replay(
             &work,
             "main",
             &[historical_entry(
@@ -2600,7 +2410,7 @@ mod tests {
     #[test]
     fn u275_preflight_checksum_parity_refuses_when_historical_file_is_missing() {
         let work = temp_root("u275_missing_file");
-        let err = preflight_reset_checksum_parity(
+        let err = prepare_replay(
             &work,
             "main",
             &[historical_entry(
@@ -2655,7 +2465,7 @@ mod tests {
             "CREATE TABLE widgets (id BIGINT PRIMARY KEY);",
         );
 
-        preflight_reset_checksum_parity(
+        prepare_replay(
             &work,
             "main",
             &[historical_entry(
@@ -2696,7 +2506,7 @@ mod tests {
             "CREATE TABLE widgets (id BIGINT PRIMARY KEY);",
         );
 
-        let err = preflight_reset_checksum_parity(
+        let err = prepare_replay(
             &work,
             "main",
             &[historical_entry(
@@ -2748,6 +2558,256 @@ mod tests {
     }
 
     #[test]
+    fn preflight_checks_runner_compatibility_before_reset_with_or_without_a_manifest() {
+        let work = temp_root("reset_transaction_control");
+        let bucket = bk("main", "");
+        let version = "V20261219000000__widgets";
+        let dir = super::super::target::bucket_dir(&work, &bucket);
+        safe_create_workspace_dir(&work, &dir);
+        for sql in [
+            "BEGIN;",
+            "-- guard\rBEGIN;",
+            "START TRANSACTION;",
+            "COMMIT;",
+            "ROLLBACK;",
+            "SAVEPOINT a;",
+            "RELEASE SAVEPOINT a;",
+        ] {
+            safe_write_workspace_file(
+                &work,
+                dir.join(up_filename(version)),
+                &composed_up_sql(version, sql),
+            );
+            let files = read_replay_sql_files(&work, &bucket, version).unwrap();
+            assert!(
+                resolve_replay(&work, &bucket, version, &files).is_err(),
+                "legacy {sql}"
+            );
+            let path = dir.join(format!("{version}.plan.json"));
+            let manifest = serde_json::json!({
+                "format_version": "1", "checksum_up": compute_checksum([sql]), "checksum_down": null,
+                "classification": {"kind": "additive"},
+                "segments": [{"kind": "transactional", "statements": [
+                    {"label": "AddTable widgets", "up": sql}
+                ]}]
+            });
+            safe_write_workspace_file(&work, &path, &manifest.to_string());
+            assert!(
+                resolve_replay(&work, &bucket, version, &files).is_err(),
+                "manifest {sql}"
+            );
+            common::remove_workspace_file(&work, path).unwrap();
+        }
+        for up in [
+            String::new(),
+            composed_up_sql(version, "SELECT 1;")
+                .replace("AddTable widgets", "PkFlipVerify widgets"),
+        ] {
+            safe_write_workspace_file(&work, dir.join(up_filename(version)), &up);
+            assert!(prepare_replay(&work, "main", &[], false).is_err());
+        }
+        safe_remove_workspace(&work);
+    }
+
+    #[test]
+    fn comment_boundaries_cannot_swallow_executable_sql() {
+        let up = composed_up_sql("test", "SELECT 1;");
+        for invalid in [
+            up.replace("-- Version:", "-- note\rSELECT 2;\n-- Version:"),
+            up.replace("-- DO NOT EDIT", "-- text -- DO NOT EDIT"),
+            up.replace("-- AddTable widgets", "-- AddTable widgets\rSELECT 2;"),
+        ] {
+            assert!(canonical_composed_labeled_fragments(&invalid, ResetSqlSide::Up).is_none());
+        }
+        for separator in ["\n", "\r", "\r\n"] {
+            let sql = format!("-- NOTE{separator}CREATE INDEX CONCURRENTLY a ON b(c);");
+            assert!(find_non_transactional_statement_shape(&sql).is_some());
+            let body = format!("-- LOSSY: irreversible{separator}DROP TABLE widgets;\n-- end");
+            let down = composed_down_sql("test", &body);
+            assert_eq!(
+                compute_committed_down_sql_checksum(&down),
+                Some(compute_checksum(["DROP TABLE widgets;\n-- end"]))
+            );
+        }
+    }
+
+    #[test]
+    fn executable_down_after_a_leading_comment_is_not_a_placeholder() {
+        for newline in ["\n", "\r", "\r\n"] {
+            let body = format!("-- retain the next step{newline}DROP TABLE widgets;");
+            assert!(compute_committed_down_sql_checksum(&body).is_some());
+            assert!(
+                compute_committed_down_sql_checksum(&composed_down_sql("test", &body)).is_some()
+            );
+            let placeholder = format!("-- no rollback{newline}  -- more text");
+            assert!(
+                compute_committed_down_sql_checksum(&composed_down_sql("test", &placeholder))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn validate_history_before_any_destructive_operation() {
+        let work = temp_root("reset_sequence");
+        let bucket = bk("main", "");
+        let dir = super::super::target::bucket_dir(&work, &bucket);
+        safe_create_workspace_dir(&work, &dir);
+        assert!(validate_replay_sequence(&[], &[]).is_err());
+        let version = crate::migrate::bootstrap::PHASE_ZERO_VERSION;
+        let bootstrap =
+            crate::migrate::bootstrap::compose_phase_zero("main", &Default::default(), 1, false)
+                .expect("identity-free bootstrap");
+        safe_write_workspace_file(&work, dir.join(up_filename(version)), &bootstrap);
+        let phase_zero =
+            historical_entry("main", "", version, &compute_checksum([&bootstrap]), None);
+        let prepared =
+            prepare_replay(&work, "main", std::slice::from_ref(&phase_zero), false).unwrap();
+        validate_replay_sequence(&prepared, &[]).expect("valid bootstrap alone");
+        let release = "V20261219000000__widgets";
+        let mut history = vec![phase_zero];
+        for app in ["users", "system"] {
+            let dir = super::super::target::bucket_dir(&work, &bk("main", app));
+            safe_create_workspace_dir(&work, &dir);
+            let sql = format!("CREATE TABLE {app} (id BIGINT);");
+            safe_write_workspace_file(&work, dir.join(up_filename(release)), &sql);
+            history.push(historical_entry(
+                "main",
+                app,
+                release,
+                &compute_checksum([&sql]),
+                None,
+            ));
+        }
+        let prepared = prepare_replay(&work, "main", &[], false).unwrap();
+        assert!(
+            validate_replay_sequence(&prepared, &[]).is_err(),
+            "new same-version buckets require dependency metadata"
+        );
+        let prepared = prepare_replay(&work, "main", &history, false).unwrap();
+        validate_replay_sequence(&prepared, &history).expect("preserve known order");
+        assert_eq!(prepared[1].plan.bucket.app, "users");
+        assert_eq!(prepared[2].plan.bucket.app, "system");
+        history[2].status = "pending".to_owned();
+        assert!(prepare_replay(&work, "main", &history, false).is_err());
+        safe_remove_workspace(&work);
+    }
+
+    #[test]
+    fn reset_uses_executable_order_for_both_sides_of_composed_migrations() {
+        let work = temp_root("reset_reordered");
+        let bucket = bk("main", "");
+        let version = "V20261219000000__widgets";
+        let dir = super::super::target::bucket_dir(&work, &bucket);
+        safe_create_workspace_dir(&work, &dir);
+        let parent = "CREATE TABLE parts (id BIGINT PRIMARY KEY);";
+        let child = "CREATE TABLE widgets (part BIGINT REFERENCES parts(id));";
+        let parent_down = "DROP TABLE parts;";
+        let child_down = "DROP TABLE widgets;";
+        let up = composed_up_sql(version, &format!("{child}\n\n-- AddTable parts\n{parent}"));
+        let down = composed_down_sql(
+            version,
+            &format!("{parent_down}\n\n-- AddTable widgets\n{child_down}"),
+        )
+        .replace("-- DropTable widgets", "-- AddTable parts");
+        safe_write_workspace_file(&work, dir.join(up_filename(version)), &up);
+        safe_write_workspace_file(&work, dir.join(down_filename(version)), &down);
+        let checksum_up = compute_checksum([parent, child]);
+        let checksum_down = compute_checksum([parent_down, child_down]);
+        let manifest = serde_json::json!({
+            "format_version": "1", "checksum_up": checksum_up, "checksum_down": checksum_down,
+            "classification": {"kind": "additive"},
+            "segments": [{"kind": "transactional", "statements": [
+                {"label": "AddTable parts", "up": parent},
+                {"label": "AddTable widgets", "up": child}
+            ]}]
+        })
+        .to_string();
+        let sidecar = dir.join(format!("{version}.plan.json"));
+        safe_write_workspace_file(&work, &sidecar, &manifest);
+        let history = [historical_entry(
+            "main",
+            "",
+            version,
+            &checksum_up,
+            Some(&checksum_down),
+        )];
+        prepare_replay(&work, "main", &history, false)
+            .expect("dependency order from the committed plan agrees with the ledger");
+        let sql = read_replay_sql_files(&work, &bucket, version).expect("replay files");
+        let plan = resolve_replay(&work, &bucket, version, &sql)
+            .expect("validated committed plan")
+            .plan;
+        assert_eq!(plan.segments[0].statements[0].up, parent);
+
+        for (path, original, changed) in [
+            (
+                dir.join(up_filename(version)),
+                &up,
+                up.replace("part BIGINT", "part INTEGER"),
+            ),
+            (
+                dir.join(down_filename(version)),
+                &down,
+                down.replace(parent_down, "DROP TABLE other;"),
+            ),
+            (
+                dir.join(down_filename(version)),
+                &down,
+                down.replace("AddTable parts", "AddTable widgets"),
+            ),
+            (
+                sidecar.clone(),
+                &manifest,
+                manifest.replace("part BIGINT", "part INTEGER"),
+            ),
+            (
+                sidecar.clone(),
+                &manifest,
+                manifest.replace("transactional", "metadata_only"),
+            ),
+            (sidecar.clone(), &manifest, String::from("broken")),
+        ] {
+            safe_write_workspace_file(&work, &path, &changed);
+            assert!(
+                prepare_replay(&work, "main", &[], false).is_err(),
+                "must refuse inconsistent migration files before destructive reset"
+            );
+            safe_write_workspace_file(&work, &path, original);
+        }
+        safe_remove_workspace(&work);
+    }
+
+    #[test]
+    fn reset_refuses_manifest_with_changed_statements_even_for_transactional_sql() {
+        let work = temp_root("reset_modified_payload");
+        let bucket = bk("main", "");
+        let version = "V20261219000000__widgets";
+        let dir = super::super::target::bucket_dir(&work, &bucket);
+        safe_create_workspace_dir(&work, &dir);
+        let sql = "CREATE TABLE widgets (id BIGINT PRIMARY KEY);";
+        safe_write_workspace_file(
+            &work,
+            dir.join(up_filename(version)),
+            &composed_up_sql(version, sql),
+        );
+        let manifest = serde_json::json!({
+            "format_version": "1", "checksum_up": compute_checksum([sql]), "checksum_down": null,
+            "classification": {"kind": "additive"},
+            "segments": [{"kind": "transactional", "statements": [
+                {"label": "AddTable widgets", "up": "CREATE TABLE widgets (id INTEGER PRIMARY KEY);"}
+            ]}]
+        });
+        safe_write_workspace_file(
+            &work,
+            dir.join(format!("{version}.plan.json")),
+            &manifest.to_string(),
+        );
+        assert!(prepare_replay(&work, "main", &[], false).is_err());
+        safe_remove_workspace(&work);
+    }
+
+    #[test]
     fn u275_preflight_checksum_parity_accepts_composed_sql_headers() {
         let work = temp_root("u275_composed_headers");
         let work_canon = work.canonicalize().expect("canonicalize work");
@@ -2776,7 +2836,7 @@ mod tests {
             &composed_down_sql(version, "DROP TABLE widgets;"),
         );
 
-        preflight_reset_checksum_parity(
+        prepare_replay(
             &work,
             "main",
             &[historical_entry(
@@ -2817,7 +2877,7 @@ mod tests {
             &composed_up_sql(version, "CREATE TABLE widgets (id BIGINT PRIMARY KEY);"),
         );
 
-        let err = preflight_reset_checksum_parity(
+        let err = prepare_replay(
             &work,
             "main",
             &[historical_entry(
@@ -2873,7 +2933,7 @@ mod tests {
             "CREATE TABLE widgets (id BIGINT PRIMARY KEY);",
         );
 
-        let err = preflight_reset_checksum_parity(
+        let err = prepare_replay(
             &work,
             "main",
             &[HistoricalReplayEntry {
@@ -3018,7 +3078,7 @@ mod tests {
             "DROP INDEX CONCURRENTLY widgets_id_idx;\nDROP TABLE widgets;\n",
         );
 
-        let err = preflight_reset_replay_semantics(&work, "main")
+        let err = prepare_replay(&work, "main", &[], false)
             .expect_err("legacy file-only concurrent index replay must refuse before drop");
 
         match err {
@@ -3086,7 +3146,7 @@ mod tests {
             "SELECT 1;\n",
         );
 
-        let err = preflight_reset_replay_semantics(&work, "main")
+        let err = prepare_replay(&work, "main", &[], false)
             .expect_err("CALL backfill replay without manifest must refuse before drop");
         assert_single_replay_semantics_issue(
             err,
@@ -3132,7 +3192,7 @@ mod tests {
             "SELECT 1;\n",
         );
 
-        let err = preflight_reset_replay_semantics(&work, "main")
+        let err = prepare_replay(&work, "main", &[], false)
             .expect_err("DO backfill replay without manifest must refuse before drop");
         assert_single_replay_semantics_issue(
             err,
@@ -3179,7 +3239,7 @@ mod tests {
             "DROP INDEX IF EXISTS events_partition_key_id_desc_idx;\n",
         );
 
-        let err = preflight_reset_replay_semantics(&work, "main")
+        let err = prepare_replay(&work, "main", &[], false)
             .expect_err("partitioned placeholder replay without manifest must refuse before drop");
         assert_single_replay_semantics_issue(
             err,
@@ -3225,7 +3285,7 @@ mod tests {
 
         let replay_sql =
             read_replay_sql_files(&work, &bucket, version).expect("load replay SQL files");
-        let err = load_reset_replay_plan(&work, &bucket, version, &replay_sql)
+        let err = resolve_replay(&work, &bucket, version, &replay_sql)
             .expect_err("invalid non-transactional replay manifest must refuse");
         assert_single_replay_semantics_issue(
             err,
@@ -3239,7 +3299,7 @@ mod tests {
     }
 
     #[test]
-    fn u276_load_reset_replay_plan_preserves_committed_segment_kinds() {
+    fn u276_reject_split_manifest_with_whole_file_checksum() {
         let work = temp_root("u276_manifest_roundtrip");
         let work_canon = work.canonicalize().expect("canonicalize work");
         let bucket = bk("main", "");
@@ -3276,29 +3336,16 @@ mod tests {
 
         let replay_sql =
             read_replay_sql_files(&work, &bucket, version).expect("load replay SQL files");
-        let plan = load_reset_replay_plan(&work, &bucket, version, &replay_sql)
-            .expect("manifest should load")
-            .expect("manifest should produce a replay plan");
-
-        assert_eq!(plan.bucket, bucket);
-        assert_eq!(
-            plan.classification,
-            crate::migrate::Classification::Additive
-        );
-        assert_eq!(plan.segments.len(), 2);
-        assert_eq!(plan.segments[0].kind, SegmentKind::Transactional);
-        assert_eq!(plan.segments[0].statements[0].label, "AddTable widgets");
-        assert_eq!(plan.segments[1].kind, SegmentKind::NonTransactional);
-        assert_eq!(
-            plan.segments[1].statements[0].label,
-            "AddIndex widgets_id_idx"
-        );
+        // This synthetic fixture advertises a digest over file framing while
+        // executing two separate fragments. The runner cannot apply it.
+        resolve_replay(&work, &bucket, version, &replay_sql)
+            .expect_err("split manifest with a whole-file checksum must fail before drop");
 
         safe_remove_workspace(&work);
     }
 
     #[test]
-    fn u276_load_reset_replay_plan_accepts_composed_sql_operation_checksums() {
+    fn u276_replay_preserves_composed_checksums_and_segment_kinds() {
         let work = temp_root("u276_manifest_composed_checksum");
         let work_canon = work.canonicalize().expect("canonicalize work");
         let bucket = bk("main", "");
@@ -3331,8 +3378,8 @@ mod tests {
             bucket_dir.join(down_filename(version)),
             &composed_down_sql(
                 version,
-                "DROP INDEX CONCURRENTLY widgets_id_idx;\nDROP TABLE widgets;",
-            ),
+                "DROP INDEX CONCURRENTLY widgets_id_idx;\n\n-- AddTable widgets\nDROP TABLE widgets;",
+            ).replace("-- DropTable widgets", "-- AddIndex widgets_id_idx"),
         );
         safe_write_workspace_file(
             &work,
@@ -3343,7 +3390,10 @@ mod tests {
                     "CREATE TABLE widgets (id BIGINT PRIMARY KEY);",
                     "CREATE INDEX CONCURRENTLY widgets_id_idx ON widgets (id);"
                 ]),
-                compute_checksum(["DROP INDEX CONCURRENTLY widgets_id_idx;\nDROP TABLE widgets;"]),
+                compute_checksum([
+                    "DROP TABLE widgets;",
+                    "DROP INDEX CONCURRENTLY widgets_id_idx;"
+                ]),
             ),
         );
 
@@ -3356,10 +3406,22 @@ mod tests {
                 "CREATE INDEX CONCURRENTLY widgets_id_idx ON widgets (id);"
             ])
         );
-        let plan = load_reset_replay_plan(&work, &bucket, version, &replay_sql)
+        let plan = resolve_replay(&work, &bucket, version, &replay_sql)
             .expect("manifest should load")
-            .expect("manifest should produce a replay plan");
+            .plan;
+        assert_eq!(plan.bucket, bucket);
+        assert_eq!(
+            plan.classification,
+            crate::migrate::Classification::Additive
+        );
         assert_eq!(plan.segments.len(), 2);
+        assert_eq!(plan.segments[0].kind, SegmentKind::Transactional);
+        assert_eq!(plan.segments[0].statements[0].label, "AddTable widgets");
+        assert_eq!(plan.segments[1].kind, SegmentKind::NonTransactional);
+        assert_eq!(
+            plan.segments[1].statements[0].label,
+            "AddIndex widgets_id_idx"
+        );
 
         safe_remove_workspace(&work);
     }
@@ -3394,7 +3456,8 @@ mod tests {
             &composed_down_sql(
                 version,
                 "-- no-op rollback placeholder: lossy operation requires manual rollback",
-            ),
+            )
+            .replace("-- DropTable widgets", "-- AddTable widgets"),
         );
         safe_write_workspace_file(
             &work,
@@ -3411,9 +3474,9 @@ mod tests {
             replay_sql.checksum_down.is_none(),
             "composed comment-only down files must preserve compose's checksum_down = null"
         );
-        let plan = load_reset_replay_plan(&work, &bucket, version, &replay_sql)
+        let plan = resolve_replay(&work, &bucket, version, &replay_sql)
             .expect("manifest should load")
-            .expect("manifest should produce a replay plan");
+            .plan;
         assert_eq!(plan.segments.len(), 1);
 
         safe_remove_workspace(&work);
@@ -3490,9 +3553,9 @@ mod tests {
         // Out-of-order historical apply: a (0), c (1), b (2). Lexical
         // would be a, b, c — different order!
         let mut historical = BTreeMap::new();
-        historical.insert((bucket.clone(), "V20260101000000__a".to_string()), 0u64);
-        historical.insert((bucket.clone(), "V20260301000000__c".to_string()), 1u64);
-        historical.insert((bucket.clone(), "V20260201000000__b".to_string()), 2u64);
+        historical.insert((bucket.clone(), "V20260101000000__a".to_string()), 0usize);
+        historical.insert((bucket.clone(), "V20260301000000__c".to_string()), 1usize);
+        historical.insert((bucket.clone(), "V20260201000000__b".to_string()), 2usize);
 
         let plan = build_replay_plan(&buckets, &historical);
         let versions: Vec<&str> = plan.iter().map(|(_, v)| v.as_str()).collect();
@@ -3523,7 +3586,7 @@ mod tests {
                 "V20260301000000__c".to_string(),
             ],
         );
-        let historical: BTreeMap<(BucketKey, String), u64> = BTreeMap::new();
+        let historical: BTreeMap<(BucketKey, String), usize> = BTreeMap::new();
         let plan = build_replay_plan(&buckets, &historical);
         let versions: Vec<&str> = plan.iter().map(|(_, v)| v.as_str()).collect();
         assert_eq!(
@@ -3555,8 +3618,8 @@ mod tests {
             ],
         );
         let mut historical = BTreeMap::new();
-        historical.insert((bucket.clone(), "V20260101000000__a".to_string()), 0u64);
-        historical.insert((bucket.clone(), "V20260301000000__c".to_string()), 1u64);
+        historical.insert((bucket.clone(), "V20260101000000__a".to_string()), 0usize);
+        historical.insert((bucket.clone(), "V20260301000000__c".to_string()), 1usize);
 
         let plan = build_replay_plan(&buckets, &historical);
         let versions: Vec<&str> = plan.iter().map(|(_, v)| v.as_str()).collect();
@@ -3701,9 +3764,9 @@ mod tests {
 
         // Historical apply: a/V0001 (0), b/V0002 (1), a/V0003 (2).
         let mut historical = BTreeMap::new();
-        historical.insert((a.clone(), "V0001__a1".to_string()), 0u64);
-        historical.insert((b.clone(), "V0002__b1".to_string()), 1u64);
-        historical.insert((a.clone(), "V0003__a2".to_string()), 2u64);
+        historical.insert((a.clone(), "V0001__a1".to_string()), 0usize);
+        historical.insert((b.clone(), "V0002__b1".to_string()), 1usize);
+        historical.insert((a.clone(), "V0003__a2".to_string()), 2usize);
 
         let plan = build_replay_plan(&buckets, &historical);
         let render: Vec<String> = plan

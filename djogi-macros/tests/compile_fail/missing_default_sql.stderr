@@ -1,9 +1,12 @@
-error[E0463]: can't find crate for `djogi`
+error: djogi::primary_key! requires `default_sql = "..."`
  --> $DIR/missing_default_sql.rs:6:1
   |
-6 | djogi::primary_key! {
-  | ^^^^^ can't find crate
+6 | / djogi::primary_key! {
+7 | |     pub struct Bad(i64);
+8 | |     sql_type = "BIGINT";
+9 | | }
+  | |_^
+  |
+  = note: this error originates in the macro `djogi::primary_key` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

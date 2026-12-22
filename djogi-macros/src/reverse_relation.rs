@@ -11,7 +11,7 @@
 //!   (Task 6) is finalized.
 //! # Why function-like and not derive
 //! A reverse accessor lives on the **opposite** side of the relation
-//! from where the FK column is declared. A `#[derive(Model)]` on
+//! from where the FK column is declared. A `#[model(...)]` on
 //! `Vehicle` (the FK source) has no way to emit a method on `Owner`:
 //! attribute macros can only generate items adjacent to their input,
 //! not items attached to a foreign type. A function-like macro at the
@@ -322,7 +322,7 @@ fn expand_parsed(parsed: ReverseRelationInput, kind: AccessorKind) -> TokenStrea
     };
 
     // Doc strings assembled once so the emitted `impl` has human-readable
-    // documentation on the accessor method. and the admin UI
+    // documentation on the accessor method. Rustdoc (and the planned admin UI)
     // render model method docs; keeping them informative here pays off
     // at every downstream surface.
     let method_doc = match kind {

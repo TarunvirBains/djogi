@@ -5193,3 +5193,41 @@ async fn repair_resume_partial_apply_refuses_when_replay_stream_is_shorter_than_
         "repair must refuse before running the shorter replay stream",
     );
 }
+
+#[cfg(feature = "spatial")]
+#[djogi::djogi_test(extensions = ["postgis"])]
+async fn verify_excludes_postgis_spatial_ref_sys(mut ctx: djogi::DjogiContext) {
+    bootstrap_ledger(&mut ctx).await.unwrap();
+    let exists: bool = ctx
+        .raw_scalar("SELECT to_regclass('public.spatial_ref_sys') IS NOT NULL", &[])
+        .await
+        .unwrap();
+    assert!(exists, "the test must exercise the public PostGIS relation");
+    let report = verify(&mut ctx, &empty_snapshot()).await.unwrap();
+    assert!(
+        !report.diagnostics.iter().any(|d| {
+            d.code == "D602" && d.location.as_deref() == Some("spatial_ref_sys")
+        }),
+        "{report:?}"
+    );
+}
+
+#[djogi::djogi_test]
+async fn verify_reports_adopter_owned_spatial_ref_sys(mut ctx: djogi::DjogiContext) {
+    bootstrap_ledger(&mut ctx).await.unwrap();
+    ctx.raw_ddl("CREATE TABLE public.spatial_ref_sys (adopter_id bigint NOT NULL UNIQUE)")
+        .await
+        .unwrap();
+    let report = verify(&mut ctx, &empty_snapshot()).await.unwrap();
+    for (code, location) in [
+        ("D602", "spatial_ref_sys"),
+        ("D611", "index:spatial_ref_sys_adopter_id_key"),
+    ] {
+        assert!(
+            report.diagnostics.iter().any(|d| {
+                d.code == code && d.location.as_deref() == Some(location)
+            }),
+            "{report:?}"
+        );
+    }
+}

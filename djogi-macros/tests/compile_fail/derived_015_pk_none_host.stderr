@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/derived_015_pk_none_host.rs:12:5
+error: `#[derived(...)]` is incompatible with `#[model(pk = None)]` — derived visages hydrate per-row identified by primary key, and a `pk = None` model has no `id` column, no `Model::Pk` associated type, and no visage queryset to filter against (E_DJG_VDF_015)
+  --> $DIR/derived_015_pk_none_host.rs:16:1
    |
-12 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+16 | #[derived(
+   | ^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

@@ -303,7 +303,7 @@ composition-contributed field with a `composed_via` tag on its
   `#[model(soft_deletable)]` is active. All other fields carry
   `composed_via: None`.
 
-This tag lets `djogi docs` (and admin tooling such as `djogi-maahi`) identify
+This tag lets `djogi docs` (and the planned `djogi-maahi` admin console) identify
 which fields originate from composition opt-ins versus adopter-declared
 domain fields, so generated reference pages can annotate the provenance
 correctly.

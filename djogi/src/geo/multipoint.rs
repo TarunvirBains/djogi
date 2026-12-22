@@ -39,14 +39,30 @@ impl MultiPoint {
     /// Construct a `MultiPoint` from a slice of points.
     /// Returns `Err(GeoError::InvalidMultiPoint)` if `points` is empty.
     pub fn new(points: &[GeoPoint]) -> Result<Self, GeoError> {
-        if points.is_empty() {
+        Self::check_not_empty(points.len())?;
+        Ok(Self {
+            points: points.to_vec(),
+        })
+    }
+
+    /// Build a `MultiPoint` that takes ownership of `points` instead of copying a
+    /// slice. It applies exactly the validation [`MultiPoint::new`] does, so the two
+    /// cannot disagree about what a valid `MultiPoint` is. The EWKB decoder uses it
+    /// to keep the storage it reserved for the points rather than allocate a second
+    /// copy outside that fallible reservation.
+    pub(crate) fn from_points(points: Vec<GeoPoint>) -> Result<Self, GeoError> {
+        Self::check_not_empty(points.len())?;
+        Ok(Self { points })
+    }
+
+    /// The non-empty rule, shared by every constructor.
+    fn check_not_empty(len: usize) -> Result<(), GeoError> {
+        if len == 0 {
             return Err(GeoError::InvalidMultiPoint {
                 reason: "need at least 1 point",
             });
         }
-        Ok(Self {
-            points: points.to_vec(),
-        })
+        Ok(())
     }
 
     /// Return a slice over the constituent points.
@@ -62,6 +78,21 @@ impl MultiPoint {
     }
 
     /// Decode an EWKB buffer into a `MultiPoint`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GeoError::MalformedEwkb`] when the buffer is truncated, is not
+    /// little-endian, carries a different geometry type, contains an invalid
+    /// coordinate or an invalid decoded geometry, or declares more elements than
+    /// the remaining bytes can hold. Each declared count is checked against the
+    /// remaining input before storage for its elements is reserved, so memory
+    /// use stays proportional to the input size. Returns
+    /// [`GeoError::UnexpectedSrid`] when the SRID is not 4326.
+    ///
+    /// Only two-dimensional values are accepted: a geometry with Z or M ordinates
+    /// carries a different type word and is rejected as a different geometry type.
+    /// An empty `MultiPoint` fails the same validation as [`MultiPoint::new`], so
+    /// an empty geography is an error rather than an empty value.
     pub fn from_ewkb_bytes(bytes: &[u8]) -> Result<Self, GeoError> {
         ewkb::decode_multipoint(bytes)
     }
@@ -176,5 +207,34 @@ mod tests {
     fn serde_json_rejects_empty_array() {
         let json = r#"[]"#;
         assert!(serde_json::from_str::<MultiPoint>(json).is_err());
+    }
+
+    #[test]
+    fn from_points_takes_ownership_without_copying() {
+        let mut points = Vec::with_capacity(8);
+        points.extend([p(0.0, 0.0), p(1.0, 1.0), p(2.0, 2.0)]);
+        let address = points.as_ptr();
+
+        let mp = MultiPoint::from_points(points).unwrap();
+
+        assert_eq!(mp.points.as_ptr(), address, "the vector must be moved");
+        assert_eq!(mp.points.capacity(), 8, "its capacity must be untouched");
+        assert_eq!(mp.points().len(), 3);
+    }
+
+    #[test]
+    fn from_points_applies_the_validation_of_new() {
+        for len in 0..3 {
+            let points: Vec<GeoPoint> = (0..len).map(|i| p(f64::from(i), 0.0)).collect();
+            match (MultiPoint::new(&points), MultiPoint::from_points(points)) {
+                (Ok(by_slice), Ok(by_vec)) => assert_eq!(by_slice, by_vec),
+                (Err(by_slice), Err(by_vec)) => {
+                    assert_eq!(by_slice.to_string(), by_vec.to_string());
+                }
+                (by_slice, by_vec) => {
+                    panic!("constructors disagree for {len} point(s): {by_slice:?} vs {by_vec:?}")
+                }
+            }
+        }
     }
 }

@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/195_mirjzson_duplicate_attribute.rs:7:5
-  |
-7 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+error: duplicate `#[mirjzson(...)]` attribute on field `payload` — declare the justification once per MirJzSON field
+  --> $DIR/195_mirjzson_duplicate_attribute.rs:14:5
+   |
+14 |     #[mirjzson(justification = "second annotation should be rejected as duplicate")]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

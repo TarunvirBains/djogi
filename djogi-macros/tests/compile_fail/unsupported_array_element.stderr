@@ -1,9 +1,27 @@
-error[E0463]: can't find crate for `djogi`
- --> $DIR/unsupported_array_element.rs:8:5
-  |
-8 | use djogi::prelude::*;
-  |     ^^^^^ can't find crate
+error[E0277]: the trait bound `Vec<u32>: DjogiSqlType` is not satisfied
+  --> $DIR/unsupported_array_element.rs:13:22
+   |
+13 |     pub unsupported: Vec<u32>,
+   |                      ^^^^^^^^ the trait `DjogiSqlType` is not implemented for `Vec<u32>`
+   |
+   = help: the following other types implement trait `DjogiSqlType`:
+             PasswordHash
+             TsQuery
+             TsVector
+             djogi::Interval
+             djogi::Jsonb<T>
+             djogi::Range<T>
 
-error: aborting due to 1 previous error
+error[E0599]: the method `contains` exists for struct `ExplicitPgPredicateField<T, Vec<u32>>`, but its trait bounds were not satisfied
+  --> $DIR/unsupported_array_element.rs:19:61
+   |
+19 |         .filter(|f| f.unsupported().explicit_pg_predicate().contains(&vals));
+   |                                                             ^^^^^^^^ method cannot be called on `ExplicitPgPredicateField<T, Vec<u32>>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `u32: IntoArrayFilterValue`
 
-For more information about this error, try `rustc --explain E0463`.
+error: aborting due to 2 previous errors
+
+Some errors have detailed explanations: E0277, E0599.
+For more information about an error, try `rustc --explain E0277`.

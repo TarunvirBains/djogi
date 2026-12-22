@@ -35,8 +35,7 @@ fn main() {
     let _neq = Vehicle::objects().filter(|f| f.status().neq(VehicleStatus::Retired));
 
     // `.in_` / `.not_in` — IN / NOT IN with a variant list. Each
-    // variant converts via the emitted `IntoFilterValue` impl into a
-    // `FilterValue::String(<wire>)`, matching the ToSql encoding path.
+    // variant retains its database enum type and mapped wire label.
     let _in = Vehicle::objects().filter(|f| {
         f.status()
             .in_(vec![VehicleStatus::Active, VehicleStatus::InMaintenance])

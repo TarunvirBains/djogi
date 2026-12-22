@@ -1981,9 +1981,9 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
         }
 
         // Validation: duplicate target columns.
-        let mut seen: HashSet<&'static str> = HashSet::with_capacity(self.columns.len());
+        let mut seen = HashSet::with_capacity(self.columns.len());
         for col in &self.columns {
-            if !seen.insert(col.target_column) {
+            if !seen.insert(crate::ident::unquoted_key(col.target_column)) {
                 return Err(DjogiError::Validation(format!(
                     "insert_into::<{}>: target column '{}' appears more than \
                      once in the column mapping; Postgres rejects duplicate \
@@ -2063,9 +2063,9 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
                                 T::table_name(),
                             )));
                         }
-                        let mut seen: HashSet<&'static str> = HashSet::with_capacity(columns.len());
+                        let mut seen = HashSet::with_capacity(columns.len());
                         for col in columns {
-                            if !seen.insert(col) {
+                            if !seen.insert(crate::ident::unquoted_key(col)) {
                                 return Err(DjogiError::Validation(format!(
                                     "insert_into::<{}>: ON CONFLICT conflict target column '{}' appears more than once",
                                     T::table_name(),
@@ -2140,13 +2140,25 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
                     }
                 }
             }
-            if let ConflictAction::DoUpdate { assignments, .. } = &clause.action
-                && assignments.is_empty()
-            {
-                return Err(DjogiError::Validation(format!(
-                    "insert_into::<{}>: ON CONFLICT DO UPDATE SET requires at least one assignment",
-                    T::table_name(),
-                )));
+            if let ConflictAction::DoUpdate { assignments, .. } = &clause.action {
+                if assignments.is_empty() {
+                    return Err(DjogiError::Validation(format!(
+                        "insert_into::<{}>: ON CONFLICT DO UPDATE SET requires at least one assignment",
+                        T::table_name(),
+                    )));
+                }
+                // Upsert does not auto-stamp updated_at. An explicit
+                // assignment is valid here, including for that column.
+                let mut seen = HashSet::new();
+                for assignment in assignments {
+                    let column = assignment.target_column();
+                    if !seen.insert(crate::ident::unquoted_key(column)) {
+                        return Err(DjogiError::Validation(format!(
+                            "insert_into::<{}>: ON CONFLICT DO UPDATE assigns column '{column}' more than once",
+                            T::table_name(),
+                        )));
+                    }
+                }
             }
         }
 
@@ -3055,6 +3067,37 @@ mod tests {
             err,
             DjogiError::Validation(ref m) if m.contains("ghost_column") && m.contains("not a column")
         ));
+    }
+
+    #[test]
+    fn target_validation_folds_insert_and_conflict_columns() {
+        let column: FieldRef<Target, i32> = FieldRef::new("view_count");
+        let alias: FieldRef<Target, i32> = FieldRef::new("VIEW_COUNT");
+        let source: FieldRef<Source, i32> = FieldRef::new("score");
+        let insert = QuerySet::<Source>::new().insert_into::<Target, _, _>(|_, _| {
+            vec![
+                column.copy_from(source.as_insert_source()),
+                alias.copy_from(source.as_insert_source()),
+            ]
+        });
+        let base = || {
+            QuerySet::<Source>::new().insert_into::<Target, _, _>(|_, _| {
+                vec![column.copy_from(source.as_insert_source())]
+            })
+        };
+        let columns = base().on_conflict_do_nothing(ConflictTarget::columns([column, alias]));
+        let update = base().on_conflict_do_update(ConflictTarget::columns([column]), |_| {
+            vec![
+                column.conflict_set(column.excluded()),
+                alias.conflict_set(column.excluded()),
+            ]
+        });
+        for stmt in [insert, columns, update] {
+            assert!(
+                matches!(stmt.validate_execute(), Err(DjogiError::Validation(ref msg))
+                if msg.contains("more than once"))
+            );
+        }
     }
 
     #[test]

@@ -1,9 +1,7 @@
-error[E0463]: can't find crate for `djogi`
-  --> $DIR/type_change_using_on_foreign_key.rs:10:5
+error: `#[field(type_change_using = "...")]` is not allowed on a relation field (`ForeignKey<T>` / `OneToOneField<T>`, optionally wrapped in `Option<...>`). FK type changes flow through the PK-flip orchestration on the parent model — the child column's storage type follows the parent's PK, and an adopter USING on the child cannot drive the typed flip apparatus. Drop the attribute; if the parent's PK shape is changing, the migration emitter routes it through the PK-flip path automatically.
+  --> $DIR/type_change_using_on_foreign_key.rs:21:33
    |
-10 | use djogi::prelude::*;
-   |     ^^^^^ can't find crate
+21 |     #[field(type_change_using = "owner_id::BIGINT")]
+   |                                 ^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 1 previous error
-
-For more information about this error, try `rustc --explain E0463`.

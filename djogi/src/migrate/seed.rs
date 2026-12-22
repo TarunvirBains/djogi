@@ -24,6 +24,11 @@
 //! filename ends in `".sql"` and the rest is non-empty after the
 //! `.sql` suffix is stripped.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "SeedError exposes the failing seed and its database error by value"
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -110,9 +115,7 @@ pub enum SeedError {
     },
     /// `db seed` was invoked against a non-localhost database without
     /// the `--allow-non-localhost` opt-in. The gate is lighter than
-    /// `db reset`'s (no production-profile check); this variant
-    /// preserves the connection string verbatim for the operator
-    /// message.
+    /// `db reset`'s (no production-profile check). The connection string is redacted.
     LocalhostGate { database_url: String },
     /// The operator-supplied application URL has no path component
     /// the CLI can splice `--database <name>` into. The splice is
@@ -182,16 +185,16 @@ impl std::fmt::Display for SeedError {
                  hashes to `{on_disk_checksum}`; either revert the edit or \
                  delete the matching `djogi_seed_runs` row before re-running",
             ),
-            SeedError::LocalhostGate { database_url } => write!(
+            SeedError::LocalhostGate { .. } => write!(
                 f,
                 "djogi db seed refuses to run when DATABASE_URL is not \
-                 localhost (got `{database_url}`); pass `--allow-non-localhost` \
+                 localhost; pass `--allow-non-localhost` \
                  to override (typical use: a CI integration suite seeding a \
                  remote test database)",
             ),
-            SeedError::MalformedApplicationUrl { application_url } => write!(
+            SeedError::MalformedApplicationUrl { .. } => write!(
                 f,
-                "djogi db seed: application URL `{application_url}` has no \
+                "djogi db seed: application URL has no unambiguous \
                  database-name component the runner can splice `--database \
                  <name>` into; the URL must be of the form \
                  `postgres://<authority>/<database>` so per-database routing \
@@ -263,10 +266,15 @@ impl std::error::Error for SeedError {
     }
 }
 
+/// State recorded for a seed at the time of the query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SeedLedgerStatus {
+#[non_exhaustive]
+pub enum SeedLedgerStatus {
+    /// Claimed, with no final result yet. An interrupted run can leave this state.
     Running,
+    /// Execution and ledger finalization both succeeded.
     Applied,
+    /// The runner recorded a failure. Inspect the ledger before retrying.
     Failed,
 }
 
@@ -279,7 +287,6 @@ impl SeedLedgerStatus {
         }
     }
 
-    #[allow(clippy::result_large_err)]
     fn from_db_str(value: &str) -> Result<Self, SeedError> {
         match value {
             "running" => Ok(Self::Running),
@@ -365,9 +372,6 @@ pub fn derive_per_database_url(application_url: &str, database: &str) -> Option<
 /// reasonably include spaces, capitals, or version prefixes (`01_init`,
 /// `02 reference data.sql`); we leave validation of the recorded name
 /// to the unique-key constraint on `djogi_seed_runs.seed_name`.
-// The public `SeedError` enum intentionally keeps rich operator context on
-// its variants instead of boxing away seed names, paths, and source errors.
-#[allow(clippy::result_large_err)]
 pub fn discover_seeds(
     workspace_root: &Path,
     database: &str,
@@ -462,6 +466,35 @@ async fn fetch_seed_ledger_row(
     let Some(row) = row_opt else {
         return Ok(None);
     };
+    let SeedRecord {
+        checksum_up,
+        status,
+    } = decode_seed_record(&row)?;
+    let failure_note: Option<String> =
+        row.try_get("failure_note")
+            .map_err(|e| SeedError::LedgerDecode {
+                column: "failure_note".to_string(),
+                source: e,
+            })?;
+    Ok(Some(SeedLedgerRow {
+        checksum_up,
+        status,
+        failure_note,
+    }))
+}
+
+/// Seed readiness information from a single ledger read.
+/// The runner's diagnostic text can contain application data and stays private.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SeedRecord {
+    /// The checksum at claim time, even if execution subsequently failed.
+    pub checksum_up: String,
+    /// Check for [`SeedLedgerStatus::Applied`] before trusting the checksum.
+    pub status: SeedLedgerStatus,
+}
+
+fn decode_seed_record(row: &tokio_postgres::Row) -> Result<SeedRecord, SeedError> {
     let checksum_up: String = row
         .try_get("checksum_up")
         .map_err(|e| SeedError::LedgerDecode {
@@ -472,22 +505,36 @@ async fn fetch_seed_ledger_row(
         column: "status".to_string(),
         source: e,
     })?;
-    let failure_note: Option<String> =
-        row.try_get("failure_note")
-            .map_err(|e| SeedError::LedgerDecode {
-                column: "failure_note".to_string(),
-                source: e,
-            })?;
-    Ok(Some(SeedLedgerRow {
+    Ok(SeedRecord {
         checksum_up,
         status: SeedLedgerStatus::from_db_str(&status_str)?,
-        failure_note,
-    }))
+    })
+}
+
+/// Look up a seed without creating the ledger, acquiring a runner lock or
+/// executing any seeds. An absent record returns `Ok(None)`. A missing ledger,
+/// missing status columns or an unknown state is an error. This observes one
+/// point in time and cannot authorize a subsequent apply or retry.
+pub async fn fetch_seed_record(
+    ctx: &mut DjogiContext,
+    seed_name: &str,
+) -> Result<Option<SeedRecord>, SeedError> {
+    // A readiness role should not need SELECT on failure_note.
+    ctx.query_opt(
+        "SELECT checksum_up, status FROM djogi_seed_runs WHERE seed_name = $1",
+        &[&seed_name],
+    )
+    .await
+    .map_err(|source| SeedError::LedgerWrite { source })?
+    .as_ref()
+    .map(decode_seed_record)
+    .transpose()
 }
 
 /// Look up a seed's recorded checksum, if any.
-/// Returns `Ok(None)` when the seed has never been applied. Returns
-/// `Ok(Some(checksum))` when an entry is present.
+/// An entry can belong to an unfinished or failed claim. Use
+/// [`fetch_seed_record`] to check whether execution succeeded.
+/// Returns `Ok(None)` when no record exists.
 /// Routes through [`DjogiContext`]'s `pub(crate)` `query_opt`
 /// helper (the same surface the runner uses for `load_applied_at`).
 /// Mirrors the in-crate convention rather than constructing a
@@ -656,32 +703,28 @@ pub async fn run_seeds(
     database_url: &str,
     allow_non_localhost: bool,
 ) -> Result<SeedReport, SeedError> {
+    if !super::reset::has_unambiguous_route(database_url) {
+        return Err(SeedError::MalformedApplicationUrl {
+            application_url: "<redacted>".into(),
+        });
+    }
+    if !allow_non_localhost && !super::policy::is_localhost_connection(database_url) {
+        return Err(SeedError::LocalhostGate {
+            database_url: "<redacted>".into(),
+        });
+    }
     let mut pinned = ctx
         .pin_for_migration()
         .await
         .map_err(|e| SeedError::PinnedSessionCheckoutFailed { source: e })?;
-    run_seeds_pinned(
-        &mut pinned,
-        workspace_root,
-        database,
-        database_url,
-        allow_non_localhost,
-    )
-    .await
+    run_seeds_pinned(&mut pinned, workspace_root, database).await
 }
 
 async fn run_seeds_pinned(
     ctx: &mut PinnedCtx<'_>,
     workspace_root: &Path,
     database: &str,
-    database_url: &str,
-    allow_non_localhost: bool,
 ) -> Result<SeedReport, SeedError> {
-    if !allow_non_localhost && !super::policy::is_localhost_connection(database_url) {
-        return Err(SeedError::LocalhostGate {
-            database_url: database_url.to_string(),
-        });
-    }
     bootstrap(ctx)
         .await
         .map_err(|e| SeedError::LedgerWrite { source: e })?;
@@ -816,7 +859,6 @@ async fn try_acquire_seed_run_lock(
     }
 }
 
-#[allow(clippy::result_large_err)]
 fn handle_seed_unlock(
     result: Result<SeedReport, SeedError>,
     released: bool,
@@ -972,12 +1014,16 @@ mod tests {
     }
 
     #[test]
-    fn localhost_gate_message_names_url() {
+    fn routing_errors_omit_connection_details() {
         let e = SeedError::LocalhostGate {
             database_url: "postgres://prod.example.com/main".to_string(),
         };
         let msg = e.to_string();
-        assert!(msg.contains("postgres://prod.example.com/main"));
+        assert!(!msg.contains("prod.example.com"));
+        let malformed = SeedError::MalformedApplicationUrl {
+            application_url: "postgres://example.invalid".into(),
+        };
+        assert!(!malformed.to_string().contains("example.invalid"));
         assert!(msg.contains("--allow-non-localhost"));
     }
 

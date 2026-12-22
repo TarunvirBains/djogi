@@ -1,6 +1,6 @@
 # Djogi
 
-*A Postgres-native distributed data engine for Rust, built around model declarations. Define your models as structs, and Djogi derives the ORM, migrations, audit trail, and more from a single model definition.*
+*A Postgres-native distributed data engine for Rust, built around model declarations. Define your models as structs, and Djogi derives the ORM, migrations, typed queries, and more from a single model definition.*
 
 ---
 
@@ -12,17 +12,17 @@ Djogi targets PostgreSQL exclusively — permanently, not as a temporary limitat
 
 ## Design Principles
 
-- **Define once, derive everything** — `#[derive(Model)]` produces typed CRUD, migration diffs, audit hooks, and transport projections from a single struct declaration.
+- **Define once, derive everything** — `#[model(...)]` produces typed CRUD, migration diffs, opt-in lifecycle hooks, and transport projections from a single struct declaration.
 - **Explicit over implicit** — No hidden middleware chains or convention-as-code. Behavior is visible in typed APIs and generated descriptors.
 - **Postgres-first, not portable abstraction** — Djogi maps core features directly to native Postgres capabilities instead of lowest-common-denominator SQL.
-- **Your app stack, your handlers** — Djogi integrates with Axum, Warp, Actix, Rocket, and others. Routing, middleware, and rendering remain yours.
+- **Your app stack, your handlers** — Djogi works alongside Axum, Warp, Actix, Rocket, and any other Rust web framework. Routing, middleware, and rendering remain yours.
 - **Performance and safety defaults** — Type-first APIs cover common production workloads, with explicit escape hatches available for exceptional requirements.
 
 ## What You Get
 
 | Capability | Guide |
 |---|---|
-| Models & schema derivation via `#[derive(Model)]` | [Models guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/models.md) |
+| Models & schema derivation via `#[model(...)]` | [Models guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/models.md) |
 | Lazy typed queries with relations and eager loading | [Queries guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/queries.md), [Relations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/relations.md) |
 | Typed `WITH` / `WITH RECURSIVE` queries with cycle filtering | [Queries guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/queries.md) |
 | Build-time migrations with advisory-locked runner | [Migrations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/migrations.md) |
@@ -83,7 +83,7 @@ let high_score_authors = AuthorPublic::filter(|a| a.score().gte(100))
 // Find all Posts whose author_id is in the high-score subquery.
 let posts = Post::objects()
     .filter(|p| p.author_id().in_visage(high_score_authors))
-    .fetch_all(&ctx)
+    .fetch_all(&mut ctx)
     .await?;
 ```
 
@@ -106,7 +106,7 @@ let logged_scores = ScoreLogPublic::filter(|s| s.score().gte(0_i32))
 // The nullable field `user.score: Option<i32>` accepts a VisageSubquery<_, i32>.
 let users = User::objects()
     .filter(|u| u.score().in_visage(logged_scores))
-    .fetch_all(&ctx)
+    .fetch_all(&mut ctx)
     .await?;
 ```
 
@@ -118,7 +118,7 @@ The same nullable predicates also work inside a **visage filter closure**, not j
 // `in_visage` (and `not_in_visage` / `*_any` / `*_all`) family is available
 // on the nullable field, accepting a VisageSubquery<_, i32>.
 let public_users = UserPublic::filter(|u| u.score().in_visage(logged_scores))
-    .fetch_all(&ctx)
+    .fetch_all(&mut ctx)
     .await?;
 ```
 
@@ -146,7 +146,7 @@ my-app/
     apps/
       vehicles/
         mod.rs              # djogi::apps! { ... }
-        models.rs           # #[derive(Model)] structs + relations
+        models.rs           # #[model(...)] structs + relations
         routes.rs           # handlers for your application stack
   build.rs                  # drift detection + migration generation
   Djogi.toml                # configuration
@@ -168,7 +168,7 @@ cargo install djogi-cli
 This installs two executables:
 
 - **`djogi`** — the canonical operator and runtime command language
-  (`djogi migrations apply`, `djogi shell`, …). This is what you run.
+  (`djogi migrations apply`, `djogi db reset`, …). This is what you run.
 - **`cargo-djogi`** — a developer convenience enabling `cargo djogi
   <subcommand>`, which builds and forwards to your workspace's
   adopter-linked `djogi` binary. It is a local-development wrapper only.
@@ -204,7 +204,7 @@ The full specification lives in [`docs/spec/`](https://github.com/TarunvirBains/
 
 | Doc | Covers |
 |---|---|
-| [Models](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/models.md) | `#[derive(Model)]`, field types, annotations |
+| [Models](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/models.md) | `#[model(...)]`, field types, annotations |
 | [Query API](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/queries.md) | QuerySet, conditions, filters |
 | [Relations](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/relations.md) | ForeignKey, ManyToMany, through models |
 | [JSONB Schema Fields](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/jsonb.md) | `Jsonb<T>`, unknown field preservation, subfield queries |
@@ -224,7 +224,7 @@ The full specification lives in [`docs/spec/`](https://github.com/TarunvirBains/
 - [Tracked fields](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/tracked-fields.md) — Dirty tracking and selective write behavior.
 - [Optimistic locking](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/optimistic-locking.md) — Version-based conflict control.
 - [Apps](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/apps.md) — Multi-app registration and shared-cluster workflows.
-- [Shell](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/shell.md) — Rhai shell trajectory and operational scripting context.
+- [Shell (planned)](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/shell.md) — design notes for the planned Rhai shell; not available in this release.
 - [Maahi](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/maahi/index.md) — Admin console and RBAC direction.
 - [Design decisions](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/decisions.md) — Long-form architecture rationale.
 - [The hypothesis](https://github.com/TarunvirBains/djogi/blob/main/docs/hypothesis.md) — Why model-first data tooling.

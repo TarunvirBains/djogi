@@ -22,7 +22,7 @@
 //! ```ignore
 //! let through_rows = PersonGroup::objects()
 //!     .filter(|f| f.person_id().eq(::djogi::relation::ForeignKey::new(self.id.clone())))
-//!     .fetch_all(&pool).await?;
+//!     .fetch_all(&mut ctx).await?;
 //! ```
 //! but only with a compile-time-known column identifier on the `{Through}Fields`
 //! handle. The trait cannot synthesise that identifier generically without
@@ -33,27 +33,31 @@
 //! So `related`, [`add_related`](ManyToMany::add_related), and
 //! [`remove_related`](ManyToMany::remove_related) are **required** methods
 //! with no default bodies. Users who hand-write an impl write a short typed
-//! body that uses the existing filter API; the upcoming `many_to_many!`
-//! macro generates these impls on behalf of the user from
-//! a single invocation:
+//! body that uses the existing filter API; the `many_to_many!` macro
+//! generates these impls on behalf of the user, one direction per
+//! invocation:
 //! ```ignore
 //! many_to_many!(Person, Group, through = PersonGroup,
 //!               this_fk = person_id, that_fk = group_id,
 //!               relation = "groups");
+//! many_to_many!(Group, Person, through = PersonGroup,
+//!               this_fk = group_id, that_fk = person_id,
+//!               relation = "members");
 //! ```
-//! That invocation stamps out both directions. Until the macro lands, the
-//! hand-written form documented on each trait method is the supported path.
+//! Each invocation stamps out one `impl ManyToMany<Target> for Source`, so
+//! call it once per direction you need. The hand-written form documented on
+//! each trait method stays available when the macro's shape does not fit.
 //! # What the inherited seal does and does not cover
 //! `ManyToMany<Target>` sits atop [`Model`], which is itself sealed via
 //! [`crate::model::__sealed::Sealed`]. The `Self: Model` supertrait bound
 //! restricts **which types can be the implementor**: a downstream crate
 //! cannot fabricate a type that satisfies the `Model` bound without going
-//! through `#[derive(Model)]` first (the sole path that emits the `Sealed`
+//! through `#[model(...)]` first (the sole path that emits the `Sealed`
 //! impl). A hand-rolled `impl Model for Hostile { ... }` fails to compile
 //! and so does a hand-rolled `impl ManyToMany<…> for Hostile`.
 //! What the inherited seal does **not** cover: the **return values** of
 //! [`this_fk`](ManyToMany::this_fk) / [`that_fk`](ManyToMany::that_fk) on a
-//! legitimate `#[derive(Model)]`-derived implementor. Nothing stops a
+//! legitimate `#[model(...)]` implementor. Nothing stops a
 //! downstream crate from writing
 //! `impl ManyToMany<Group> for Person { fn this_fk() -> &'static str { "id; DROP TABLE users --" } … }`
 //! with a real `Person` model. The seal only refuses fake `Model`s, not
@@ -61,10 +65,10 @@
 //! **Mitigation:** any consumer that pushes `Self::this_fk()` /
 //! `Self::that_fk()` into a SQL accumulator MUST first run the value
 //! through [`crate::ident::assert_plain_ident`] (or the
-//! `crate::ident::debug_assert_ident!` macro for debug-only checks). This
-//! commit ships no SQL-emitting consumer of either method, so the contract
-//! is documentary today; the upcoming `many_to_many!` macro
-//! will validate at codegen time, and any future hand-written SQL emitter
+//! `crate::ident::debug_assert_ident!` macro for debug-only checks). Djogi
+//! ships no SQL-emitting consumer of either method, so the contract is
+//! documentary today; the `many_to_many!` macro validates its identifier
+//! inputs at compile time, and any hand-written SQL emitter
 //! must follow the same rule. Without that gate the trait would be a
 //! string-based filter-bypass surface in disguise.
 //! # Where
@@ -75,8 +79,8 @@
 //! - [`QuerySet::filter`](crate::query::QuerySet::filter) — the typed
 //!   closure API hand-written / macro-generated `related()` bodies call
 //!   into.
-//! - `docs/guide/relations.md` (landing in) — user-facing
-//!   guide once the macro side lands.
+//! - `docs/guide/relations.md` — the user-facing guide, including the
+//!   `many_to_many!` macro.
 
 use crate::DjogiError;
 use crate::model::Model;
@@ -162,8 +166,8 @@ where
 
     /// Human-readable relation name, e.g. `"groups"` on
     /// `impl ManyToMany<Group> for Person`.
-    /// Used by admin / shell tooling and by the migration-differ's audit
-    /// output. Following the framework's
+    /// Used by the migration-differ's audit output (and by the planned admin
+    /// and shell tooling). Following the framework's
     /// explicit-over-implicit stance, the name is not auto-pluralised from
     /// `Target::table_name()`: you pick the accessor verb.
     const RELATION: &'static str;

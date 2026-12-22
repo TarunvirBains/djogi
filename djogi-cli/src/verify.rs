@@ -96,13 +96,11 @@ pub enum VerifyError {
     /// rather than silently degrading to the no-op sentinel — see
     /// [`load_signing_key_from_env`] documentation.
     KeyDecode(SnapshotKeyError),
-    /// Could not connect to the audit database. The URL is included
-    /// for diagnostics; the underlying error is preserved as the
+    /// Could not connect to the audit database. The URL is redacted.
+    /// The underlying error is preserved as the
     /// `Display` source.
     AuditPoolUnreachable {
-        /// The audit DB URL we attempted to connect to. Included so
-        /// operator logs surface the resolution path (env var vs.
-        /// derived from `database.url`).
+        /// Redacted audit URL retained for API compatibility.
         url: String,
         /// Underlying connection error message — the `DjogiError`
         /// types do not implement `Send + Sync` in every variant we
@@ -142,9 +140,9 @@ impl std::fmt::Display for VerifyError {
             VerifyError::KeyDecode(err) => {
                 write!(f, "DJOGI_SNAPSHOT_SIGNING_KEY: {err}")
             }
-            VerifyError::AuditPoolUnreachable { url, message } => write!(
+            VerifyError::AuditPoolUnreachable { message, .. } => write!(
                 f,
-                "audit DB at `{url}` unreachable: {message} \
+                "audit DB unreachable: {message} \
                  (set DJOGI_CRUD_LOG_URL or check Djogi.toml::database.url)",
             ),
             VerifyError::Config(message) => write!(f, "config load: {message}"),
@@ -233,17 +231,17 @@ pub async fn run(workspace: Option<PathBuf>) -> Result<ExitCode, VerifyError> {
     // Step 5 — connect to the audit DB once. Re-use one pool for every
     // snapshot's per-bucket query.
     let pool = match DjogiPool::connect(&audit_url).await {
-        Ok(p) => (audit_url.clone(), p),
+        Ok(p) => p,
         Err(e) => {
             return Err(VerifyError::AuditPoolUnreachable {
-                url: audit_url,
+                url: "<redacted>".into(),
                 message: e.to_string(),
             });
         }
     };
 
     // Version preflight on the audit DB cluster.
-    if let Err(e) = djogi::pg::preflight::check_postgres_version(&pool.1).await {
+    if let Err(e) = djogi::pg::preflight::check_postgres_version(&pool).await {
         return Err(VerifyError::Config(format!("support boundary: {e}")));
     }
 
@@ -252,8 +250,7 @@ pub async fn run(workspace: Option<PathBuf>) -> Result<ExitCode, VerifyError> {
     // inline (deterministic order is `buckets` iteration order, set
     // by `discover_filesystem_buckets`).
     let mut any_mismatch = false;
-    let (audit_url_for_log, audit_pool) = pool;
-    let mut audit_ctx = djogi::context::DjogiContext::from_pool(audit_pool);
+    let mut audit_ctx = djogi::context::DjogiContext::from_pool(pool);
 
     for bucket in &buckets {
         let snapshot = workspace
@@ -278,37 +275,31 @@ pub async fn run(workspace: Option<PathBuf>) -> Result<ExitCode, VerifyError> {
         let computed = sign_snapshot(&bytes, &key);
         let computed_hex = signature_to_hex(&computed);
 
-        let stored = match fetch_audit_signature(
-            &mut audit_ctx,
-            &bucket.database,
-            &bucket.app,
-            &audit_url_for_log,
-        )
-        .await
-        {
-            Ok(opt) => opt,
-            Err(FetchAuditError::TableAbsent) => {
-                // 42P01 — graceful skip per .
-                eprintln!(
-                    "warn: djogi_ddl_audit absent on `{audit_url_for_log}` — \
+        let stored =
+            match fetch_audit_signature(&mut audit_ctx, &bucket.database, &bucket.app).await {
+                Ok(opt) => opt,
+                Err(FetchAuditError::TableAbsent) => {
+                    // 42P01 — graceful skip per .
+                    eprintln!(
+                        "warn: djogi_ddl_audit absent on the audit database — \
                      skipping cross-check for {}/{} (snapshot at {})",
-                    bucket.database,
-                    if bucket.app.is_empty() {
-                        "_global_"
-                    } else {
-                        &bucket.app
-                    },
-                    snapshot.display()
-                );
-                continue;
-            }
-            Err(FetchAuditError::Other(message)) => {
-                return Err(VerifyError::AuditPoolUnreachable {
-                    url: audit_url_for_log.clone(),
-                    message,
-                });
-            }
-        };
+                        bucket.database,
+                        if bucket.app.is_empty() {
+                            "_global_"
+                        } else {
+                            &bucket.app
+                        },
+                        snapshot.display()
+                    );
+                    continue;
+                }
+                Err(FetchAuditError::Other(message)) => {
+                    return Err(VerifyError::AuditPoolUnreachable {
+                        url: "<redacted>".into(),
+                        message,
+                    });
+                }
+            };
 
         match stored {
             Some(stored_hex) if eq_ignore_ascii_case_hex(&stored_hex, &computed_hex) => {
@@ -421,15 +412,11 @@ enum FetchAuditError {
 /// matches but the table exists, `Err(TableAbsent)` on SQLSTATE
 /// `42P01`, and `Err(Other)` on any other failure.
 /// **Read-only.** The only SQL emitted is a single `SELECT` with
-/// positional binds. No `INSERT` / `UPDATE` / `DELETE` / DDL. The
-/// `_audit_url` parameter is unused inside the function but kept on the
-/// signature so call sites keep the URL handy for the error path
-/// without re-resolving it.
+/// positional binds. No `INSERT` / `UPDATE` / `DELETE` / DDL.
 async fn fetch_audit_signature(
     ctx: &mut djogi::context::DjogiContext,
     target_database: &str,
     app_label: &str,
-    _audit_url: &str,
 ) -> Result<Option<String>, FetchAuditError> {
     // ORDER BY id DESC LIMIT 1 picks the most recent signed row; `id`
     // is BIGSERIAL so DESC ordering matches the wall-clock ordering of
@@ -564,8 +551,8 @@ mod tests {
             "mapped Display must surface the resolver's actionable language; got: {display}",
         );
         assert!(
-            display.contains("postgres://localhost/crud_log"),
-            "mapped Display must echo the offending URL; got: {display}",
+            !display.contains("postgres://"),
+            "mapped Display must omit connection details; got: {display}",
         );
         assert!(
             display.contains("CRUD_LOG_URL"),
