@@ -144,15 +144,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relation of a lateral join, the other side of a pair join, a child joined
   by `select_related`, the region `group_by_region` joins, a CTE or a
   `VALUES` list — where such a statement keeps running unless that column
-  is encrypted. Every reference that cannot be classified fails closed: a
-  qualifier naming no relation visible there (`UnresolvedColumn`), a name
-  no visible relation exposes (`UnknownColumn`; the tsvector column
-  `#[model(fts = ...)]` generates is listed among its table's columns), a
-  bare name two relations of one query level expose, which PostgreSQL
-  rejects as ambiguous (`AmbiguousColumn`), and any string that is not a
-  column name as PostgreSQL reads one (`InvalidReference`) — a cast or
-  commented spelling, an expression, or a name PostgreSQL would truncate,
-  any of which PostgreSQL could still resolve to an encrypted column. A
+  is encrypted. On a statement that can see an encrypted column, every
+  reference that cannot be classified fails closed: a qualifier naming no
+  relation visible there (`UnresolvedColumn`), a name no visible relation
+  exposes (`UnknownColumn`; the tsvector column `#[model(fts = ...)]`
+  generates is listed among its table's columns), and a bare name two
+  relations of one query level expose, which PostgreSQL rejects as
+  ambiguous (`AmbiguousColumn`). A statement that can see none — no
+  relation at any query level drawn from a table that holds an encrypted
+  column, a proxy's table counting with its owner's columns, and none whose
+  columns cannot be classified — leaves such a name to PostgreSQL, as
+  before: an output column's alias in `ORDER BY`, a system column such as
+  `tableoid`, or a misspelling that PostgreSQL then refuses. Any string
+  that is not a column name as PostgreSQL reads one is refused on every
+  statement (`InvalidReference`) — a cast or commented spelling, an
+  expression, or a name PostgreSQL would truncate — since it can hold a
+  subquery or function call reading a table the statement never names. A
   column name is up to four parts joined by `.`, with whitespace allowed
   around each part — a name padded with spaces, `sales . region` — each
   part an unquoted identifier (an ASCII letter or underscore followed by

@@ -2164,15 +2164,16 @@ mod tests {
         fn the_source_relation_exposes_only_the_columns_its_select_projects() {
             // `__djogi_src` is `(SELECT id, label FROM tgt)`: `token` is a
             // column of the source table, not of the relation the statement
-            // copies from.
+            // copies from. With an encrypted target table in the statement,
+            // the name cannot be classified and is refused …
             let stmt = QuerySet::<TgtLabels>::new()
-                .merge_into::<Entry, _, _>(|_, _| {
-                    field::<Entry, String>("note").merge_on_eq(field::<TgtLabels, String>("label"))
+                .merge_into::<Vault, _, _>(|_, _| {
+                    field::<Vault, String>("label").merge_on_eq(field::<TgtLabels, String>("label"))
                 })
                 .when_matched_and_update(
-                    None::<MergeWhenCondition<TgtLabels, Entry>>,
+                    None::<MergeWhenCondition<TgtLabels, Vault>>,
                     vec![
-                        field::<Entry, String>("note")
+                        field::<Vault, String>("label")
                             .merge_copy_from(field::<TgtLabels, String>("token")),
                     ],
                 );
@@ -2183,6 +2184,19 @@ mod tests {
                 })) => {}
                 other => panic!("expected `__djogi_src.token` unknown, got {other:?}"),
             }
+            // … while a statement over plain tables leaves it to PostgreSQL.
+            let plain = QuerySet::<TgtLabels>::new()
+                .merge_into::<Entry, _, _>(|_, _| {
+                    field::<Entry, String>("note").merge_on_eq(field::<TgtLabels, String>("label"))
+                })
+                .when_matched_and_update(
+                    None::<MergeWhenCondition<TgtLabels, Entry>>,
+                    vec![
+                        field::<Entry, String>("note")
+                            .merge_copy_from(field::<TgtLabels, String>("token")),
+                    ],
+                );
+            assert!(plain.validate().is_ok());
         }
 
         #[test]

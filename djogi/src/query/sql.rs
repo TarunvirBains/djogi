@@ -6355,4 +6355,246 @@ mod checked_rendering_tests {
         assert!(refuses_token(view("token").__sql_for_test()));
         renders(build_visage_select(&view("label")), " ORDER BY label ASC");
     }
+
+    struct EntryView;
+    impl crate::visage_boundary::private::Sealed<Entry> for EntryView {}
+    impl crate::visage_boundary::DjogiVisageOf<Entry> for EntryView {}
+    impl crate::visage::private::Sealed for EntryView {}
+    impl crate::visage::DjogiVisage for EntryView {
+        type Model = Entry;
+        const SCOPE: &'static str = "public";
+        const COLUMNS: &'static [&'static str] = &["id", "note"];
+        const PROJECTIONS: &'static [crate::__private::ProjectionEntry] = &[];
+        const PROJECTION_LIST: &'static str = "id, note";
+    }
+
+    /// Every statement family's builders over `M` — `V` its visage — each
+    /// rendering `name` where that statement puts a caller's column name: a
+    /// filter, an ordering, a `DISTINCT ON` key, a grouping set, a pair
+    /// side's filter, a lateral subquery's filter, a set-operation arm, a
+    /// CTE consumer, a recursive walk, a VALUES join, a visage, a `MERGE`
+    /// condition and an `INSERT ... SELECT` source. Each family's verdict.
+    fn every_family<M, V>(name: &'static str) -> Vec<(&'static str, Result<(), crate::DjogiError>)>
+    where
+        M: Model<Pk = i64> + FromPgRow + crate::pg::decode::FromJoinedPgRow + 'static,
+        V: crate::visage::DjogiVisage<Model = M>,
+    {
+        use crate::query::annotate::IntoAggregateTuple;
+        use crate::query::field::FieldRef;
+        use crate::query::grouped::{GroupedAnnotatedQuerySet, GroupingMode};
+        let verdict = |result: Result<SqlAccumulator, PortablePredicateError>| {
+            result.map(|_| ()).map_err(crate::DjogiError::from)
+        };
+        let checked = |result: Result<SqlAccumulator, crate::DjogiError>| result.map(|_| ());
+        let filtered = || QuerySet::<M>::new().filter(move |_| leaf(name));
+        let sorted =
+            || QuerySet::<M>::new().order_by(move |_| vec![FieldRef::<M, String>::new(name).asc()]);
+        let keyed = || {
+            let mut qs = QuerySet::<M>::new();
+            qs.distinct = DistinctMode::On(vec![name]);
+            qs
+        };
+        let count = FieldRef::<M, i64>::new("id").count();
+        let grouped = GroupedAnnotatedQuerySet {
+            qs: QuerySet::<M>::new(),
+            keys: (),
+            grouping: GroupingMode::Sets(vec![vec![name]]),
+            aggregates: FieldRef::<M, i64>::new("id").count(),
+            having: None,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            #[cfg(feature = "spatial")]
+            spatial_source: None,
+            _k: std::marker::PhantomData,
+            _a: std::marker::PhantomData,
+        };
+        let walk = crate::query::recursive::RecursiveQuerySet::<M>::from_path(
+            crate::relation::__macro_support::__make_relation_path::<M, M>(
+                "id",
+                M::table_name(),
+                crate::relation::RelationKind::ForeignKey,
+            ),
+            1_i64,
+            crate::query::recursive::RecursiveDirection::Descendants,
+        )
+        .filter(move |_| leaf(name));
+        let values = crate::query::values::ValuesJoinedQuerySet {
+            left: filtered(),
+            values: crate::query::values::InlineValues::new(vec![(1_i64,)], "w", ("score",))
+                .expect("values"),
+            on: crate::query::values::ValuesOn::eq("id", 0),
+        };
+        let merge = QuerySet::<Entry>::new()
+            .merge_into::<M, _, _>(|_, _| {
+                FieldRef::<M, String>::new("id").merge_on_eq(FieldRef::<Entry, String>::new("note"))
+            })
+            .when_matched_and_delete(Some(crate::query::merge::MergeWhenCondition::<Entry, M> {
+                node: equals(name),
+                _marker: std::marker::PhantomData,
+            }));
+        let copied = filtered().insert_into::<Entry, _, _>(|_, _| {
+            vec![
+                FieldRef::<Entry, String>::new("note")
+                    .copy_from(FieldRef::<M, String>::new("id").as_insert_source()),
+            ]
+        });
+        let cte = QuerySet::<M>::new()
+            .with("u", QuerySet::<M>::new())
+            .expect("added")
+            .from_cte("u")
+            .expect("declared")
+            .filter(move |_| leaf(name));
+        let view = crate::query::visage_queryset::VisageQuerySet::<V>::new_for_visage(
+            M::table_name(),
+            V::PROJECTION_LIST,
+        )
+        .filter(leaf(name));
+        vec![
+            ("select filter", verdict(build_select(&filtered()))),
+            ("select ordering", verdict(build_select(&sorted()))),
+            ("select DISTINCT ON", verdict(build_select(&keyed()))),
+            ("select_related", verdict(build_select_joined(&filtered()))),
+            (
+                "in_bulk",
+                verdict(build_in_bulk_select(&filtered(), vec![1_i64])),
+            ),
+            ("count", verdict(build_count(&keyed()))),
+            ("exists", verdict(build_exists(&filtered()))),
+            (
+                "aggregate",
+                verdict(build_aggregate_select(
+                    &filtered(),
+                    &FieldRef::<M, i64>::new("id").sum().node,
+                )),
+            ),
+            (
+                "update",
+                verdict(build_update(
+                    &filtered(),
+                    &[FieldRef::<M, String>::new("id").set("x".to_string())],
+                )),
+            ),
+            ("delete", verdict(build_delete(&filtered()))),
+            (
+                "annotated",
+                checked(build_annotated_select_for_fetch(
+                    &sorted(),
+                    &count,
+                    |a, acc| a.push_columns(acc),
+                    None,
+                )),
+            ),
+            (
+                "grouping set",
+                verdict(build_grouped_annotated_select(&grouped)),
+            ),
+            (
+                "pair",
+                verdict(crate::query::joined::build_joined_select(
+                    &filtered().cross_join_with(QuerySet::<Entry>::new()),
+                    None,
+                    None,
+                )),
+            ),
+            (
+                "lateral",
+                QuerySet::<M>::new()
+                    .join_lateral(QuerySet::<Entry>::new().filter(move |_| leaf(name)))
+                    .__sql_for_test()
+                    .map(|_| ()),
+            ),
+            (
+                "set operation",
+                checked(crate::query::set_op::build_set_op_select(
+                    &filtered().union_all(QuerySet::<M>::new()),
+                )),
+            ),
+            (
+                "CTE consumer",
+                checked(crate::query::cte::build_cte_select(&cte)),
+            ),
+            (
+                "recursive walk",
+                checked(crate::query::recursive::build_recursive_select(walk)),
+            ),
+            (
+                "VALUES join",
+                verdict(crate::query::values::build_values_join_select(&values)),
+            ),
+            (
+                "visage",
+                verdict(crate::query::visage_queryset::build_visage_select(&view)),
+            ),
+            (
+                "MERGE",
+                verdict(build_merge(&merge.source, &merge.on, &merge.branches, None)),
+            ),
+            (
+                "INSERT ... SELECT",
+                verdict(build_insert_select_with_conflict(
+                    &copied.source,
+                    &copied.columns,
+                    None,
+                )),
+            ),
+        ]
+    }
+
+    /// On a statement that can see no column encrypted at rest, a name the
+    /// validation cannot classify — unknown, an output column's alias, a
+    /// system column — renders and is left to PostgreSQL, in every statement
+    /// family; with an encrypted table in the statement the same names are
+    /// refused, the encrypted column itself is refused as that column, and
+    /// text that is not a column name is refused either way.
+    #[test]
+    fn every_statement_family_leaves_unclassified_names_to_postgres_only_when_plain() {
+        let unclassified = |result: &Result<(), crate::DjogiError>| {
+            matches!(
+                result,
+                Err(crate::DjogiError::ProtectedOperand(
+                    ProtectedOperandError::UnknownColumn { .. }
+                        | ProtectedOperandError::UnresolvedColumn { .. }
+                        | ProtectedOperandError::AmbiguousColumn { .. }
+                ))
+            )
+        };
+        let mut failures = Vec::new();
+        for name in ["no_such_column", "ranked", "tableoid", "ctid"] {
+            for (family, result) in every_family::<Entry, EntryView>(name) {
+                if result.is_err() {
+                    failures.push(format!("plain {family} `{name}`: {result:?}"));
+                }
+            }
+        }
+        for (family, result) in every_family::<Vault, VaultView>("no_such_column") {
+            if !unclassified(&result) {
+                failures.push(format!("encrypted {family}: {result:?}"));
+            }
+        }
+        for (family, result) in every_family::<Vault, VaultView>("token") {
+            if !matches!(
+                result,
+                Err(crate::DjogiError::ProtectedOperand(
+                    ProtectedOperandError::EncryptedColumn {
+                        column: "token",
+                        ..
+                    }
+                ))
+            ) {
+                failures.push(format!("encrypted {family} `token`: {result:?}"));
+            }
+        }
+        for (family, result) in every_family::<Entry, EntryView>("(SELECT token FROM vaults)") {
+            if !matches!(
+                result,
+                Err(crate::DjogiError::ProtectedOperand(
+                    ProtectedOperandError::InvalidReference { .. }
+                ))
+            ) {
+                failures.push(format!("plain {family} subquery text: {result:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
 }

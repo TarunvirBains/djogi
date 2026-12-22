@@ -1243,6 +1243,15 @@ mod cluster_namespace_tests {
         StorageColumn::new("note", None, false),
     ];
     fake_storage_model!(Label, "labels", LABEL_COLUMNS);
+    /// `secret_labels`: the same, with a column encrypted at rest beside
+    /// them.
+    static SECRET_LABEL_COLUMNS: [StorageColumn; 4] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("cluster_id", None, true),
+        StorageColumn::new("note", None, false),
+        StorageColumn::new("secret", Some("aes256_gcm_v1"), true),
+    ];
+    fake_storage_model!(SecretLabel, "secret_labels", SECRET_LABEL_COLUMNS);
 
     /// `cluster_id >= 0`, rendered bare from another model's outer reference.
     fn cluster_id_nonnegative() -> Expr<bool> {
@@ -1298,22 +1307,27 @@ mod cluster_namespace_tests {
             sql.contains(") AS t GROUP BY cluster_id HAVING cluster_id >= $"),
             "{sql}"
         );
-        // … while the filter runs before clustering, over the physical table.
-        let filtered = clustered::<Entry>(
-            "note",
-            Some(Condition::Expr(cluster_id_nonnegative())),
-            None,
-        );
+        // … while the filter runs before clustering, over the physical table,
+        // which has no `cluster_id`: a table with an encrypted column refuses
+        // the name there, and a plain one leaves it to PostgreSQL.
+        let filtered = |geo| Some(Condition::Expr(cluster_id_nonnegative())).map(|f| (geo, f));
+        let (geo, filter) = filtered("label").expect("a filter");
+        let refused = clustered::<Vault>(geo, Some(filter), None);
         assert!(
             matches!(
-                filtered.check_operands(),
+                refused.check_operands(),
                 Err(ProtectedOperandError::UnknownColumn {
                     reference: "cluster_id",
                     ..
                 })
             ),
             "{:?}",
-            filtered.check_operands()
+            refused.check_operands()
+        );
+        let (geo, filter) = filtered("note").expect("a filter");
+        assert_eq!(
+            clustered::<Entry>(geo, Some(filter), None).check_operands(),
+            Ok(())
         );
         // An encrypted data column stays refused in `HAVING`.
         let encrypted = clustered::<Vault>(
@@ -1333,8 +1347,9 @@ mod cluster_namespace_tests {
             })
         ));
         // A table with its own `cluster_id` beside DBSCAN's exposes the name
-        // twice: PostgreSQL refuses it as ambiguous.
-        let twice = clustered::<Label>("note", None, Some(cluster_id_nonnegative()));
+        // twice, which PostgreSQL refuses as ambiguous: refused here too when
+        // the table holds an encrypted column, left to PostgreSQL when not.
+        let twice = clustered::<SecretLabel>("note", None, Some(cluster_id_nonnegative()));
         assert!(
             matches!(
                 twice.check_operands(),
@@ -1342,6 +1357,10 @@ mod cluster_namespace_tests {
             ),
             "{:?}",
             twice.check_operands()
+        );
+        assert_eq!(
+            clustered::<Label>("note", None, Some(cluster_id_nonnegative())).check_operands(),
+            Ok(())
         );
     }
 }

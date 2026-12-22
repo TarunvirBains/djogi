@@ -1053,20 +1053,30 @@ mod tests {
                     .is_ok()
             );
             // A foreign handle naming a column the arm's table does not
-            // declare cannot be classified, so it is refused.
+            // declare: no encrypted column is visible from the plain
+            // `ledgers` arm, so the name is PostgreSQL's to resolve or refuse
+            // there …
             let forged: QuerySet<Ledger> = QuerySet::new()
                 .filter(|_| FieldRef::<Vault, String>::new("token").eq("x".to_string()));
+            let sql = union_as::<Entry, _, _>(right.clone(), forged)
+                .__sql_for_test()
+                .expect("a plain arm leaves the name to PostgreSQL");
+            assert!(sql.contains("token = $"), "{sql}");
+            // … while an arm over a table with an encrypted column refuses a
+            // name its table does not declare.
+            let unknown: QuerySet<Vault> = QuerySet::new()
+                .filter(|_| FieldRef::<Vault, String>::new("no_such_column").eq("x".to_string()));
             assert!(
                 matches!(
-                    union_as::<Entry, _, _>(right, forged).__sql_for_test(),
+                    union_all_as::<Entry, _, _>(right, unknown).__sql_for_test(),
                     Err(DjogiError::ProtectedOperand(
                         ProtectedOperandError::UnknownColumn {
-                            reference: "token",
+                            reference: "no_such_column",
                             ..
                         }
                     ))
                 ),
-                "`ledgers` has no `token` column"
+                "`vaults` has no `no_such_column` column"
             );
         }
     }

@@ -511,13 +511,14 @@ async fn seed_letters(ctx: &mut DjogiContext) {
     }
 }
 
-fn refused_as(result: Result<impl std::fmt::Debug, DjogiError>, expected: &str) {
+/// PostgreSQL refused the statement with `sqlstate`. These models hold no
+/// column encrypted at rest, so a name the validation cannot classify is
+/// left to PostgreSQL, which resolves the SQL exactly as the validation's
+/// namespace describes it — and here finds nothing to resolve the name to.
+fn postgres_refuses(result: Result<impl std::fmt::Debug, DjogiError>, sqlstate: &str) {
     match result {
-        Err(DjogiError::ProtectedOperand(error)) => {
-            let shown = format!("{error:?}");
-            assert!(shown.starts_with(expected), "{shown}");
-        }
-        other => panic!("expected a {expected} refusal before any SQL, got {other:?}"),
+        Err(DjogiError::Db(err)) if err.code().map(|code| code.code()) == Some(sqlstate) => {}
+        other => panic!("expected PostgreSQL to refuse it ({sqlstate}), got {other:?}"),
     }
 }
 
@@ -658,8 +659,8 @@ async fn a_projected_outer_relation_exposes_only_its_projection(mut ctx: DjogiCo
         .expect("`l.id` is projected");
     assert_eq!(pairs, 6);
     // … but not `reserve`: neither the bids nor that relation expose it, so
-    // PostgreSQL could not resolve the bare name there.
-    refused_as(
+    // PostgreSQL cannot resolve the bare name there (undefined column).
+    postgres_refuses(
         AuctionTitle::objects()
             .join_lateral(correlated().filter_expr(|f| {
                 f.amount()
@@ -668,7 +669,7 @@ async fn a_projected_outer_relation_exposes_only_its_projection(mut ctx: DjogiCo
             }))
             .fetch_all(&mut ctx)
             .await,
-        "UnknownColumn",
+        "42703",
     );
     // A query on the proxy's own table sees every column the table holds.
     let mut titles: Vec<String> = AuctionTitle::objects()
@@ -691,9 +692,9 @@ async fn a_projected_outer_relation_exposes_only_its_projection(mut ctx: DjogiCo
 async fn a_bare_name_both_pair_sides_declare_is_refused(mut ctx: DjogiContext) {
     seed(&mut ctx).await;
 
-    // Both sides of a self-pair declare `reserve`: PostgreSQL would refuse
-    // the bare name as ambiguous, so it is refused before any SQL …
-    refused_as(
+    // Both sides of a self-pair declare `reserve`: PostgreSQL refuses the
+    // bare name as ambiguous …
+    postgres_refuses(
         Auction::objects()
             .self_pairs()
             .filter_left(|_| {
@@ -703,7 +704,7 @@ async fn a_bare_name_both_pair_sides_declare_is_refused(mut ctx: DjogiContext) {
             })
             .count(&mut ctx)
             .await,
-        "AmbiguousColumn",
+        "42702",
     );
     // … while the side's own handle renders `l.reserve` and runs.
     let count = Auction::objects()
@@ -750,8 +751,8 @@ async fn a_values_list_hides_the_table_named_like_it(mut ctx: DjogiContext) {
         vec![(1, "lamp".to_string()), (2, "chair".to_string())]
     );
     // The model's own table name is hidden by its alias: `xrel_auctions`
-    // reaches nothing in this statement.
-    refused_as(
+    // reaches nothing in this statement (a missing FROM-clause entry).
+    postgres_refuses(
         Auction::objects()
             .filter_expr(|_| {
                 AuctionOuterRef::reserve()
@@ -761,6 +762,6 @@ async fn a_values_list_hides_the_table_named_like_it(mut ctx: DjogiContext) {
             .join_values(ranks(), |a, v| a.id().eq_values(v.col0()))
             .count(&mut ctx)
             .await,
-        "UnresolvedColumn",
+        "42P01",
     );
 }

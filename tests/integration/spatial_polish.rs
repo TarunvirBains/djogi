@@ -764,18 +764,14 @@ async fn cluster_by_proximity_having_reads_the_materialised_cluster_id(
         .annotate(|f| f.id().count_star())
         .fetch_all(&mut ctx)
         .await;
-    assert!(
-        matches!(
-            filtered,
-            Err(DjogiError::ProtectedOperand(
-                djogi::query::ProtectedOperandError::UnknownColumn {
-                    reference: "cluster_id",
-                    ..
-                }
-            ))
-        ),
-        "{filtered:?}"
-    );
+    // The filter runs before clustering, over the physical table, which has
+    // no `cluster_id`. `stores_polish` holds no column encrypted at rest, so
+    // the name is PostgreSQL's to resolve, and it refuses it as an undefined
+    // column.
+    match &filtered {
+        Err(DjogiError::Db(err)) if err.code().map(|code| code.code()) == Some("42703") => {}
+        other => panic!("expected PostgreSQL to refuse `cluster_id` (42703), got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------

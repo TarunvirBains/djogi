@@ -89,7 +89,8 @@
 //!   nearest level that has a relation of that name, and the column must be
 //!   one that relation exposes; an outer relation of the same name is never
 //!   consulted. A qualifier naming nothing in scope fails closed with
-//!   [`ProtectedOperandError::UnresolvedColumn`].
+//!   [`ProtectedOperandError::UnresolvedColumn`] (see below for statements
+//!   that can see no encrypted column).
 //! - A bare name resolves in the nearest level where some relation exposes
 //!   it. When more than one relation of that level does, PostgreSQL refuses
 //!   it as ambiguous, and so does this validation
@@ -106,13 +107,34 @@
 //!   plain columns it adds (a `CYCLE` mark, a walk's depth); every column of
 //!   an inline `VALUES` list holds a bound value and is plain.
 //! - An outer reference carries the model it was built for, and is checked
-//!   against that model's table as a policy on the typed handle — it must
-//!   name a column of that table — and, separately, where PostgreSQL
-//!   resolves the name the statement renders.
+//!   against that model's table as a policy on the typed handle — when that
+//!   table holds an encrypted column, it must name a column the table
+//!   declares — and, separately, where PostgreSQL resolves the name the
+//!   statement renders.
 //!
 //! A table's classification comes from its `#[model]` storage record —
 //! for a proxy, its storage owner's full column set — so a column the
 //! queried model does not itself map is still known to be encrypted.
+//!
+//! # Statements that can see no encrypted column
+//!
+//! The refusals of a name that cannot be classified — `UnknownColumn`,
+//! `UnresolvedColumn`, `AmbiguousColumn` — exist to keep an encrypted
+//! column out of an operation, and a name can reach a column only through
+//! a relation the statement makes visible where the name renders. So they
+//! apply only while the statement can see a column encrypted at rest: when
+//! no relation of any query level — table, alias, joined child, derived
+//! relation, CTE declaration, `VALUES` list, lateral outer relation, the
+//! queried model's own table — is drawn from a table that holds one, and
+//! none is a relation whose columns cannot be classified, an unclassified
+//! name cannot be an encrypted column. It renders unchanged and PostgreSQL
+//! resolves or refuses it: an output column's alias in `ORDER BY`, a system
+//! column such as `tableoid`, a misspelt name (`42703`), an ambiguous one
+//! (`42702`). A relation drawn from a table that holds an encrypted column
+//! counts under any alias or projection, and a proxy's table with its
+//! owner's columns. `InvalidReference` applies on every statement: text
+//! that is not a column name can hold a subquery or a function call that
+//! reads a table the statement never names.
 //!
 //! Raw SQL fragments (`#[computed]` / `#[derived]` SQL and the lowered
 //! proxy `default_filter`, whose references `#[model]` checks at compile
@@ -228,7 +250,9 @@ pub enum ProtectedOperandError {
     /// A qualified column reference names no relation the statement makes
     /// visible where it is rendered — a table the statement aliases is
     /// visible only under its alias — or one whose columns cannot be
-    /// classified, so whether it is encrypted cannot be established.
+    /// classified, so whether it is encrypted cannot be established. Raised
+    /// only when the statement can see a column encrypted at rest; otherwise
+    /// the name is left to PostgreSQL.
     #[error(
         "column reference `{reference}` used as {usage} in a query on `{model}` (table \
          `{table}`) names no relation the statement makes visible there, so its at-rest \
@@ -246,7 +270,11 @@ pub enum ProtectedOperandError {
         usage: OperandUse,
     },
     /// A column reference names no column of the tables it can resolve to,
-    /// so what PostgreSQL would resolve it to cannot be classified.
+    /// so what PostgreSQL would resolve it to cannot be classified. Raised
+    /// only when the statement can see a column encrypted at rest (for an
+    /// outer reference, also when the model it was built for has one);
+    /// otherwise the name — an output column's alias, a system column, a
+    /// misspelling — is left to PostgreSQL.
     #[error(
         "column reference `{reference}` used as {usage} in a query on `{model}` (table \
          `{table}`) names no column of the tables in the query, so its at-rest \
@@ -269,7 +297,9 @@ pub enum ProtectedOperandError {
     /// level that decides it — a bare name two joined relations both
     /// declare, or a qualifier two relations share — so PostgreSQL would
     /// refuse it as ambiguous and its at-rest classification cannot be
-    /// established. An outer level never settles it.
+    /// established. An outer level never settles it. Raised only when the
+    /// statement can see a column encrypted at rest; otherwise PostgreSQL
+    /// refuses the name itself.
     #[error(
         "column reference `{reference}` used as {usage} in a query on `{model}` (table \
          `{table}`) is ambiguous: more than one relation the statement makes visible there \
@@ -289,8 +319,11 @@ pub enum ProtectedOperandError {
     /// A column reference is not a column name as PostgreSQL reads one —
     /// up to four dot-separated parts, each an unquoted identifier or a
     /// double-quoted one (`"..."` or `U&"..."`), whitespace allowed around
-    /// each — so it is SQL text PostgreSQL could resolve to any column. The
-    /// text is not repeated: it can carry anything.
+    /// each — so it is SQL text PostgreSQL could resolve to any column.
+    /// Raised on every statement, one that can see no encrypted column
+    /// included: such text can hold a subquery or a function call that reads
+    /// a table the statement never names. The text is not repeated: it can
+    /// carry anything.
     #[error(
         "a column reference used as {usage} in a query on `{model}` (table `{table}`) is not \
          a column name — up to four parts joined by `.`, whitespace allowed around each, each \
@@ -550,6 +583,21 @@ impl Relation {
         self.own_table
     }
 
+    /// Whether a name reaching this relation could be a column encrypted at
+    /// rest: it is drawn from a table that holds one — under any name or
+    /// projection, a proxy's table counting with its storage owner's
+    /// columns — or its columns cannot be classified at all. A `VALUES`
+    /// list holds bound values only.
+    fn may_hold_encrypted(&self) -> bool {
+        match &self.columns {
+            Columns::Table(storage) => holds_encrypted(storage),
+            Columns::Derived { storage, .. } => storage.as_ref().is_some_and(holds_encrypted),
+            #[cfg(feature = "spatial")]
+            Columns::Widened { storage, .. } => holds_encrypted(storage),
+            Columns::Opaque => true,
+        }
+    }
+
     fn find(&self, column: &str) -> Found {
         match &self.columns {
             Columns::Table(storage) => match storage.column(column) {
@@ -597,6 +645,11 @@ impl Relation {
             Columns::Opaque => Found::Opaque,
         }
     }
+}
+
+/// Whether the table `storage` describes holds a column encrypted at rest.
+fn holds_encrypted(storage: &TableStorage) -> bool {
+    crate::storage_identity::any_encrypted(storage.columns)
 }
 
 /// A CTE a statement's `WITH` clause declares: the name a `FROM` clause
@@ -796,6 +849,20 @@ impl OperandScope {
         };
         self.clone()
             .with_inner_level(vec![relation], FieldNames::Bare)
+    }
+
+    /// Whether the statement can see a column encrypted at rest from here:
+    /// whether any relation of any level — an enclosing query's included —
+    /// any CTE declared there, or the queried model's own table may hold
+    /// one ([`Relation::may_hold_encrypted`]). When none can, a name this
+    /// validation cannot classify is not an encrypted column, and is left to
+    /// PostgreSQL to resolve or refuse.
+    fn sees_encrypted(&self) -> bool {
+        holds_encrypted(&self.subject)
+            || self.levels.iter().any(|level| {
+                level.relations.iter().any(Relation::may_hold_encrypted)
+                    || level.ctes.iter().any(|cte| holds_encrypted(&cte.storage))
+            })
     }
 
     /// The CTE a `FROM` entry naming `table` reaches here, if any: the
@@ -1162,10 +1229,46 @@ fn check_resolved(
     usage: OperandUse,
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
+    classify(
+        scope,
+        scope.resolve(reference, kind),
+        reference,
+        usage,
+        null_test,
+    )
+}
+
+/// The verdict on `reference`, which resolved as `resolution` in `scope`.
+///
+/// An encrypted column is refused unless the reference is a null test's
+/// direct operand. A name that cannot be classified — no relation exposes
+/// it, its qualifier names nothing, two relations expose it, or it reaches
+/// a relation whose columns cannot be classified — is refused only while
+/// the statement can see a column encrypted at rest
+/// ([`OperandScope::sees_encrypted`]); otherwise it cannot be one, and
+/// PostgreSQL resolves or refuses it exactly as it would without this
+/// validation. Text that is not a column name is refused on every
+/// statement: it can hold a subquery or a function call that reads a table
+/// the statement never names, so no scope can vouch for it.
+fn classify(
+    scope: &OperandScope,
+    resolution: Resolution,
+    reference: &'static str,
+    usage: OperandUse,
+    null_test: NullTest,
+) -> Result<(), ProtectedOperandError> {
     let subject = scope.subject;
-    match scope.resolve(reference, kind) {
+    match resolution {
         Resolution::Column(storage, column) => encrypted(storage, column, usage, null_test),
         Resolution::Plain => Ok(()),
+        Resolution::Unknown
+        | Resolution::Unresolved
+        | Resolution::Unclassifiable
+        | Resolution::Ambiguous
+            if !scope.sees_encrypted() =>
+        {
+            Ok(())
+        }
         Resolution::Unknown => Err(ProtectedOperandError::UnknownColumn {
             model: subject.model,
             table: subject.table,
@@ -1203,48 +1306,21 @@ fn check_qualified(
     usage: OperandUse,
     null_test: NullTest,
 ) -> Result<(), ProtectedOperandError> {
-    let subject = scope.subject;
     let valid = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
     let resolution = if valid(qualifier) && valid(column) {
         scope.resolve_qualified(qualifier, Part::Name(Cow::Borrowed(column)), false)
     } else {
         Resolution::Invalid
     };
-    match resolution {
-        Resolution::Column(storage, declared) => encrypted(storage, declared, usage, null_test),
-        Resolution::Plain => Ok(()),
-        Resolution::Unknown => Err(ProtectedOperandError::UnknownColumn {
-            model: subject.model,
-            table: subject.table,
-            reference: column,
-            usage,
-        }),
-        Resolution::Unresolved | Resolution::Unclassifiable => {
-            Err(ProtectedOperandError::UnresolvedColumn {
-                model: subject.model,
-                table: subject.table,
-                reference: column,
-                usage,
-            })
-        }
-        Resolution::Ambiguous => Err(ProtectedOperandError::AmbiguousColumn {
-            model: subject.model,
-            table: subject.table,
-            reference: column,
-            usage,
-        }),
-        Resolution::Invalid => Err(ProtectedOperandError::InvalidReference {
-            model: subject.model,
-            table: subject.table,
-            usage,
-        }),
-    }
+    classify(scope, resolution, column, usage, null_test)
 }
 
 /// Check `column` — a bare name — against the table `owner` describes: the
-/// table of the model a reference was built for. The column must be one
-/// that table declares. This is a policy check on the typed handle; where
-/// the statement's SQL resolves the rendered name is checked separately.
+/// table of the model a reference was built for. When that table holds a
+/// column encrypted at rest, the column must be one the table declares; a
+/// table without one cannot have an encrypted column under an undeclared
+/// name. This is a policy check on the typed handle; where the statement's
+/// SQL resolves the rendered name is checked separately.
 fn check_owner_column(
     owner: TableStorage,
     column: &'static str,
@@ -1269,6 +1345,7 @@ fn check_owner_column(
             reference: column,
             usage,
         }),
+        Found::Opaque | Found::Missing if !holds_encrypted(&owner) => Ok(()),
         Found::Opaque | Found::Missing => Err(ProtectedOperandError::UnknownColumn {
             model: owner.model,
             table: owner.table,
@@ -2480,6 +2557,138 @@ mod tests {
                 "{unknown:?}"
             );
         }
+    }
+
+    /// A statement that can see no column encrypted at rest — at any query
+    /// level, in any relation, CTE declaration or lateral outer relation —
+    /// leaves a name it cannot classify to PostgreSQL: an unknown,
+    /// unresolved or ambiguous name there cannot be an encrypted column.
+    /// Once an encrypted column is visible, the same names are refused. Text
+    /// that is not a column name is refused either way.
+    #[test]
+    fn names_a_plain_statement_cannot_classify_are_left_to_postgres() {
+        use crate::expr::subquery::__macro_support::__make_outer_ref;
+        let plain = OperandScope::of::<Entry>();
+        let encrypted = OperandScope::of::<Vault>();
+        // Two plain relations of one level exposing `note`, and the same
+        // pair with an encrypted table beside them.
+        let both_plain = OperandScope::new(
+            Entry::__djogi_table_storage(),
+            vec![
+                Relation::model_as::<Entry>("l"),
+                Relation::model_as::<Entry>("r"),
+            ],
+            FieldNames::Bare,
+        );
+        let beside_encrypted = OperandScope::new(
+            Entry::__djogi_table_storage(),
+            vec![
+                Relation::model_as::<Entry>("l"),
+                Relation::model_as::<Entry>("r"),
+                Relation::model_as::<Vault>("v"),
+            ],
+            FieldNames::Bare,
+        );
+        let usage = OperandUse::Ordering;
+        for (scope, name) in [
+            (&plain, "no_such_column"),
+            (&plain, "entries.no_such_column"),
+            (&plain, "elsewhere.note"),
+            (&plain, "\"NOTE\""),
+            (&both_plain, "note"),
+        ] {
+            assert_eq!(check_column(scope, name, usage), Ok(()), "{name}");
+        }
+        let refused = |result: Result<(), ProtectedOperandError>| {
+            matches!(
+                result,
+                Err(ProtectedOperandError::UnknownColumn { .. }
+                    | ProtectedOperandError::UnresolvedColumn { .. }
+                    | ProtectedOperandError::AmbiguousColumn { .. })
+            )
+        };
+        for (scope, name) in [
+            (&encrypted, "no_such_column"),
+            (&encrypted, "vaults.no_such_column"),
+            (&encrypted, "elsewhere.label"),
+            (&encrypted, "\"LABEL\""),
+            (&beside_encrypted, "note"),
+        ] {
+            assert!(refused(check_column(scope, name, usage)), "{name}");
+        }
+        // An encrypted relation anywhere the name could reach decides: an
+        // enclosing query level, a CTE declaration, a proxy's physical table
+        // (which keeps its owner's encrypted columns), a derived relation
+        // drawn from such a table, or a relation that cannot be classified.
+        let inner = |outer: Vec<Relation>| {
+            OperandScope::new(Entry::__djogi_table_storage(), outer, FieldNames::Bare)
+                .with_inner_level(vec![Relation::model::<Entry>()], FieldNames::Bare)
+        };
+        let vault = Vault::__djogi_table_storage();
+        let sensitive = [
+            ("enclosing level", inner(vec![Relation::model::<Vault>()])),
+            (
+                "CTE declaration",
+                plain.clone().with_ctes(vec![CteDeclaration::new(
+                    "vault_rows",
+                    vault,
+                    &["id", "label"],
+                    Vec::new(),
+                )]),
+            ),
+            ("proxy table", OperandScope::of::<VaultLabel>()),
+            (
+                "derived relation",
+                inner(vec![Relation::derived(
+                    "l",
+                    vault,
+                    &["id", "label"],
+                    Vec::new(),
+                )]),
+            ),
+            (
+                "unclassifiable relation",
+                inner(vec![Relation::opaque("x")]),
+            ),
+        ];
+        for (shape, scope) in &sensitive {
+            assert!(
+                refused(check_column(scope, "no_such_column", usage)),
+                "{shape}"
+            );
+        }
+        // A VALUES list holds bound values only.
+        let beside_values = inner(vec![Relation::values("w", vec!["score"])]);
+        assert_eq!(
+            check_column(&beside_values, "no_such_column", usage),
+            Ok(())
+        );
+        // Not a column name: refused whatever the statement can see.
+        for scope in [&plain, &encrypted] {
+            assert!(
+                matches!(
+                    check_column(scope, "(SELECT token FROM vaults)", usage),
+                    Err(ProtectedOperandError::InvalidReference { .. })
+                ),
+                "a subquery"
+            );
+        }
+        // An outer reference built for a plain model may name a column that
+        // model's table does not declare; one built for a model with an
+        // encrypted column may not.
+        let outer = |reference: Expr<bool>, scope: &OperandScope| {
+            check_expr(scope, &reference.node, OperandUse::Predicate)
+        };
+        let unknown_plain_owner = || {
+            __make_outer_ref::<Entry, String>("no_such_column")
+                .as_expr()
+                .eq(Expr::literal("x".to_string()))
+        };
+        assert_eq!(outer(unknown_plain_owner(), &plain), Ok(()));
+        let unknown_encrypted_owner = __make_outer_ref::<Vault, String>("no_such_column")
+            .as_expr()
+            .eq(Expr::literal("x".to_string()));
+        assert!(refused(outer(unknown_encrypted_owner, &plain)));
     }
 
     /// Every spelling PostgreSQL could resolve to a column without matching

@@ -614,6 +614,19 @@ mod tests {
             OWNER_COLUMNS,
             projection = ["id", "label"]
         );
+        /// The same table with a column encrypted at rest beside them.
+        static SECRET_OWNER_COLUMNS: [crate::storage_identity::StorageColumn; 4] = [
+            crate::storage_identity::StorageColumn::new("id", None, false),
+            crate::storage_identity::StorageColumn::new("label", None, false),
+            crate::storage_identity::StorageColumn::new("extra", None, false),
+            crate::storage_identity::StorageColumn::new("secret", Some("aes256_gcm_v1"), true),
+        ];
+        fake_storage_model!(
+            SecretLabelProxy,
+            "secret_owners",
+            SECRET_OWNER_COLUMNS,
+            projection = ["id", "label"]
+        );
 
         /// A lateral join of `L` with `R` whose subquery compares the lateral
         /// outer reference to `O`'s `column` — rendered `l.<column>` — with a
@@ -710,10 +723,11 @@ mod tests {
 
         #[test]
         fn the_outer_relation_exposes_only_the_columns_its_select_projects() {
-            // `l` is `(SELECT id, label FROM owners)`: `extra` is a column of
-            // the outer model's table, but not of the relation the lateral
-            // subquery sees.
-            match lateral_of::<LabelProxy, Entry, LabelProxy>("extra").validate() {
+            // `l` is `(SELECT id, label FROM secret_owners)`: `extra` is a
+            // column of the outer model's table, but not of the relation the
+            // lateral subquery sees, so it cannot be classified there — and
+            // that table holds an encrypted column.
+            match lateral_of::<SecretLabelProxy, Entry, SecretLabelProxy>("extra").validate() {
                 Err(DjogiError::ProtectedOperand(ProtectedOperandError::UnknownColumn {
                     reference: "extra",
                     ..
@@ -721,7 +735,14 @@ mod tests {
                 other => panic!("expected `l.extra` unknown, got {other:?}"),
             }
             assert!(
-                lateral_of::<LabelProxy, Entry, LabelProxy>("label")
+                lateral_of::<SecretLabelProxy, Entry, SecretLabelProxy>("label")
+                    .validate()
+                    .is_ok()
+            );
+            // Over a table without one, PostgreSQL resolves or refuses
+            // `l.extra` itself.
+            assert!(
+                lateral_of::<LabelProxy, Entry, LabelProxy>("extra")
                     .validate()
                     .is_ok()
             );

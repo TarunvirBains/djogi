@@ -221,6 +221,21 @@ A reference that cannot be classified is refused rather than trusted:
   PostgreSQL rejects as ambiguous, whatever an outer level declares — fails
   with `ProtectedOperandError::AmbiguousColumn`.
 
+The last three refusals keep an encrypted column out of an operation, and
+a name reaches a column only through a relation the statement makes visible
+where it renders. So they apply only to a statement that can see an
+encrypted column: when no relation at any query level — a table under any
+alias, a joined child, a derived relation, a CTE declaration, a `VALUES`
+list, a lateral join's outer relation, the queried model's own table — is
+drawn from a table that holds one (a proxy's table counts with its storage
+owner's columns), and none is a relation whose columns cannot be classified,
+the name renders unchanged and PostgreSQL resolves or refuses it. A query on
+plain models can therefore order by an output column's alias, group by a
+system column such as `tableoid`, or misspell a column and get PostgreSQL's
+own error (`42703`). `InvalidReference` is the exception that applies to
+every statement: text that is not a column name can hold a subquery or a
+function call that reads a table the statement never names.
+
 These checks run before any early return too, so a `none()` queryset is
 refused the same way.
 
