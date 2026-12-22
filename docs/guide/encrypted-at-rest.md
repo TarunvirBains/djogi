@@ -230,9 +230,12 @@ list, a lateral join's outer relation, the queried model's own table — is
 drawn from a table that holds one (a proxy's table counts with its storage
 owner's columns), and none is a relation whose columns cannot be classified,
 the name renders unchanged and PostgreSQL resolves or refuses it. A query on
-plain models can therefore order by an output column's alias, group by a
-system column such as `tableoid`, or misspell a column and get PostgreSQL's
-own error (`42703`). `InvalidReference` is the exception that applies to
+plain models can therefore order by an output column's alias, or misspell a
+column and get PostgreSQL's own error (`42703`). The system columns
+PostgreSQL gives every physical table — `tableoid`, `ctid`, `xmin`, `xmax`,
+`cmin`, `cmax` — are plain columns of it on every statement, so even a table
+holding an encrypted column groups by `tableoid`; a derived relation such as
+a CTE exposes none of them. `InvalidReference` is the exception that applies to
 every statement: text that is not a column name can hold a subquery or a
 function call that reads a table the statement never names.
 

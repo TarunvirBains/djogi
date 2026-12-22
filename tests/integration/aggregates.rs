@@ -352,6 +352,34 @@ async fn grouping_sets_accept_quoted_and_qualified_column_names(mut ctx: djogi::
     assert_eq!(sums, vec![10, 20, 100, 130]);
 }
 
+/// A table's system columns group as in SQL: `tableoid` puts every row of
+/// one table in one group, `ctid` each row in its own.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn grouping_sets_reach_system_columns(mut ctx: djogi::DjogiContext) {
+    for o in [order(1, 10, "ok", 10), order(2, 20, "ok", 100)] {
+        Order::create(&mut ctx, o).await.expect("create order");
+    }
+    for spelling in ["tableoid", "orders_aggregate.tableoid", "U&\"tableoid\""] {
+        let rows: Vec<((), i64)> = Order::objects()
+            .group_by_sets(move |_| [spelling])
+            .annotate(|f| f.amount().sum())
+            .fetch_all(&mut ctx)
+            .await
+            .unwrap_or_else(|e| panic!("{spelling}: {e:?}"));
+        let sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+        assert_eq!(sums, vec![110], "{spelling}");
+    }
+    let rows: Vec<((), i64)> = Order::objects()
+        .group_by_sets(|_| ["ctid"])
+        .annotate(|f| f.amount().sum())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("group by ctid");
+    let mut sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+    sums.sort();
+    assert_eq!(sums, vec![10, 100]);
+}
+
 /// The schema and catalog parts of a qualified grouping-set column are
 /// PostgreSQL's to verify: the builder resolves the relation and column
 /// parts and leaves the rest to PostgreSQL, which refuses a schema or a

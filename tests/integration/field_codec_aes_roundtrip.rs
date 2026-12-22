@@ -2314,6 +2314,35 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
     assert_eq!(grouped.len(), 1);
 }
 
+/// PostgreSQL's system columns are plain columns of every physical table,
+/// encrypted columns beside them notwithstanding: a table holding one still
+/// groups by `tableoid` or `ctid`, however spelt.
+#[djogi::djogi_test(sync_models = [SecretBox])]
+async fn system_columns_group_a_table_with_encrypted_columns(mut ctx: djogi::DjogiContext) {
+    for label in ["one", "two"] {
+        SecretBox::create(&mut ctx, secret_box(&format!("tok-{label}"), None))
+            .await
+            .expect("create");
+    }
+    for spelling in ["tableoid", "secret_box_371.tableoid", "U&\"t\\0061bleoid\""] {
+        let grouped = SecretBox::objects()
+            .group_by_sets(move |_| [spelling])
+            .annotate(|f| f.id().count())
+            .fetch_all(&mut ctx)
+            .await
+            .unwrap_or_else(|e| panic!("{spelling}: {e:?}"));
+        let counts: Vec<i64> = grouped.into_iter().map(|(_, count)| count).collect();
+        assert_eq!(counts, vec![2], "{spelling}: one table, one group");
+    }
+    let per_row = SecretBox::objects()
+        .group_by_sets(|_| ["ctid"])
+        .annotate(|f| f.id().count())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("group by ctid");
+    assert_eq!(per_row.len(), 2, "each row its own group");
+}
+
 /// A database error formats its SQLSTATE and structural message but not
 /// the server's `DETAIL`, which quotes row values; the detail stays
 /// available through the explicit accessor.

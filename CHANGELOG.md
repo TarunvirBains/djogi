@@ -154,8 +154,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relation at any query level drawn from a table that holds an encrypted
   column, a proxy's table counting with its owner's columns, and none whose
   columns cannot be classified — leaves such a name to PostgreSQL, as
-  before: an output column's alias in `ORDER BY`, a system column such as
-  `tableoid`, or a misspelling that PostgreSQL then refuses. Any string
+  before: an output column's alias in `ORDER BY`, or a misspelling that
+  PostgreSQL then refuses. PostgreSQL's system columns (`tableoid`,
+  `ctid`, `xmin`, `xmax`, `cmin`, `cmax`) are plain columns of every
+  physical table on every statement, though not of a derived relation such
+  as a CTE. Any string
   that is not a column name as PostgreSQL reads one is refused on every
   statement (`InvalidReference`) — a cast or commented spelling, an
   expression, or a name PostgreSQL would truncate — since it can hold a

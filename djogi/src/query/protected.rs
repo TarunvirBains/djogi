@@ -100,7 +100,9 @@
 //!   surface builds names a declared column, and a synthetic column a table
 //!   physically holds — the tsvector `#[model(fts = ...)]` generates — is
 //!   listed among the table's columns.
-//! - A physical table exposes every column its storage records; a derived
+//! - A physical table exposes every column its storage records and the
+//!   system columns PostgreSQL gives every table (`tableoid`, `ctid`,
+//!   `xmin`, `xmax`, `cmin`, `cmax`), which are plain; a derived
 //!   relation — a lateral join's outer relation, a CTE, a `MERGE` source, a
 //!   recursive walk's rows, a set operation's result — exposes only the
 //!   columns it projects, classified where it takes them from, plus the
@@ -128,9 +130,8 @@
 //! queried model's own table — is drawn from a table that holds one, and
 //! none is a relation whose columns cannot be classified, an unclassified
 //! name cannot be an encrypted column. It renders unchanged and PostgreSQL
-//! resolves or refuses it: an output column's alias in `ORDER BY`, a system
-//! column such as `tableoid`, a misspelt name (`42703`), an ambiguous one
-//! (`42702`). A relation drawn from a table that holds an encrypted column
+//! resolves or refuses it: an output column's alias in `ORDER BY`, a
+//! misspelt name (`42703`), an ambiguous one (`42702`). A relation drawn from a table that holds an encrypted column
 //! counts under any alias or projection, and a proxy's table with its
 //! owner's columns. `InvalidReference` applies on every statement: text
 //! that is not a column name can hold a subquery or a function call that
@@ -602,6 +603,9 @@ impl Relation {
         match &self.columns {
             Columns::Table(storage) => match storage.column(column) {
                 Some(declared) => Found::Column(*storage, declared),
+                // PostgreSQL gives every physical table these, whatever it
+                // declares; a derived relation exposes only what it selects.
+                None if is_system_column(column) => Found::Plain,
                 None if !storage.classified => Found::Unrecorded,
                 None => Found::Missing,
             },
@@ -645,6 +649,17 @@ impl Relation {
             Columns::Opaque => Found::Opaque,
         }
     }
+}
+
+/// Whether `column` names one of the system columns PostgreSQL gives every
+/// physical table — `tableoid`, `ctid`, `xmin`, `xmax`, `cmin`, `cmax` —
+/// compared as an unquoted identifier folds. They hold row metadata, never
+/// a stored value, and no table can declare a column of the same name.
+fn is_system_column(column: &str) -> bool {
+    const SYSTEM_COLUMNS: [&str; 6] = ["tableoid", "ctid", "xmin", "xmax", "cmin", "cmax"];
+    SYSTEM_COLUMNS
+        .iter()
+        .any(|system| system.eq_ignore_ascii_case(column))
 }
 
 /// Whether the table `storage` describes holds a column encrypted at rest.
@@ -2557,6 +2572,81 @@ mod tests {
                 "{unknown:?}"
             );
         }
+    }
+
+    /// PostgreSQL gives every physical table its system columns, whatever
+    /// the table declares, and they are plain; a derived relation — a CTE,
+    /// a subquery, a `VALUES` list — exposes none. Bare, qualified and
+    /// Unicode-escaped spellings all name them.
+    #[test]
+    fn system_columns_are_plain_on_physical_tables_only() {
+        let usage = OperandUse::Grouping;
+        let own = OperandScope::of::<Vault>();
+        for name in [
+            "tableoid",
+            "ctid",
+            "xmin",
+            "xmax",
+            "cmin",
+            "cmax",
+            "TableOid",
+            "vaults.tableoid",
+            "public.vaults.ctid",
+            "U&\"tableoid\"",
+            "u&\"t\\0061bleoid\"",
+            "vaults . U&\"ctid\"",
+        ] {
+            assert_eq!(check_column(&own, name, usage), Ok(()), "{name}");
+        }
+        // Under an alias the table still has them.
+        let aliased = OperandScope::new(
+            Vault::__djogi_table_storage(),
+            vec![Relation::model_as::<Vault>("t")],
+            FieldNames::Bare,
+        );
+        assert_eq!(check_column(&aliased, "t.ctid", usage), Ok(()));
+        let unknown = |result: Result<(), ProtectedOperandError>| {
+            matches!(result, Err(ProtectedOperandError::UnknownColumn { .. }))
+        };
+        // A quoted name keeps its case: `"TABLEOID"` is no system column.
+        assert!(unknown(check_column(&own, "\"TABLEOID\"", usage)));
+        // A derived relation and a VALUES list expose none of them.
+        let vault = Vault::__djogi_table_storage();
+        let derived = OperandScope::new(
+            vault,
+            vec![Relation::derived(
+                "u",
+                vault,
+                &["id", "label", "token", "secret"],
+                Vec::new(),
+            )],
+            FieldNames::Bare,
+        );
+        assert!(unknown(check_column(&derived, "tableoid", usage)));
+        assert!(unknown(check_column(&derived, "u.ctid", usage)));
+        let beside_values = OperandScope::new(
+            vault,
+            vec![
+                Relation::model_as::<Vault>("t"),
+                Relation::values("w", vec!["score"]),
+            ],
+            FieldNames::Bare,
+        );
+        assert!(unknown(check_column(&beside_values, "w.xmin", usage)));
+        // Two physical tables of one level both have them: ambiguous.
+        let pair = OperandScope::new(
+            vault,
+            vec![
+                Relation::model_as::<Vault>("l"),
+                Relation::model_as::<Entry>("r"),
+            ],
+            FieldNames::Bare,
+        );
+        assert!(matches!(
+            check_column(&pair, "tableoid", usage),
+            Err(ProtectedOperandError::AmbiguousColumn { .. })
+        ));
+        assert_eq!(check_column(&pair, "r.tableoid", usage), Ok(()));
     }
 
     /// A statement that can see no column encrypted at rest — at any query
