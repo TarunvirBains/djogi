@@ -539,6 +539,44 @@ pub fn phase_zero_sql_for_testing(
     )
 }
 
+/// SQL that creates `role` if it is missing. With `attributes`, an existing
+/// role is altered to match them.
+///
+/// Roles belong to the whole server, so tests running in parallel share them.
+/// Without a lock, two callers can both find a role missing and both try to
+/// create it, or alter it at the same moment, and PostgreSQL rejects the loser.
+/// `pg_authid` is shared by every database on the server, so locking it also
+/// covers callers connected to other databases. An advisory lock would not,
+/// because each database has its own. The lock lasts until the surrounding
+/// transaction ends.
+fn test_role_sql(role: &str, attributes: Option<&str>) -> String {
+    let name = quoted(role);
+    let literal = sql_string_literal(role);
+    let with = attributes.map(|a| format!(" WITH {a}")).unwrap_or_default();
+    let alter = attributes
+        .map(|a| format!("ELSE ALTER ROLE {name} WITH {a}; "))
+        .unwrap_or_default();
+    format!(
+        "DO $djogi_test_role$ BEGIN \
+         LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE; \
+         IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = {literal}) \
+         THEN CREATE ROLE {name}{with}; \
+         {alter}END IF; \
+         END $djogi_test_role$"
+    )
+}
+
+/// Create a server-wide role for a test if it does not exist yet.
+///
+/// Use this instead of writing `CREATE ROLE` in a test: it is safe when other
+/// tests create the same role at the same time. The connected role must be a
+/// superuser.
+#[doc(hidden)]
+pub async fn ensure_test_role(ctx: &mut DjogiContext, role: &str) -> Result<(), DjogiError> {
+    crate::context::validate_role_name(role)?;
+    ctx.batch_execute(&test_role_sql(role, None)).await
+}
+
 /// Open a [`DjogiContext`] backed by a pool that authenticates as a
 /// non-superuser cluster role on the per-test database carried by
 /// `cleanup`.
@@ -555,13 +593,14 @@ pub fn phase_zero_sql_for_testing(
 /// NOCREATEROLE NOREPLICATION NOBYPASSRLS` role — so RLS is
 /// observable end-to-end through the typed surface.
 /// # Lifecycle
-/// 1. Connect to the admin database via `cleanup`'s admin URL.
+/// 1. Connect to the per-test database as the admin role from `cleanup`'s
+///    URL, which must be a superuser, and open a transaction that locks the
+///    server's role table so parallel callers take turns.
 /// 2. Idempotently `CREATE ROLE …` (or `ALTER ROLE …` if it pre-exists)
 ///    so attributes always match the intended shape, even if a previous
 ///    process drifted them.
-/// 3. Reconnect to the per-test database (same admin URL with the path
-///    component swapped to `cleanup.db_name()`) and grant the role
-///    access to every existing object in `public`:
+/// 3. Grant the role access to every existing object in `public`, then
+///    commit:
 /// - `GRANT CONNECT ON DATABASE …`
 /// - `GRANT USAGE ON SCHEMA public`
 /// - `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public`
@@ -600,8 +639,10 @@ pub async fn connect_test_db_as_non_superuser(
     let test_admin_url = replace_db_in_url(&cleanup.admin_url, &cleanup.db_name)?;
     let non_super_url = build_non_superuser_url(&cleanup.admin_url, &cleanup.db_name)?;
 
-    // ── Step 1 — open the admin connection for cluster-level role work ─────
-    let (admin_client, admin_conn) = tokio_postgres::connect(&cleanup.admin_url, NoTls)
+    // ── Step 1 — open one admin transaction on the per-test database ────────
+    // The role and its grants share a transaction, so dropping this future
+    // part-way rolls everything back.
+    let (mut client, connection) = tokio_postgres::connect(&test_admin_url, NoTls)
         .await
         .map_err(|e| {
             DjogiError::Db(DbError::other(format!(
@@ -609,70 +650,34 @@ pub async fn connect_test_db_as_non_superuser(
             )))
         })?;
     tokio::spawn(async move {
-        if let Err(e) = admin_conn.await {
+        if let Err(e) = connection.await {
             eprintln!("[djogi_test] non-superuser admin connection error: {e}");
         }
     });
-
-    // ── Step 2 — idempotent role bootstrap ──────────────────────────────────
-    // The `pg_roles` lookup uses parameter binding (no SQL composition with
-    // user-controlled data). The role / password constants are compile-time
-    // ASCII identifiers, but we still route them through the dedicated
-    // identifier and string-literal escapers (`quoted` /
-    // `sql_string_literal`) so the SQL composition stays robust if anyone
-    // later widens the constants.
-    let role_exists: bool = admin_client
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
-            &[&TEST_NON_SUPERUSER_ROLE],
-        )
-        .await
-        .map_err(|e| {
-            DjogiError::Db(DbError::other(format!(
-                "non-superuser role lookup failed: {e}"
-            )))
-        })?
-        .get(0);
-
-    let role_quoted = quoted(TEST_NON_SUPERUSER_ROLE);
-    let password_literal = sql_string_literal(TEST_NON_SUPERUSER_PASSWORD);
-    let role_sql = if role_exists {
-        // Re-assert attributes + password: a prior test process may have
-        // ALTERed the role into a different shape. Setting NOSUPERUSER
-        // NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION explicitly
-        // closes the bypass surface even if some external tooling tried to
-        // promote the role.
-        format!(
-            "ALTER ROLE {role_quoted} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE \
-             NOREPLICATION NOBYPASSRLS PASSWORD {password_literal}"
-        )
-    } else {
-        format!(
-            "CREATE ROLE {role_quoted} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE \
-             NOREPLICATION NOBYPASSRLS PASSWORD {password_literal}"
-        )
-    };
-    admin_client.batch_execute(&role_sql).await.map_err(|e| {
+    let tx = client.transaction().await.map_err(|e| {
         DjogiError::Db(DbError::other(format!(
-            "non-superuser role provisioning failed: {e}"
+            "non-superuser setup transaction failed: {e}"
         )))
     })?;
-    drop(admin_client);
 
-    // ── Step 3 — connect to the per-test DB and grant access ────────────────
-    let (test_admin_client, test_admin_conn) = tokio_postgres::connect(&test_admin_url, NoTls)
+    // ── Step 2 — create the role, or restore its attributes ─────────────────
+    // An earlier test process may have altered the role. Naming every
+    // attribute closes the row-security bypass even if something promoted it.
+    let role_quoted = quoted(TEST_NON_SUPERUSER_ROLE);
+    let password_literal = sql_string_literal(TEST_NON_SUPERUSER_PASSWORD);
+    let attributes = format!(
+        "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS \
+         PASSWORD {password_literal}"
+    );
+    tx.batch_execute(&test_role_sql(TEST_NON_SUPERUSER_ROLE, Some(&attributes)))
         .await
         .map_err(|e| {
             DjogiError::Db(DbError::other(format!(
-                "non-superuser test-db admin connect failed: {e}"
+                "non-superuser role provisioning failed: {e}"
             )))
         })?;
-    tokio::spawn(async move {
-        if let Err(e) = test_admin_conn.await {
-            eprintln!("[djogi_test] non-superuser test-db admin connection error: {e}");
-        }
-    });
 
+    // ── Step 3 — grant access to the per-test database ──────────────────────
     let db_quoted = quoted(&cleanup.db_name);
     let grants_sql = format!(
         "GRANT CONNECT ON DATABASE {db_quoted} TO {role_quoted};\n\
@@ -681,11 +686,15 @@ pub async fn connect_test_db_as_non_superuser(
          GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO {role_quoted};\n\
          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {role_quoted};"
     );
-    test_admin_client
-        .batch_execute(&grants_sql)
+    tx.batch_execute(&grants_sql)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("non-superuser grants failed: {e}"))))?;
-    drop(test_admin_client);
+    tx.commit().await.map_err(|e| {
+        DjogiError::Db(DbError::other(format!(
+            "non-superuser setup commit failed: {e}"
+        )))
+    })?;
+    drop(client);
 
     // ── Step 4 — open a non-superuser pool against the per-test database ────
     let pool = DjogiPool::connect(&non_super_url).await?;
@@ -1626,8 +1635,45 @@ async fn execute_plan(
 mod tests {
     use super::{
         TEST_NON_SUPERUSER_PASSWORD, TEST_NON_SUPERUSER_ROLE, build_non_superuser_url,
-        replace_db_in_url, sql_string_literal, validate_extension_name,
+        connect_test_db_as_non_superuser, replace_db_in_url, sql_string_literal,
+        validate_extension_name,
     };
+    use std::time::Duration;
+
+    /// A role change in progress on another database holds `ROW EXCLUSIVE` on
+    /// `pg_authid`. The helper must wait for it, then finish.
+    #[tokio::test]
+    async fn non_superuser_setup_waits_for_role_changes_in_other_databases() {
+        let (cleanup, _admin_ctx) = setup_test_db().await.expect("create the test database");
+        let (mut other, connection) =
+            tokio_postgres::connect(&cleanup.admin_url, tokio_postgres::NoTls)
+                .await
+                .expect("connect to the admin database");
+        tokio::spawn(connection);
+        let role_change = other.transaction().await.expect("begin");
+        role_change
+            .batch_execute("LOCK TABLE pg_catalog.pg_authid IN ROW EXCLUSIVE MODE")
+            .await
+            .expect("hold the lock a role change takes");
+
+        let mut setup = Box::pin(connect_test_db_as_non_superuser(&cleanup));
+        let waited = tokio::time::timeout(Duration::from_secs(1), &mut setup)
+            .await
+            .is_err();
+        role_change.rollback().await.expect("release the lock");
+        let finished = if waited {
+            Some(tokio::time::timeout(Duration::from_secs(30), setup).await)
+        } else {
+            drop(setup);
+            None
+        };
+        let succeeded = matches!(finished, Some(Ok(Ok(_))));
+        drop(finished);
+        teardown_test_db(cleanup).await;
+
+        assert!(waited, "setup must wait for the other role change");
+        assert!(succeeded, "setup must finish once the other change ends");
+    }
 
     #[test]
     fn replace_db_preserves_host_and_port() {

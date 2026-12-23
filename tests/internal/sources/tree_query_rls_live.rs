@@ -37,18 +37,9 @@ async fn setup_tenant_tree_node(ctx: &mut DjogiContext) {
     .await
     .expect("create RLS policy");
 
-    let role_exists: bool = ctx
-        .raw_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'djogi_rls_test_user')",
-            &[],
-        )
+    djogi::testing::ensure_test_role(ctx, "djogi_rls_test_user")
         .await
-        .expect("check role");
-    if !role_exists {
-        ctx.raw_ddl("CREATE ROLE djogi_rls_test_user")
-            .await
-            .expect("create role");
-    }
+        .expect("create role");
     ctx.raw_execute(
         "GRANT SELECT, INSERT ON tree_tenant_node TO djogi_rls_test_user",
         &[],
