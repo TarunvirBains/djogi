@@ -300,6 +300,35 @@ async fn atomic_reports_a_transaction_aborted_by_a_handled_error(mut ctx: djogi:
     assert_aborted_commit(&mut ctx, result, &committed).await;
 }
 
+/// An aborted scope leaves the parent's tenant trackers reset, like every
+/// other way an `atomic(&mut pool_ctx)` scope ends: the tenant was set on
+/// the scope's own connection, which the parent does not keep.
+#[djogi::djogi_test(sync_models = [TxKey])]
+async fn an_aborted_atomic_scope_resets_the_parents_tenant_trackers(mut ctx: djogi::DjogiContext) {
+    ctx.set_tenant("stale")
+        .await
+        .expect("prime the parent's tenant trackers");
+    assert!(ctx.tenant_set, "parent tracker should be primed");
+    assert_eq!(ctx.applied_tenant_id(), Some("stale"));
+
+    let committed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&committed);
+    let result = atomic(&mut ctx, |tx| Box::pin(handle_a_failed_statement(tx, flag))).await;
+    match &result {
+        Err(DjogiError::Db(e)) => assert_eq!(e.code().map(|c| c.code()), Some("25P02"), "{e}"),
+        other => panic!("expected the aborted transaction's error, got {other:?}"),
+    }
+    assert!(
+        !ctx.tenant_set,
+        "an aborted scope must clear the parent's tenant_set tracker"
+    );
+    assert_eq!(
+        ctx.applied_tenant_id(),
+        None,
+        "an aborted scope must clear the parent's applied_tenant_id tracker"
+    );
+}
+
 #[djogi::djogi_test(sync_models = [TxKey])]
 async fn atomic_with_reports_a_transaction_aborted_by_a_handled_error(
     mut ctx: djogi::DjogiContext,

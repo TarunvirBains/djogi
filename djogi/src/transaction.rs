@@ -222,24 +222,25 @@ impl<'a> PoolContextAtomicGuard<'a> {
         self.inner.rollback().await
     }
 
+    /// Copy the scope's auth state to the parent after a commit. The
+    /// parent's tenant trackers are reset by `Drop`, as on every other exit.
     fn propagate_success_to_parent(&mut self) {
         let auth_after = self.tx_ctx_mut().auth.clone();
         let tenant_scope_suppressed_after = self.tx_ctx_mut().tenant_scope_suppressed;
         self.parent_ctx.auth = auth_after;
         self.parent_ctx.tenant_scope_suppressed = tenant_scope_suppressed_after;
-        clear_pool_context_transaction_trackers(self.parent_ctx);
-    }
-
-    fn clear_parent_trackers(&mut self) {
-        clear_pool_context_transaction_trackers(self.parent_ctx);
     }
 }
 
 impl Drop for PoolContextAtomicGuard<'_> {
     fn drop(&mut self) {
-        if !self.inner.clean {
-            clear_pool_context_transaction_trackers(self.parent_ctx);
-        }
+        // However the scope ends — committed, aborted, poisoned, rolled
+        // back, panicked, cancelled, or failed at `BEGIN` — the parent's
+        // tenant trackers are reset: the tenant was set on the scope's own
+        // connection, which the parent does not keep. This does not depend
+        // on `inner.clean`, which says only whether that connection may go
+        // back to the pool.
+        clear_pool_context_transaction_trackers(self.parent_ctx);
     }
 }
 
@@ -805,18 +806,13 @@ where
         .catch_unwind()
         .await;
 
+    // Every arm leaves the parent's tenant trackers to the guard's `Drop`.
     match result {
-        Ok(Ok(value)) => match guard.commit().await {
-            Ok(()) => {
-                guard.propagate_success_to_parent();
-                Ok(value)
-            }
-            Err(err @ DjogiError::TransactionPoisoned { .. }) => {
-                guard.clear_parent_trackers();
-                Err(err)
-            }
-            Err(err) => Err(err),
-        },
+        Ok(Ok(value)) => {
+            guard.commit().await?;
+            guard.propagate_success_to_parent();
+            Ok(value)
+        }
         Ok(Err(err)) => {
             if let Err(rb_err) = guard.rollback().await {
                 tracing::error!(
@@ -824,7 +820,6 @@ where
                     "atomic: rollback after closure Err failed; returning closure err",
                 );
             }
-            guard.clear_parent_trackers();
             Err(err)
         }
         Err(panic_payload) => {
@@ -834,7 +829,6 @@ where
                     "atomic: rollback after closure panic failed; resuming panic",
                 );
             }
-            guard.clear_parent_trackers();
             resume_unwind(panic_payload);
         }
     }
