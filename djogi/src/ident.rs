@@ -549,6 +549,22 @@ pub(crate) fn is_unquoted_sql_identifier(name: &str) -> bool {
     }
 }
 
+/// `name` as PostgreSQL reads an identifier: its longest prefix of at most
+/// 63 bytes that ends on a character boundary. PostgreSQL truncates a
+/// longer identifier the same way (with a notice), so two names that agree
+/// on that prefix name the same relation or column.
+pub(crate) fn as_postgres_reads(name: &str) -> &str {
+    if name.len() <= MAX_IDENT_LEN {
+        return name;
+    }
+    let mut end = MAX_IDENT_LEN;
+    // Index 0 is always a character boundary, so this stops.
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +657,22 @@ mod tests {
         // confusable" attack surface.
         assert!(try_assert("café").is_err());
         assert!(try_assert("naïve").is_err());
+    }
+
+    /// PostgreSQL keeps the longest prefix of an identifier that fits in
+    /// 63 bytes and ends on a character boundary.
+    #[test]
+    fn as_postgres_reads_truncates_on_a_character_boundary() {
+        let fits = format!("{}é", "a".repeat(61));
+        assert_eq!(fits.len(), 63);
+        assert_eq!(as_postgres_reads(&fits), fits);
+        let split = format!("{}é", "a".repeat(62));
+        assert_eq!(as_postgres_reads(&split), "a".repeat(62));
+        let exact = "b".repeat(63);
+        assert_eq!(as_postgres_reads(&exact), exact);
+        let long = "c".repeat(70);
+        assert_eq!(as_postgres_reads(&long), "c".repeat(63));
+        assert_eq!(as_postgres_reads(""), "");
     }
 
     #[test]

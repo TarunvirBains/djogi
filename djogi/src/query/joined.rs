@@ -1433,9 +1433,16 @@ pub(crate) fn push_aliased_columns<M: Model + crate::pg::decode::FromPgRow>(
         acc.push_sql(".");
         acc.push_sql(col);
         acc.push_sql(" AS ");
-        acc.push_sql(prefix);
-        acc.push_sql(col);
+        acc.push_sql(&pair_column_alias(prefix, col));
     }
+}
+
+/// The alias `column` renders under in a pair's derived table: `prefix`
+/// (`l_` / `r_`, empty for a model's own columns) followed by the column
+/// name. PostgreSQL keeps only the first 63 bytes of a longer alias
+/// ([`crate::ident::as_postgres_reads`]).
+pub(crate) fn pair_column_alias(prefix: &str, column: &str) -> String {
+    format!("{prefix}{column}")
 }
 
 /// Emit the two `LEFT JOIN <closure_table>` clauses for a closure-pair

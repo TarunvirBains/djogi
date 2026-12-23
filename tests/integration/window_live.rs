@@ -19,6 +19,17 @@ pub struct RankLabel {
     pub ranked: i64,
 }
 
+/// A model whose column name is 62 bytes long: a pair side renders it as a
+/// 64-byte alias, which PostgreSQL truncates to 63.
+#[model(table = "long_named_elephants", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct LongNamedElephant {
+    pub a_column_name_long_enough_that_its_pair_alias_gets_truncated_x: String,
+}
+
+/// What PostgreSQL keeps of the `l_` alias of `LongNamedElephant`'s column.
+const TRUNCATED_L: &str = "l_a_column_name_long_enough_that_its_pair_alias_gets_truncated_";
+
 fn elephant(herd_id: i64, score: i64, label: &str) -> WindowElephant {
     WindowElephant {
         id: djogi::HeerId::from_i64(0).expect("HeerId sentinel"),
@@ -225,5 +236,27 @@ async fn a_colliding_qualify_alias_is_refused_on_empty_input(mut ctx: djogi::Djo
             assert!(message.contains("l_score"), "{message}");
         }
         other => panic!("expected the `l_score` qualify refused on none(), got {other:?}"),
+    }
+}
+
+/// The pair terminal compares a qualify alias with the pair's column
+/// aliases as PostgreSQL reads them, truncated to 63 bytes, before its
+/// empty-input return.
+#[djogi::djogi_test(sync_models = [LongNamedElephant])]
+async fn a_qualify_alias_matching_a_truncated_pair_column_is_refused_on_empty_input(
+    mut ctx: djogi::DjogiContext,
+) {
+    let refused = LongNamedElephant::objects()
+        .none()
+        .self_pairs()
+        .annotate(|_, _| RowNumber::new().alias("rank"))
+        .qualify(move |_| RowNumber::new().alias(TRUNCATED_L).lte(1))
+        .fetch_all(&mut ctx)
+        .await;
+    match refused {
+        Err(djogi::DjogiError::Validation(message)) => {
+            assert!(message.contains(TRUNCATED_L), "{message}");
+        }
+        other => panic!("expected the truncated pair alias refused on none(), got {other:?}"),
     }
 }

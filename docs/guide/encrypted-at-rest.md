@@ -160,7 +160,8 @@ gets SQL with an operand this check refuses. That covers operand validation
 only: a terminal's structural and eligibility checks, such as refusing an
 explicit ordering on a bulk update or delete, are separate and stay in the
 terminal. A `qualify` condition whose alias names a column of the
-rows it filters is refused (`DjogiError::Validation`) by the terminal, before
+rows it filters — compared as PostgreSQL reads both names, truncated to 63
+bytes — is refused (`DjogiError::Validation`) by the terminal, before
 any early return for an empty input, and again by the builder before it
 renders any of the statement. A portable
 filter — a cache boundary or a delta refresh — and a delta refresh's

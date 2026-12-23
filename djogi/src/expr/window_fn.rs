@@ -87,9 +87,12 @@ impl QualifyCondition {
     /// each of `columns` under `prefix` (empty for a model's own columns,
     /// `l_` / `r_` for a pair side's). The outer `WHERE` names the alias
     /// bare, so such a column — ciphertext included — would be compared
-    /// instead of a window annotation. A condition built from a window
-    /// function outside the annotation tuple can carry any alias, so the
-    /// tuple's own alias checks do not cover it. Every terminal that
+    /// instead of a window annotation. Both names are compared as
+    /// PostgreSQL reads them: ASCII case-insensitively and truncated to 63
+    /// bytes, so a pair alias longer than that (`l_` and a 62-byte column)
+    /// matches the alias PostgreSQL actually gives the column. A condition
+    /// built from a window function outside the annotation tuple can carry
+    /// any alias, so the tuple's own alias checks do not cover it. Every terminal that
     /// renders a qualify wrap runs this before any SQL, and the builder that
     /// renders the wrap runs it again.
     ///
@@ -102,11 +105,10 @@ impl QualifyCondition {
         prefix: &str,
         columns: &[&str],
     ) -> Result<(), crate::DjogiError> {
-        let (alias, prefix_bytes) = (self.alias.as_bytes(), prefix.as_bytes());
+        let alias = crate::ident::as_postgres_reads(self.alias);
         let names_a_column = columns.iter().any(|column| {
-            alias.len() == prefix_bytes.len() + column.len()
-                && alias[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
-                && alias[prefix_bytes.len()..].eq_ignore_ascii_case(column.as_bytes())
+            let rendered = crate::query::joined::pair_column_alias(prefix, column);
+            alias.eq_ignore_ascii_case(crate::ident::as_postgres_reads(&rendered))
         });
         if names_a_column {
             return Err(crate::DjogiError::Validation(format!(
@@ -378,10 +380,12 @@ macro_rules! define_window_rank_fn {
             /// used by qualify lowering; `__djogi_agg_N` would collide with
             /// the aggregate-tuple slot aliases used by row decode).
             /// An alias must not name a column of the queried rows either —
-            /// the outer `WHERE <alias>` would then read that column instead
-            /// of the window output. [`alias`](Self::alias) cannot check that,
-            /// because it does not know the eventual model; a `qualify`
-            /// condition carrying such an alias is refused with
+            /// compared as PostgreSQL reads both names, truncated to 63
+            /// bytes — since the outer `WHERE <alias>` would then read that
+            /// column instead of the window output. [`alias`](Self::alias)
+            /// cannot check that, because it does not know the eventual
+            /// model; a `qualify` condition carrying such an alias is
+            /// refused with
             /// [`DjogiError::Validation`](crate::DjogiError::Validation) when
             /// the query runs, by its terminal and again by the builder that
             /// renders the outer `WHERE`.
@@ -583,6 +587,14 @@ macro_rules! impl_zero_arg_f64_window {
             }
 
             /// Set the output alias. Required before SQL emission.
+            /// # Panics
+            /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
+            /// than PostgreSQL's usable identifier length, outside the
+            /// unquoted-identifier grammar, a reserved keyword, or starting
+            /// with the `__djogi_` prefix. A `qualify` condition whose alias
+            /// names a column of the queried rows, compared as PostgreSQL
+            /// reads both names, is refused when the query runs, as
+            /// [`RowNumber::alias`] describes.
             #[must_use = "window functions are immutable builders - use the returned value"]
             pub fn alias(mut self, alias: &'static str) -> Self {
                 crate::ident::assert_user_supplied_ident(alias, "window_alias");
@@ -727,6 +739,14 @@ impl NtileWindow {
     }
 
     /// Set the output alias.
+    /// # Panics
+    /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
+    /// than PostgreSQL's usable identifier length, outside the
+    /// unquoted-identifier grammar, a reserved keyword, or starting
+    /// with the `__djogi_` prefix. A `qualify` condition whose alias
+    /// names a column of the queried rows, compared as PostgreSQL
+    /// reads both names, is refused when the query runs, as
+    /// [`RowNumber::alias`] describes.
     #[must_use = "window functions are immutable builders - use the returned value"]
     pub fn alias(mut self, alias: &'static str) -> Self {
         crate::ident::assert_user_supplied_ident(alias, "window_alias");
@@ -824,6 +844,14 @@ macro_rules! define_column_arg_window_fn {
             }
 
             /// Set the output alias.
+            /// # Panics
+            /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
+            /// than PostgreSQL's usable identifier length, outside the
+            /// unquoted-identifier grammar, a reserved keyword, or starting
+            /// with the `__djogi_` prefix. A `qualify` condition whose alias
+            /// names a column of the queried rows, compared as PostgreSQL
+            /// reads both names, is refused when the query runs, as
+            /// [`RowNumber::alias`] describes.
             #[must_use = "window functions are immutable builders - use the returned value"]
             pub fn alias(mut self, alias: &'static str) -> Self {
                 crate::ident::assert_user_supplied_ident(alias, "window_alias");
@@ -961,6 +989,14 @@ macro_rules! impl_lead_lag {
             }
 
             /// Set the output alias.
+            /// # Panics
+            /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
+            /// than PostgreSQL's usable identifier length, outside the
+            /// unquoted-identifier grammar, a reserved keyword, or starting
+            /// with the `__djogi_` prefix. A `qualify` condition whose alias
+            /// names a column of the queried rows, compared as PostgreSQL
+            /// reads both names, is refused when the query runs, as
+            /// [`RowNumber::alias`] describes.
             #[must_use = "window functions are immutable builders - use the returned value"]
             pub fn alias(mut self, alias: &'static str) -> Self {
                 crate::ident::assert_user_supplied_ident(alias, "window_alias");
@@ -1063,6 +1099,14 @@ impl<V> NthValueWindow<V> {
     }
 
     /// Set the output alias.
+    /// # Panics
+    /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
+    /// than PostgreSQL's usable identifier length, outside the
+    /// unquoted-identifier grammar, a reserved keyword, or starting
+    /// with the `__djogi_` prefix. A `qualify` condition whose alias
+    /// names a column of the queried rows, compared as PostgreSQL
+    /// reads both names, is refused when the query runs, as
+    /// [`RowNumber::alias`] describes.
     #[must_use = "window functions are immutable builders - use the returned value"]
     pub fn alias(mut self, alias: &'static str) -> Self {
         crate::ident::assert_user_supplied_ident(alias, "window_alias");
@@ -1196,6 +1240,59 @@ mod qualify_alias_tests {
             let _ = LeadWindow::<String>::new(note()).alias(alias);
             let _ = NthValueWindow::<String>::new(note(), 2).alias(alias);
         }
+    }
+
+    /// `l_` and 61 bytes: what PostgreSQL keeps of `l_` and a 62-byte
+    /// column name.
+    const TRUNCATED_L: &str = concat!(
+        "l_",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    const TRUNCATED_L_UPPER: &str = concat!(
+        "L_",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    );
+    const TRUNCATED_R: &str = concat!(
+        "r_",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    /// 63 bytes that differ from the truncated `l_` alias in the last one.
+    const NEAR_MISS_L: &str = concat!(
+        "l_",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "b"
+    );
+
+    /// A pair side renders a 62-byte column as a 64-byte alias, which
+    /// PostgreSQL truncates to 63 bytes; a qualify alias equal to the
+    /// truncated name reads that column.
+    #[test]
+    fn a_qualify_alias_matching_a_truncated_pair_column_is_refused() {
+        let column = "a".repeat(62);
+        let columns = [column.as_str()];
+        for alias in [TRUNCATED_L, TRUNCATED_L_UPPER] {
+            assert!(
+                rank_lte(alias)
+                    .check_alias_names_no_column("l_", &columns)
+                    .is_err(),
+                "{alias}"
+            );
+        }
+        assert!(
+            rank_lte(TRUNCATED_R)
+                .check_alias_names_no_column("r_", &columns)
+                .is_err()
+        );
+        assert!(
+            rank_lte(TRUNCATED_R)
+                .check_alias_names_no_column("l_", &columns)
+                .is_ok()
+        );
+        assert!(
+            rank_lte(NEAR_MISS_L)
+                .check_alias_names_no_column("l_", &columns)
+                .is_ok()
+        );
     }
 
     #[test]
