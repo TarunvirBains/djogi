@@ -69,7 +69,18 @@ pub enum OrderDir {
 ///    with the column / table validators.
 ///    Returns `Err` with a span-precise diagnostic on the offending span
 ///    when the identifier shape is wrong.
+///
+/// `Self` is refused too: a proxy maps another model's table, and the
+/// storage metadata it inherits from its parent would refer back to the
+/// proxy itself.
 pub fn validate_proxy_for_ident(ident: &syn::Ident) -> syn::Result<()> {
+    if ident == "Self" {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "a proxy maps another model's table; name that model (or an alias of it) in \
+             `proxy_for`",
+        ));
+    }
     let s = ident.to_string();
     let bytes = s.as_bytes();
 
@@ -263,6 +274,26 @@ mod tests {
     fn validates_simple_parent_ident() {
         let id: syn::Ident = parse2(quote! { Vehicle }).unwrap();
         assert!(validate_proxy_for_ident(&id).is_ok());
+    }
+
+    /// `proxy_for = Self` names the proxy itself, whose storage it would
+    /// have to inherit from itself: refused at the attribute.
+    #[test]
+    fn proxy_for_refuses_self() {
+        // `syn` parses `Self` only as a path segment, as the attribute
+        // parser receives it, so the token is built directly.
+        let id = syn::Ident::new("Self", proc_macro2::Span::call_site());
+        let err = validate_proxy_for_ident(&id).expect_err("`Self` is refused");
+        assert!(
+            err.to_string()
+                .contains("name that model (or an alias of it) in `proxy_for`"),
+            "{err}"
+        );
+        let attrs = crate::model::attrs::ModelAttrs::parse(quote! {
+            table = "items",
+            proxy_for = Self
+        });
+        assert!(attrs.is_err(), "the attribute parser refuses it too");
     }
 
     /// Underscore start is permitted (mirrors Postgres unquoted-ident

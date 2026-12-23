@@ -63,7 +63,8 @@ The proxy declares the **same** table name + a `proxy_for = ParentType`
 attribute. `ParentType` is a single type name in scope — the parent itself,
 or an import or type alias of it (`use fleet::Vehicle as Base;`,
 `type Base = fleet::Vehicle;`); the proxy records the model the name
-resolves to. Field declarations mirror the parent (proxies and parents share
+resolves to. `proxy_for = Self` is refused: a proxy maps another model's
+table. Field declarations mirror the parent (proxies and parents share
 storage; the field shape must match):
 
 ```rust
