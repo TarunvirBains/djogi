@@ -20,10 +20,11 @@ services:
       POSTGRES_DB: djogi_test
     volumes:
       # PostgreSQL 18 and later keep the cluster in a version-specific directory
-      # under /var/lib/postgresql. A volume that holds a cluster from an older
-      # major version is not reused and the image can refuse to start on it: give
-      # the service a new named volume for a fresh cluster, or migrate the old
-      # data with a supported major-upgrade procedure.
+      # under /var/lib/postgresql. The PostgreSQL 19 image does not start on a
+      # volume that holds a PostgreSQL 18 cluster: it exits with an error that
+      # names the old data directory and leaves the data as it was. Give the
+      # service a new named volume for a fresh cluster, or migrate the old data
+      # with a supported major-upgrade procedure.
       - djogi_pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U djogi"]
