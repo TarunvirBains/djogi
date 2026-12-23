@@ -6061,17 +6061,45 @@ mod checked_rendering_tests {
         renders(build_visage_select(&view("label")), " WHERE label = $1");
     }
 
-    /// Whether `result` is the refusal of the encrypted `token`.
-    fn refuses_token<T, E: Into<crate::DjogiError>>(result: Result<T, E>) -> bool {
-        matches!(
-            result.map_err(Into::into),
-            Err(crate::DjogiError::ProtectedOperand(
-                ProtectedOperandError::EncryptedColumn {
-                    column: "token",
-                    ..
-                }
-            ))
-        )
+    /// A builder's or hook's result, matched in the error type that call
+    /// returns — never converted to another wrapper first.
+    trait RefusesToken {
+        /// Whether this is the refusal of the encrypted `token`.
+        fn refuses_token(&self) -> bool;
+    }
+
+    impl<T> RefusesToken for Result<T, PortablePredicateError> {
+        fn refuses_token(&self) -> bool {
+            matches!(
+                self,
+                Err(PortablePredicateError::ProtectedOperand(
+                    ProtectedOperandError::EncryptedColumn {
+                        column: "token",
+                        ..
+                    }
+                ))
+            )
+        }
+    }
+
+    impl<T> RefusesToken for Result<T, crate::DjogiError> {
+        fn refuses_token(&self) -> bool {
+            matches!(
+                self,
+                Err(crate::DjogiError::ProtectedOperand(
+                    ProtectedOperandError::EncryptedColumn {
+                        column: "token",
+                        ..
+                    }
+                ))
+            )
+        }
+    }
+
+    /// Whether `result` is the refusal of the encrypted `token`, in its own
+    /// error type.
+    fn refuses_token(result: impl RefusesToken) -> bool {
+        result.refuses_token()
     }
 
     /// `<column> ASC`.
@@ -6154,6 +6182,28 @@ mod checked_rendering_tests {
             );
         }
         assert!(failures.is_empty(), "{failures:#?}");
+        // The two select hooks keep their own public error types: the SQL
+        // hook returns `DjogiError`, the rendering helper
+        // `PortablePredicateError`.
+        let [(_, encrypted_sort), _] = sorted_and_keyed("token");
+        assert!(matches!(
+            encrypted_sort.__sql_for_test(),
+            Err(crate::DjogiError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                }
+            ))
+        ));
+        assert!(matches!(
+            encrypted_sort.render_select_sql_for_testing(),
+            Err(PortablePredicateError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                }
+            ))
+        ));
         let [(_, sorted), (_, keyed)] = sorted_and_keyed("label");
         renders(build_select(&sorted), " ORDER BY label ASC");
         renders(build_select(&keyed), "SELECT DISTINCT ON (label) ");
