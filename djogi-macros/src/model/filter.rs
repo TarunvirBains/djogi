@@ -98,8 +98,11 @@
 //!    `IS NOT NULL` clauses with no value and **no `IntoFilterValue`
 //!    bound**. So a nullable column whose inner type does not implement
 //!    `IntoFilterValue` (`Option<Jsonb<P>>`, `Option<GeoPoint>`, user
-//!    newtypes) can still be null-checked through the struct-filter path —
-//!    full parity with the closure API's [`FieldRef<M, V>`]`::is_null`. The
+//!    newtypes) can still be null-checked through the struct-filter path.
+//!    They select the same rows as the closure form
+//!    `f.<field>().explicit_pg_predicate().is_null()`, which also accepts
+//!    every nullable column (plain `f.<field>().is_null()` builds a portable
+//!    predicate and is limited to portable types). The
 //!    null setters are additive alongside the existing generic setter, and
 //!    provide the ONLY supported struct-filter path for null checks —
 //!    `PostFilter::new().score(Lookup::Eq(Some(7)))` does not compile
@@ -212,8 +215,7 @@ pub fn expand(
     // value-free, no `IntoFilterValue` bound. The generic
     // `Lookup::<#ty>::IsNull` path through `from_lookup` still exists but is
     // only reachable when `#ty: IntoFilterValue`; the dedicated setters are
-    // the supported way to null-check ANY nullable column, matching the
-    // closure API's `.is_null()`. A null helper colliding with an existing
+    // the supported way to null-check ANY nullable column. A null helper colliding with an existing
     // user-field setter name is skipped.
     //
     // Names of every user-field setter the macro will emit (stripped column
@@ -287,8 +289,9 @@ pub fn expand(
                 let null_doc = format!(
                     "Append a `{column} IS NULL` check to the filter. Value-free — \
                      requires no `IntoFilterValue` impl on the column's inner type, \
-                     so it works on every nullable column. Mirrors the closure API's \
-                     `f.{column}().is_null()`.\n\n\
+                     so it works on every nullable column. Selects the same rows as \
+                     `f.{ident}().explicit_pg_predicate().is_null()` in the closure \
+                     API.\n\n\
                      This is a generated inherent method on the filter struct. If \
                      your crate already defines a method of this name in its own \
                      `impl` block for this filter, the two collide \
@@ -313,8 +316,9 @@ pub fn expand(
                 let not_null_doc = format!(
                     "Append a `{column} IS NOT NULL` check to the filter. Value-free — \
                      requires no `IntoFilterValue` impl on the column's inner type, \
-                     so it works on every nullable column. Mirrors the closure API's \
-                     `f.{column}().is_not_null()`.\n\n\
+                     so it works on every nullable column. Selects the same rows as \
+                     `f.{ident}().explicit_pg_predicate().is_not_null()` in the closure \
+                     API.\n\n\
                      This is a generated inherent method on the filter struct. If \
                      your crate already defines a method of this name in its own \
                      `impl` block for this filter, the two collide \

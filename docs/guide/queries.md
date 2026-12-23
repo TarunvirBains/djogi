@@ -394,7 +394,8 @@ let filter = PostFilter::new()
 let filter = PostFilter::new().score_is_not_null();  // score IS NOT NULL
 ```
 
-These mirror the closure API's `f.score().is_null()` / `.is_not_null()` and
+These select the same rows as the closure API's
+`f.score().explicit_pg_predicate().is_null()` / `.is_not_null()` and
 work on **any** nullable column — including those whose inner type does not
 implement `IntoFilterValue` (`Option<Jsonb<T>>`, `Option<GeoPoint>`, user
 newtypes). Prefer them over passing `Lookup::IsNull` to the generic setter:
@@ -408,7 +409,9 @@ non-`Option` column has no such method.
 > with another field's setter (for example, a model has both `flag: Option<bool>`
 > and `flag_is_null: bool`), the conflicting helper is silently suppressed to
 > preserve a valid struct API. In that case use the closure-based filter API
-> instead: `.filter(|f| f.flag().is_null())`.
+> instead: `.filter(|f| f.flag().explicit_pg_predicate().is_null())`. That form
+> works for every nullable column; plain `f.flag().is_null()` also works for
+> portable types such as `Option<bool>`, but not for `Option<Jsonb<T>>`.
 
 `filter_struct` preserves the same database result semantics as the same set
 of lookups expressed as `.filter(|f| ...)`. For cache and refresh admission,

@@ -5,8 +5,7 @@
 //! whose inner type does not implement `IntoFilterValue`
 //! (`Option<Jsonb<DocMeta>>` — `Jsonb<T>` has no `IntoFilterValue` impl).
 //! These setters are value-free and must compile without any `IntoFilterValue`
-//! bound on the inner type — parity with the closure API's
-//! `f.<field>().is_null()`.
+//! bound on the inner type.
 //!
 //! Also proves the collision carve-out: a user field literally named
 //! `flag_is_null` keeps its own generic setter, and no duplicate no-arg
@@ -26,7 +25,7 @@ use serde::{Deserialize, Serialize};
 // Helper type for the Jsonb field — must derive JsonbSchema, Serialize,
 // Deserialize, Default, Debug, Clone (matching the jsonb_schema.rs fixture
 // pattern). `Jsonb<DocMeta>` has no `IntoFilterValue` impl, making it the
-// genuinely non-portable inner for acceptance criterion 1.
+// genuinely non-portable inner.
 #[derive(JsonbSchema, Serialize, Deserialize, Default, Debug, Clone)]
 pub struct DocMeta {
     pub tag: String,
@@ -41,7 +40,7 @@ pub struct Doc {
     pub summary: Option<String>,
     // Genuinely non-portable inner: `Jsonb<DocMeta>` has NO `IntoFilterValue`
     // impl, so the generic setter cannot be used with a value, but the null
-    // setters still compile — this is the crux of acceptance criterion 1.
+    // setters still compile — this is the case the setters exist for.
     pub meta: Option<Jsonb<DocMeta>>,
 }
 

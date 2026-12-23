@@ -2,7 +2,7 @@
 //!
 //! `name` is a non-`Option` column. The macro emits null-only setters ONLY for
 //! outer-`Option<T>` fields. Calling `.name_is_null()` or `.name_is_not_null()`
-//! must fail with "method not found". Pins acceptance criterion 2 — a
+//! must fail with "method not found". This pins that a
 //! non-nullable column gets no misleading null-only method — and guards against
 //! the macro change accidentally widening emission to non-`Option` fields.
 //!
