@@ -19,14 +19,10 @@
 // # Test-DB role provisioning
 //
 // Postgres requires the role to exist before `SET LOCAL ROLE` will
-// accept it. We CREATE the role inside the per-test database before
-// opening the `atomic()` scope. Postgres does NOT support
-// `CREATE ROLE IF NOT EXISTS`, so we wrap the DDL in a `DO $$ ...
-// EXCEPTION WHEN duplicate_object THEN NULL; END $$` block — that
-// handles parallel test runs without flaking on "role already
-// exists".
+// accept it. `djogi::testing::ensure_test_role` creates it, and is safe when
+// other tests create the same role at the same time.
 //
-// Roles are  on Postgres, so the role outlives the
+// Roles are server-wide on Postgres, so the role outlives the
 // per-test database. That is acceptable: the role name is unique
 // enough (`djogi_test_role`) that parallel CI runs don't
 // collide on each other, and a leftover role on the cluster is
@@ -41,37 +37,12 @@
 
 use djogi::DjogiError;
 
-/// Idempotently create the test role on the cluster. The `DO` block
-/// wraps `CREATE ROLE` in an exception handler so a duplicate-object
-/// error from a peer test (or a leftover from a previous run) is
-/// silently ignored. `CREATE ROLE IF NOT EXISTS` does not exist in
-/// Postgres for the ROLE object kind — only for tables, types, etc.
-async fn ensure_test_role(ctx: &mut djogi::DjogiContext, role: &str) {
-    // The role name is interpolated into a quoted SQL identifier
-    // below. The validator that protects production
-    // `DjogiContext::set_role` runs the same byte-level check we
-    // would otherwise reproduce here; we keep the test fixture role
-    // name a plain identifier so neither side sees an injection
-    // shape. The identifier is also embedded inside a SQL string
-    // literal that closes a `$$`-delimited dollar-quoted block —
-    // any embedded `$$` would terminate the block early. The
-    // hard-coded role name (`djogi_test_role`) cannot contain
-    // `$$`, so this is safe.
-    let sql = format!(
-        "DO $$ BEGIN \
-           CREATE ROLE \"{role}\"; \
-         EXCEPTION WHEN duplicate_object THEN NULL; \
-         END $$",
-    );
-    ctx.raw_ddl(&sql)
-        .await
-        .expect("ensure_test_role: CREATE ROLE inside DO block must succeed");
-}
-
 #[djogi::djogi_test]
 async fn set_role_inside_atomic_succeeds(mut ctx: djogi::DjogiContext) {
     let role = "djogi_test_role";
-    ensure_test_role(&mut ctx, role).await;
+    djogi::testing::ensure_test_role(&mut ctx, role)
+        .await
+        .expect("create role");
 
     let pool = ctx.raw_pool().expect("test ctx must be pool-backed").clone();
     djogi::transaction::atomic(&pool, |tx| {

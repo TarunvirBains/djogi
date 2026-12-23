@@ -2132,11 +2132,6 @@ mod tests {
             display.contains(&up_filename),
             "Display must include the artifact filename; got {display:?}"
         );
-        assert!(
-            display.contains("No such file") || display.contains("not found"),
-            "Display must include the I/O error indication (NotFound); got {display:?}"
-        );
-
         // The io::Error kind/source must be reachable through source().
         let src = err
             .source()
@@ -2148,6 +2143,10 @@ mod tests {
             io_err.kind(),
             std::io::ErrorKind::NotFound,
             "the io::Error kind must be preserved (NotFound for an absent file)"
+        );
+        assert!(
+            display.contains(&io_err.to_string()),
+            "Display must include the I/O error; got {display:?}"
         );
 
         let _ = fs::remove_dir_all(&root);
@@ -2897,29 +2896,50 @@ mod tests {
         assert!(check_ledger_step_counts(0, None, "V1").is_ok());
     }
 
-    #[test]
-    fn repair_error_verify_preserves_source_chain() {
+    #[djogi::deliberately_bypass_convention_with_raw_sql]
+    // JUSTIFICATION (PIN): revokes catalog access to make the live projection
+    // fail; no typed API changes catalog privileges.
+    #[tokio::test]
+    async fn snapshot_rebuild_keeps_the_projection_error() {
         use std::error::Error as _;
-        let inner = VerifyRunError::LedgerQueryFailed {
-            source: DjogiError::Db(crate::error::DbError::other("boom".to_string())),
-        };
-        let err = RepairError::Verify(inner);
+        let (cleanup, mut admin) = crate::testing::setup_test_db()
+            .await
+            .expect("create the test database");
+        admin
+            .raw_ddl("REVOKE SELECT ON pg_catalog.pg_index FROM PUBLIC")
+            .await
+            .expect("revoke catalog access");
+        let mut ctx = crate::testing::connect_test_db_as_non_superuser(&cleanup)
+            .await
+            .expect("connect without superuser rights");
+        let guard = acquire_test_workspace_guard();
+        let root = temp_root("projection_error");
 
-        let display = err.to_string();
-        assert!(
-            display.contains("repair live-DB projection failed"),
-            "Display must frame the projection origin; got {display:?}"
-        );
+        let result = repair_snapshot_rebuild(
+            &mut ctx,
+            &guard,
+            &phase_zero_bucket(),
+            &root.join("schema_snapshot.json"),
+            RepairConfirmation::OperatorAcknowledged,
+        )
+        .await;
+        safe_remove_dir_all(&root);
+        drop((ctx, admin));
+        crate::testing::teardown_test_db(cleanup).await;
 
-        let lvl1 = err
+        let err = result.expect_err("the projection cannot read pg_index");
+        let verify = err
             .source()
-            .expect("RepairError::Verify must expose its VerifyRunError source");
-        let verify = lvl1
-            .downcast_ref::<VerifyRunError>()
-            .expect("source() must downcast to VerifyRunError");
+            .and_then(|source| source.downcast_ref::<VerifyRunError>())
+            .expect("source() must expose the VerifyRunError");
+        assert!(matches!(err, RepairError::Verify(_)), "got {err:?}");
         assert!(
-            matches!(verify, VerifyRunError::LedgerQueryFailed { .. }),
-            "the typed VerifyRunError variant must be preserved",
+            matches!(verify, VerifyRunError::CatalogQueryFailed { .. }),
+            "got {verify:?}"
+        );
+        assert!(
+            verify.source().is_some(),
+            "the database error must be reachable"
         );
     }
 }

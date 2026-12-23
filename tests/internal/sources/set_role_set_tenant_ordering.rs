@@ -64,35 +64,13 @@
 // - v3 plan §456–462, §710–712, §729 — .7 brief.
 // - The set-role / tenant-ordering design notes.
 
-/// Idempotently create the test role on the cluster. See sibling
-/// integration test `set_role_transaction_scoped.rs` for the
-/// rationale on the `DO`-block exception handler — Postgres has no
-/// `CREATE ROLE IF NOT EXISTS`, so the duplicate-object exception is
-/// the canonical ignore-existing pattern.
-async fn ensure_test_role(ctx: &mut djogi::DjogiContext, role: &str) {
-    let sql = format!(
-        "DO $$ BEGIN \
-           CREATE ROLE \"{role}\"; \
-         EXCEPTION WHEN duplicate_object THEN NULL; \
-         END $$",
-    );
-    ctx.raw_ddl(&sql)
-        .await
-        .expect("ensure_test_role: CREATE ROLE inside DO block must succeed");
-}
-
-// Serialized against `role_first_then_tenant_documented_failure_mode`: both
-// tests share the `ordering_role` cluster role. Without serialization the
-// concurrent `CREATE ROLE` inside the DO-block exception handler can raise a
-// raw `unique_violation` (SQLSTATE 23505 on `pg_authid_rolname_index`)
-// instead of the expected `duplicate_object` (SQLSTATE 42710), bypassing the
-// `WHEN duplicate_object THEN NULL` catch clause.
 #[djogi::djogi_test]
-#[serial_test::serial]
 async fn tenant_first_then_role_succeeds(mut ctx: djogi::DjogiContext) {
     let role = "ordering_role";
     let tenant_id = "t1";
-    ensure_test_role(&mut ctx, role).await;
+    djogi::testing::ensure_test_role(&mut ctx, role)
+        .await
+        .expect("create role");
 
     let pool = ctx.raw_pool().expect("test ctx must be pool-backed").clone();
     djogi::transaction::atomic(&pool, |tx| {
@@ -131,10 +109,7 @@ async fn tenant_first_then_role_succeeds(mut ctx: djogi::DjogiContext) {
     .expect("canonical ordering inside atomic() must succeed");
 }
 
-// Serialized against `tenant_first_then_role_succeeds` for the same shared-role
-// reason above.
 #[djogi::djogi_test]
-#[serial_test::serial]
 async fn role_first_then_tenant_documented_failure_mode(mut ctx: djogi::DjogiContext) {
     // Inverted ordering: role first, tenant second. D7 documents
     // this as the non-canonical mode and says it may either error or
@@ -145,7 +120,9 @@ async fn role_first_then_tenant_documented_failure_mode(mut ctx: djogi::DjogiCon
     // re-pinning workflow.
     let role = "ordering_role";
     let tenant_id = "t1";
-    ensure_test_role(&mut ctx, role).await;
+    djogi::testing::ensure_test_role(&mut ctx, role)
+        .await
+        .expect("create role");
 
     let pool = ctx.raw_pool().expect("test ctx must be pool-backed").clone();
     let observed = djogi::transaction::atomic(&pool, |tx| {

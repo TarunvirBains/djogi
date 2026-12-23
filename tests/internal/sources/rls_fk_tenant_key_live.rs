@@ -39,10 +39,8 @@
 //
 // Both tests run in `#[djogi::djogi_test]` which provisions a per-test
 // database, so they are mutually independent and parallel-safe. The
-// restricted role `djogi_rls_test_user` is  and shared
-// with `postgres_native::set_tenant_rls_isolates_tenants` —
-// the idempotent CREATE ROLE pattern from that test is replicated
-// here so the suites can run in any order.
+// restricted role `djogi_rls_test_user` is shared by the whole server, so it
+// is created through `djogi::testing::ensure_test_role`.
 //
 // [GH issue #37]: https://github.com/tarunvirbains/djogi/issues/37
 
@@ -135,19 +133,9 @@ async fn setup(ctx: &mut djogi::DjogiContext) {
     .await
     .expect("create RLS policy");
 
-    // Cluster-level role — idempotent.
-    let role_exists: bool = ctx
-        .raw_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'djogi_rls_test_user')",
-            &[],
-        )
+    djogi::testing::ensure_test_role(ctx, "djogi_rls_test_user")
         .await
-        .expect("check role");
-    if !role_exists {
-        ctx.raw_ddl("CREATE ROLE djogi_rls_test_user")
-            .await
-            .expect("create role");
-    }
+        .expect("create role");
 
     // The restricted role needs SELECT on owners (to satisfy the FK
     // existence check during INSERT), and SELECT on documents to

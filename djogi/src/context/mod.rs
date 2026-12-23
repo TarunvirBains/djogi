@@ -1806,7 +1806,7 @@ impl DjogiContext {
 /// (`SET LOCAL ROLE "<role>"`) for an extra layer of escape safety.
 /// Applying the reservation here would over-restrict adopters
 /// without any defensive benefit.
-fn validate_role_name(role: &str) -> Result<(), DjogiError> {
+pub(crate) fn validate_role_name(role: &str) -> Result<(), DjogiError> {
     if crate::ident::check_plain_ident(role, false).is_err() {
         return Err(DjogiError::InvalidRoleName(role.to_string()));
     }
