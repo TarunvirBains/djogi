@@ -32,10 +32,7 @@ version ranges will be documented per release.
 
 In scope:
 
-- The djogi framework crates (`djogi`, `djogi-macros`,
-  `djogi-cli`, `djogi-shell`)
-- The planned `djogi-maahi` admin console once its crate and feature
-  flag ship; it is not a v0.1.0-alpha shipped surface
+- The published crates: `djogi`, `djogi-macros`, and `djogi-cli`
 - Generated migration SQL — escape, injection, and
   least-privilege concerns
 - Auth substrate (`PasswordHash`, `AuthContext`, RLS policy
@@ -47,4 +44,4 @@ Out of scope:
   the upstream project; we'll bump the dep version once a fix
   ships
 - Issues in adopter applications built with djogi — those are
-  the application's responsibility, not the framework's
+  the application's responsibility, not djogi's
