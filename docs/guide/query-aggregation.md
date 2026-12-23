@@ -463,8 +463,8 @@ diagnostics.
 
 See the [spatial guide](./spatial.md) for the full PostGIS aggregate
 surface (`convex_hull`, `centroid`, `collect`, `union`, `extent`,
-`extent_3d`, `make_line`, `line_agg`, `polygon_agg`,
-`cluster_intersecting`, `cluster_within`, `mem_union`, `polygonize`).
+`make_line`, `line_agg`, `polygon_agg`, `cluster_intersecting`,
+`cluster_within`, `mem_union`, `polygonize`).
 
 ### Window-only functions (T18-T19)
 

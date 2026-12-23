@@ -1,6 +1,7 @@
 // Live-Postgres integration tests for the typed PostGIS aggregates:
 // `convex_hull`, `line_agg`, `polygon_agg`, and a check that every spatial
-// aggregate sends SQL the server accepts.
+// aggregate sends SQL the server accepts, except that `extent_3d()` can fail
+// when the server casts its result to geography (#584).
 //
 // # Scope
 //
@@ -19,7 +20,9 @@
 //    the SQL NULL cases and the queryset-filter alternative, and the modifier
 //    combinations PostgreSQL rejects.
 // 3. **`every_spatial_aggregate_calls_a_function_postgis_declares`** — every
-//    spatial aggregate method sends SQL that the server accepts.
+//    spatial aggregate method sends SQL that the server accepts. The one
+//    exception is `extent_3d()`, whose result the server can refuse to cast
+//    to geography (#584).
 // 4. **`polygon_agg_collects_each_zones_parcels_into_one_multipolygon`** —
 //    `polygon_agg()` emits the same `ST_Collect` aggregate and returns one
 //    `MultiPolygon` per group.
@@ -263,7 +266,8 @@ fn assert_ran_and_decoded<T: std::fmt::Debug>(label: &str, result: Result<T, Djo
 /// which a geography value cannot hold; when the z extent is flat it
 /// converts to a POLYGON Z, which `Polygon` does not decode. Either way the
 /// function and its argument types were accepted and only the result type
-/// is wrong, so the outcome is not an undeclared function.
+/// is wrong, so the outcome is not an undeclared function. Used for
+/// `extent_3d()` only (#584).
 fn assert_server_ran_or_box_cast_rejected<T: std::fmt::Debug>(
     label: &str,
     result: Result<T, DjogiError>,
@@ -698,9 +702,9 @@ async fn line_agg_order_by_in_ungrouped_annotate_is_rejected_by_postgres(
 /// server. A statement the server rejects fails this test with its SQLSTATE
 /// (an undeclared function is 42883). Some of these aggregates return a
 /// geometry type their declared Rust output does not decode; that
-/// client-side failure carries no SQLSTATE and is outside this check. So is
-/// the one server-side form of the same problem: the `extent_3d` box can
-/// convert to a PolyhedralSurface, which the `::geography` cast rejects
+/// client-side failure carries no SQLSTATE and is outside this check.
+/// Likewise outside this check: `extent_3d()` (#584), whose box can convert
+/// to a PolyhedralSurface that the `::geography` cast rejects on the server
 /// (see `assert_server_ran_or_box_cast_rejected`).
 #[djogi::djogi_test(
     extensions = ["postgis"],

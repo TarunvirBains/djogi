@@ -6224,6 +6224,10 @@ impl<M: crate::model::Model> FieldRef<M, crate::geo::Polygon> {
     /// `ST_Collect` does not merge, dissolve or repair its inputs, so when
     /// polygons in a group overlap, the collected `MultiPolygon` can be
     /// invalid: its members' interiors intersect.
+    /// # Modifiers
+    /// `polygon_agg()` accepts the same modifiers as [`FieldRef::line_agg`],
+    /// PostgreSQL rejects the same combinations of them, and the NULL
+    /// behaviour is the same; see that method for the details.
     /// # vs. [`Self::union`]
     /// - `polygon_agg()` collects polygons into a MultiPolygon
     ///   without merging — output is the bag of inputs.
@@ -6425,8 +6429,7 @@ impl<M: crate::model::Model> FieldRef<M, crate::geo::LineString> {
     /// - Over single LineStrings it returns a `MULTILINESTRING` with one
     ///   member per input row, also when the group has a single row.
     /// - The method exists on non-nullable `LineString` fields only; an
-    ///   `Option<LineString>` field has no `line_agg()`, so SQL NULL
-    ///   values never reach the aggregate.
+    ///   `Option<LineString>` field has no `line_agg()`.
     /// # Modifiers
     /// In the grouped form (`group_by(...).annotate(...)`) and the scalar
     /// form (`aggregate(...)`):

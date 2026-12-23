@@ -1,6 +1,6 @@
 //! `line_agg()` exists only on non-nullable `LineString` fields. An
-//! `Option<LineString>` field has no `line_agg()`, so SQL NULL values cannot
-//! reach the aggregate through the typed surface.
+//! `Option<LineString>` field has no `line_agg()`, so calling it on a
+//! nullable field does not compile.
 
 use djogi::geo::LineString;
 use djogi::prelude::*;
