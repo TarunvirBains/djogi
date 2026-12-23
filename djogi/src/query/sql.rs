@@ -21,13 +21,17 @@
 //! emitting the syntactically invalid `col IN ()`. This matches the contract
 //! documented on `FieldRef::in_list` / `not_in_list`.
 //! # Operand checks
-//! Every builder checks the operands of the statement it renders before it
-//! renders any of them — a queryset's filter, ordering and `DISTINCT ON`
-//! keys, and whatever else the statement compares, orders, groups or
-//! copies — with the same check its terminals run. Terminals, enclosing
-//! statements that splice a builder's output in, and the `testing` SQL
-//! hooks all reach the builders, so none of them gets SQL a terminal would
-//! refuse.
+//! Every builder runs the encrypted-column operand check of the statement
+//! it renders before it renders any of the statement's operands — a
+//! queryset's filter, ordering and `DISTINCT ON` keys, and whatever else
+//! the statement compares, orders, groups or copies — the same check its
+//! terminals run. Terminals, enclosing statements that splice a builder's
+//! output in, and the `testing` SQL hooks all reach the builders, so none
+//! of them gets SQL with an operand that check refuses. That is the operand
+//! check only: a terminal's structural and eligibility checks — refusing an
+//! explicit ordering on a bulk update or delete, state a `VALUES` join's
+//! left queryset cannot carry, a `select_related` path whose child alias
+//! cannot be rendered — are separate, and run in the terminals.
 //! # Where
 //! Consumed by [`crate::query::terminal`], which wraps each accumulator in the
 //! appropriate execution call against the caller-provided `DjogiContext`. The

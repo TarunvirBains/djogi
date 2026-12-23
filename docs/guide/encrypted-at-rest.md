@@ -150,11 +150,14 @@ validates its operation — filter, ordering, `DISTINCT ON` keys,
 assignments, grouping, aggregates, windows, join keys, subqueries, and the
 columns it copies, exports, or compares in a deduplicating set operation —
 before it builds SQL, sets the tenant, or returns early for empty input or a
-`none()` queryset. Every SQL builder runs the same check before it renders
-anything, a subquery's predicate and projected column included, whichever path
-reached it — a terminal, a statement that splices its SQL in, or a SQL
-inspection helper of the `testing` feature — so none of them gets SQL the
-terminal would refuse; a `qualify` condition whose alias names a column of the
+`none()` queryset. Every SQL builder runs the same operand check before it
+renders the statement's operands, a subquery's predicate and projected column
+included, whichever path reached it — a terminal, a statement that splices its
+SQL in, or a SQL inspection helper of the `testing` feature — so none of them
+gets SQL with an operand this check refuses. That covers operand validation
+only: a terminal's structural and eligibility checks, such as refusing an
+explicit ordering on a bulk update or delete, are separate and stay in the
+terminal. A `qualify` condition whose alias names a column of the
 rows it filters is refused (`DjogiError::Validation`) by the terminal and
 again by the builder that renders its outer `WHERE`. A portable
 filter — a cache boundary or a delta refresh — and a delta refresh's

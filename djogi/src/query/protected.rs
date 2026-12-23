@@ -20,11 +20,15 @@
 //! in a deduplicating set operation — before it builds SQL, sets the
 //! tenant, or returns early for an empty input or a
 //! [`QuerySet::none`](crate::query::QuerySet::none) queryset. Every
-//! builder runs the same check before it renders anything — a subquery's
-//! predicate and projected column are checked with the expression that
-//! carries it — whichever path reached it: a terminal, a statement that
-//! splices the builder's SQL in, or a `testing` SQL hook, none of which
-//! gets SQL the terminal would refuse. A rejected operation fails with
+//! builder runs the same operand check before it renders the statement's
+//! operands — a subquery's predicate and projected column are checked with
+//! the expression that carries it — whichever path reached it: a terminal,
+//! a statement that splices the builder's SQL in, or a `testing` SQL hook,
+//! none of which gets SQL with an operand this check refuses. A terminal's
+//! structural and eligibility checks (an explicit ordering on a bulk update,
+//! state a `VALUES` join's left queryset cannot carry, an unusable
+//! `select_related` alias) are separate and run in the terminals. A
+//! rejected operation fails with
 //! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
 //! sends nothing to the database. A `qualify` condition's alias, which the
 //! outer `WHERE` names bare, is likewise checked against the columns of the
