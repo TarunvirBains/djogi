@@ -290,6 +290,11 @@ impl<'a> Mapping<'a> {
         Ok(Self { entries })
     }
 
+    /// The entries of the mapping, in the order they are written.
+    pub fn entries(&self) -> &[Entry<'a>] {
+        &self.entries
+    }
+
     /// The entry named `name`, if there is one.
     ///
     /// The plain and the quoted spellings of a name are one key. Refuses a

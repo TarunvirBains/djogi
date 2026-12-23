@@ -174,8 +174,8 @@ enum Section<'a> {
     Absent,
     /// An entry that cannot be read as a mapping. The refusal is recorded.
     Unreadable,
-    /// The entry, written on `line`, and the mapping that is its value.
-    Found { line: usize, mapping: Mapping<'a> },
+    /// The mapping that is the value of the entry.
+    Found(Mapping<'a>),
 }
 
 /// Look up the mapping named `name` in `parent`, which is at `parent_path`.
@@ -192,98 +192,126 @@ fn section<'a>(
         None => return Section::Unreadable,
     };
     match findings.read(&join(parent_path, name), document.mapping_below(entry)) {
-        Some(mapping) => Section::Found {
-            line: entry.line,
-            mapping,
-        },
+        Some(mapping) => Section::Found(mapping),
         None => Section::Unreadable,
     }
 }
 
-/// The image of `services.postgres` below `owner`.
-enum PostgresImage {
-    /// There is no `services`, no `postgres` or no `image`.
+/// The `image` of one service.
+enum ServiceImage {
+    /// The service has no `image`.
     Missing,
-    /// Something on the way cannot be read. The refusal is recorded.
+    /// The image cannot be read. The refusal is recorded.
     Unreadable,
     /// The image, written on `line`.
     Found { line: usize, image: String },
 }
 
-/// Read `services.postgres.image` below `owner`, a job of the workflow or the
-/// compose document itself, which is at `owner_path`.
-fn postgres_image(
+/// Read the `image` of `service`, the mapping of the service at
+/// `service_path`.
+fn service_image(
+    findings: &mut Findings,
+    document: &Document<'_>,
+    service: &Mapping<'_>,
+    service_path: &str,
+) -> ServiceImage {
+    let entry = match findings.read(service_path, service.get("image")) {
+        Some(Some(entry)) => entry,
+        Some(None) => return ServiceImage::Missing,
+        None => return ServiceImage::Unreadable,
+    };
+    match findings.read(&join(service_path, "image"), document.scalar_of(entry)) {
+        Some(Some(image)) => ServiceImage::Found {
+            line: entry.line,
+            image,
+        },
+        Some(None) => ServiceImage::Missing,
+        None => ServiceImage::Unreadable,
+    }
+}
+
+/// Whether a service runs a PostgreSQL server: it is named `postgres`, or its
+/// image starts with `postgres` or `postgis/`.
+fn is_database_service(name: &str, image: Option<&str>) -> bool {
+    name == "postgres"
+        || image.is_some_and(|image| image.starts_with("postgres") || image.starts_with("postgis/"))
+}
+
+/// Record that the owner at `owner_path` (a job of the workflow, or the empty
+/// path for the compose document) runs no `postgres` service with an image.
+fn report_missing_postgres_image(findings: &mut Findings, owner_path: &str, line: Option<usize>) {
+    let place = if owner_path.is_empty() {
+        String::new()
+    } else {
+        format!("{owner_path}: ")
+    };
+    let message = format!("{place}no services.postgres.image; it must be `{POSTGIS_IMAGE}`");
+    match line {
+        Some(line) => findings.at(line, message),
+        None => findings.general(message),
+    }
+}
+
+/// Check the services of `owner`, a job of the workflow or the compose
+/// document itself (`owner_path` empty), which is written on `owner_line`.
+///
+/// Every service is read, and every database service must run
+/// [`POSTGIS_IMAGE`]. With `require_postgres` the owner must also declare a
+/// `postgres` service.
+fn check_services(
     findings: &mut Findings,
     document: &Document<'_>,
     owner: &Mapping<'_>,
     owner_path: &str,
-) -> PostgresImage {
+    owner_line: Option<usize>,
+    require_postgres: bool,
+) {
     let services_path = join(owner_path, "services");
     let services = match section(findings, document, owner, owner_path, "services") {
-        Section::Found { mapping, .. } => mapping,
-        Section::Absent => return PostgresImage::Missing,
-        Section::Unreadable => return PostgresImage::Unreadable,
+        Section::Found(mapping) => mapping,
+        Section::Absent => {
+            if require_postgres {
+                report_missing_postgres_image(findings, owner_path, owner_line);
+            }
+            return;
+        }
+        Section::Unreadable => return,
     };
-    let postgres_path = join(&services_path, "postgres");
-    let postgres = match section(findings, document, &services, &services_path, "postgres") {
-        Section::Found { mapping, .. } => mapping,
-        Section::Absent => return PostgresImage::Missing,
-        Section::Unreadable => return PostgresImage::Unreadable,
-    };
-    let entry = match findings.read(&postgres_path, postgres.get("image")) {
-        Some(Some(entry)) => entry,
-        Some(None) => return PostgresImage::Missing,
-        None => return PostgresImage::Unreadable,
-    };
-    match findings.read(&join(&postgres_path, "image"), document.scalar_of(entry)) {
-        Some(Some(image)) => PostgresImage::Found {
-            line: entry.line,
-            image,
-        },
-        Some(None) => PostgresImage::Missing,
-        None => PostgresImage::Unreadable,
-    }
-}
-
-/// Record a finding unless `image` is [`POSTGIS_IMAGE`]. `owner_path` is the
-/// path of the job, or empty for the compose document; `owner_line` is the
-/// line of the owner's entry, when there is one.
-fn report_postgres_image(
-    findings: &mut Findings,
-    owner_path: &str,
-    owner_line: Option<usize>,
-    image: PostgresImage,
-) {
-    match image {
-        PostgresImage::Unreadable => {}
-        PostgresImage::Found { image, .. } if image == POSTGIS_IMAGE => {}
-        PostgresImage::Found { line, image } => findings.at(
-            line,
-            format!(
-                "{} is `{image}`; it must be `{POSTGIS_IMAGE}`",
-                join(owner_path, "services.postgres.image")
-            ),
-        ),
-        PostgresImage::Missing => {
-            let message = format!(
-                "{}no services.postgres.image; it must be `{POSTGIS_IMAGE}`",
-                if owner_path.is_empty() {
-                    String::new()
-                } else {
-                    format!("{owner_path}: ")
+    for service in services.entries() {
+        let service_path = join(&services_path, service.name);
+        let Some(mapping) = findings.read(&service_path, document.mapping_below(service)) else {
+            continue;
+        };
+        match service_image(findings, document, &mapping, &service_path) {
+            ServiceImage::Unreadable => {}
+            ServiceImage::Missing => {
+                if service.name == "postgres" {
+                    report_missing_postgres_image(findings, owner_path, Some(service.line));
                 }
-            );
-            match owner_line {
-                Some(line) => findings.at(line, message),
-                None => findings.general(message),
+            }
+            ServiceImage::Found { line, image } => {
+                if is_database_service(service.name, Some(&image)) && image != POSTGIS_IMAGE {
+                    findings.at(
+                        line,
+                        format!(
+                            "{} is `{image}`; it must be `{POSTGIS_IMAGE}`",
+                            join(&service_path, "image")
+                        ),
+                    );
+                }
             }
         }
     }
+    if require_postgres && let Some(None) = findings.read(&services_path, services.get("postgres"))
+    {
+        report_missing_postgres_image(findings, owner_path, owner_line);
+    }
 }
 
-/// One finding per workflow lane whose `services.postgres.image` is not
-/// [`POSTGIS_IMAGE`]. A missing lane, a missing image, an image written more
-/// than once and YAML the reader does not support on the way all count.
+/// One finding per database service of the workflow that does not run
+/// [`POSTGIS_IMAGE`], and per job of [`DB_JOBS`] that is missing or does not
+/// declare a `postgres` service. Every job and every service is read, so
+/// YAML the reader does not support anywhere on the way counts too.
 fn workflow_image_findings(workflow: &str) -> Vec<String> {
     let mut findings = Findings::new(WORKFLOW);
     check_workflow(workflow, &mut findings);
@@ -298,36 +326,46 @@ fn check_workflow(workflow: &str, findings: &mut Findings) {
         return;
     };
     let jobs = match section(findings, &document, &root, "", "jobs") {
-        Section::Found { mapping, .. } => mapping,
+        Section::Found(mapping) => mapping,
         Section::Absent => {
             findings.general("no `jobs` mapping".to_string());
             return;
         }
         Section::Unreadable => return,
     };
+    for job in jobs.entries() {
+        let job_path = join("jobs", job.name);
+        let Some(mapping) = findings.read(&job_path, document.mapping_below(job)) else {
+            continue;
+        };
+        let required = DB_JOBS.contains(&job.name);
+        check_services(
+            findings,
+            &document,
+            &mapping,
+            &job_path,
+            Some(job.line),
+            required,
+        );
+    }
     for job in DB_JOBS {
-        let job_path = join("jobs", job);
-        match section(findings, &document, &jobs, "jobs", job) {
-            Section::Found { line, mapping } => {
-                let image = postgres_image(findings, &document, &mapping, &job_path);
-                report_postgres_image(findings, &job_path, Some(line), image);
-            }
-            Section::Absent => findings.general(format!(
-                "{job_path} is missing; it must run `{POSTGIS_IMAGE}` as services.postgres"
-            )),
-            Section::Unreadable => {}
+        if let Some(None) = findings.read("jobs", jobs.get(job)) {
+            findings.general(format!(
+                "{} is missing; it must run `{POSTGIS_IMAGE}` as services.postgres",
+                join("jobs", job)
+            ));
         }
     }
 }
 
-/// The compose service must run [`POSTGIS_IMAGE`] too.
+/// The compose file must run [`POSTGIS_IMAGE`] as `postgres`, and so must any
+/// other database service in it.
 fn compose_image_findings(compose: &str) -> Vec<String> {
     let mut findings = Findings::new(COMPOSE);
     if let Some(document) = findings.read("", Document::parse(compose))
         && let Some(root) = findings.read("", document.root())
     {
-        let image = postgres_image(&mut findings, &document, &root, "");
-        report_postgres_image(&mut findings, "", None, image);
+        check_services(&mut findings, &document, &root, "", None, true);
     }
     findings.items
 }
@@ -727,20 +765,35 @@ mod tests {
     }
 
     #[test]
+    fn a_postgres_service_on_an_unrelated_image_is_reported() {
+        // The service name alone makes it a database service.
+        let mut jobs = pinned_lanes();
+        jobs[1] = lane(JOBS[1], &running("redis:7"));
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains(JOBS[1]), "{findings:?}");
+        assert!(findings[0].contains("redis:7"), "{findings:?}");
+    }
+
+    #[test]
     fn a_lane_without_an_image_is_reported() {
         let mut jobs = pinned_lanes();
         jobs[3] = lane(JOBS[3], WITHOUT_IMAGE);
         let source = workflow(&jobs);
         let findings = workflow_image_findings(&source);
-        // The finding points at the line of the job that lacks the image.
-        assert_refused_at(
-            &findings,
-            WORKFLOW,
-            &source,
-            &format!("  {}:", JOBS[3]),
-            "no services.postgres.image",
+        // The finding points at the `postgres:` line of the job that lacks the
+        // image: the job line, `runs-on`, `services:` and then the service.
+        let service_line = line_of(&source, &format!("  {}:", JOBS[3])) + 3;
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(
+            findings[0].starts_with(&format!("{WORKFLOW}:{service_line}:")),
+            "{findings:?}"
         );
         assert!(findings[0].contains(JOBS[3]), "{findings:?}");
+        assert!(
+            findings[0].contains("no services.postgres.image"),
+            "{findings:?}"
+        );
     }
 
     #[test]
@@ -1150,5 +1203,183 @@ mod tests {
         let folded = format!("services:\n  postgres:\n    image: {IMAGE}\n      unexpected\n");
         let findings = compose_image_findings(&folded);
         assert_refused_at(&findings, COMPOSE, &folded, "unexpected", "continues");
+    }
+
+    #[test]
+    fn a_sixth_database_job_on_another_image_is_reported() {
+        let mut jobs = pinned_lanes();
+        jobs.push(lane("integration-db", &running("postgres:17")));
+        let source = workflow(&jobs);
+        let findings = workflow_image_findings(&source);
+        assert_refused_at(
+            &findings,
+            WORKFLOW,
+            &source,
+            "image: postgres:17",
+            "jobs.integration-db.services.postgres.image is `postgres:17`",
+        );
+    }
+
+    #[test]
+    fn a_sixth_database_job_on_the_pinned_image_is_accepted() {
+        let mut jobs = pinned_lanes();
+        jobs.push(lane("integration-db", &running(IMAGE)));
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+    }
+
+    #[test]
+    fn a_service_with_another_name_on_a_postgres_image_is_reported() {
+        let services = format!(
+            "      db:\n        image: postgres:17\n      geo:\n        image: postgis/postgis:18-3.6\n      cache:\n        image: redis:7\n      worker:\n        ports:\n          - 8080:8080\n      pinned:\n        image: {IMAGE}\n"
+        );
+        let mut jobs = pinned_lanes();
+        jobs.push(job_with_services("other", &services));
+        let source = workflow(&jobs);
+        let findings = workflow_image_findings(&source);
+        assert_eq!(findings.len(), 2, "findings: {findings:?}");
+        let db_line = line_of(&source, "image: postgres:17");
+        assert!(
+            findings[0].starts_with(&format!("{WORKFLOW}:{db_line}:")),
+            "{findings:?}"
+        );
+        assert!(
+            findings[0].contains("jobs.other.services.db.image is `postgres:17`"),
+            "{findings:?}"
+        );
+        assert!(
+            findings[1].contains("jobs.other.services.geo.image is `postgis/postgis:18-3.6`"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_postgres_service_without_an_image_is_reported_in_any_job() {
+        let mut jobs = pinned_lanes();
+        jobs.push(lane("integration-db", WITHOUT_IMAGE));
+        let source = workflow(&jobs);
+        let findings = workflow_image_findings(&source);
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains("jobs.integration-db"), "{findings:?}");
+        assert!(
+            findings[0].contains("no services.postgres.image"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_named_job_without_a_postgres_service_is_reported() {
+        let mut jobs = pinned_lanes();
+        jobs[4] = job_with_services("spatial", "      cache:\n        image: redis:7\n");
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains("jobs.spatial"), "{findings:?}");
+        assert!(
+            findings[0].contains("no services.postgres.image"),
+            "{findings:?}"
+        );
+        // Without any services at all, too.
+        jobs[4] =
+            "  spatial:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout\n"
+                .to_string();
+        let findings = workflow_image_findings(&workflow(&jobs));
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert!(findings[0].contains("jobs.spatial"), "{findings:?}");
+    }
+
+    #[test]
+    fn every_job_is_read_not_only_the_database_jobs() {
+        // A job that starts no database is refused too when it holds YAML the
+        // reader does not support: what it declares cannot be known.
+        let mut jobs = pinned_lanes();
+        jobs.push(
+            "  lint:\n    runs-on: ubuntu-latest\n    !!str name: Lint\n    steps:\n      - uses: actions/checkout\n"
+                .to_string(),
+        );
+        let source = workflow(&jobs);
+        let findings = workflow_image_findings(&source);
+        assert_refused_at(&findings, WORKFLOW, &source, "!!str name", "on a key");
+        assert!(findings[0].contains("jobs.lint"), "{findings:?}");
+    }
+
+    #[test]
+    fn a_job_whose_services_cannot_be_read_is_refused() {
+        for (services, keyword) in [
+            ("    services: *shared\n", "on a value"),
+            (
+                "    services: {db: {image: 'postgres:17'}}\n",
+                "flow collection",
+            ),
+            ("    services: |\n      db: x\n", "block scalar"),
+            ("    services: none\n", "scalar where a block mapping"),
+        ] {
+            let mut jobs = pinned_lanes();
+            jobs.push(format!(
+                "  lint:\n    runs-on: ubuntu-latest\n{services}    steps:\n      - uses: actions/checkout\n"
+            ));
+            let source = workflow(&jobs);
+            let findings = workflow_image_findings(&source);
+            assert_refused_at(
+                &findings,
+                WORKFLOW,
+                &source,
+                services.lines().next().unwrap_or(""),
+                keyword,
+            );
+        }
+    }
+
+    #[test]
+    fn a_service_that_cannot_be_read_is_refused_even_when_it_is_not_a_database() {
+        let mut jobs = pinned_lanes();
+        jobs.push(job_with_services(
+            "other",
+            "      cache: {image: 'redis:7'}\n",
+        ));
+        let source = workflow(&jobs);
+        let findings = workflow_image_findings(&source);
+        assert_refused_at(
+            &findings,
+            WORKFLOW,
+            &source,
+            "cache: {image",
+            "flow collection",
+        );
+        assert!(
+            findings[0].contains("jobs.other.services.cache"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn another_compose_service_on_a_postgres_image_is_reported() {
+        let compose = format!(
+            "services:\n  postgres:\n    image: {IMAGE}\n  replica:\n    image: postgres:17\n  cache:\n    image: redis:7\n"
+        );
+        let findings = compose_image_findings(&compose);
+        assert_refused_at(
+            &findings,
+            COMPOSE,
+            &compose,
+            "image: postgres:17",
+            "services.replica.image is `postgres:17`",
+        );
+    }
+
+    #[test]
+    fn a_compose_file_without_a_postgres_service_is_reported() {
+        for compose in [
+            "services:\n  cache:\n    image: redis:7\n",
+            "volumes:\n  data:\n",
+            "services:\n",
+            "",
+        ] {
+            let findings = compose_image_findings(compose);
+            assert_eq!(findings.len(), 1, "{compose:?}: {findings:?}");
+            assert!(
+                findings[0].contains("no services.postgres.image"),
+                "{findings:?}"
+            );
+        }
     }
 }
