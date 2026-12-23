@@ -1421,18 +1421,27 @@ pub async fn outbox_rows_for_test(
     Ok(out)
 }
 
-/// Insert one row into a framework-owned outbox table exactly as `seed`
-/// describes it, returning its id — for tests that need rows no current
-/// writer produces, such as a payload without the current payload version
-/// or a row an older relay left mid-lease.
+/// Insert one row into the outbox of `M` — the events model that owns its
+/// table — exactly as `seed` describes it, returning its id: for tests that
+/// need rows no current writer produces, such as a payload without the
+/// current payload version or a row an older relay left mid-lease.
+///
+/// # Errors
+/// [`DjogiError::Validation`] before any SQL when `M` is a proxy (its
+/// table's outbox belongs to the storage owner) or declares no events; a
+/// database error when the insert fails.
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
-pub async fn insert_outbox_row_for_test(
+pub async fn insert_outbox_row_for_test<M: crate::model::Model>(
     ctx: &mut DjogiContext,
-    table: &str,
     seed: OutboxSeedForTest<'_>,
 ) -> Result<crate::types::HeerId, DjogiError> {
-    validate_outbox_table_for_test(table)?;
+    let table = crate::outbox::events_owner_outbox_table(
+        "insert_outbox_row_for_test",
+        M::descriptor(),
+        &M::__djogi_table_storage(),
+    )?;
+    validate_outbox_table_for_test(&table)?;
     let sql = format!(
         "INSERT INTO {table} \
          (row_id, action, payload, state, payload_version, retry_count, leased_until) \

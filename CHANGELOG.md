@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `djogi::testing::insert_outbox_row_for_test` / `OutboxSeedForTest` (with
-  `testing`) seed an outbox row in any state and payload version, and
+- `djogi::testing::insert_outbox_row_for_test::<M>` / `OutboxSeedForTest`
+  (with `testing`) seed a row in any state and payload version into the
+  outbox of `M`, an events model that owns its table, and
   `OutboxRowForTest` exposes `payload_version` and `failed_reason`.
 
 - `outbox::emit_events_batch` writes one outbox row per row for any
@@ -171,22 +172,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   releases serialized a model's whole decoded row, encrypted fields
   included; such a row is *unverified*. `worker::claim_pending` claims only
   rows stamped with at
-  least the current version and moves unverified `pending` rows to
-  `quarantined`; `recover_stale` quarantines an unverified expired lease
-  instead of re-queuing it; `djogi-outbox-relay` quarantines every
-  unverified `pending` / `processing` row at startup. `OutboxRow` gains
+  least the current version and, in the same statement, moves unverified
+  `pending` rows to `quarantined`; `recover_stale` quarantines an
+  unverified expired lease instead of re-queuing it, so
+  `djogi-outbox-relay` never publishes an unverified row. `OutboxRow` gains
   `payload_version`, is `#[non_exhaustive]` (only `claim_pending` builds
   one, so the rows the relay hands a `Publisher` have a version of at least
   `PAYLOAD_VERSION`, though code holding a row can change its public
   fields; the version is the payload format a row is stamped with, which
   `release_quarantined_insecurely` re-stamps on the reviewed rows it
   releases, not a verification of the payload's content) and its `Debug`
-  omits the payload. New `worker::quarantine_unverified`,
-  `worker::quarantined_rows`, `worker::purge_unverified` and
-  `worker::release_quarantined_insecurely` serve remediation. A release runs
-  only on the table's storage owner — a proxy is refused, since the outbox
-  belongs to the table — and only when no column of the table is encrypted
-  at rest; it re-queues the quarantined rows only once every one of their
+  omits the payload. New `worker::quarantine_unverified::<M>`,
+  `worker::quarantined_rows::<M>`, `worker::purge_unverified::<M>` and
+  `worker::release_quarantined_insecurely::<M>` serve remediation; each
+  names the outbox by `M`, the events model that owns its table, and
+  refuses a proxy or a model without events with `DjogiError::Validation`
+  before any SQL. A release also runs only when no column of the table is
+  encrypted at rest; it re-queues the quarantined rows only once every one of their
   payloads is a JSON object keyed by columns the owner publishes today, and
   otherwise refuses with no row changed (#514).
 
@@ -194,11 +196,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Upgrading an existing outbox"): pause every events-model writer and
   every relay; compose and apply the additive migration that adds
   `payload_version` (existing rows read `0`) and the `quarantined` state;
-  run `worker::quarantine_unverified` for every outbox table; for a model
+  from an application binary that links the models — not from the
+  standalone relay — run `worker::quarantine_unverified::<M>` for every
+  events model; for a model
   with a field encrypted at rest, rebuild the events that can be rebuilt
   from their source rows (`emit_event` inside `atomic()`) and dispose of
   every old row — `published` and `failed` included — with
-  `purge_unverified`; for a model without encrypted fields, review the
+  `purge_unverified::<M>`; for a model without encrypted fields, review the
   quarantined rows and release them with `release_quarantined_insecurely`
   on the table's storage owner, or purge them; inspect `failed_reason`, exported caches, backups, logs
   and downstream subscriber storage that old payloads reached, and rotate

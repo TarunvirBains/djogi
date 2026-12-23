@@ -35,12 +35,12 @@ error[E0425]: cannot find function `clear_outbox_for_test` in module `djogi::tes
      |                             ^^^^^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1471:14
+    --> djogi/src/testing.rs:1480:14
      |
-1469 | #[cfg(any(test, feature = "testing"))]
+1478 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1470 | #[doc(hidden)]
-1471 | pub async fn clear_outbox_for_test(ctx: &mut DjogiContext, table: &str) -> Result<(), DjogiError> {
+1479 | #[doc(hidden)]
+1480 | pub async fn clear_outbox_for_test(ctx: &mut DjogiContext, table: &str) -> Result<(), DjogiError> {
      |              ^^^^^^^^^^^^^^^^^^^^^
 
 error[E0425]: cannot find function `install_accounts_balance_increment_trigger_for_test` in module `djogi::testing`
@@ -95,12 +95,12 @@ error[E0425]: cannot find value `insert_outbox_row_for_test` in module `djogi::t
      |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1430:14
+    --> djogi/src/testing.rs:1435:14
      |
-1428 | #[cfg(any(test, feature = "testing"))]
+1433 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1429 | #[doc(hidden)]
-1430 | pub async fn insert_outbox_row_for_test(
+1434 | #[doc(hidden)]
+1435 | pub async fn insert_outbox_row_for_test<M: crate::model::Model>(
      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 7 previous errors

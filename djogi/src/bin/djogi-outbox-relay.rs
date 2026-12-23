@@ -19,13 +19,13 @@
 //! | `OUTBOX_CHANNEL_PREFIX` | `djogi_outbox_` | NOTIFY channel prefix |
 //! | `OUTBOX_POLL_MS` | `500` | Milliseconds between poll iterations |
 //! # Payload provenance
-//! At startup the relay moves every `pending` or `processing` row whose
-//! `payload_version` predates the current
-//! [`PAYLOAD_VERSION`](djogi::outbox::PAYLOAD_VERSION) to `quarantined` and
-//! prints how many it moved per table; every claim then publishes verified
-//! rows only and quarantines any unverified row written since. Remediate
-//! quarantined rows with the worker functions the outbox guide's upgrade
-//! procedure describes — the relay never publishes them.
+//! The relay never publishes a row whose `payload_version` predates the
+//! current [`PAYLOAD_VERSION`](djogi::outbox::PAYLOAD_VERSION): a claim takes
+//! only rows stamped with at least the current version. Claims and stale
+//! recovery also move unverified rows to `quarantined`, where an operator
+//! can see them. Remediate quarantined rows from an application binary that
+//! links the models, with the worker functions the outbox guide's upgrade
+//! procedure describes — the relay knows only table names, never models.
 //! # Runtime behaviour
 //! Each iteration:
 //! 1. For every configured outbox table, opens an atomic scope and claims a
@@ -98,20 +98,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (t.clone(), publisher)
             })
             .collect();
-
-    // Take rows with unverified payloads — written before payload versions
-    // existed, or left mid-lease by an older relay — out of circulation
-    // before the first claim.
-    for table in &outbox_tables {
-        let mut ctx = DjogiContext::from_pool(pool.clone());
-        match worker::quarantine_unverified(&mut ctx, table).await {
-            Ok(0) => {}
-            Ok(n) => eprintln!(
-                "relay: quarantined {n} rows of {table} with an unverified payload version"
-            ),
-            Err(e) => eprintln!("relay: quarantine of {table} failed: {e}"),
-        }
-    }
 
     // Lease: 5 minutes. Workers must call mark_published/mark_failed within
     // this window or recover_stale will reclaim the row.

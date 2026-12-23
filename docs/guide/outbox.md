@@ -245,13 +245,18 @@ That holds for the relay's path, not for every call: a claimed row is
 code may call `Publisher::publish` with a row it holds. An `OutboxRow`'s
 `Debug` output shows the payload's size, never its content.
 
-Quarantined rows wait for an operator:
+Quarantined rows wait for an operator. The remediation functions name an
+outbox by the events model that owns its table, never by a table name, so
+they run from an application binary that links the models — the relay
+knows only table names. Each refuses a proxy (the outbox belongs to the
+table's storage owner) and a model without events with
+`DjogiError::Validation`, before any SQL:
 
 | Function | Effect |
 |---|---|
-| `worker::quarantine_unverified(ctx, table)` | Moves every unverified `pending` **and** `processing` row to `quarantined`; returns the count. The relay runs it at startup. |
-| `worker::quarantined_rows(ctx, table, limit)` | Lists quarantined rows — id, `row_id`, action, version, time — **without** their payloads. |
-| `worker::purge_unverified(ctx, table)` | Deletes every unverified row in any state, `published` and `failed` included; returns the count. |
+| `worker::quarantine_unverified::<M>(ctx)` | Moves every unverified `pending` **and** `processing` row of `M`'s outbox to `quarantined`; returns the count. |
+| `worker::quarantined_rows::<M>(ctx, limit)` | Lists the quarantined rows of `M`'s outbox — id, `row_id`, action, version, time — **without** their payloads. |
+| `worker::purge_unverified::<M>(ctx)` | Deletes every unverified row of `M`'s outbox in any state, `published` and `failed` included; returns the count. |
 | `worker::release_quarantined_insecurely::<M>(ctx)` | Re-stamps the quarantined rows of `M`'s table with the current version and re-queues them, once every quarantined payload is a JSON object keyed only by columns `M` publishes today. Refused for a proxy (the outbox belongs to the table's storage owner), for a model without events, for a table with a column encrypted at rest, and — with no row changed — when any payload carries another key or is not an object. Logged at `warn` with the caller's location. |
 
 ### Upgrading an existing outbox
@@ -266,19 +271,21 @@ remediation:
    writer adds unverified rows and no old relay publishes them.
 2. **Migrate**: `djogi migrations compose`, review, and
    `djogi migrations apply`. The change is additive.
-3. **Quarantine** with the new release:
-   `worker::quarantine_unverified(&mut ctx, "<table>_outbox")` for every
-   outbox table (the new relay also does this at startup). Count what
-   remains unverified in each state.
+3. **Quarantine** with the new release, from an application binary that
+   links the models — not from the standalone relay: run
+   `worker::quarantine_unverified::<M>(&mut ctx)` for every events model
+   that owns its table. Count what remains unverified in each state. An
+   outbox whose model the application no longer declares is dropped, with
+   the model's table, by the migration that removes the model.
 4. **Remediate each table.**
    - For a model that **stores a field encrypted at rest**, never publish
      the old payloads. Rebuild what can be rebuilt from the source rows —
      for an event whose row still exists, read it with `M::get` and emit a
      fresh event for its current state with
      `djogi::outbox::emit_event(tx, &row, OutboxAction::Save)` inside
-     `atomic()`, using `quarantined_rows` to find the `row_id`s — and then
-     dispose of every old row with `purge_unverified`, which also removes
-     the old `published` and `failed` rows that keep a copy of the
+     `atomic()`, using `quarantined_rows::<M>` to find the `row_id`s — and
+     then dispose of every old row with `purge_unverified::<M>`, which also
+     removes the old `published` and `failed` rows that keep a copy of the
      payload at rest. A historical event whose row is gone (a delete)
      cannot be rebuilt.
    - For a model **without** encrypted fields, the old payloads have the

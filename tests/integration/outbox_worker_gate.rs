@@ -14,7 +14,9 @@
 use djogi::outbox::worker::{self, OutboxRow};
 use djogi::outbox::{PAYLOAD_VERSION, PublishError, Publisher};
 use djogi::prelude::*;
-use djogi::testing::{OutboxSeedForTest, insert_outbox_row_for_test, outbox_rows_for_test};
+use djogi::testing::{
+    OutboxSeedForTest, clear_outbox_for_test, insert_outbox_row_for_test, outbox_rows_for_test,
+};
 use std::sync::Mutex;
 use time::{Duration, OffsetDateTime};
 
@@ -33,13 +35,39 @@ pub struct GatePlain {
     pub label: String,
 }
 
+/// A proxy of `GateEvent`: it maps the events table, whose outbox belongs
+/// to the table's storage owner.
+#[model(table = "gate_events", pk = HeerId, proxy_for = GateEvent)]
+#[derive(Debug, Clone)]
+pub struct GateEventView {
+    pub label: String,
+}
+
 /// A payload an earlier release could have written with a decrypted value
 /// in it.
 fn legacy_payload() -> serde_json::Value {
     serde_json::json!({ "label": "legacy", "token": "legacy-plaintext-canary" })
 }
 
-/// Seed one unverified (`payload_version = 0`) row in `state`.
+/// An unverified (`payload_version = 0`) outbox row in `state`.
+fn legacy_seed<'a>(
+    row_id: &'a i64,
+    state: &'a str,
+    retry_count: i32,
+    leased_until: Option<OffsetDateTime>,
+) -> OutboxSeedForTest<'a> {
+    OutboxSeedForTest {
+        row_id,
+        action: "save",
+        payload: legacy_payload(),
+        state,
+        payload_version: 0,
+        retry_count,
+        leased_until,
+    }
+}
+
+/// Seed one unverified row of `GateEvent`'s outbox in `state`.
 async fn seed_legacy(
     ctx: &mut DjogiContext,
     state: &str,
@@ -47,18 +75,9 @@ async fn seed_legacy(
     leased_until: Option<OffsetDateTime>,
 ) -> HeerId {
     let row_id: i64 = 4_242;
-    insert_outbox_row_for_test(
+    insert_outbox_row_for_test::<GateEvent>(
         ctx,
-        OUTBOX,
-        OutboxSeedForTest {
-            row_id: &row_id,
-            action: "save",
-            payload: legacy_payload(),
-            state,
-            payload_version: 0,
-            retry_count,
-            leased_until,
-        },
+        legacy_seed(&row_id, state, retry_count, leased_until),
     )
     .await
     .expect("seed a legacy outbox row")
@@ -247,11 +266,11 @@ async fn remediation_lists_quarantined_rows_and_purges_unverified_ones(mut ctx: 
 
     // The operator's quarantine also takes an older relay's live lease out
     // of circulation.
-    let quarantined = worker::quarantine_unverified(&mut ctx, OUTBOX)
+    let quarantined = worker::quarantine_unverified::<GateEvent>(&mut ctx)
         .await
         .expect("quarantine");
     assert_eq!(quarantined, 2);
-    let listed = worker::quarantined_rows(&mut ctx, OUTBOX, 10)
+    let listed = worker::quarantined_rows::<GateEvent>(&mut ctx, 10)
         .await
         .expect("list");
     let mut listed_ids: Vec<i64> = listed.iter().map(|row| row.id.as_i64()).collect();
@@ -271,7 +290,7 @@ async fn remediation_lists_quarantined_rows_and_purges_unverified_ones(mut ctx: 
     );
 
     // Disposal removes every unverified row in every state.
-    let purged = worker::purge_unverified(&mut ctx, OUTBOX)
+    let purged = worker::purge_unverified::<GateEvent>(&mut ctx)
         .await
         .expect("purge");
     assert_eq!(purged, 4);
@@ -283,13 +302,105 @@ async fn remediation_lists_quarantined_rows_and_purges_unverified_ones(mut ctx: 
     assert_eq!(remaining[0].payload_version, PAYLOAD_VERSION);
 }
 
+/// The remediation functions name an outbox by the events model that owns
+/// it. A proxy — whose table's outbox belongs to its storage owner — and a
+/// model without events are refused before any SQL runs: the proxy's table
+/// does have an outbox, which keeps its unverified row.
+#[djogi::djogi_test(sync_models = [GateEvent, GatePlain])]
+async fn remediation_refuses_a_proxy_or_a_model_without_events(mut ctx: DjogiContext) {
+    let legacy = seed_legacy(&mut ctx, "pending", 0, None).await;
+    let proxy_refusals = [
+        worker::quarantine_unverified::<GateEventView>(&mut ctx)
+            .await
+            .err(),
+        worker::quarantined_rows::<GateEventView>(&mut ctx, 10)
+            .await
+            .err(),
+        worker::purge_unverified::<GateEventView>(&mut ctx)
+            .await
+            .err(),
+    ];
+    for refused in proxy_refusals {
+        assert!(
+            matches!(&refused, Some(DjogiError::Validation(msg))
+                if msg.contains("storage owner `GateEvent`")),
+            "{refused:?}"
+        );
+    }
+    let no_events_refusals = [
+        worker::quarantine_unverified::<GatePlain>(&mut ctx)
+            .await
+            .err(),
+        worker::quarantined_rows::<GatePlain>(&mut ctx, 10)
+            .await
+            .err(),
+        worker::purge_unverified::<GatePlain>(&mut ctx).await.err(),
+    ];
+    for refused in no_events_refusals {
+        assert!(
+            matches!(&refused, Some(DjogiError::Validation(msg)) if msg.contains("declares no events")),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(state_of(&mut ctx, legacy).await, "pending");
+}
+
+/// The seeding helper names its outbox by the events model that owns it,
+/// and the helpers that take a table name keep refusing anything but a
+/// plain identifier — here a schema-qualified spelling of a real outbox.
+#[djogi::djogi_test(sync_models = [GateEvent, GatePlain])]
+async fn testing_helpers_refuse_what_they_cannot_target(mut ctx: DjogiContext) {
+    let legacy = seed_legacy(&mut ctx, "pending", 0, None).await;
+    let row_id: i64 = 4_243;
+    let refusals = [
+        (
+            insert_outbox_row_for_test::<GatePlain>(
+                &mut ctx,
+                legacy_seed(&row_id, "pending", 0, None),
+            )
+            .await,
+            "declares no events",
+        ),
+        (
+            insert_outbox_row_for_test::<GateEventView>(
+                &mut ctx,
+                legacy_seed(&row_id, "pending", 0, None),
+            )
+            .await,
+            "storage owner `GateEvent`",
+        ),
+    ];
+    for (refused, reason) in refusals {
+        assert!(
+            matches!(&refused, Err(DjogiError::Validation(msg)) if msg.contains(reason)),
+            "{refused:?}"
+        );
+    }
+    let rows = outbox_rows_for_test(&mut ctx, OUTBOX)
+        .await
+        .expect("outbox");
+    assert_eq!(rows.len(), 1, "a refused seed wrote a row");
+
+    let qualified = outbox_rows_for_test(&mut ctx, "public.gate_events_outbox").await;
+    assert!(
+        matches!(&qualified, Err(DjogiError::Db(_))),
+        "{qualified:?}"
+    );
+    let cleared = clear_outbox_for_test(&mut ctx, "public.gate_events_outbox").await;
+    assert!(matches!(&cleared, Err(DjogiError::Db(_))), "{cleared:?}");
+    assert_eq!(
+        state_of(&mut ctx, legacy).await,
+        "pending",
+        "the refused clear deleted the row"
+    );
+}
+
 #[djogi::djogi_test(sync_models = [GateEvent, GatePlain])]
 async fn a_plain_events_model_can_release_its_quarantined_rows(mut ctx: DjogiContext) {
     // A legacy payload of the current shape: only columns the model
     // publishes.
-    let legacy = seed_quarantined(
+    let legacy = seed_quarantined::<GateEvent>(
         &mut ctx,
-        OUTBOX,
         serde_json::json!({ "id": "4242", "label": "legacy" }),
     )
     .await;
@@ -321,16 +432,11 @@ pub struct GateNoted {
     pub note: String,
 }
 
-/// Seed one unverified row of `table` already in quarantine.
-async fn seed_quarantined(
-    ctx: &mut DjogiContext,
-    table: &str,
-    payload: serde_json::Value,
-) -> HeerId {
+/// Seed one unverified row of `M`'s outbox already in quarantine.
+async fn seed_quarantined<M: Model>(ctx: &mut DjogiContext, payload: serde_json::Value) -> HeerId {
     let row_id: i64 = 4_242;
-    insert_outbox_row_for_test(
+    insert_outbox_row_for_test::<M>(
         ctx,
-        table,
         OutboxSeedForTest {
             row_id: &row_id,
             action: "save",
@@ -364,13 +470,12 @@ async fn a_release_refuses_payloads_it_cannot_attribute_to_published_columns(
         serde_json::json!(["legacy-plaintext-canary"]),
         serde_json::json!("legacy-plaintext-canary"),
     ] {
-        let releasable = seed_quarantined(
+        let releasable = seed_quarantined::<GateNoted>(
             &mut ctx,
-            NOTED,
             serde_json::json!({ "id": "4242", "label": "kept" }),
         )
         .await;
-        let seeded = seed_quarantined(&mut ctx, NOTED, unattributable.clone()).await;
+        let seeded = seed_quarantined::<GateNoted>(&mut ctx, unattributable.clone()).await;
         let refused = worker::release_quarantined_insecurely::<GateNoted>(&mut ctx).await;
         match &refused {
             Err(DjogiError::Validation(msg)) => {
@@ -392,7 +497,7 @@ async fn a_release_refuses_payloads_it_cannot_attribute_to_published_columns(
             );
         }
         assert_eq!(
-            worker::purge_unverified(&mut ctx, NOTED)
+            worker::purge_unverified::<GateNoted>(&mut ctx)
                 .await
                 .expect("purge"),
             2
@@ -409,7 +514,7 @@ async fn a_release_refuses_payloads_it_cannot_attribute_to_published_columns(
         serde_json::json!("legacy-plaintext-canary"),
         serde_json::json!([["nested"], { "label": "inside an array" }]),
     ] {
-        seed_quarantined(&mut ctx, NOTED, payload).await;
+        seed_quarantined::<GateNoted>(&mut ctx, payload).await;
     }
     let refused = worker::release_quarantined_insecurely::<GateNoted>(&mut ctx).await;
     assert!(

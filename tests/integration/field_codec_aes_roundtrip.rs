@@ -2521,9 +2521,8 @@ async fn a_plain_proxy_cannot_release_its_encrypted_owners_quarantined_rows(
     const OUTBOX: &str = "secret_event_box_outbox";
     const CANARY: &str = "legacy-decrypted-token-canary";
     let row_id: i64 = 4_242;
-    let legacy = djogi::testing::insert_outbox_row_for_test(
+    let legacy = djogi::testing::insert_outbox_row_for_test::<SecretEventBox>(
         &mut ctx,
-        OUTBOX,
         djogi::testing::OutboxSeedForTest {
             row_id: &row_id,
             action: "save",

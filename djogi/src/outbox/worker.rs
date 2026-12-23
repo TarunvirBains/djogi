@@ -47,7 +47,10 @@
 //! budget they can wrap `mark_failed` in their own relay logic.
 //! # Table name validation
 //! Every function that accepts an `outbox_table` argument validates it before
-//! embedding it in SQL. A valid identifier is: an ASCII letter or underscore as
+//! embedding it in SQL. The remediation functions — [`quarantine_unverified`],
+//! [`quarantined_rows`], [`purge_unverified`] and
+//! [`release_quarantined_insecurely`] — take no table name: each names the
+//! outbox by the events model that owns it. A valid identifier is: an ASCII letter or underscore as
 //! the first byte, followed by ASCII alphanumerics or underscores, up to 63
 //! bytes total. Anything that fails this check returns
 //! `DjogiError::Db(DbError::other("invalid outbox table name: ..."))`.
@@ -454,19 +457,25 @@ pub async fn recover_stale(
     Ok(count)
 }
 
-/// Move every `pending` or `processing` row whose payload version is below
-/// [`PAYLOAD_VERSION`] to `quarantined`, returning how many moved.
+/// Move every `pending` or `processing` row of `M`'s outbox whose payload
+/// version is below [`PAYLOAD_VERSION`] to `quarantined`, returning how many
+/// moved.
 ///
 /// [`claim_pending`] quarantines older-version pending rows on every call; run
 /// this once during an upgrade — with the older relays stopped — to also
 /// take the rows an older relay left in `processing` out of circulation and
 /// to count what needs remediation. Rows already `published` or `failed`
 /// are left as they are; [`purge_unverified`] removes them.
-pub async fn quarantine_unverified(
-    ctx: &mut DjogiContext,
-    outbox_table: &str,
-) -> Result<u64, DjogiError> {
-    validate_table_ident(outbox_table)?;
+///
+/// `M` names the outbox: the events model that owns its table. Call it from
+/// a binary that links the application's models.
+///
+/// # Errors
+/// [`DjogiError::Validation`] — before any SQL — when `M` is a proxy (the
+/// error names the storage owner) or declares no events; a database error
+/// when the statement fails.
+pub async fn quarantine_unverified<M: Model>(ctx: &mut DjogiContext) -> Result<u64, DjogiError> {
+    let outbox_table = events_owner_outbox::<M>("quarantine_unverified")?;
     let sql = format!(
         "UPDATE {outbox_table} SET state = 'quarantined', leased_until = NULL \
          WHERE state IN ('pending', 'processing') AND payload_version < {PAYLOAD_VERSION}"
@@ -474,7 +483,7 @@ pub async fn quarantine_unverified(
     ctx.execute(&sql, &[]).await
 }
 
-/// The `quarantined` rows of `outbox_table`, oldest first, at most `limit` —
+/// The `quarantined` rows of `M`'s outbox, oldest first, at most `limit` —
 /// without their payloads.
 ///
 /// A remediation reads them to find the source rows whose events it can
@@ -482,12 +491,16 @@ pub async fn quarantine_unverified(
 /// a fresh event for its current state with
 /// [`emit_event`](crate::outbox::emit_event) inside `atomic()` — before
 /// disposing of the quarantined rows with [`purge_unverified`].
-pub async fn quarantined_rows(
+///
+/// # Errors
+/// [`DjogiError::Validation`] — before any SQL — when `M` is a proxy (the
+/// error names the storage owner) or declares no events; a database error
+/// when the query fails or a row does not decode.
+pub async fn quarantined_rows<M: Model>(
     ctx: &mut DjogiContext,
-    outbox_table: &str,
     limit: u32,
 ) -> Result<Vec<QuarantinedRow>, DjogiError> {
-    validate_table_ident(outbox_table)?;
+    let outbox_table = events_owner_outbox::<M>("quarantined_rows")?;
     let sql = format!(
         "SELECT id, row_id::text, action, payload_version, created_at FROM {outbox_table} \
          WHERE state = 'quarantined' ORDER BY created_at, id LIMIT $1"
@@ -523,7 +536,7 @@ pub async fn quarantined_rows(
     Ok(out)
 }
 
-/// Delete every row of `outbox_table` whose payload version is below
+/// Delete every row of `M`'s outbox whose payload version is below
 /// [`PAYLOAD_VERSION`] — in any state, `published` and `failed` included —
 /// returning how many were deleted.
 ///
@@ -533,13 +546,31 @@ pub async fn quarantined_rows(
 /// stamped with the current version are untouched. Export anything you must
 /// keep for audit first, and note that deleting `delete` rows also removes
 /// the tombstones a cache refresh would read from them.
-pub async fn purge_unverified(
-    ctx: &mut DjogiContext,
-    outbox_table: &str,
-) -> Result<u64, DjogiError> {
-    validate_table_ident(outbox_table)?;
+///
+/// `M` names the outbox, so no table other than an events model's outbox
+/// can be purged.
+///
+/// # Errors
+/// [`DjogiError::Validation`] — before any SQL — when `M` is a proxy (the
+/// error names the storage owner) or declares no events; a database error
+/// when the statement fails.
+pub async fn purge_unverified<M: Model>(ctx: &mut DjogiContext) -> Result<u64, DjogiError> {
+    let outbox_table = events_owner_outbox::<M>("purge_unverified")?;
     let sql = format!("DELETE FROM {outbox_table} WHERE payload_version < {PAYLOAD_VERSION}");
     ctx.execute(&sql, &[]).await
+}
+
+/// The outbox of `M`, the events model that owns its table, for
+/// `operation` ([`crate::outbox::events_owner_outbox_table`]), checked for
+/// embedding like every other outbox name.
+fn events_owner_outbox<M: Model>(operation: &'static str) -> Result<String, DjogiError> {
+    let outbox_table = crate::outbox::events_owner_outbox_table(
+        operation,
+        M::descriptor(),
+        &M::__djogi_table_storage(),
+    )?;
+    validate_table_ident(&outbox_table)?;
+    Ok(outbox_table)
 }
 
 /// Return the quarantined rows of `M`'s outbox to `pending`, stamped with
@@ -586,7 +617,7 @@ pub fn release_quarantined_insecurely<M: Model>(
     async move {
         let descriptor = M::descriptor();
         let storage = M::__djogi_table_storage();
-        check_releasable(descriptor, &storage)?;
+        let outbox_table = check_releasable(descriptor, &storage)?;
         tracing::warn!(
             target: "djogi::outbox",
             model = descriptor.type_name,
@@ -594,7 +625,6 @@ pub fn release_quarantined_insecurely<M: Model>(
             caller = %caller,
             "releasing quarantined outbox rows for publication",
         );
-        let outbox_table = crate::migrate::naming::outbox_table_name(M::table_name());
         validate_table_ident(&outbox_table)?;
         let published = published_columns(descriptor);
         let sql = release_sql(&outbox_table);
@@ -652,26 +682,18 @@ fn release_sql(outbox_table: &str) -> String {
     )
 }
 
-/// Refuse [`release_quarantined_insecurely`] for a model that does not own
-/// its table, declares no events, or whose table holds a column encrypted
-/// at rest.
+/// The outbox [`release_quarantined_insecurely`] may release, refusing a
+/// model that does not own its table, declares no events, or whose table
+/// holds a column encrypted at rest.
 fn check_releasable(
     descriptor: &crate::descriptor::ModelDescriptor,
     storage: &crate::storage_identity::TableStorage,
-) -> Result<(), DjogiError> {
-    if descriptor.proxy_for.is_some() {
-        return Err(DjogiError::Validation(format!(
-            "model `{}` is a proxy, and its table's outbox belongs to the table's storage owner \
-             `{}`; release the quarantined rows through the storage owner",
-            descriptor.type_name, storage.owner
-        )));
-    }
-    if !descriptor.has_outbox {
-        return Err(DjogiError::Validation(format!(
-            "model `{}` declares no events, so it has no outbox to release",
-            descriptor.type_name
-        )));
-    }
+) -> Result<String, DjogiError> {
+    let outbox_table = crate::outbox::events_owner_outbox_table(
+        "release_quarantined_insecurely",
+        descriptor,
+        storage,
+    )?;
     if descriptor
         .fields
         .iter()
@@ -684,7 +706,7 @@ fn check_releasable(
             descriptor.type_name
         )));
     }
-    Ok(())
+    Ok(outbox_table)
 }
 
 /// The columns a payload of `descriptor`'s model may carry: every column it
@@ -915,6 +937,42 @@ mod tests {
                 matches!(&err, DjogiError::Validation(msg) if msg.contains("encrypted at rest")),
                 "{err}"
             );
+        }
+
+        #[test]
+        fn an_outbox_is_named_by_the_events_model_that_owns_it() {
+            assert_eq!(
+                crate::outbox::events_owner_outbox_table(
+                    "purge_unverified",
+                    &PLAIN_EVENTS,
+                    &owned("PlainEvents", &PLAIN_COLUMNS),
+                )
+                .expect("an events owner"),
+                "plain_events_outbox"
+            );
+            let storage =
+                TableStorage::new("EncryptedLabel", "encrypted_events", &ENCRYPTED_COLUMNS)
+                    .owned_by("EncryptedEvents", true);
+            for (descriptor, storage, reason) in [
+                (&PLAIN_PROXY, storage, "storage owner `EncryptedEvents`"),
+                (
+                    &NO_EVENTS,
+                    owned("NoEvents", &LABEL_COLUMN),
+                    "declares no events",
+                ),
+            ] {
+                let err = crate::outbox::events_owner_outbox_table(
+                    "purge_unverified",
+                    descriptor,
+                    &storage,
+                )
+                .expect_err("refused");
+                assert!(
+                    matches!(&err, DjogiError::Validation(msg)
+                        if msg.contains(reason) && msg.contains("`purge_unverified`")),
+                    "{err}"
+                );
+            }
         }
 
         #[test]

@@ -684,6 +684,42 @@ fn is_encrypted_at_rest(field: &FieldDescriptor) -> bool {
     field.protected.is_some_and(|p| p.codec.is_some())
 }
 
+/// The outbox table of the model `descriptor` describes, for `operation`,
+/// which names its outbox by that model.
+///
+/// An outbox belongs to its table, and `#[model(events)]` on the table's
+/// storage owner creates it. A proxy maps its storage owner's table, so its
+/// outbox is the owner's, and a model that declares no events has none;
+/// neither is accepted, so no operation that names an outbox by its model
+/// reaches another table's outbox, or a table that is not an outbox.
+///
+/// # Errors
+/// [`DjogiError::Validation`], naming `operation`, when the model is a
+/// proxy (the message names the storage owner) or declares no events.
+#[cfg(any(test, feature = "testing", feature = "outbox"))]
+pub(crate) fn events_owner_outbox_table(
+    operation: &'static str,
+    descriptor: &ModelDescriptor,
+    storage: &crate::storage_identity::TableStorage,
+) -> Result<String, DjogiError> {
+    if descriptor.proxy_for.is_some() {
+        return Err(DjogiError::Validation(format!(
+            "model `{}` is a proxy, and its table's outbox belongs to the table's storage owner \
+             `{}`; run `{operation}` on the storage owner",
+            descriptor.type_name, storage.owner
+        )));
+    }
+    if !descriptor.has_outbox {
+        return Err(DjogiError::Validation(format!(
+            "model `{}` declares no events, so it has no outbox for `{operation}`",
+            descriptor.type_name
+        )));
+    }
+    Ok(crate::migrate::naming::outbox_table_name(
+        descriptor.table_name,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     //! Payload-shaping tests — `emit_event` itself needs a live DB and
