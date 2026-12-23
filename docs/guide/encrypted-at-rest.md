@@ -212,7 +212,9 @@ A reference that cannot be classified is refused rather than trusted:
   (`"\"api_token\""`, `"U&\"api_t\\006Fken\""`, `"accounts.api_token"`,
   `" accounts . api_token "` and `"public.accounts.api_token"` all name
   `api_token`; whitespace may surround the name and each dot): an unquoted
-  part folds to lowercase and a quoted part compares exactly, a `U&` part
+  part may hold any character PostgreSQL allows unquoted — non-ASCII
+  letters and dollar signs included — and folds its ASCII letters to
+  lowercase; a quoted part compares exactly, a `U&` part
   once its `\XXXX`, `\+XXXXXX` and `\\` escapes are decoded as PostgreSQL
   decodes them with its default escape character, surrogate pairs
   included. A schema-qualified
@@ -235,6 +237,11 @@ A reference that cannot be classified is refused rather than trusted:
 - a bare name two relations of the same query level expose — which
   PostgreSQL rejects as ambiguous, whatever an outer level declares — fails
   with `ProtectedOperandError::AmbiguousColumn`.
+
+A name that holds a dollar sign and digits, such as the schema in
+`tenant$1.accounts.email`, stays as written when its statement is combined
+into a larger one: Djogi renumbers only the placeholders of the values it
+binds.
 
 The last three refusals keep an encrypted column out of an operation, and
 a name reaches a column only through a relation the statement makes visible

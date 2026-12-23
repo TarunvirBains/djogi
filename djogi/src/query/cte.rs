@@ -1500,6 +1500,37 @@ mod tests {
         );
     }
 
+    /// A column string that names its schema keeps its dollar digits in a term
+    /// that follows another term's bind.
+    #[test]
+    fn a_later_term_keeps_dollar_digits_in_a_column_reference() {
+        use crate::query::condition::{Condition, FilterValue, Leaf, LookupOp};
+        let tenant_active = Condition::Leaf(Leaf::new(
+            "tenant$1.mini_nodes.active",
+            LookupOp::Eq,
+            FilterValue::Bool(true),
+        ));
+        let cte = MiniNode::objects()
+            .with(
+                "recent",
+                MiniNode::objects().filter(|f| f.active().eq(false)),
+            )
+            .expect("first with")
+            .with(
+                "tenant_nodes",
+                MiniNode::objects().filter_struct(tenant_active),
+            )
+            .expect("second with")
+            .from_cte("tenant_nodes")
+            .expect("from_cte");
+        let sql = cte.render_cte_sql_for_testing().expect("render");
+        assert!(sql.contains("WHERE active = $1"), "{sql}");
+        assert!(
+            sql.contains("WHERE tenant$1.mini_nodes.active = $2"),
+            "{sql}"
+        );
+    }
+
     #[test]
     fn duplicate_cte_name_is_rejected() {
         let err = MiniNode::objects()

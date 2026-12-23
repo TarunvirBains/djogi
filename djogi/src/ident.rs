@@ -523,6 +523,32 @@ pub(crate) fn unquoted_key(name: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Whether `name` is an unquoted identifier as PostgreSQL's lexer reads
+/// one: it starts with an ASCII letter, an underscore or a non-ASCII
+/// character, and every later character is one of those, an ASCII digit or
+/// a dollar sign. Used to read the column references adopters write, which
+/// PostgreSQL accepts with those characters; the names Djogi generates
+/// follow the narrower rule of [`check_plain_ident`].
+///
+/// Keywords are not refused here: the server parses the statement, and a
+/// keyword cannot read a table. A name longer than 63 bytes is refused
+/// rather than truncated, as PostgreSQL would truncate it to a name the
+/// reference did not spell.
+pub(crate) fn is_unquoted_sql_identifier(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let starts = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_' || !byte.is_ascii();
+    match bytes.split_first() {
+        None => false,
+        Some((&first, rest)) => {
+            bytes.len() <= MAX_IDENT_LEN
+                && starts(first)
+                && rest
+                    .iter()
+                    .all(|&byte| starts(byte) || byte.is_ascii_digit() || byte == b'$')
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

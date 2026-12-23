@@ -96,8 +96,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subquery or function call reading a table the statement never names. A
   column name is up to four parts joined by `.`, with whitespace allowed
   around each part — a name padded with spaces, `sales . region` — each
-  part an unquoted identifier (an ASCII letter or underscore followed by
-  ASCII letters, digits or underscores), which folds to lowercase, or a
+  part an unquoted identifier as PostgreSQL reads one (an ASCII letter, an
+  underscore or a non-ASCII character, followed by those, ASCII digits or
+  dollar signs — `tenant$1.sales.region` and `café.sales.region` are
+  column names), which folds its ASCII letters to lowercase, or a
   double-quoted one, which compares exactly: `"region"`, or
   `U&"reg\0069on"` with its `\XXXX`, `\+XXXXXX` and `\\` escapes decoded
   as PostgreSQL decodes them with the default escape character, surrogate

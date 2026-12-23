@@ -57,9 +57,10 @@
 //!
 //! - Every reference must be a column name as PostgreSQL reads one: up to
 //!   four parts joined by `.`, with whitespace allowed around each part —
-//!   `[[catalog.]schema.]relation.column` — each an unquoted identifier (an
-//!   ASCII letter or underscore followed by ASCII letters, digits or
-//!   underscores, at most 63 bytes) or a non-empty double-quoted one,
+//!   `[[catalog.]schema.]relation.column` — each an unquoted identifier as
+//!   PostgreSQL reads one (an ASCII letter, an underscore or a non-ASCII
+//!   character, followed by those, ASCII digits or dollar signs, at most 63
+//!   bytes) or a non-empty double-quoted one,
 //!   `"..."` or Unicode-escaped `U&"..."`, of at most 63 bytes once a
 //!   doubled `""` is read as the one `"` it stands for and a `U&` part's
 //!   escapes are decoded as PostgreSQL decodes them with its default escape
@@ -343,8 +344,8 @@ pub enum ProtectedOperandError {
     #[error(
         "a column reference used as {usage} in a query on `{model}` (table `{table}`) is not \
          a column name — up to four parts joined by `.`, whitespace allowed around each, each \
-         an ASCII letter or underscore followed by ASCII letters, digits or underscores, or a \
-         double-quoted name (`U&\"...\"` escapes decoded, no `UESCAPE` clause), at most 63 \
+         an unquoted name (a letter, an underscore or a non-ASCII character, then those, \
+         digits or dollar signs) or a double-quoted name (`U&\"...\"` escapes decoded, no `UESCAPE` clause), at most 63 \
          bytes — so it cannot be classified; SQL text belongs on the raw SQL surface"
     )]
     #[non_exhaustive]
@@ -1054,11 +1055,12 @@ impl OperandScope {
 /// One dot-separated part of a column reference, as PostgreSQL reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Part<'a> {
-    /// A name generated SQL can spell: an unquoted identifier, which
-    /// PostgreSQL folds to lowercase and so compares ASCII
-    /// case-insensitively, or a double-quoted one spelling such a name in
-    /// lowercase, which therefore compares the same way. A `U&"..."` name
-    /// holds its decoded text.
+    /// An unquoted identifier, whose ASCII letters PostgreSQL folds to
+    /// lowercase in a UTF-8 database and which therefore compares ASCII
+    /// case-insensitively, or a double-quoted one spelling a generated name
+    /// in lowercase, which compares the same way. A `U&"..."` name holds
+    /// its decoded text. Only an unquoted part may carry a dollar sign or a
+    /// non-ASCII character, which no name Djogi generates contains.
     Name(Cow<'a, str>),
     /// A double-quoted identifier no unquoted name folds to — it has an
     /// uppercase letter, an escaped quote or a character an unquoted name
@@ -1085,8 +1087,10 @@ fn is_sql_space(byte: u8) -> bool {
 
 /// Read `reference` part by part, a byte at a time: at most four parts
 /// joined by `.`, with whitespace allowed around each part, each an
-/// unquoted identifier — an ASCII letter or underscore followed by ASCII
-/// letters, digits or underscores, at most 63 bytes — or a non-empty
+/// unquoted identifier as PostgreSQL reads one — an ASCII letter, an
+/// underscore or a non-ASCII character, followed by those, ASCII digits or
+/// dollar signs, at most 63 bytes ([`crate::ident::is_unquoted_sql_identifier`])
+/// — or a non-empty
 /// double-quoted identifier, `"..."` or `U&"..."`, of at most 63 bytes once
 /// each `""` is read as the one `"` it stands for and a `U&` name's escapes
 /// are decoded ([`decode_unicode_escapes`]). `None` for anything else (see
@@ -1155,7 +1159,7 @@ fn parse_reference(reference: &str) -> Option<Reference<'_>> {
                 at += 1;
             }
             let name = &reference[start..at];
-            if !plain(name) {
+            if !crate::ident::is_unquoted_sql_identifier(name) {
                 return None;
             }
             Part::Name(Cow::Borrowed(name))
@@ -2742,6 +2746,47 @@ mod tests {
         assert_eq!(decode_unicode_escapes("\\\\").as_deref(), Some("\\"));
         for body in ["\\DE00\\D83D", "\\D83Dx\\DE00", "\\D83D\\0041"] {
             assert_eq!(decode_unicode_escapes(body), None, "{body}");
+        }
+    }
+
+    /// An unquoted part is read with PostgreSQL's lexer rule — a letter, an
+    /// underscore or a non-ASCII character, then those, digits or dollar
+    /// signs, at most 63 bytes — and anything else is not a column name.
+    #[test]
+    fn references_read_postgres_unquoted_identifiers() {
+        for reference in [
+            "tenant$1.orders.status",
+            "café.orders.status",
+            "ÉCOLE.orders.status",
+        ] {
+            let parsed = parse_reference(reference).unwrap_or_else(|| panic!("{reference}"));
+            assert!(parsed.schema_qualified, "{reference}");
+            assert!(
+                matches!(parsed.qualifier, Some(Part::Name(ref q)) if q == "orders"),
+                "{reference}"
+            );
+            assert!(
+                matches!(parsed.column, Part::Name(ref c) if c == "status"),
+                "{reference}"
+            );
+        }
+        let fits = format!("{}é", "a".repeat(61));
+        assert_eq!(fits.len(), 63);
+        assert!(parse_reference(&fits).is_some());
+        let over = format!("{}é", "a".repeat(62));
+        assert_eq!(over.len(), 64);
+        assert!(parse_reference(&over).is_none());
+        assert!(parse_reference(&"b".repeat(64)).is_none());
+        for refused in [
+            "$1",
+            "1abc",
+            "a-b",
+            "a/*x*/",
+            "a--x",
+            "a\0b",
+            "U&\"a\" UESCAPE '!'",
+        ] {
+            assert!(parse_reference(refused).is_none(), "{refused:?}");
         }
     }
 

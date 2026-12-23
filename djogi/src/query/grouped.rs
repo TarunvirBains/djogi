@@ -1053,6 +1053,38 @@ mod tests {
         );
     }
 
+    /// A grouping-set key may be schema-qualified with any name PostgreSQL
+    /// reads unquoted: Djogi renders it as written and still classifies the
+    /// column it names.
+    #[test]
+    fn schema_qualified_grouping_keys_render_as_written() {
+        use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+        use crate::query::sql::build_grouped_annotated_select;
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        let vals: FieldRef<Fake, i64> = FieldRef::new("amount");
+        let gaq = QuerySet::<Fake>::new()
+            .group_by_sets(|_| ["tenant$1.fakes.org_id"])
+            .annotate(|_| vals.sum());
+        let acc = build_grouped_annotated_select(&gaq).expect("a schema-qualified key renders");
+        assert!(
+            acc.sql()
+                .contains("GROUPING SETS ((tenant$1.fakes.org_id))"),
+            "{}",
+            acc.sql()
+        );
+        let ids: FieldRef<Vault, i64> = FieldRef::new("id");
+        let encrypted = QuerySet::<Vault>::new()
+            .group_by_sets(|_| ["tenant$1.vaults.token"])
+            .annotate(|_| ids.count());
+        assert!(matches!(
+            encrypted.check_operands(),
+            Err(crate::query::ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                ..
+            })
+        ));
+    }
+
     // .grouping_sets entry point supports multi-column sets per
     // group AND the empty grand-total set.
 
