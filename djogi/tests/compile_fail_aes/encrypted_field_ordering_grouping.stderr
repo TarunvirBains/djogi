@@ -21,13 +21,13 @@ error[E0277]: the trait bound `EncryptedField<Vault, std::string::String>: IntoD
                (FieldRef<M, A>, FieldRef<M, B>, FieldRef<M, C>, FieldRef<M, D>)
              and 6 others
 note: required by a bound in `QuerySet::<T>::distinct_on`
-    --> djogi/src/query/queryset.rs:1275:12
+    --> djogi/src/query/queryset.rs:1283:12
      |
- 659 | impl<T: Model> QuerySet<T> {
+ 667 | impl<T: Model> QuerySet<T> {
 ...
-1272 |     pub fn distinct_on<F, R>(mut self, f: F) -> Self
+1280 |     pub fn distinct_on<F, R>(mut self, f: F) -> Self
 ...
-1275 |         R: IntoDistinctColumns,
+1283 |         R: IntoDistinctColumns,
      |            ^^^^^^^^^^^^^^^^^^^ required by this bound in `QuerySet::<T>::distinct_on`
      = note: the full name for the type has been written to '$LONGTYPE_FILE'
      = note: consider using `--verbose` to print the full type name to the console
@@ -49,13 +49,13 @@ error[E0277]: the trait bound `EncryptedField<Vault, std::string::String>: IntoG
                DjogiField<M, V>
                FieldRef<M, V>
 note: required by a bound in `QuerySet::<T>::group_by`
-    --> djogi/src/query/queryset.rs:1471:12
+    --> djogi/src/query/queryset.rs:1479:12
      |
- 659 | impl<T: Model> QuerySet<T> {
+ 667 | impl<T: Model> QuerySet<T> {
 ...
-1468 |     pub fn group_by<F, K>(self, f: F) -> crate::query::grouped::GroupedQuerySet<T, K>
+1476 |     pub fn group_by<F, K>(self, f: F) -> crate::query::grouped::GroupedQuerySet<T, K>
 ...
-1471 |         K: crate::query::grouped::IntoGroupKeyTuple,
+1479 |         K: crate::query::grouped::IntoGroupKeyTuple,
      |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `QuerySet::<T>::group_by`
 
 error[E0277]: `EncryptedField<Vault, Option<std::string::String>>` is a column encrypted at rest; its stored ciphertext cannot be compared, ordered or aggregated

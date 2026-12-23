@@ -500,7 +500,7 @@ where
 {
     /// Render the plain `SELECT` SQL for test assertions.
     /// Mirrors [`QuerySet::render_select_sql_for_testing`] without forcing
-    /// tests to unwrap the cache-bound wrapper.
+    /// tests to unwrap the cache-bound wrapper, errors included.
     pub fn render_select_sql_for_testing(&self) -> Result<String, PortablePredicateError> {
         self.inner.as_query_set().render_select_sql_for_testing()
     }
@@ -591,6 +591,14 @@ where
     /// Render the plain `SELECT` SQL for test assertions.
     /// Exposed only under the `testing` feature so integration tests can pin
     /// SQL-emitter invariants without coupling to the `Debug` projection.
+    ///
+    /// # Errors
+    /// Rendering runs the terminals' encrypted-column operand check first,
+    /// so a filter, ordering or `DISTINCT ON` key the terminals refuse
+    /// returns [`PortablePredicateError::ProtectedOperand`] here — this
+    /// helper's error type — where the hidden `__sql_for_test` hook returns
+    /// [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand);
+    /// a filter that cannot render returns its own `PortablePredicateError`.
     pub fn render_select_sql_for_testing(&self) -> Result<String, PortablePredicateError> {
         crate::query::sql::build_select(self).map(|acc| acc.into_parts().0)
     }

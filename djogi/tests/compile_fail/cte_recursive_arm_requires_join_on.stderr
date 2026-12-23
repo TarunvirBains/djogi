@@ -9,11 +9,11 @@ error[E0308]: mismatched types
      = note: expected struct `RecursiveArm<Node>`
                 found struct `QuerySet<Node>`
 note: method defined here
-    --> djogi/src/query/queryset.rs:1668:12
+    --> djogi/src/query/queryset.rs:1676:12
      |
- 659 | impl<T: Model> QuerySet<T> {
+ 667 | impl<T: Model> QuerySet<T> {
 ...
-1668 |     pub fn with_recursive(
+1676 |     pub fn with_recursive(
      |            ^^^^^^^^^^^^^^
 
 error: aborting due to 1 previous error

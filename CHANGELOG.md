@@ -217,12 +217,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CteQuerySet` and the lateral querysets now exist only with the `testing`
   feature, like the other test-only hooks; `#[doc(hidden)]` alone left
   them callable from production code (#514). They and the
-  `render_*_sql_for_testing` helpers run the operand check of the
-  statement's terminals before rendering, so they return the error a
-  terminal would — `DjogiError::ProtectedOperand` for a statement that
-  sorts, keys or compares rows by a column encrypted at rest — rather than
-  its SQL; `VisageQuerySet::__sql_for_test` now returns a `Result` like the
-  others.
+  `render_*_sql_for_testing` helpers run the encrypted-column operand check
+  of the statement's terminals before rendering, so a statement that
+  sorts, keys or compares rows by a column encrypted at rest yields that
+  refusal rather than its SQL, in each helper's own error type:
+  `DjogiError::ProtectedOperand` from the `__sql_for_test` /
+  `__count_sql_for_test` hooks and from the CTE, set-operation and
+  cross-model set-operation `render_*_sql_for_testing` helpers, and
+  `PortablePredicateError::ProtectedOperand` from
+  `render_select_sql_for_testing` on `QuerySet` and
+  `CachedPortableQuerySet`, whose error type is `PortablePredicateError`.
+  `VisageQuerySet::__sql_for_test` now returns a `Result` like the other
+  hooks.
 
 - **Snapshots without recorded encrypted-column identities must adopt
   them explicitly.** A migration snapshot written before encrypted-column
