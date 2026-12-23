@@ -148,11 +148,10 @@ impl TopLevelAtomicGuard {
     }
 
     async fn commit(&mut self) -> Result<(), DjogiError> {
-        let result = self.tx_ctx_mut().commit_in_place().await;
-        if result.is_ok()
-            || (matches!(&result, Err(DjogiError::TransactionPoisoned { .. }))
-                && !self.tx_ctx_mut().is_transaction_poisoned())
-        {
+        // Clean once the transaction is known to have ended: committed, or
+        // rolled back after an abort a handled error caused or a poison.
+        let (result, closed) = self.tx_ctx_mut().commit_in_place().await;
+        if closed {
             self.clean = true;
         }
         result
@@ -1533,10 +1532,10 @@ impl<'a> EventWriteScope<'a> {
         match &mut self.kind {
             EventScopeKind::Transaction(tx) => {
                 // `commit_in_place` runs the callbacks queued inside after
-                // the COMMIT succeeds. On failure the connection's state is
-                // unknown, so the scope stays unfinished and `Drop` closes
-                // it.
-                let committed = tx.commit_in_place().await;
+                // the COMMIT succeeds. On any failure the scope stays
+                // unfinished and `Drop` closes the connection — also after a
+                // rolled-back abort, whose session is clean.
+                let (committed, _) = tx.commit_in_place().await;
                 clear_pool_context_transaction_trackers(self.parent);
                 committed?;
                 self.parent.auth = tx.auth.clone();

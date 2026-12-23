@@ -776,18 +776,7 @@ impl DjogiContext {
         // session's state unknown, or at any await if this future is
         // dropped — closes the connection.
         let mut guard = pinned_ctx::OwnedPinnedCtx::new(self);
-        if let Some(poison_err) = guard.transaction_poison_error() {
-            match guard.rollback_in_place().await {
-                Ok(()) => guard.mark_clean(),
-                Err(rb_err) => tracing::error!(
-                    error = %rb_err.diagnostic(),
-                    "DjogiContext::commit: rollback of poisoned transaction failed; detaching connection",
-                ),
-            }
-            return Err(poison_err);
-        }
-
-        let (result, closed) = guard.commit_checked().await;
+        let (result, closed) = guard.commit_in_place().await;
         if closed {
             guard.mark_clean();
         }
@@ -797,20 +786,26 @@ impl DjogiContext {
     /// Commit the underlying transaction without consuming the context.
     /// Crate-private so `transaction::atomic` can keep its dirty-drop
     /// guard armed across the awaited COMMIT and callback-drain lifecycle.
-    /// Fails like [`commit`](Self::commit); the caller's guard decides what
-    /// happens to the connection after an error.
-    pub(crate) async fn commit_in_place(&mut self) -> Result<(), DjogiError> {
+    /// Fails like [`commit`](Self::commit), and also returns whether the
+    /// transaction is known to have ended — committed, or rolled back after
+    /// an abort or a poison — so that the caller's guard can return a clean
+    /// connection to the pool and close any other.
+    pub(crate) async fn commit_in_place(&mut self) -> (Result<(), DjogiError>, bool) {
         if let Some(poison_err) = self.transaction_poison_error() {
-            if let Err(rb_err) = self.rollback_in_place().await {
-                tracing::error!(
-                    error = %rb_err.diagnostic(),
-                    "DjogiContext::commit_in_place: rollback of poisoned transaction failed",
-                );
-            }
-            return Err(poison_err);
+            let closed = match self.rollback_in_place().await {
+                Ok(()) => true,
+                Err(rb_err) => {
+                    tracing::error!(
+                        error = %rb_err.diagnostic(),
+                        "DjogiContext::commit: rollback of a poisoned transaction failed",
+                    );
+                    false
+                }
+            };
+            return (Err(poison_err), closed);
         }
 
-        self.commit_checked().await.0
+        self.commit_checked().await
     }
 
     /// One simple-query batch that commits only a transaction no failed

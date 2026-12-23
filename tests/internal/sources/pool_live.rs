@@ -771,3 +771,48 @@ async fn an_aborted_transaction_returns_its_rolled_back_connection_to_the_pool()
     drop(pool);
     teardown_test_db(cleanup).await;
 }
+
+/// Inside `atomic()` the same holds: a closure that handles a failed
+/// statement gets the aborted transaction's `25P02`, and the rolled-back
+/// connection goes back to the pool instead of being closed.
+#[tokio::test]
+async fn an_aborted_atomic_scope_returns_its_rolled_back_connection_to_the_pool() {
+    let (cleanup, url) = provision_test_db().await;
+    let pool = DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("pool builds");
+    let mut ctx = DjogiContext::from_pool(pool.clone());
+
+    let result = djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            assert!(
+                tx.raw_execute("SELECT 1 / 0", &[]).await.is_err(),
+                "the failing statement aborts the transaction"
+            );
+            Ok::<_, DjogiError>(())
+        })
+    })
+    .await;
+    match result {
+        Err(DjogiError::Db(e)) => {
+            assert_eq!(e.code().map(|c| c.code()), Some("25P02"), "{e}");
+        }
+        other => panic!("expected the aborted transaction's error, got {other:?}"),
+    }
+
+    let status = pool.status();
+    assert_eq!(
+        status.size, 1,
+        "the rolled-back connection must stay open, got: {status:?}"
+    );
+    assert_eq!(
+        status.available, 1,
+        "the rolled-back connection must be back in the pool, got: {status:?}"
+    );
+
+    drop(ctx);
+    drop(pool);
+    teardown_test_db(cleanup).await;
+}
