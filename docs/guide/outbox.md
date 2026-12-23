@@ -229,10 +229,10 @@ framework writers stamp it on insert, and `release_quarantined_insecurely`
 re-stamps the reviewed rows it releases. It does not verify the payload's
 content. The worker never hands an unverified row to a publisher:
 
-- `claim_pending` claims only current-version rows, and first moves every
-  unverified `pending` row — including one waiting out a retry backoff —
-  to the `quarantined` state (logging how many at `warn` level under
-  `djogi::outbox`);
+- `claim_pending` claims only current-version rows — the filter that keeps
+  an unverified payload from a publisher — and, in the same statement,
+  moves every unverified `pending` row (including one waiting out a retry
+  backoff) to the `quarantined` state, where an operator can see it;
 - `recover_stale` returns an expired current-version lease to `pending`
   but moves an expired unverified one to `quarantined`;
 - a retry (`mark_failed`) returns a row to `pending`, where the claim

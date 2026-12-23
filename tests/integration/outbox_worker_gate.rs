@@ -106,6 +106,42 @@ async fn relay_once(ctx: &mut DjogiContext, publisher: &RecordingPublisher) {
     }
 }
 
+/// A table with the outbox's state columns but none of its payload
+/// columns.
+#[model(table = "lookalike_jobs", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct LookalikeJob {
+    pub state: String,
+    pub leased_until: Option<OffsetDateTime>,
+    pub payload_version: i16,
+}
+
+/// A claim is one statement: on a table it cannot claim from, it writes
+/// nothing — not even the quarantine of unverified rows.
+#[djogi::djogi_test(sync_models = [LookalikeJob])]
+async fn a_claim_on_a_table_without_the_outbox_columns_writes_nothing(mut ctx: DjogiContext) {
+    let job = LookalikeJob::create(
+        &mut ctx,
+        LookalikeJob {
+            state: "pending".to_owned(),
+            leased_until: None,
+            payload_version: 0,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("seed a pending job");
+    let claimed = worker::claim_pending(&mut ctx, "lookalike_jobs", 10, Duration::minutes(5)).await;
+    assert!(
+        claimed.is_err(),
+        "a claim cannot run on a table without the outbox columns"
+    );
+    let after = LookalikeJob::get(&mut ctx, job.id)
+        .await
+        .expect("the job is still there");
+    assert_eq!(after.state, "pending", "the failed claim rewrote the row");
+}
+
 #[djogi::djogi_test(sync_models = [GateEvent])]
 async fn unverified_payloads_never_reach_a_publisher(mut ctx: DjogiContext) {
     let now = OffsetDateTime::now_utc();

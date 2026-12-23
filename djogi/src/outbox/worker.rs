@@ -208,11 +208,12 @@ fn validate_table_ident(name: &str) -> Result<(), DjogiError> {
 /// in `atomic()` so a publish failure or crash does not leave orphaned
 /// `processing` rows.
 /// # Payload provenance
-/// Only rows carrying at least [`PAYLOAD_VERSION`] are claimed. Before
-/// claiming, every pending row with a lower version is moved to
-/// `quarantined` (a `warn`-level `djogi::outbox` tracing event reports how
-/// many, never their payloads), so it neither reaches a publisher nor
-/// waits silently in `pending`.
+/// Only rows carrying at least [`PAYLOAD_VERSION`] are claimed; that filter
+/// is what keeps an unverified payload from a publisher. The same statement
+/// moves every pending row with a lower version to `quarantined`, so it
+/// does not wait silently in `pending`. The claim and the quarantine are one
+/// statement: a table the claim cannot run on — one without the outbox's
+/// columns — is left unchanged.
 /// # Parameters
 /// - `outbox_table` — the bare table name (e.g. `"worker_outbox"`). Validated
 ///   before SQL embedding; returns an error if invalid.
@@ -227,20 +228,6 @@ pub async fn claim_pending(
 ) -> Result<Vec<OutboxRow>, DjogiError> {
     validate_table_ident(outbox_table)?;
 
-    let quarantine_sql = format!(
-        "UPDATE {outbox_table} SET state = 'quarantined', leased_until = NULL \
-         WHERE state = 'pending' AND payload_version < {PAYLOAD_VERSION}"
-    );
-    let quarantined = ctx.execute(&quarantine_sql, &[]).await?;
-    if quarantined > 0 {
-        tracing::warn!(
-            target: "djogi::outbox",
-            table = outbox_table,
-            quarantined,
-            "outbox rows with an unverified payload version were quarantined instead of claimed",
-        );
-    }
-
     // `time::Duration` does not implement `postgres_types::ToSql` directly
     // (the `with-time-0_3` feature covers timestamps, not intervals). We embed
     // the whole-second count directly into the SQL string as an integer literal
@@ -252,9 +239,19 @@ pub async fn claim_pending(
     // inserted rows have `leased_until = NULL` and claim immediately; rows that
     // were re-queued after a retryable failure have a `leased_until` in the
     // future that encodes their next-attempt time.
+    //
+    // The data-modifying CTE quarantines unverified pending rows in the same
+    // statement. PostgreSQL plans the statement as a whole, so a table
+    // without the claimed columns fails before either update writes, and
+    // both updates read one snapshot and touch disjoint rows (their version
+    // predicates differ).
     let lease_secs = lease_duration.whole_seconds();
     let sql = format!(
-        "UPDATE {outbox_table} \
+        "WITH quarantined AS ( \
+            UPDATE {outbox_table} SET state = 'quarantined', leased_until = NULL \
+            WHERE state = 'pending' AND payload_version < {PAYLOAD_VERSION} \
+         ) \
+         UPDATE {outbox_table} \
          SET state = 'processing', leased_until = now() + make_interval(secs => {lease_secs}) \
          WHERE id IN ( \
             SELECT id FROM {outbox_table} \
