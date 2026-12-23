@@ -30,7 +30,7 @@
 //
 // 1. A `SetGenerated { from: Some(prev), to: Some(next) }` lowers to a
 //    single `ALTER COLUMN … SET EXPRESSION AS (<new_expr>);` statement —
-//    the Postgres 17+ in-place form (djogi targets PG 18+).
+//    the Postgres 17+ in-place form (djogi targets PG 19+).
 // 2. The destructive `DROP COLUMN + ADD COLUMN` pair does NOT appear in
 //    the emitted SQL — this is the bug the issue was filed against.
 // 3. The down side is symmetric — `SET EXPRESSION AS (<prev_expr>);`

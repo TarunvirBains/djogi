@@ -957,7 +957,7 @@ required-features = ["testing"]
 #   attribute when the cast pair is on the incompatible list and no
 #   adopter USING is supplied.
 # - djogi#221: in-place `ALTER COLUMN … SET EXPRESSION AS …` lowering for
-#   generated-column expression changes (PG 17+ form; djogi targets PG 18+).
+#   generated-column expression changes (PG 17+ form; djogi targets PG 19+).
 #
 # The fixture builds `AppliedSchema` literals directly via the public
 # `djogi::migrate::*` re-exports so it never needs a live database; the

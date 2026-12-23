@@ -951,14 +951,14 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
         // existing column in place — restoring the generation
         // requires `DROP COLUMN + ADD COLUMN`, which destroys row
         // data — so we emit a comment-only down with a `lossy`
-        // marker. djogi targets Postgres 18+
+        // marker. djogi targets Postgres 19+
         // (see `docs/spec/decisions.md`), so the in-place
         // `DROP EXPRESSION` form is always available.
         // 3. `(Some(prev), Some(next))` with different expressions
         // CHANGE the expression in place. Postgres 17+ ships
         // `ALTER COLUMN <c> SET EXPRESSION AS (<new_expr>)` which
         // replaces the expression and rewrites the table under
-        // `AccessExclusiveLock`. djogi targets PG 18+ so the
+        // `AccessExclusiveLock`. djogi targets PG 19+ so the
         // statement is always available; the classifier still
         // routes this to `OfflineOnly` because the row-rewrite
         // lock window matches the standard offline pattern. The
@@ -1051,14 +1051,14 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
                 );
                 // PG 17+: `ALTER COLUMN c SET EXPRESSION AS (<expr>)`
                 // replaces the expression and rewrites the table.
-                // djogi targets PG 18+ so this is always available.
+                // djogi targets PG 19+ so this is always available.
                 // The trailing `STORED` keyword is NOT part of the
                 // syntax — Postgres infers stored-ness from the
                 // column's existing declaration (which is always
                 // STORED in djogi; the macro rejects `stored = false`).
                 let up = format!(
                     "-- djogi#221: in-place stored generated expression change on PG 17+\n\
-                     -- (djogi targets PG 18+). The runner rewrites every row under\n\
+                     -- (djogi targets PG 19+). The runner rewrites every row under\n\
                      -- AccessExclusiveLock — classified OfflineOnly even though the\n\
                      -- statement is structurally a single ALTER COLUMN.\n\
                      ALTER TABLE {qt} ALTER COLUMN {qc} SET EXPRESSION AS ({next_expr});",
