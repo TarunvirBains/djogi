@@ -83,7 +83,9 @@ pub enum TopCommand {
     /// Live-migration operator surface — drives expand →
     /// backfill → flip → contract sequences for `ExpandContract`-
     /// classified deltas.
-    /// Requires PostgreSQL 19 or later.
+    /// The database-backed subcommands (`show`, `run`, `resume`,
+    /// `finalize`, `abandon`, `daemon`) require PostgreSQL 19 or later;
+    /// `plan` never connects to a database.
     Live {
         #[command(subcommand)]
         command: live::LiveCmd,
