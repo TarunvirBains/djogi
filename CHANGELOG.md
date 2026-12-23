@@ -7,82 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0-alpha.21] - 2026-12-25
-
-### Breaking
-
-- `#[computed(sql = "...")]` refuses a parameter token such as `$1` at compile
-  time. It previously read whichever value the surrounding query bound first.
-  To use a value, combine it where the field is used, with `Expr::literal(...)`.
-  To write the text `$1`, quote it: `'$1'` (#605).
-
-### Fixed
-
-- Combining queries no longer changes text that looks like a bind placeholder.
-  In CTEs, lateral joins, set operations and `as_mvt` / `as_geobuf`, a proxy
-  default filter on the text `$10.00` could filter on `$11.00`, and computed
-  SQL naming a schema such as `tenant$1` could read `tenant$2`. Numbers above
-  4294967295 caused a panic (#605).
-- `#[derived(sql = "...")]` accepts names that contain a dollar sign, such as
-  `tenant$1.settings`, and text such as `$1` inside an escape string or a nested
-  comment. A parameter after an escape string is no longer missed (#605).
-- The `#[derived]` checks for `;`, leading keywords, aggregates and windows no
-  longer lose text after a name such as `a$b$`, or after a `--` comment ended by
-  a carriage return. The `;` and aggregate checks also read escape strings.
-- `#[computed]` and `#[derived]` SQL may end in a `--` comment. The comment
-  used to swallow the closing parenthesis, so the query failed with a syntax
-  error. The closing parenthesis now starts a new line, which shows in the SQL
-  text of queries that use these expressions (#605).
-
-## [0.1.0-alpha.20] - 2026-12-24
-
-### Fixed
-
-- `djogi migrations compose` refuses a migration that changes a model's
-  primary key kind together with another change in the same app, and lists
-  those changes (`ComposeError::UnsupportedDelta`, exit code `2`). Such a
-  migration previously applied only the primary key change while recording
-  every change as applied, so the database silently lacked the others, and a
-  drop composed this way also skipped the `--allow-destructive` check.
-  `plan_delta` refuses the same delta with `SqlEmitError::Unsupported`. Compose
-  the primary key change and the other changes as separate migrations; the
-  migrations guide explains the order to use and how to recover a migration
-  composed this way by an earlier release (#574). A model that moves to another
-  app and changes its primary key kind in the same compose is not detected yet
-  (#588).
-
-## [0.1.0-alpha.19] - 2026-12-23
-
-### Changed
-
-- `RepairError` has two new variants. `Verify(VerifyRunError)` reports a
-  failed live-database projection during a snapshot rebuild (#414), and
-  `ArtifactIo { path, source }` reports a migration file that could not be
-  read (#415). Both were previously flattened into a `LedgerIo` message; the
-  original error is now reachable through `Error::source()`. The CLI exits
-  with code 1 for both. Code that matched `LedgerIo` for these two failures
-  should match the new variants instead.
-
-### Fixed
-
-- `djogi::testing::connect_test_db_as_non_superuser` no longer fails when
-  several tests call it at the same time.
-- `CteQuerySet::cycle(...)` returns `DjogiError::Validation` when the term
-  already has a `CYCLE` clause. The second call used to replace the first
-  without an error, so the query tracked only the second call's columns. If
-  your code calls it twice on one term, list every column in a single call
-  (#453).
-
-## [0.1.0-alpha.18] - 2026-12-22
-
 ### Added
 
-- `#[model(...)]` generates `{field}_is_null()` and `{field}_is_not_null()`
-  on `{Model}Filter` for every `Option<T>` field. They need no
-  `IntoFilterValue` impl on `T`, so columns such as `Option<Jsonb<P>>` can be
-  null-checked through the filter struct. A method whose name matches another
-  field's setter is not generated; use
-  `|f| f.field_name().explicit_pg_predicate().is_null()` for that column (#318).
 - `djogi::testing::insert_outbox_row_for_test` / `OutboxSeedForTest` (with
   `testing`) seed an outbox row in any state and payload version, and
   `OutboxRowForTest` exposes `payload_version` and `failed_reason`.
@@ -93,8 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   events model now publishes through it instead of one round trip per row;
   `emit_save_events_batch` remains as its `Save` shorthand.
 
-- Added `migrate::select_migration_records` for read-only comparison of both checksums and lifecycle state in each app stream (#548).
-- Added `migrate::fetch_seed_record` to check the status and checksum of a seed without running it or bootstrapping the ledger (#546).
 - **Encrypted-column operand validation.** Every query terminal — model
   reads, counts, streams, updates and deletes, aggregates, annotations,
   grouped queries, CTEs, recursive walks, pair joins and `VALUES` joins —
@@ -189,27 +113,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is in. The hidden `OrderExpr::__from_macro_column` constructor accepts
   only an unquoted identifier and panics on any other text, a padded or
   quoted spelling included, like the hidden field-handle constructors.
-
-- Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
-  in typed bulk updates. A clear operation leaves subsequent bind positions intact.
-
-- `#[djogi_test(before_setup = path)]` accepts an optional synchronous check
-  of the test database URL before connecting or allocating a database.
-
-- **Automatic soft-delete default filter:** `objects()` on a
-  `#[model(soft_deletable)]` model now excludes `deleted_at IS NOT NULL`
-  rows by default — no manual `.not_deleted()` call required. The filter
-  composes with proxy `default_filter` scoping, tenant RLS, visages,
-  prefetch / `select_related` (a deleted child surfaces as `None` via a
-  LEFT JOIN miss), and `in_bulk`. A new searchable
-  `objects_including_deleted()` inherent method is the explicit bypass: it
-  drops **only** the soft-delete leaf, preserving any proxy default filter
-  and tenant RLS (distinct from the tenant `objects_insecurely()`), and
-  emits a `tracing::warn!` audit signal on every call. `.not_deleted()`
-  remains for explicit re-application on top of a bypass. The new
-  `ModelDescriptor::soft_delete_column` field carries the soft-delete
-  column name for the relation-composition paths and is invisible to the
-  migration differ (behavioral metadata, not schema) (#330).
 
 ### Changed
 
@@ -547,97 +450,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BYTEA` column — no longer compiles. Code naming the type spells the model:
   `Vec::<UpdateAssignment<Post>>::new()`.
 
-- **CLI packaging:** the `cargo-djogi` crate is removed. `djogi-cli` now
-  ships both the `djogi` and `cargo-djogi` executables, so `cargo install
-  djogi-cli` provides both the canonical `djogi` command and the
-  `cargo djogi` developer wrapper. There is no longer a separate
-  `cargo-djogi` package (#417).
-- **Upgrading from `cargo-djogi`:** if you have the old standalone `cargo-djogi`
-  crate installed, run `cargo uninstall cargo-djogi` before installing `djogi-cli`,
-  or use `cargo install --force djogi-cli` to allow the binary replacement (#417).
-- **Name shortening:** constraint and index name shortening now embeds the full
-  64-bit SipHash-1-3 digest as 16 hex chars (previously the low 32 bits as
-  8 hex chars), and the truncation stem is uniformly 46 bytes. This also fixes
-  a latent off-by-one where `index_name` and the macro mirror produced 64-byte
-  names, one over the Postgres 63-byte limit. Generated names for over-long
-  identifiers change; any existing `schema_snapshot.json` containing shortened
-  names will report a one-time index/constraint rename on next
-  `djogi migrations compose` (#493).
-- The crate description, keywords, categories and crate-level documentation
-  no longer advertise `axum` / `auth-axum` Cargo features (which have never
-  existed), an admin UI, shell bindings, or an automatic audit trail, and no
-  longer label Djogi a web framework. The `web-framework` keyword is replaced
-  by `postgresql` and the `web-programming` category is dropped, so the
-  published metadata describes a Postgres data engine. Djogi's core is
-  web-framework-agnostic and ships no per-framework features; first-party
-  framework adapters, the shell, the admin console, and automatic CRUD history
-  are planned (#553).
-- Documentation corrections: the README attributes model generation to
-  `#[model(...)]` rather than the no-op `#[derive(Model)]` stub, the adoption
-  matrix lists the shipped `DjogiAuth` / `AuthContext` substrate instead of the
-  nonexistent `EnvAuth` and `SessionStore`, and the specs and guides no longer
-  describe `register_app!`, `App::routes()`, `DjogiAuth::from_request`, or
-  `Polygon::with_rings`, none of which exist (`Polygon::with_holes` is the real
-  constructor) (#553).
-- `djogi shell` is hidden from `djogi --help` and now refuses with exit code 2
-  and the message "djogi shell: not available in this release" instead of
-  printing a notice and exiting 0. The README and the `djogi-cli` package
-  description now identify the interactive shell as unavailable in this
-  release (#551).
-
-### Removed
-
-- The Cargo features `outbox-redis`, `outbox-kafka` and `outbox-nats` are no
-  longer part of the public feature set. They enabled placeholder publishers
-  whose `publish` panicked (`unimplemented!`); the placeholders are now private
-  and compiled only under internal, unsupported features, so downstream crates
-  cannot call them. Dependents that list the old features now fail at
-  dependency resolution; remove the feature. `NotifyPublisher` and the
-  `Publisher` trait are unchanged; implement `Publisher` to deliver rows to
-  other transports (#551).
-
 ### Fixed
-
-- `PreflightReport::minor`, the `detected_minor` field of
-  `DjogiError::UnsupportedPostgresVersion` and that error's message now report
-  the real minor release. PostgreSQL 10 and later encode `server_version_num`
-  as `major * 10000 + minor`, but the preflight discarded the two lowest
-  digits, which hold the minor, so it was always reported as `.0`: the report
-  for an 18.7 server said minor `0`, and a rejected 17.12 server was described
-  as "PostgreSQL 17.0" (#523).
-- Field-level indexes on geography columns, such as
-  `#[field(index = "spgist")]`, now carry the PostGIS extension dependency and
-  are built outside a transaction (`CREATE INDEX CONCURRENTLY`), exactly like
-  the implicit spatial index. Previously the projection recorded them with no
-  extension dependency and as in-transaction, so a migration creating one
-  built the index inside the migration transaction, unlike the implicit
-  spatial index. An index already recorded in the applied snapshot with the
-  older metadata is the same physical index, so no migration is composed for
-  it: the differ, `djogi migrations compose` and the build-time drift check
-  treat it as unchanged, the snapshot file is not rewritten, and the next
-  migration you apply records the current metadata. Until then — and again
-  after a snapshot is rebuilt from the live catalog — removing such an index
-  uses the transactional `DROP INDEX` that was recorded. Only the exact older
-  metadata on a plain single-column index of a scalar geography column
-  qualifies; any other difference still replaces the index. As with the
-  implicit spatial index, the down statement of a migration that creates a
-  concurrent index is `DROP INDEX CONCURRENTLY`, which `djogi migrations
-  rollback` refuses to run; roll such a migration back through the library
-  entry point `djogi::migrate::rollback_plan` (#494).
-- `djogi migrations compose` now refuses a delta that drops and re-adds an
-  index of the same name when the new index builds outside a transaction. The
-  create is planned before the drop, so it would fail on the existing name,
-  and the steps that ran before it may already have committed. Compose the
-  change as two migrations (remove the index and apply, then add it back) or
-  give the new index a different name. Replacements that build inside a
-  transaction are unchanged, and the check runs before any file, including
-  the bootstrap migration, is written. Ordering of same-name replacements in
-  general is tracked in #567.
-- `cargo djogi <subcommand>` no longer forwards the subcommand name that Cargo
-  inserts when it runs `cargo-djogi`. The adopter-linked `djogi` binary
-  previously received a leading `djogi` argument and refused every invocation
-  as an unknown subcommand. Supported direct invocations of `cargo-djogi`
-  remain unchanged (#551).
 
 - **Generated code names standard items by full path.** Model descriptors
   emitted bare `None` / `Some`, `#[derive(DjogiEnum)]` bare `Ok` / `Err`,
@@ -734,18 +547,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   published the caller's copy after `before_delete` mutations, which never
   reached the database. Both now publish the row their `DELETE … RETURNING`
   removed, and a `delete` that matches no row publishes nothing (#514).
-
-- Schema verification and migration preflight report D610 when a column is
-  missing its inline UNIQUE constraint. PostgreSQL-generated alternate names
-  still receive the existing advisory check (#539).
-
-- Test, seed and maintenance database routing now validates the destination
-  before connecting. Non-routing options are preserved and database command
-  diagnostics omit connection strings. Use one PostgreSQL host for
-  derived connections. Set `CRUD_LOG_URL` explicitly if the application
-  uses a multi-host URL and requires an audit database.
-
-- Migration verification now recognizes PostGIS type modifier spacing and matching single-column UNIQUE constraints. Independent indexes and spatial type changes still report drift.
 
 - Transactional outbox payloads no longer copy encrypted-at-rest fields.
   The payload of an `#[model(events)]` model was the serialized decoded
@@ -914,6 +715,213 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field identifier or table literal. The runtime identifier validator rejects
   the same keywords, and `#[derived]` field names follow the same keyword
   rule (#525).
+
+## [0.1.0-alpha.21] - 2026-12-25
+
+### Breaking
+
+- `#[computed(sql = "...")]` refuses a parameter token such as `$1` at compile
+  time. It previously read whichever value the surrounding query bound first.
+  To use a value, combine it where the field is used, with `Expr::literal(...)`.
+  To write the text `$1`, quote it: `'$1'` (#605).
+
+### Fixed
+
+- Combining queries no longer changes text that looks like a bind placeholder.
+  In CTEs, lateral joins, set operations and `as_mvt` / `as_geobuf`, a proxy
+  default filter on the text `$10.00` could filter on `$11.00`, and computed
+  SQL naming a schema such as `tenant$1` could read `tenant$2`. Numbers above
+  4294967295 caused a panic (#605).
+- `#[derived(sql = "...")]` accepts names that contain a dollar sign, such as
+  `tenant$1.settings`, and text such as `$1` inside an escape string or a nested
+  comment. A parameter after an escape string is no longer missed (#605).
+- The `#[derived]` checks for `;`, leading keywords, aggregates and windows no
+  longer lose text after a name such as `a$b$`, or after a `--` comment ended by
+  a carriage return. The `;` and aggregate checks also read escape strings.
+- `#[computed]` and `#[derived]` SQL may end in a `--` comment. The comment
+  used to swallow the closing parenthesis, so the query failed with a syntax
+  error. The closing parenthesis now starts a new line, which shows in the SQL
+  text of queries that use these expressions (#605).
+
+## [0.1.0-alpha.20] - 2026-12-24
+
+### Fixed
+
+- `djogi migrations compose` refuses a migration that changes a model's
+  primary key kind together with another change in the same app, and lists
+  those changes (`ComposeError::UnsupportedDelta`, exit code `2`). Such a
+  migration previously applied only the primary key change while recording
+  every change as applied, so the database silently lacked the others, and a
+  drop composed this way also skipped the `--allow-destructive` check.
+  `plan_delta` refuses the same delta with `SqlEmitError::Unsupported`. Compose
+  the primary key change and the other changes as separate migrations; the
+  migrations guide explains the order to use and how to recover a migration
+  composed this way by an earlier release (#574). A model that moves to another
+  app and changes its primary key kind in the same compose is not detected yet
+  (#588).
+
+## [0.1.0-alpha.19] - 2026-12-23
+
+### Changed
+
+- `RepairError` has two new variants. `Verify(VerifyRunError)` reports a
+  failed live-database projection during a snapshot rebuild (#414), and
+  `ArtifactIo { path, source }` reports a migration file that could not be
+  read (#415). Both were previously flattened into a `LedgerIo` message; the
+  original error is now reachable through `Error::source()`. The CLI exits
+  with code 1 for both. Code that matched `LedgerIo` for these two failures
+  should match the new variants instead.
+
+### Fixed
+
+- `djogi::testing::connect_test_db_as_non_superuser` no longer fails when
+  several tests call it at the same time.
+- `CteQuerySet::cycle(...)` returns `DjogiError::Validation` when the term
+  already has a `CYCLE` clause. The second call used to replace the first
+  without an error, so the query tracked only the second call's columns. If
+  your code calls it twice on one term, list every column in a single call
+  (#453).
+
+## [0.1.0-alpha.18] - 2026-12-22
+
+### Added
+
+- `#[model(...)]` generates `{field}_is_null()` and `{field}_is_not_null()`
+  on `{Model}Filter` for every `Option<T>` field. They need no
+  `IntoFilterValue` impl on `T`, so columns such as `Option<Jsonb<P>>` can be
+  null-checked through the filter struct. A method whose name matches another
+  field's setter is not generated; use
+  `|f| f.field_name().explicit_pg_predicate().is_null()` for that column (#318).
+
+- Added `migrate::select_migration_records` for read-only comparison of both checksums and lifecycle state in each app stream (#548).
+- Added `migrate::fetch_seed_record` to check the status and checksum of a seed without running it or bootstrapping the ledger (#546).
+
+- Nullable fields support `set_optional(Some(value))` and `set_optional(None)`
+  in typed bulk updates. A clear operation leaves subsequent bind positions intact.
+
+- `#[djogi_test(before_setup = path)]` accepts an optional synchronous check
+  of the test database URL before connecting or allocating a database.
+
+- **Automatic soft-delete default filter:** `objects()` on a
+  `#[model(soft_deletable)]` model now excludes `deleted_at IS NOT NULL`
+  rows by default — no manual `.not_deleted()` call required. The filter
+  composes with proxy `default_filter` scoping, tenant RLS, visages,
+  prefetch / `select_related` (a deleted child surfaces as `None` via a
+  LEFT JOIN miss), and `in_bulk`. A new searchable
+  `objects_including_deleted()` inherent method is the explicit bypass: it
+  drops **only** the soft-delete leaf, preserving any proxy default filter
+  and tenant RLS (distinct from the tenant `objects_insecurely()`), and
+  emits a `tracing::warn!` audit signal on every call. `.not_deleted()`
+  remains for explicit re-application on top of a bypass. The new
+  `ModelDescriptor::soft_delete_column` field carries the soft-delete
+  column name for the relation-composition paths and is invisible to the
+  migration differ (behavioral metadata, not schema) (#330).
+
+### Changed
+
+- **CLI packaging:** the `cargo-djogi` crate is removed. `djogi-cli` now
+  ships both the `djogi` and `cargo-djogi` executables, so `cargo install
+  djogi-cli` provides both the canonical `djogi` command and the
+  `cargo djogi` developer wrapper. There is no longer a separate
+  `cargo-djogi` package (#417).
+- **Upgrading from `cargo-djogi`:** if you have the old standalone `cargo-djogi`
+  crate installed, run `cargo uninstall cargo-djogi` before installing `djogi-cli`,
+  or use `cargo install --force djogi-cli` to allow the binary replacement (#417).
+- **Name shortening:** constraint and index name shortening now embeds the full
+  64-bit SipHash-1-3 digest as 16 hex chars (previously the low 32 bits as
+  8 hex chars), and the truncation stem is uniformly 46 bytes. This also fixes
+  a latent off-by-one where `index_name` and the macro mirror produced 64-byte
+  names, one over the Postgres 63-byte limit. Generated names for over-long
+  identifiers change; any existing `schema_snapshot.json` containing shortened
+  names will report a one-time index/constraint rename on next
+  `djogi migrations compose` (#493).
+- The crate description, keywords, categories and crate-level documentation
+  no longer advertise `axum` / `auth-axum` Cargo features (which have never
+  existed), an admin UI, shell bindings, or an automatic audit trail, and no
+  longer label Djogi a web framework. The `web-framework` keyword is replaced
+  by `postgresql` and the `web-programming` category is dropped, so the
+  published metadata describes a Postgres data engine. Djogi's core is
+  web-framework-agnostic and ships no per-framework features; first-party
+  framework adapters, the shell, the admin console, and automatic CRUD history
+  are planned (#553).
+- Documentation corrections: the README attributes model generation to
+  `#[model(...)]` rather than the no-op `#[derive(Model)]` stub, the adoption
+  matrix lists the shipped `DjogiAuth` / `AuthContext` substrate instead of the
+  nonexistent `EnvAuth` and `SessionStore`, and the specs and guides no longer
+  describe `register_app!`, `App::routes()`, `DjogiAuth::from_request`, or
+  `Polygon::with_rings`, none of which exist (`Polygon::with_holes` is the real
+  constructor) (#553).
+- `djogi shell` is hidden from `djogi --help` and now refuses with exit code 2
+  and the message "djogi shell: not available in this release" instead of
+  printing a notice and exiting 0. The README and the `djogi-cli` package
+  description now identify the interactive shell as unavailable in this
+  release (#551).
+
+### Removed
+
+- The Cargo features `outbox-redis`, `outbox-kafka` and `outbox-nats` are no
+  longer part of the public feature set. They enabled placeholder publishers
+  whose `publish` panicked (`unimplemented!`); the placeholders are now private
+  and compiled only under internal, unsupported features, so downstream crates
+  cannot call them. Dependents that list the old features now fail at
+  dependency resolution; remove the feature. `NotifyPublisher` and the
+  `Publisher` trait are unchanged; implement `Publisher` to deliver rows to
+  other transports (#551).
+
+### Fixed
+
+- `PreflightReport::minor`, the `detected_minor` field of
+  `DjogiError::UnsupportedPostgresVersion` and that error's message now report
+  the real minor release. PostgreSQL 10 and later encode `server_version_num`
+  as `major * 10000 + minor`, but the preflight discarded the two lowest
+  digits, which hold the minor, so it was always reported as `.0`: the report
+  for an 18.7 server said minor `0`, and a rejected 17.12 server was described
+  as "PostgreSQL 17.0" (#523).
+- Field-level indexes on geography columns, such as
+  `#[field(index = "spgist")]`, now carry the PostGIS extension dependency and
+  are built outside a transaction (`CREATE INDEX CONCURRENTLY`), exactly like
+  the implicit spatial index. Previously the projection recorded them with no
+  extension dependency and as in-transaction, so a migration creating one
+  built the index inside the migration transaction, unlike the implicit
+  spatial index. An index already recorded in the applied snapshot with the
+  older metadata is the same physical index, so no migration is composed for
+  it: the differ, `djogi migrations compose` and the build-time drift check
+  treat it as unchanged, the snapshot file is not rewritten, and the next
+  migration you apply records the current metadata. Until then — and again
+  after a snapshot is rebuilt from the live catalog — removing such an index
+  uses the transactional `DROP INDEX` that was recorded. Only the exact older
+  metadata on a plain single-column index of a scalar geography column
+  qualifies; any other difference still replaces the index. As with the
+  implicit spatial index, the down statement of a migration that creates a
+  concurrent index is `DROP INDEX CONCURRENTLY`, which `djogi migrations
+  rollback` refuses to run; roll such a migration back through the library
+  entry point `djogi::migrate::rollback_plan` (#494).
+- `djogi migrations compose` now refuses a delta that drops and re-adds an
+  index of the same name when the new index builds outside a transaction. The
+  create is planned before the drop, so it would fail on the existing name,
+  and the steps that ran before it may already have committed. Compose the
+  change as two migrations (remove the index and apply, then add it back) or
+  give the new index a different name. Replacements that build inside a
+  transaction are unchanged, and the check runs before any file, including
+  the bootstrap migration, is written. Ordering of same-name replacements in
+  general is tracked in #567.
+- `cargo djogi <subcommand>` no longer forwards the subcommand name that Cargo
+  inserts when it runs `cargo-djogi`. The adopter-linked `djogi` binary
+  previously received a leading `djogi` argument and refused every invocation
+  as an unknown subcommand. Supported direct invocations of `cargo-djogi`
+  remain unchanged (#551).
+
+- Schema verification and migration preflight report D610 when a column is
+  missing its inline UNIQUE constraint. PostgreSQL-generated alternate names
+  still receive the existing advisory check (#539).
+
+- Test, seed and maintenance database routing now validates the destination
+  before connecting. Non-routing options are preserved and database command
+  diagnostics omit connection strings. Use one PostgreSQL host for
+  derived connections. Set `CRUD_LOG_URL` explicitly if the application
+  uses a multi-host URL and requires an audit database.
+
+- Migration verification now recognizes PostGIS type modifier spacing and matching single-column UNIQUE constraints. Independent indexes and spatial type changes still report drift.
 
 - fix(#468): the geography index classifiers in the `#[model]` macro
   (`is_geography_field_type`, `is_geopoint_type`, `is_geography_type`) now strip
