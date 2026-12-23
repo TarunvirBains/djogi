@@ -58,7 +58,10 @@ For the CRUD method signatures, see the [`Model` trait API](#the-model-trait-api
 
 Each field's SQL column is the field name. A Rust raw identifier maps to the
 unprefixed name: `pub r#type: String` is the column `type` in every generated
-statement, filter, and migration.
+statement, filter, and migration. A proxy's `default_filter` cannot reference
+a raw-identifier field; see
+[column references](./proxy.md#column-references-must-be-declared) in the
+proxy guide.
 
 Migrations create columns and tables with quoted names (`"type"`), while
 generated queries name them unquoted. For the two spellings to reach the

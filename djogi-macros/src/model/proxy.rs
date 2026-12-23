@@ -449,6 +449,9 @@ mod tests {
 /// - An unrecognised method name appears in the predicate position.
 /// - A literal value type is outside the supported set
 ///   (`bool`/integer/float/string/`null`).
+/// - A field accessor names a Rust raw identifier (`f.r#type`): the
+///   fragment is SQL text the runtime's encrypted-column operand check
+///   does not read, so it names only fields declared without `r#`.
 pub fn lower_default_filter_to_sql(closure: &ExprClosure) -> syn::Result<String> {
     // The single input pattern must be a simple ident — the binding the
     // walker uses to recognise field-accessor expressions.
@@ -800,6 +803,12 @@ fn lower_method_call(mc: &syn::ExprMethodCall, f_binding: &syn::Ident) -> syn::R
 /// Walk a field-accessor expression `f.<column_ident>` and return the
 /// column name. Rejects anything else (chained accessors, non-`f` bindings,
 /// computed paths) with a span-precise diagnostic.
+///
+/// A Rust raw identifier (`f.r#type`) is refused too. The filter is
+/// lowered to SQL text that the runtime's encrypted-column operand check
+/// does not read, so it names only fields declared without `r#`; a
+/// condition on such a field belongs in `.filter(...)`, where the
+/// queryset is built and every operand is classified.
 fn lower_field_accessor(expr: &Expr, f_binding: &syn::Ident) -> syn::Result<String> {
     match expr {
         Expr::Field(fld) => {
@@ -839,14 +848,24 @@ fn lower_field_accessor(expr: &Expr, f_binding: &syn::Ident) -> syn::Result<Stri
                     ));
                 }
             };
+            let col = col_ident.to_string();
+            if col.starts_with("r#") {
+                return Err(syn::Error::new_spanned(
+                    &col_ident,
+                    format!(
+                        "`default_filter` cannot reference the raw-identifier \
+                         field `{col}`; reference a field declared without \
+                         `r#`, or apply this condition with `.filter(...)` \
+                         where the queryset is built",
+                    ),
+                ));
+            }
             // Validate the column name byte-level — same rule as
             // `validate_proxy_for_ident`. Unquoted Postgres identifier:
             // ASCII letter or underscore, alphanumerics or underscores,
             // ≤ 63 bytes. The macro never quotes the column at emission
             // time, so an out-of-grammar name would be a SQL injection
-            // surface if it ever reached here. Defense in depth. A Rust
-            // raw identifier (`f.r#type`) names the unprefixed column.
-            let col = crate::syn_util::column_name_from_ident(&col_ident);
+            // surface if it ever reached here. Defense in depth.
             let bytes = col.as_bytes();
             if bytes.is_empty() || bytes.len() > 63 {
                 return Err(syn::Error::new_spanned(
@@ -995,6 +1014,32 @@ mod sql_lowering_tests {
         match expr {
             Expr::Closure(c) => c,
             other => panic!("expected closure, got {other:?}"),
+        }
+    }
+
+    /// A raw-identifier field is refused, whatever the predicate: the
+    /// lowered filter is SQL text that operand validation does not read.
+    /// The encrypted-comparison collector skips it, so the lowering
+    /// reports it once.
+    #[test]
+    fn default_filter_refuses_a_raw_identifier_field() {
+        for c in [
+            parse_closure(quote! { |f| f.r#type.eq("x") }),
+            parse_closure(quote! { |f| f.r#type.is_null() }),
+            parse_closure(quote! { |f| f.active.eq(true).and_with(f.r#type.neq("x")) }),
+        ] {
+            let err = lower_default_filter_to_sql(&c).expect_err("a raw identifier is refused");
+            assert!(
+                err.to_string()
+                    .contains("cannot reference the raw-identifier field `r#type`"),
+                "{err}"
+            );
+            assert!(
+                default_filter_value_comparisons(&c)
+                    .iter()
+                    .all(|(column, _)| column != "type"),
+                "the collector read the raw-identifier field"
+            );
         }
     }
 

@@ -115,7 +115,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves them to because it does not know which schema or database a table
   is in. The hidden `OrderExpr::__from_macro_column` constructor accepts
   only an unquoted identifier and panics on any other text, a padded or
-  quoted spelling included, like the hidden field-handle constructors.
+  quoted spelling included, like the hidden field-handle constructors. A
+  proxy's `default_filter` is SQL text lowered at expansion, which operand
+  validation does not read: it names only the proxy's own columns, but where
+  a CTE takes the name of the proxy's table, those names resolve to the
+  CTE's columns (#599).
 
 ### Changed
 
@@ -668,8 +672,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Proxy `default_filter` and `default_order` references must name a column
   the proxy declares, spelled exactly as declared. Both are lowered to SQL at
   expansion without being compiled, so a typo or an undeclared column
-  previously reached the database unchecked. Raw-identifier fields
-  (`f.r#type`) are now accepted and name the unprefixed column.
+  previously reached the database unchecked. In `default_order` a
+  raw-identifier field (`r#type`) names the unprefixed column;
+  `default_filter` refuses raw-identifier fields, as before, because its
+  SQL text is not read by operand validation.
 
 - `#[field(sequence_within = "...")]` now requires its parent to be another
   field of the model whose type is a non-nullable `ForeignKey<T>`, reported at
@@ -692,7 +698,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed to compile.
 
 - Fields declared with a Rust raw identifier (`r#type`, `r#ref`, …) now use
-  the unprefixed SQL column (`type`, `ref`) on every generated path. The
+  the unprefixed SQL column (`type`, `ref`) on every generated path — except
+  a proxy's `default_filter`, which refuses them. The
   `INSERT` column lists of `create`, `create_with_id`, `create_or_find`,
   `bulk_create`, and `bulk_upsert`, the `bulk_upsert` `EXCLUDED` update list
   and conflict-column allow-list, proxy `default_order` keys, and the

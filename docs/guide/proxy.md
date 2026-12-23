@@ -128,7 +128,10 @@ expands — the closure is never compiled — so every column they name is
 checked against the proxy's own fields (plus `id`, `created_at`, and
 `updated_at`). A column the proxy does not declare, or a spelling that differs
 from the declaration only by case, is a compile error on the reference. A raw
-identifier field such as `r#type` is referenced as `f.r#type` / `(r#type, Asc)`.
+identifier field such as `r#type` is referenced as `(r#type, Asc)` in
+`default_order`; `default_filter` cannot reference it, because the filter is
+SQL text the encrypted-column operand check does not read — apply such a
+condition with `.filter(...)` where the queryset is built.
 
 ## What `default_order` accepts
 

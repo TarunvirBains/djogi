@@ -1639,12 +1639,11 @@ mod tests {
     }
 
     #[test]
-    fn proxy_defaults_accept_raw_identifiers_and_framework_columns() {
+    fn proxy_default_order_accepts_raw_identifiers_and_framework_columns() {
         let errors = expansion_errors(
             quote! {
                 table = "proxy_raw_refs",
                 proxy_for = ProxyRawRefsParent,
-                default_filter = |f| f.r#type.is_not_null(),
                 default_order = [(created_at, Desc), (r#type, Asc)]
             },
             quote! {
@@ -1654,6 +1653,30 @@ mod tests {
             },
         );
         assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    /// The default filter is SQL text the operand check does not read, so
+    /// it names only fields declared without `r#` — reported once, not
+    /// also as an undeclared column.
+    #[test]
+    fn proxy_default_filter_refuses_raw_identifiers() {
+        let errors = expansion_errors(
+            quote! {
+                table = "proxy_raw_refs",
+                proxy_for = ProxyRawRefsParent,
+                default_filter = |f| f.r#type.is_not_null()
+            },
+            quote! {
+                pub struct ProxyRawRefs {
+                    pub r#type: Option<String>,
+                }
+            },
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(
+            errors[0].contains("cannot reference the raw-identifier field `r#type`"),
+            "{errors:#?}"
+        );
     }
 
     #[test]

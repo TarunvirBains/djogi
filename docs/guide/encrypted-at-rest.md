@@ -516,7 +516,11 @@ Raw SQL fragments are outside these checks: index expressions and `where`
 predicates, exclusion operands that are expressions rather than a single
 column, exclusion `where` clauses, and `#[computed]` / `#[derived]` SQL are not
 parsed, so the compile-time checks prove nothing about them. Keeping encrypted
-columns out of them is the author's responsibility, as with any raw SQL.
+columns out of them is the author's responsibility, as with any raw SQL. A
+proxy's `default_filter` is SQL text too, lowered when the proxy expands and
+not read by operand validation: it names only the proxy's own columns,
+checked at expansion, but where a CTE takes the name of the proxy's table,
+those names resolve to the CTE's columns (#599).
 Queryset filters cannot compare an encrypted column with a plaintext value
 either (see [Querying an encrypted field](#querying-an-encrypted-field) and
 [Non-goals](#non-goals)).
