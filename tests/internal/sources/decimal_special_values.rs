@@ -56,6 +56,16 @@ use djogi::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
+/// The constraint a database error names. A database error's `Display`
+/// and `Debug` never show it — server-reported names are text a `RAISE`
+/// can set — so the tests read it through the accessor.
+fn violated_constraint(err: &DjogiError) -> Option<&str> {
+    match err {
+        DjogiError::Db(e) => e.constraint(),
+        _ => None,
+    }
+}
+
 // ── Test models ──────────────────────────────────────────────────────────────
 
 /// Scalar `Decimal` column — exercises the inline `decimal_repr_expr`
@@ -103,7 +113,7 @@ async fn scalar_decimal_check_rejects_nan(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_scalar_amount_check"),
+        violated_constraint(&err) == Some("decimal_special_scalar_amount_check"),
         "NaN INSERT error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -121,7 +131,7 @@ async fn scalar_decimal_check_rejects_positive_infinity(mut ctx: djogi::DjogiCon
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_scalar_amount_check"),
+        violated_constraint(&err) == Some("decimal_special_scalar_amount_check"),
         "+Infinity INSERT error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -139,7 +149,7 @@ async fn scalar_decimal_check_rejects_negative_infinity(mut ctx: djogi::DjogiCon
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_scalar_amount_check"),
+        violated_constraint(&err) == Some("decimal_special_scalar_amount_check"),
         "-Infinity INSERT error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -198,7 +208,7 @@ async fn numrange_check_rejects_nan_in_lower_endpoint(mut ctx: djogi::DjogiConte
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_range_bounds_check"),
+        violated_constraint(&err) == Some("decimal_special_range_bounds_check"),
         "NaN lower-endpoint error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -221,7 +231,7 @@ async fn numrange_check_rejects_nan_in_upper_endpoint(mut ctx: djogi::DjogiConte
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_range_bounds_check"),
+        violated_constraint(&err) == Some("decimal_special_range_bounds_check"),
         "NaN upper-endpoint error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -239,7 +249,7 @@ async fn numrange_check_rejects_infinity_in_upper_endpoint(mut ctx: djogi::Djogi
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_range_bounds_check"),
+        violated_constraint(&err) == Some("decimal_special_range_bounds_check"),
         "+Infinity upper-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -265,7 +275,7 @@ async fn numrange_check_rejects_infinity_in_lower_endpoint(mut ctx: djogi::Djogi
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_range_bounds_check"),
+        violated_constraint(&err) == Some("decimal_special_range_bounds_check"),
         "+Infinity lower-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -284,7 +294,7 @@ async fn numrange_check_rejects_negative_infinity_in_lower_endpoint(mut ctx: djo
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_range_bounds_check"),
+        violated_constraint(&err) == Some("decimal_special_range_bounds_check"),
         "-Infinity lower-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -310,7 +320,7 @@ async fn numrange_check_rejects_negative_infinity_in_upper_endpoint(mut ctx: djo
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_range_bounds_check"),
+        violated_constraint(&err) == Some("decimal_special_range_bounds_check"),
         "-Infinity upper-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -382,7 +392,7 @@ async fn numeric_array_helper_rejects_nan_element(mut ctx: djogi::DjogiContext) 
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_array_amounts_check"),
+        violated_constraint(&err) == Some("decimal_special_array_amounts_check"),
         "NaN-element error must reference the array CHECK constraint name: {msg}"
     );
 }
@@ -403,7 +413,7 @@ async fn numeric_array_helper_rejects_infinity_element(mut ctx: djogi::DjogiCont
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_array_amounts_check"),
+        violated_constraint(&err) == Some("decimal_special_array_amounts_check"),
         "+Infinity-element error must reference the array CHECK constraint name: {msg}"
     );
 }
@@ -424,7 +434,7 @@ async fn numeric_array_helper_rejects_negative_infinity_element(mut ctx: djogi::
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_special_array_amounts_check"),
+        violated_constraint(&err) == Some("decimal_special_array_amounts_check"),
         "-Infinity-element error must reference the array CHECK constraint name: {msg}"
     );
 }

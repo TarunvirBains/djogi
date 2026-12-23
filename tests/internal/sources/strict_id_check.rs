@@ -71,6 +71,16 @@
 
 use djogi::prelude::*;
 
+/// The constraint a database error names. A database error's `Display`
+/// and `Debug` never show it — server-reported names are text a `RAISE`
+/// can set — so the tests read it through the accessor.
+fn violated_constraint(err: &DjogiError) -> Option<&str> {
+    match err {
+        DjogiError::Db(e) => e.constraint(),
+        _ => None,
+    }
+}
+
 // ── (1) Default-off model — should carry no strict-ID CHECK ──────────────────
 
 #[model(table = "strict_default_off", pk = HeerId, no_default)]
@@ -511,7 +521,7 @@ async fn strict_heer_check_rejects_negative_id(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("strict_strict_heer_id_check"),
+        violated_constraint(&err) == Some("strict_strict_heer_id_check"),
         "rejection must cite the strict_id_check constraint: {msg}"
     );
 }
@@ -536,7 +546,7 @@ async fn strict_ranj_check_rejects_uuid_v4(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("strict_strict_ranj_id_check"),
+        violated_constraint(&err) == Some("strict_strict_ranj_id_check"),
         "rejection must cite the strict_id_check constraint: {msg}"
     );
 }
@@ -558,7 +568,7 @@ async fn strict_ranj_check_rejects_uuid_v7(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("strict_strict_ranj_id_check"),
+        violated_constraint(&err) == Some("strict_strict_ranj_id_check"),
         "rejection must cite the strict_id_check constraint: {msg}"
     );
 }
@@ -581,7 +591,7 @@ async fn strict_ranj_check_rejects_non_rfc4122_variant(mut ctx: djogi::DjogiCont
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("strict_strict_ranj_id_check"),
+        violated_constraint(&err) == Some("strict_strict_ranj_id_check"),
         "rejection must cite the strict_id_check constraint: {msg}"
     );
 }
@@ -613,7 +623,7 @@ async fn strict_fk_rejects_negative_owner_id(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("strict_fk_source_owner_id_check"),
+        violated_constraint(&err) == Some("strict_fk_source_owner_id_check"),
         "rejection must cite the FK column's strict_id_check constraint: {msg}"
     );
 }

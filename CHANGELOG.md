@@ -318,17 +318,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panicking `on_commit` callback is recorded without its panic message.
   The `_insecurely` audit notices and retry diagnostics are unchanged.
 
-- **Errors describe failures structurally.** `DbError` now formats as
-  severity and SQLSTATE plus the primary message for classes whose messages
-  name objects rather than values; the server's `DETAIL`, `HINT` and context
-  are never formatted, nor the message of a data exception (class `22`) or
-  PL/pgSQL `RAISE` (class `P0`), and the driver error is no longer exposed
-  as an error source. New accessors `severity()`, `constraint()`, `table()`,
-  `column()` and `detail()` read the server fields deliberately.
-  `DjogiError::Serde` now carries a `JsonError` (category and position)
-  instead of `serde_json::Error`, whose message can quote the value being
-  serialized. Decode failures name the column and the failure class —
-  a type mismatch keeps its type names — without the stored value or a
+- **Errors describe failures structurally.** A server error's `DbError`
+  now formats as its severity, SQLSTATE and the SQLSTATE class's name
+  (`ERROR 23505 (integrity constraint violation)`), and its `Debug` shows
+  the same fields: never the server's message, `DETAIL`, `HINT` or context,
+  and never the constraint, table or column names it reports — a PL/pgSQL
+  `RAISE` can set each of them to any text under any SQLSTATE. A driver
+  error formats the driver's description of the operation and a fixed
+  description of the cause (a type mismatch, an unexpected NULL, an I/O
+  failure's kind, a value that could not be converted), never text an
+  encoder or decoder supplied, type names included. The driver error is no
+  longer exposed as an error source. `message()` and the new accessors
+  `severity()`, `constraint()`, `table()`, `column()` and `detail()` read
+  that text deliberately. `DjogiError::Serde` now carries a `JsonError`
+  (category and position) instead of `serde_json::Error`, whose message
+  can quote the value being serialized. Decode failures name the column
+  and the failure class (a type mismatch, an unexpected NULL, a value that
+  could not be converted) — never the stored value, a type name or a
   custom decoder's message. The AES codec's `CodecError::Utf8Error`
   (which owned the decrypted bytes) is replaced by
   `CodecError::InvalidUtf8 { valid_up_to }`.

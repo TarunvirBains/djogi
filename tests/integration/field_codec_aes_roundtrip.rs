@@ -2427,9 +2427,9 @@ async fn system_columns_group_a_table_with_encrypted_columns(mut ctx: djogi::Djo
     assert_eq!(per_row.len(), 2, "each row its own group");
 }
 
-/// A database error formats its SQLSTATE and structural message but not
-/// the server's `DETAIL`, which quotes row values; the detail stays
-/// available through the explicit accessor.
+/// A database error formats its SQLSTATE and the SQLSTATE's class, never
+/// the server's message or `DETAIL`, which quote row values; the detail
+/// stays available through the explicit accessor.
 #[djogi::djogi_test(sync_models = [SecretRequest])]
 async fn database_errors_do_not_format_row_values(mut ctx: djogi::DjogiContext) {
     const KEY: &str = "duplicate-key-canary";
@@ -2443,6 +2443,10 @@ async fn database_errors_do_not_format_row_values(mut ctx: djogi::DjogiContext) 
     // A failure names the leak, never the text that carried it; the
     // SQLSTATE check below prints the text only once the key is absent.
     assert!(!text.contains(KEY), "the error formats the row's key value");
+    assert!(
+        !text.contains("duplicate key value"),
+        "the error formats the server's message"
+    );
     assert!(text.contains("23505"), "{text}");
     match &err {
         DjogiError::Db(db) => {

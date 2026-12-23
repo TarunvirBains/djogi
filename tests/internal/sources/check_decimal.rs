@@ -49,6 +49,16 @@ use djogi::prelude::*;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
+/// The constraint a database error names. A database error's `Display`
+/// and `Debug` never show it — server-reported names are text a `RAISE`
+/// can set — so the tests read it through the accessor.
+fn violated_constraint(err: &DjogiError) -> Option<&str> {
+    match err {
+        DjogiError::Db(e) => e.constraint(),
+        _ => None,
+    }
+}
+
 // ── Models ────────────────────────────────────────────────────────────────────
 
 /// Decimal column with no adopter CHECK — exercises the type-derived
@@ -149,7 +159,7 @@ async fn decimal_check_rejects_scale_above_28(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_rows_amount_check"),
+        violated_constraint(&err) == Some("decimal_rows_amount_check"),
         "scale-OOB error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -176,7 +186,7 @@ async fn decimal_check_rejects_coefficient_above_2pow96(mut ctx: djogi::DjogiCon
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("decimal_rows_amount_check"),
+        violated_constraint(&err) == Some("decimal_rows_amount_check"),
         "magnitude-OOB error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -224,7 +234,7 @@ async fn field_check_rejects_invalid_data_through_typed_surface(mut ctx: djogi::
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("check_rows_weight_kg_check"),
+        violated_constraint(&err) == Some("check_rows_weight_kg_check"),
         "adopter CHECK violation must reference the constraint name: {msg}"
     );
 }
@@ -271,7 +281,7 @@ async fn combined_check_rejects_violation_of_adopter_clause(mut ctx: djogi::Djog
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("check_combined_rows_port_check"),
+        violated_constraint(&err) == Some("check_combined_rows_port_check"),
         "combined CHECK violation must reference the single constraint name: {msg}"
     );
 }
@@ -294,7 +304,7 @@ async fn combined_check_rejects_violation_of_type_clause(mut ctx: djogi::DjogiCo
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("check_combined_rows_port_check"),
+        violated_constraint(&err) == Some("check_combined_rows_port_check"),
         "combined CHECK violation (type clause) must reference the single constraint name: {msg}"
     );
 }

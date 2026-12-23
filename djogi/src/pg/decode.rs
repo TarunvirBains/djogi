@@ -165,18 +165,20 @@ where
 /// A decode failure for `column`, described by its class only.
 ///
 /// The driver's cause text and the stored value can quote row data, so
-/// neither is kept: a Rust/PostgreSQL type mismatch keeps its type names, a
-/// NULL in a non-nullable field says so, and any other conversion failure
-/// (a custom `FromSql` impl rejecting its input) reports only that the
-/// stored value could not be decoded. A driver error without a cause (an
-/// unknown column name) is structural and kept.
+/// neither is kept: a Rust/PostgreSQL type mismatch says so without either
+/// type name (a custom `FromSql` impl can return a `WrongType` whose "type
+/// name" is the value it rejected), a NULL in a non-nullable field says so,
+/// and any other conversion failure (a custom `FromSql` impl rejecting its
+/// input) reports only that the stored value could not be decoded. A
+/// driver error without a cause (an unknown column name) is structural and
+/// kept.
 #[doc(hidden)]
 pub fn decode_failure(column: &str, error: &tokio_postgres::Error) -> DjogiError {
     use std::error::Error as _;
     let detail = match error.source() {
         Some(cause) => {
-            if let Some(wrong) = cause.downcast_ref::<postgres_types::WrongType>() {
-                wrong.to_string()
+            if cause.downcast_ref::<postgres_types::WrongType>().is_some() {
+                "the Rust and PostgreSQL types do not match".to_owned()
             } else if cause.downcast_ref::<postgres_types::WasNull>().is_some() {
                 "unexpected NULL".to_owned()
             } else {
@@ -505,6 +507,51 @@ mod tests {
     use rust_decimal::Decimal;
     use std::fmt;
     use std::str::FromStr as _;
+
+    /// A decoder that rejects every value with a `WrongType` whose
+    /// PostgreSQL type name is text of its choosing.
+    struct CanaryDecoder;
+
+    impl<'a> postgres_types::FromSql<'a> for CanaryDecoder {
+        fn from_sql(
+            _ty: &postgres_types::Type,
+            _raw: &'a [u8],
+        ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+            Err(Box::new(postgres_types::WrongType::new::<String>(
+                postgres_types::Type::new(
+                    "canary-secret".to_owned(),
+                    0,
+                    postgres_types::Kind::Simple,
+                    "canary-schema".to_owned(),
+                ),
+            )))
+        }
+
+        fn accepts(ty: &postgres_types::Type) -> bool {
+            *ty == postgres_types::Type::TEXT
+        }
+    }
+
+    /// A decode failure reports a type mismatch without either type name:
+    /// a decoder's `WrongType` names whatever type it likes.
+    #[djogi_macros::djogi_test]
+    async fn a_decoder_error_formats_without_its_text(mut ctx: crate::DjogiContext) {
+        let row = ctx
+            .query_one("SELECT 'x'::text", &[])
+            .await
+            .expect("one row");
+        let err = match row.try_get::<_, CanaryDecoder>(0) {
+            Ok(_) => panic!("the decoder accepted the value"),
+            Err(err) => err,
+        };
+        let decoded = super::decode_failure("col", &err);
+        let text = format!("{decoded} {decoded:?}");
+        assert!(!text.contains("canary"), "{text}");
+        assert!(
+            text.contains("column `col`: the Rust and PostgreSQL types do not match"),
+            "{text}"
+        );
+    }
 
     #[derive(Debug)]
     struct NotWasNull;

@@ -44,6 +44,16 @@
 
 use djogi::prelude::*;
 
+/// The constraint a database error names. A database error's `Display`
+/// and `Debug` never show it — server-reported names are text a `RAISE`
+/// can set — so the tests read it through the accessor.
+fn violated_constraint(err: &DjogiError) -> Option<&str> {
+    match err {
+        DjogiError::Db(e) => e.constraint(),
+        _ => None,
+    }
+}
+
 #[model(table = "temporal_rows", pk = HeerId, no_default)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TemporalRow {
@@ -122,7 +132,7 @@ async fn temporal_year_check_rejects_oob_date(mut ctx: djogi::DjogiContext) {
     // otherwise either the CHECK is missing or the naming convention
     // drifted from `migrate::sql::check_constraint_name`.
     assert!(
-        msg.contains("temporal_rows_event_on_check"),
+        violated_constraint(&err) == Some("temporal_rows_event_on_check"),
         "OOB Date INSERT error must reference the type-derived CHECK \
          constraint name (got: {msg})"
     );
@@ -150,7 +160,7 @@ async fn temporal_year_check_rejects_oob_timestamptz(mut ctx: djogi::DjogiContex
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_rows_recorded_at_check"),
+        violated_constraint(&err) == Some("temporal_rows_recorded_at_check"),
         "OOB Timestamptz INSERT error must reference the type-derived CHECK \
          constraint name (got: {msg})"
     );
@@ -200,7 +210,7 @@ async fn timestamptz_check_is_utc_invariant_under_non_utc_session_timezone(
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_rows_recorded_at_check"),
+        violated_constraint(&err) == Some("temporal_rows_recorded_at_check"),
         "OOB Timestamptz INSERT under non-UTC session timezone must reference the \
          type-derived CHECK constraint name (got: {msg})"
     );

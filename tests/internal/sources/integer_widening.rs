@@ -45,6 +45,16 @@
 
 use djogi::prelude::*;
 
+/// The constraint a database error names. A database error's `Display`
+/// and `Debug` never show it — server-reported names are text a `RAISE`
+/// can set — so the tests read it through the accessor.
+fn violated_constraint(err: &DjogiError) -> Option<&str> {
+    match err {
+        DjogiError::Db(e) => e.constraint(),
+        _ => None,
+    }
+}
+
 // ── Test model — all five narrow/unsigned types as scalar fields ──────────────
 
 #[model(table = "narrow_ints", pk = HeerId, no_default)]
@@ -182,7 +192,7 @@ async fn i8_check_rejects_value_below_min(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("narrow_ints_signed_byte_check"),
+        violated_constraint(&err) == Some("narrow_ints_signed_byte_check"),
         "i8 OOB must cite the CHECK constraint: {msg}"
     );
 }
@@ -203,7 +213,7 @@ async fn u8_check_rejects_value_above_max(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("narrow_ints_unsigned_byte_check"),
+        violated_constraint(&err) == Some("narrow_ints_unsigned_byte_check"),
         "u8 OOB must cite the CHECK constraint: {msg}"
     );
 }
@@ -223,7 +233,7 @@ async fn u16_check_rejects_value_above_max(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("narrow_ints_unsigned_short_check"),
+        violated_constraint(&err) == Some("narrow_ints_unsigned_short_check"),
         "u16 OOB must cite the CHECK constraint: {msg}"
     );
 }
@@ -243,7 +253,7 @@ async fn u32_check_rejects_value_above_max(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("narrow_ints_unsigned_int_check"),
+        violated_constraint(&err) == Some("narrow_ints_unsigned_int_check"),
         "u32 OOB must cite the CHECK constraint: {msg}"
     );
 }
@@ -265,7 +275,7 @@ async fn u64_check_rejects_negative_value(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("narrow_ints_unsigned_long_check"),
+        violated_constraint(&err) == Some("narrow_ints_unsigned_long_check"),
         "u64 negative value must cite the CHECK constraint: {msg}"
     );
 }
@@ -293,7 +303,7 @@ async fn u64_check_rejects_fractional_value(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("narrow_ints_unsigned_long_check"),
+        violated_constraint(&err) == Some("narrow_ints_unsigned_long_check"),
         "u64 fractional value must cite the CHECK constraint: {msg}"
     );
 }
@@ -315,7 +325,7 @@ async fn u64_check_rejects_u64_max_plus_one(mut ctx: djogi::DjogiContext) {
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("narrow_ints_unsigned_long_check"),
+        violated_constraint(&err) == Some("narrow_ints_unsigned_long_check"),
         "u64 above-max value must cite the CHECK constraint: {msg}"
     );
 }
