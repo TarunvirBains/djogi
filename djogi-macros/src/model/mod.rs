@@ -168,6 +168,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     validate_through_model_shape(&struct_item, &model_attrs)?;
     validate_version_fields(&struct_item, &field_attrs)?;
+    proxy::validate_proxy_parent(&struct_item, &model_attrs)?;
     proxy::validate_default_references(&struct_item, &model_attrs)?;
     proxy::validate_proxy_payload_attrs(&struct_item, &model_attrs)?;
     // Encrypted-role checks run before the general sequence-parent check so

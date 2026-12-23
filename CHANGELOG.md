@@ -654,7 +654,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one table name in two apps must rename one table or make one model a
   proxy. A proxy's parent is recorded as the model its `proxy_for` type
   resolves to, so an import alias, a type alias or an aliased proxy names
-  the same parent; `proxy_for = Self` is refused at the attribute (#514).
+  the same parent; `proxy_for = Self`, or the proxy's own type name, is
+  refused at the attribute (#514).
 
 - Migration snapshots now record each encrypted column's storage identity
   (`ColumnSchema::codec_identity`: owning model and column), and the differ

@@ -72,14 +72,11 @@ pub enum OrderDir {
 ///
 /// `Self` is refused too: a proxy maps another model's table, and the
 /// storage metadata it inherits from its parent would refer back to the
-/// proxy itself.
+/// proxy itself. [`validate_proxy_parent`] refuses the proxy's own type
+/// name the same way.
 pub fn validate_proxy_for_ident(ident: &syn::Ident) -> syn::Result<()> {
     if ident == "Self" {
-        return Err(syn::Error::new_spanned(
-            ident,
-            "a proxy maps another model's table; name that model (or an alias of it) in \
-             `proxy_for`",
-        ));
+        return Err(syn::Error::new_spanned(ident, PROXY_OF_ITSELF));
     }
     let s = ident.to_string();
     let bytes = s.as_bytes();
@@ -127,6 +124,33 @@ pub fn validate_proxy_for_ident(ident: &syn::Ident) -> syn::Result<()> {
     }
 
     Ok(())
+}
+
+/// The diagnostic for a `proxy_for` that names the proxy itself.
+const PROXY_OF_ITSELF: &str =
+    "a proxy maps another model's table; name that model (or an alias of it) in `proxy_for`";
+
+/// Refuse a proxy whose `proxy_for` names the proxy's own type.
+///
+/// Its storage metadata, inherited from the parent, would refer back to
+/// itself, and the expansion would fail with const-evaluation cycles that
+/// name no attribute. [`validate_proxy_for_ident`] refuses `Self`; this
+/// refuses the struct's own name. An alias that resolves to the proxy
+/// cannot be recognised at expansion and still fails as a cycle.
+///
+/// # Errors
+/// A diagnostic on the `proxy_for` value when it names the struct itself.
+pub fn validate_proxy_parent(
+    struct_item: &syn::ItemStruct,
+    model_attrs: &crate::model::attrs::ModelAttrs,
+) -> syn::Result<()> {
+    use syn::ext::IdentExt as _;
+    match &model_attrs.proxy_for {
+        Some(parent) if parent.unraw() == struct_item.ident.unraw() => {
+            Err(syn::Error::new_spanned(parent, PROXY_OF_ITSELF))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Parse a `default_order = [(field, Asc), (field2, Desc), ...]` list.
@@ -294,6 +318,34 @@ mod tests {
             proxy_for = Self
         });
         assert!(attrs.is_err(), "the attribute parser refuses it too");
+    }
+
+    /// Naming the proxy's own type in `proxy_for` is refused like `Self`;
+    /// naming another model is not.
+    #[test]
+    fn proxy_for_refuses_the_proxys_own_type() {
+        let fleet: syn::ItemStruct =
+            parse2(quote! { pub struct Fleet { pub label: String } }).unwrap();
+        let own = crate::model::attrs::ModelAttrs::parse(quote! {
+            table = "fleets",
+            proxy_for = Fleet
+        })
+        .expect("the attribute parses");
+        let err = validate_proxy_parent(&fleet, &own).expect_err("the proxy's own type is refused");
+        assert!(
+            err.to_string()
+                .contains("name that model (or an alias of it) in `proxy_for`"),
+            "{err}"
+        );
+        let other = crate::model::attrs::ModelAttrs::parse(quote! {
+            table = "fleets",
+            proxy_for = Vehicle
+        })
+        .expect("the attribute parses");
+        assert!(validate_proxy_parent(&fleet, &other).is_ok());
+        let plain = crate::model::attrs::ModelAttrs::parse(quote! { table = "fleets" })
+            .expect("the attribute parses");
+        assert!(validate_proxy_parent(&fleet, &plain).is_ok());
     }
 
     /// Underscore start is permitted (mirrors Postgres unquoted-ident
