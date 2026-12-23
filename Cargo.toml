@@ -159,7 +159,10 @@ serial_test = { version = "3", default-features = false, features = ["async"] }
 # (`publish = false`); no published crate depends on it. The version is exact
 # because the check's refusals rest on this parser's behaviour (a key written
 # twice is a parse error, aliases expand within a node budget): upgrade it on
-# purpose and re-run `cargo test -p xtask`. `default-features = false` leaves
-# out the optional `encoding_rs` byte decoder; the check parses text it has
-# already read as UTF-8.
+# purpose and re-run `cargo test -p xtask`. This version aborts on block
+# collections nested thousands of levels deep and counts a mapping key as one
+# node of its alias budget however large the key is, so an upgrade should
+# re-test both with a hostile file. `default-features = false` leaves out the
+# optional `encoding_rs` byte decoder; the check parses text it has already
+# read as UTF-8.
 saphyr = { version = "=0.4.1", default-features = false }

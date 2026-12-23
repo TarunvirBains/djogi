@@ -859,12 +859,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`migrations compose`, `schema`, `docs`, `live plan`, `db cleanup-test-dbs`)
   are unaffected, and the `db cleanup-test-dbs` help no longer lists a version
   check among its gate refusals. CI and `docker-compose.yml` use
-  `postgis/postgis:19-3.7` (PostGIS 3.6 to 3.7); that image is published for
-  amd64 only. The Compose service keeps its cluster in the `djogi_pgdata`
-  volume, which holds a PostgreSQL 18 cluster after the previous image, and the
-  PostgreSQL 19 image does not start on a volume that holds a cluster of an
-  older major version: use a new named volume for a fresh cluster, or migrate
-  the old data with a supported major-upgrade procedure
+  `postgis/postgis:19-3.7`; PostGIS moves from 3.6 to 3.7, and the image is
+  published for amd64 only. The Compose service keeps its cluster in the
+  `djogi_pgdata` volume, which holds a PostgreSQL 18 cluster after the previous
+  image, and the PostgreSQL 19 image does not start on a volume that holds a
+  cluster of an older major version: use a new named volume for a fresh cluster,
+  or migrate the old data with a supported major-upgrade procedure
   (`docker compose down -v` deletes the Compose volumes and everything in them,
   so use it only to reset a throwaway database) (#522).
 

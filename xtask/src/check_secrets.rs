@@ -424,7 +424,9 @@ fn report(findings: &[Finding], mode: ScanMode) -> ExitCode {
 
 /// The repository's tracked files (`git ls-files`), relative to the current
 /// directory. Under act, whose copy of the workspace has no git metadata,
-/// every file on disk outside build and git state instead.
+/// every file on disk outside build and git state instead, so a file that is
+/// untracked but present in act's copy is listed there although CI would not
+/// list it.
 pub(crate) fn list_repo_files() -> Result<Vec<PathBuf>, String> {
     match list_tracked_files() {
         Ok(files) => Ok(files),

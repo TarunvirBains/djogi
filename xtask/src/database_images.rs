@@ -42,7 +42,7 @@
 //!
 //! - A database started by a step (a script that runs `docker`, a `docker://`
 //!   step), by a workflow of another repository, or from a compose file passed
-//!   with `-f` or kept as an ignored local override.
+//!   with `-f` or `COMPOSE_FILE`, or kept as an ignored local override.
 //! - A PostgreSQL image from another registry or publisher (for example
 //!   `ghcr.io/...` or `bitnami/postgresql`) on a service not named `postgres`.
 //! - Whether a service starts: Compose profiles and job conditions are not
@@ -112,7 +112,10 @@ const DISPUTED_LINE_BREAKS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
 /// Every finding about the database images of the repository at `root`.
 ///
 /// `tracked` lists the repository's tracked files relative to `root` (see
-/// `check_secrets::list_repo_files`). An `Err` means a file could not be
+/// `check_secrets::list_repo_files`). Under act that list is every file on
+/// disk, so a compose file that is untracked but present in act's copy of the
+/// workspace is reported as a competing file there, although CI, which lists
+/// tracked files, does not report it. An `Err` means a file could not be
 /// read, which fails the check as a finding does.
 pub(crate) fn findings(root: &Path, tracked: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut all = Vec::new();
