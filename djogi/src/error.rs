@@ -210,9 +210,11 @@ impl DbError {
     }
 }
 
-/// The SQLSTATE classes PostgreSQL documents (Appendix A, "PostgreSQL
-/// Error Codes"), sorted by their two-byte class code for
-/// [`sqlstate_class_name`]'s binary search.
+/// The SQLSTATE classes PostgreSQL 18 and 19 define (their
+/// `errcodes.txt`, from which Appendix A, "PostgreSQL Error Codes", is
+/// built), sorted by their two-byte class code for
+/// [`sqlstate_class_name`]'s binary search. A code of any other class
+/// formats without a class name.
 const SQLSTATE_CLASSES: &[(&[u8; 2], &str)] = &[
     (b"00", "successful completion"),
     (b"01", "warning"),
@@ -226,6 +228,7 @@ const SQLSTATE_CLASSES: &[(&[u8; 2], &str)] = &[
     (b"0L", "invalid grantor"),
     (b"0P", "invalid role specification"),
     (b"0Z", "diagnostics exception"),
+    (b"10", "XQuery error"),
     (b"20", "case not found"),
     (b"21", "cardinality violation"),
     (b"22", "data exception"),
@@ -252,7 +255,6 @@ const SQLSTATE_CLASSES: &[(&[u8; 2], &str)] = &[
     (b"55", "object not in prerequisite state"),
     (b"57", "operator intervention"),
     (b"58", "system error"),
-    (b"72", "snapshot failure"),
     (b"F0", "configuration file error"),
     (b"HV", "foreign data wrapper error"),
     (b"P0", "PL/pgSQL error"),
@@ -2048,7 +2050,9 @@ mod tests {
             sqlstate_class_name("HV00R"),
             Some("foreign data wrapper error")
         );
-        for unknown in ["U0001", "2", "", "é2345", "\u{1F600}"] {
+        assert_eq!(sqlstate_class_name("10608"), Some("XQuery error"));
+        // Class 72 (snapshot failure) is no longer defined by PostgreSQL.
+        for unknown in ["U0001", "72000", "2", "", "é2345", "\u{1F600}"] {
             assert_eq!(sqlstate_class_name(unknown), None, "{unknown:?}");
         }
     }
