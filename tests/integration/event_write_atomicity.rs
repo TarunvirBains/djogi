@@ -297,8 +297,9 @@ async fn a_write_inside_a_transaction_whose_hook_handles_a_database_error_commit
     let result = djogi::transaction::atomic(&mut ctx, |tx| {
         Box::pin(async move {
             AtomicEvent::create(tx, event("in-transaction-before")).await?;
-            let write = AtomicEvent::create(tx, event(&marker)).await;
-            assert!(write.is_err(), "the write's savepoint cannot be released");
+            // The write's savepoint cannot be released in the aborted
+            // transaction: the release fails with the server's `25P02`.
+            assert_aborted(AtomicEvent::create(tx, event(&marker)).await);
             Ok::<_, DjogiError>(())
         })
     })
