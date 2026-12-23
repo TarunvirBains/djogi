@@ -117,8 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh's watermark are classified too, a
   deduplicating set operation used as a CTE body is refused over an
   encrypted projection as at its own terminal, a `qualify` condition whose
-  alias names a column of the rows it filters is refused by the terminal
-  and again by the builder that renders its outer `WHERE`, a recursive
+  alias names a column of the rows it filters is refused by the terminal —
+  before its empty-input return, so on a `none()` queryset too — and again
+  by the builder before it renders any of the statement, a recursive
   walk classifies its `SEARCH ... FIRST BY` key as an ordering key, and
   `CteQuerySet::cycle` refuses an encrypted tracking column
   (`OperandUse::CycleKey`). An encrypted column

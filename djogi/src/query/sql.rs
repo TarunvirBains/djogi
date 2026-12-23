@@ -1884,15 +1884,18 @@ where
     F: FnOnce(&A, &mut SqlAccumulator),
 {
     annotations.__check_operands(&annotated_scope::<T>())?;
+    // The outer `WHERE` names the qualify alias bare over the model's
+    // columns, as the terminal checks: refuse a collision before the inner
+    // select renders.
+    if let Some(qualify) = qualify {
+        qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
+    }
     let inner = build_select_with_annotations(qs, annotations.__output_names(), |acc| {
         push_columns(annotations, acc)
     })?;
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
-    // The outer `WHERE` names the alias bare over the model's columns, as
-    // the terminal checked before building SQL.
-    qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
 
     let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
     wrapped.extend_with(inner);
@@ -1922,6 +1925,12 @@ where
     F: FnOnce(&A, &mut SqlAccumulator),
 {
     annotations.__check_operands(&annotated_scope::<T>())?;
+    // As in the ordinary annotated select: the alias must not name a model
+    // column the outer `WHERE` would read instead — refused before the
+    // inner select renders.
+    if let Some(qualify) = qualify {
+        qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
+    }
     let inner =
         build_spatial_row_select_with_annotations(qs, annotations.__output_names(), |acc| {
             push_columns(annotations, acc)
@@ -1929,9 +1938,6 @@ where
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
-    // As in the ordinary annotated select: the alias must not name a model
-    // column the outer `WHERE` would read instead.
-    qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
 
     let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
     wrapped.extend_with(inner);
@@ -6851,5 +6857,66 @@ mod checked_rendering_tests {
                 ..
             })
         ));
+    }
+
+    /// A qualify alias that collides with a column of the rows it filters is
+    /// refused before the annotated select renders any of its projection:
+    /// the projection callback has not run when the refusal returns.
+    #[test]
+    fn a_colliding_qualify_alias_is_refused_before_the_projection_renders() {
+        use crate::query::annotate::IntoAggregateTuple;
+        use crate::query::field::FieldRef;
+        use std::cell::Cell;
+        let count = FieldRef::<Vault, i64>::new("id").count();
+        let colliding = crate::expr::Rank::new().alias("label").lte(3);
+        let refused_label = |result: Result<SqlAccumulator, crate::DjogiError>| match result {
+            Err(crate::DjogiError::Validation(message)) => message.contains("label"),
+            _ => false,
+        };
+        let rendered = Cell::new(false);
+        let ordinary = build_annotated_select_for_fetch(
+            &QuerySet::<Vault>::new(),
+            &count,
+            |a, acc| {
+                rendered.set(true);
+                a.push_columns(acc);
+            },
+            Some(&colliding),
+        );
+        assert!(refused_label(ordinary), "ordinary annotations");
+        assert!(
+            !rendered.get(),
+            "the projection rendered before the refusal"
+        );
+        #[cfg(feature = "spatial")]
+        {
+            let spatial = build_spatial_row_select_with_annotations_for_fetch(
+                &QuerySet::<Vault>::new(),
+                &count,
+                |a, acc| {
+                    rendered.set(true);
+                    a.push_columns(acc);
+                },
+                Some(&colliding),
+            );
+            assert!(refused_label(spatial), "spatial annotations");
+            assert!(!rendered.get(), "the spatial projection rendered first");
+        }
+        // A pair's rows name the left side's `label` `l_label`.
+        let pair_colliding = crate::expr::Rank::new().alias("l_label").lte(3);
+        let pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
+        match crate::query::joined::build_joined_annotated_select_for_fetch(
+            &pair,
+            &crate::expr::Rank::new().alias("ranked"),
+            Some(&pair_colliding),
+            None,
+            None,
+        ) {
+            Err(crate::DjogiError::Validation(message)) => {
+                assert!(message.contains("l_label"), "{message}");
+            }
+            Err(other) => panic!("expected the pair alias refused, got {other:?}"),
+            Ok(acc) => panic!("expected the pair alias refused, rendered {}", acc.sql()),
+        }
     }
 }

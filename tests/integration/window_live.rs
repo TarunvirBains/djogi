@@ -183,3 +183,47 @@ async fn ordering_by_an_annotation_alias_runs(mut ctx: djogi::DjogiContext) {
         ]
     );
 }
+
+/// A colliding qualify alias is refused whatever the input: an empty
+/// `none()` queryset gets the same refusal, before its empty-input return,
+/// on the ordinary and the pair annotation terminals.
+#[djogi::djogi_test(sync_models = [WindowElephant])]
+async fn a_colliding_qualify_alias_is_refused_on_empty_input(mut ctx: djogi::DjogiContext) {
+    let colliding = || {
+        RowNumber::new()
+            .order_by(WindowElephantFields.score().desc())
+            .alias("score")
+            .lte(1)
+    };
+    let ordinary = WindowElephant::objects()
+        .none()
+        .annotate(|e| RowNumber::new().order_by(e.score().desc()).alias("rank"))
+        .qualify(move |_| colliding())
+        .fetch_all(&mut ctx)
+        .await;
+    match ordinary {
+        Err(djogi::DjogiError::Validation(message)) => {
+            assert!(message.contains("`score`"), "{message}");
+        }
+        other => panic!("expected the `score` qualify refused on none(), got {other:?}"),
+    }
+    let pair_colliding = || {
+        RowNumber::new()
+            .order_by(WindowElephantFields.score().desc())
+            .alias("l_score")
+            .lte(1)
+    };
+    let pair = WindowElephant::objects()
+        .none()
+        .self_pairs()
+        .annotate(|_, _| RowNumber::new().alias("rank"))
+        .qualify(move |_| pair_colliding())
+        .fetch_all(&mut ctx)
+        .await;
+    match pair {
+        Err(djogi::DjogiError::Validation(message)) => {
+            assert!(message.contains("l_score"), "{message}");
+        }
+        other => panic!("expected the `l_score` qualify refused on none(), got {other:?}"),
+    }
+}

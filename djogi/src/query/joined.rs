@@ -1046,6 +1046,15 @@ where
             self.inner.check_operands(PairShape::Rows)?;
             self.aggregates
                 .__check_operands(&self.inner.pair_scope(PairShape::Rows))?;
+            // The qualify wrap's rows expose each side's columns as
+            // `l_<column>` / `r_<column>`: refuse a colliding alias whatever
+            // the input, before the empty-input return as well.
+            if let Some(condition) = &self.qualify {
+                condition
+                    .check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
+                condition
+                    .check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
+            }
             if self.inner.left.is_empty() || self.inner.right.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1060,14 +1069,6 @@ where
             // Validate window/aggregate legality (alias presence, distinct
             // modifiers) before SQL build.
             aggregates.check_legality()?;
-            // The qualify wrap's rows expose each side's columns as
-            // `l_<column>` / `r_<column>`.
-            if let Some(condition) = &qualify {
-                condition
-                    .check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
-                condition
-                    .check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
-            }
 
             // Pre-build closure-pair-join requirement check. Replaces
             // an at-execute-time Postgres `42P01 missing FROM-clause`
@@ -1286,14 +1287,17 @@ where
     // render before any of it.
     jqs.check_operands(PairShape::Rows)?;
     aggregates.__check_operands(&jqs.pair_scope(PairShape::Rows))?;
+    // The outer `WHERE` names the qualify alias bare over each side's
+    // prefixed columns, as the terminal checks: refuse a collision before
+    // the inner select renders.
+    if let Some(qualify) = qualify {
+        qualify.check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
+        qualify.check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
+    }
     let inner = build_joined_annotated_inner::<L, R, A>(jqs, aggregates, l_pk, r_pk)?;
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
-    // The outer `WHERE` names the alias bare over each side's prefixed
-    // columns, as the terminal checked before building SQL.
-    qualify.check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
-    qualify.check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
 
     // Derived-table wrap: the outer SELECT references the aggregate
     // alias by name (e.g. `rank`). Reuses the existing

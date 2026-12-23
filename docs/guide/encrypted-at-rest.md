@@ -158,8 +158,9 @@ gets SQL with an operand this check refuses. That covers operand validation
 only: a terminal's structural and eligibility checks, such as refusing an
 explicit ordering on a bulk update or delete, are separate and stay in the
 terminal. A `qualify` condition whose alias names a column of the
-rows it filters is refused (`DjogiError::Validation`) by the terminal and
-again by the builder that renders its outer `WHERE`. A portable
+rows it filters is refused (`DjogiError::Validation`) by the terminal, before
+any early return for an empty input, and again by the builder before it
+renders any of the statement. A portable
 filter — a cache boundary or a delta refresh — and a delta refresh's
 watermark are classified the same way, and a recursive CTE's `CYCLE` clause
 refuses an encrypted tracking column when it is attached. A refusal is

@@ -32,9 +32,9 @@
 //! [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand) and
 //! sends nothing to the database. A `qualify` condition's alias, which the
 //! outer `WHERE` names bare, is likewise checked against the columns of the
-//! rows it filters by the terminal and again by the builder that renders
-//! it, refusing a collision with
-//! [`DjogiError::Validation`](crate::DjogiError::Validation).
+//! rows it filters by the terminal — before its empty-input return — and
+//! again by the builder before it renders any of the statement, refusing a
+//! collision with [`DjogiError::Validation`](crate::DjogiError::Validation).
 //!
 //! A plain `distinct()` is not covered by operand validation: `SELECT
 //! DISTINCT` compares every column the query projects, encrypted ones

@@ -1221,8 +1221,11 @@ where
                 crate::query::sql::annotated_scope::<T>().with_outputs(aggregates.__output_names());
             crate::query::protected::check_queryset_in(&scope, &qs)?;
             aggregates.__check_operands(&scope)?;
-            // Short-circuit: `QuerySet::none()` yields an empty result
-            // with no SQL round trip — same contract as `fetch_all`.
+            if let Some(condition) = &qualify {
+                condition.check_alias_names_no_column("", T::COLUMNS)?;
+            }
+            // Short-circuit: `QuerySet::none()` yields an empty result, with
+            // no SQL round trip, after every check above, qualify's included.
             if qs.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1244,9 +1247,6 @@ where
             // error into a typed DjogiError::Validation with a remediation
             // hint before any SQL is emitted.
             aggregates.check_no_column_collision(T::COLUMNS)?;
-            if let Some(condition) = &qualify {
-                condition.check_alias_names_no_column("", T::COLUMNS)?;
-            }
 
             // Reject pair-only aggregates on the single-Model annotate
             // path. Two signals together cover the rejection set:
