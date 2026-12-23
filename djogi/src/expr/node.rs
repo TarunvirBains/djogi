@@ -1280,32 +1280,30 @@ pub(crate) enum AggOp {
     /// `.order_by(field)` modifier — the per-aggregate ORDER BY
     /// clause lands inside the `ST_MakeLine` parens to control
     /// vertex sequence at the aggregate level.
-    /// Sibling [`AggOp::SpatialLineAgg`] handles the
-    /// "collect already-existing LineStrings into a MultiLineString"
-    /// use case once the `MultiLineString` geo type lands.
+    /// Sibling [`AggOp::SpatialLineAgg`] collects whole per-row
+    /// LineStrings into a `MultiLineString` instead.
     #[cfg(feature = "spatial")]
     SpatialMakeLine,
-    /// `ST_LineAgg(<col>::geometry)::geography` — per-group
-    /// `MultiLineString` builder. Collects per-row `LineString` values
-    /// into a single `MultiLineString`. Returns `MultiLineString`.
-    /// Gated on `feature = "spatial"`.
-    /// Availability: stock PostGIS (checked with 3.6 and 3.7) declares no
-    /// aggregate named `ST_LineAgg`, so this variant works only on a
-    /// database that provides one. Unit tests pin the emitted SQL; no live
-    /// test runs it.
+    /// `ST_Collect(<col>::geometry)::geography` — per-group
+    /// `MultiLineString` builder behind `line_agg()`. Collects per-row
+    /// `LineString` values into a single `MultiLineString`. Returns
+    /// `MultiLineString`. Gated on `feature = "spatial"`.
+    /// `ST_Collect` keeps each input geometry unchanged as a member; over
+    /// single LineStrings it returns a `MULTILINESTRING` with one member
+    /// per non-NULL input row, including for a one-row group. The
+    /// variant stays separate from [`AggOp::SpatialCollect`] so the IR
+    /// records that the caller asked for `line_agg()`, as
+    /// [`AggOp::SpatialPolygonAgg`] does for `polygon_agg()`.
     #[cfg(feature = "spatial")]
     SpatialLineAgg,
     /// `ST_Collect(<col>::geometry)::geography` — per-group polygon
-    /// collection (portable fallback for `ST_PolygonAgg`). Returns
-    /// `MultiPolygon`. Gated on `feature = "spatial"`.
-    /// `ST_PolygonAgg` is PostGIS 3.5+; Djogi's documented PostGIS
-    /// floor is 3.x (see `docs/guide/spatial.md`), so the emitter
-    /// uses the portable `ST_Collect` form which produces an
-    /// equivalent MultiPolygon for polygon-typed inputs. The
-    /// distinct AggOp variant carries the intent (callers asked for
-    /// `polygon_agg()` semantics, not the more general `collect()`)
-    /// and keeps a clean migration path if Djogi ever raises the
-    /// PostGIS floor — only the emitter arm changes.
+    /// collection behind `polygon_agg()`. Returns `MultiPolygon`. Gated
+    /// on `feature = "spatial"`.
+    /// `ST_Collect` keeps each input polygon unchanged as a member and
+    /// does not merge or repair them, so overlapping inputs can yield an
+    /// invalid `MULTIPOLYGON`. The variant stays separate from
+    /// [`AggOp::SpatialCollect`] so the IR records that the caller asked
+    /// for `polygon_agg()`.
     #[cfg(feature = "spatial")]
     SpatialPolygonAgg,
     /// `ST_ClusterIntersecting(<col>::geometry)::geography[]` — per-

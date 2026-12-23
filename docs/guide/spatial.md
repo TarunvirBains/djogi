@@ -505,11 +505,18 @@ Spatial aggregates compose with every grouping mode — plain `group_by`,
 
 ### Other PostGIS aggregates
 
-Cluster E (#88) extended the typed PostGIS aggregate surface beyond
-`convex_hull`. Each method returns `AggregateExpr<ReturnType>` and
-composes with `.distinct()` / `.filter()` / `.over(...)` /
-`.order_by(...)` modifiers identically to numeric / collection
-aggregates.
+Beyond `convex_hull`, the typed PostGIS aggregate surface includes the
+methods below. Each returns `AggregateExpr<ReturnType>` and accepts the
+modifiers that numeric and collection aggregates accept: `.distinct()`,
+`.filter(...)`, `.order_by(...)` and `.over(...)`. PostgreSQL limits how
+they combine. With `.distinct()`, every ORDER BY key must be one of the
+arguments of the aggregate, and each method below casts its column
+(`<col>::geometry`), so `.distinct()` cannot be combined with
+`.order_by(...)` on them. An aggregate evaluated as a window function,
+under `.over(...)` or in `annotate(...)` on an ungrouped queryset, accepts
+neither `.distinct()` nor `.order_by(...)`; `.filter(...)` is accepted in
+every form. See [PostgreSQL aggregate
+expressions](https://www.postgresql.org/docs/current/sql-expressions.html#SYNTAX-AGGREGATES).
 
 | Method | Signature | Emission | Receiver |
 |---|---|---|---|
@@ -519,16 +526,26 @@ aggregates.
 | `extent()` | any geography → `AggregateExpr<Polygon>` | `ST_Extent(<col>::geometry)::geometry::geography` | every `GeographyValue` field |
 | `extent_3d()` | any geography → `AggregateExpr<Polygon>` | `ST_3DExtent(...)` cast chain | every `GeographyValue` field |
 | `make_line()` | `FieldRef<M, GeoPoint> -> AggregateExpr<LineString>` | `ST_MakeLine(<col>::geometry)::geography` | GeoPoint |
-| `line_agg()` | `FieldRef<M, LineString> -> AggregateExpr<MultiLineString>` | `ST_LineAgg(<col>::geometry)::geography` (see the note below) | LineString |
-| `polygon_agg()` | `FieldRef<M, Polygon> -> AggregateExpr<MultiPolygon>` | `ST_Collect(<col>::geometry)::geography` (portable fallback) | Polygon |
+| `line_agg()` | `FieldRef<M, LineString> -> AggregateExpr<MultiLineString>` | `ST_Collect(<col>::geometry)::geography` | LineString |
+| `polygon_agg()` | `FieldRef<M, Polygon> -> AggregateExpr<MultiPolygon>` | `ST_Collect(<col>::geometry)::geography` | Polygon |
 | `cluster_intersecting()` | `FieldRef<M, Polygon> -> AggregateExpr<Vec<MultiPolygon>>` | `ST_ClusterIntersecting(<col>::geometry)::geography[]` | Polygon, MultiPolygon |
 | `cluster_within(d)` | `FieldRef<M, Polygon>, distance: f64 -> AggregateExpr<Vec<MultiPolygon>>` | `ST_ClusterWithin(<col>::geometry, $1)::geography[]` | Polygon, MultiPolygon |
 | `mem_union()` | `FieldRef<M, Polygon> -> AggregateExpr<MultiPolygon>` | `ST_MemUnion(<col>::geometry)::geography` | Polygon, MultiPolygon |
 | `polygonize()` | `FieldRef<M, LineString> -> AggregateExpr<MultiPolygon>` | `ST_Polygonize(<col>::geometry)::geography` | LineString |
 
-`line_agg()` works only on a database that provides an `ST_LineAgg`
-aggregate. Stock PostGIS (checked with 3.6 and 3.7) does not declare one, so
-there PostgreSQL rejects the query with an undefined-function error.
+`line_agg()` and `polygon_agg()` both emit the PostGIS `ST_Collect`
+aggregate, which keeps each input geometry unchanged as a member of the
+result: nothing is merged, split or dissolved. Over single LineStrings or
+single polygons it returns a `MULTILINESTRING` or a `MULTIPOLYGON`, also
+for a group with one row. Because `ST_Collect` does not merge or repair
+polygons, a `polygon_agg()` result whose inputs overlap can be an invalid
+`MultiPolygon`. `.distinct()` drops a member whose coordinates, in the
+same order, equal those of another member; members follow `.order_by(...)`
+when it is given and are otherwise in no particular order. A group that
+receives no rows (for example because `.filter(...)` excludes all of them)
+produces SQL NULL, which these non-`Option` result types cannot decode, so
+the terminal returns `DjogiError::Db`; filter the queryset before grouping
+when some groups may have no matching rows.
 
 #### Per-group centroid + count + IDs
 

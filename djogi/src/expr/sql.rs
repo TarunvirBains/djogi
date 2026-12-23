@@ -793,11 +793,13 @@ pub(crate) fn emit_expr(
                 )?,
                 // Line / polygon aggregates. `ST_MakeLine` is
                 // order-sensitive (the per-aggregate ORDER BY controls
-                // the LineString's vertex sequence). `ST_Collect`
-                // (used as the portable fallback for `ST_PolygonAgg`,
-                // which is PostGIS 3.5+) is order-insensitive but
-                // emits the order_by slot uniformly so the IR stays
-                // composable across the family.
+                // the LineString's vertex sequence). `line_agg()` and
+                // `polygon_agg()` both emit `ST_Collect`, which keeps each
+                // input geometry unchanged as a member of the result: over
+                // single LineStrings (or polygons) it returns a
+                // MultiLineString (or MultiPolygon). The per-aggregate
+                // ORDER BY orders those members; the slot is emitted
+                // uniformly so the IR stays composable across the family.
                 #[cfg(feature = "spatial")]
                 AggOp::SpatialMakeLine => emit_spatial_unary_agg(
                     acc,
@@ -813,7 +815,7 @@ pub(crate) fn emit_expr(
                 #[cfg(feature = "spatial")]
                 AggOp::SpatialLineAgg => emit_spatial_unary_agg(
                     acc,
-                    "ST_LineAgg(",
+                    "ST_Collect(",
                     "",
                     "",
                     *distinct,
@@ -824,11 +826,6 @@ pub(crate) fn emit_expr(
                 )?,
                 #[cfg(feature = "spatial")]
                 AggOp::SpatialPolygonAgg => emit_spatial_unary_agg(
-                    // Portable fallback for ST_PolygonAgg (PostGIS 3.5+);
-                    // ST_Collect produces an equivalent MultiPolygon
-                    // for polygon-typed inputs. If Djogi ever raises
-                    // its PostGIS floor to 3.5 the keyword swaps to
-                    // "ST_PolygonAgg("; the surrounding shape stays.
                     acc,
                     "ST_Collect(",
                     "",

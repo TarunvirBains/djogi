@@ -3818,7 +3818,7 @@ impl<M: crate::model::Model> DjogiField<M, crate::geo::LineString> {
         self.sql.polygonize()
     }
 
-    /// `ST_LineAgg(...)` aggregate.
+    /// `ST_Collect(...)` LineString aggregate; see [`FieldRef::line_agg`].
     #[must_use = "aggregates are lazy — dropping one silently omits the column"]
     pub fn line_agg(self) -> crate::expr::AggregateExpr<crate::geo::MultiLineString> {
         self.sql.line_agg()
@@ -6209,20 +6209,21 @@ impl<M: crate::model::Model> FieldRef<M, crate::geo::Polygon> {
     }
 
     /// `ST_Collect(<col>::geometry)::geography` — per-group polygon
-    /// aggregate that produces a single MultiPolygon. Portable
-    /// fallback for `ST_PolygonAgg`.
+    /// aggregate that produces a single MultiPolygon.
     /// # SQL emission
     /// ```sql
     /// ST_Collect(<col>::geometry)::geography
     /// ```
-    /// # Why a fallback emission
-    /// `ST_PolygonAgg` is PostGIS 3.5+; Djogi's documented PostGIS
-    /// floor is 3.x (see `docs/guide/spatial.md`). Emitting
-    /// `ST_Collect` keeps the typed surface working on every Djogi-
-    /// supported PostGIS version while producing an equivalent
-    /// MultiPolygon for polygon-typed inputs. If Djogi ever raises
-    /// the floor, only the emitter arm changes — the typed surface
-    /// stays identical.
+    /// # Why `ST_Collect`
+    /// `ST_Collect` keeps each input polygon unchanged as a member of the
+    /// result. When every input is a single polygon, which is always the
+    /// case for a `Polygon` column, it returns a `MULTIPOLYGON`, so the
+    /// result decodes into `MultiPolygon`. [`FieldRef::line_agg`] emits
+    /// the same function for `LineString` columns.
+    /// # Overlapping polygons
+    /// `ST_Collect` does not merge, dissolve or repair its inputs, so when
+    /// polygons in a group overlap, the collected `MultiPolygon` can be
+    /// invalid: its members' interiors intersect.
     /// # vs. [`Self::union`]
     /// - `polygon_agg()` collects polygons into a MultiPolygon
     ///   without merging — output is the bag of inputs.
@@ -6406,40 +6407,124 @@ impl<M: crate::model::Model> FieldRef<M, crate::geo::LineString> {
         )
     }
 
-    /// `ST_LineAgg(<col>::geometry)::geography` — per-group
+    /// `ST_Collect(<col>::geometry)::geography` — per-group
     /// `MultiLineString` builder. Collects per-row `LineString` values
     /// into a single `MultiLineString`.
     /// # SQL emission
     /// ```sql
-    /// ST_LineAgg(<col>::geometry)::geography
+    /// ST_Collect(<col>::geometry)::geography
     /// ```
-    /// Inner `::geometry` cast feeds PostGIS's geometry-only
-    /// `ST_LineAgg`; outer `::geography` cast moves the result back to
-    /// the geography substrate so the typed `MultiLineString` decode
-    /// works.
+    /// This method emits the PostGIS `ST_Collect` aggregate, the same
+    /// function [`FieldRef::polygon_agg`] emits. `ST_Collect` is declared
+    /// for `geometry` only, hence the inner `::geometry` cast; the outer
+    /// `::geography` cast moves the result back onto the geography
+    /// substrate so it decodes into `MultiLineString`.
+    /// # Result shape
+    /// - `ST_Collect` keeps each input LineString unchanged as a member:
+    ///   nothing is merged, joined, split or dissolved.
+    /// - Over single LineStrings it returns a `MULTILINESTRING` with one
+    ///   member per input row, also when the group has a single row.
+    /// - The method exists on non-nullable `LineString` fields only; an
+    ///   `Option<LineString>` field has no `line_agg()`, so SQL NULL
+    ///   values never reach the aggregate.
+    /// # Modifiers
+    /// In the grouped form (`group_by(...).annotate(...)`) and the scalar
+    /// form (`aggregate(...)`):
+    /// - `.distinct()` drops a LineString whose coordinates, in the same
+    ///   order, equal those of another member.
+    /// - `.filter(...)` collects only the rows that satisfy the condition.
+    /// - `.order_by(...)` orders the members; without it, member order is
+    ///   unspecified. `.filter(...)` and `.order_by(...)` can be combined.
+    /// # Combinations PostgreSQL rejects
+    /// These compile, but PostgreSQL rejects the statement and the
+    /// terminal returns [`DjogiError::Db`](crate::DjogiError::Db):
+    /// - `.distinct()` together with `.order_by(...)` (SQLSTATE `42P10`).
+    ///   With DISTINCT, every ORDER BY key must be one of the aggregate's
+    ///   arguments, and this aggregate's argument is the cast
+    ///   `<col>::geometry`, which no `.order_by(...)` key matches.
+    /// - `.distinct()` or `.order_by(...)` when the aggregate runs as a
+    ///   window function (SQLSTATE `0A000`), as it does under `.over(...)`
+    ///   and in `annotate(...)` on an ungrouped queryset. `.filter(...)`
+    ///   is accepted there.
     /// # Sibling: `make_line()` vs `line_agg()`
-    /// - [`FieldRef<M, GeoPoint>::make_line`] takes per-row **points**
-    ///   and joins them into a single `LineString`. Use when each row
-    ///   contributes one vertex.
+    /// - [`FieldRef<M, GeoPoint>::make_line`](FieldRef::make_line) takes
+    ///   per-row **points** and joins them into a single `LineString`.
+    ///   Use when each row contributes one vertex.
     /// - This method takes per-row **LineStrings** and collects them
     ///   into a `MultiLineString`. Use when each row already carries a
     ///   path (GPS sub-tracks per device, route segments per leg, etc.)
     ///   and the per-group output should be the parallel multi-shape.
-    /// # Composition
-    /// ```ignore
-    /// // Per-route MultiLineString of all logged sub-tracks
-    /// let multi_tracks: Vec<(RouteId, MultiLineString)> = SubTrack::objects()
-    /// .group_by(|f| f.route_id())
-    /// .annotate(|f| f.path().line_agg())
-    /// .fetch_all(&mut ctx).await?;
-    /// ```
     /// # Postgres NULL behaviour
-    /// Empty groups produce SQL NULL — wrap `Out = Option<MultiLineString>`
-    /// at the call site if your dataset has known empty groups.
-    /// # Availability
-    /// Stock PostGIS (checked with 3.6 and 3.7) declares no aggregate named
-    /// `ST_LineAgg`, so this method works only on a database that provides
-    /// one. Unit tests pin the emitted SQL; no live test runs it.
+    /// When the aggregate receives no rows (a group whose rows
+    /// `.filter(...)` excludes, or `aggregate(...)` over a queryset that
+    /// matches nothing), PostGIS returns SQL NULL. `MultiLineString` does
+    /// not decode NULL, so the terminal returns
+    /// [`DjogiError::Db`](crate::DjogiError::Db). To leave such groups
+    /// out, filter the queryset before `.group_by(...)` instead: groups
+    /// without matching rows are then not produced, and a queryset that
+    /// matches no rows yields an empty `Vec`.
+    /// # Example
+    /// Needs the `spatial` feature
+    /// (`djogi = { version = "…", features = ["spatial"] }`), the Tokio
+    /// runtime with its macros
+    /// (`tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`),
+    /// and a PostgreSQL server with PostGIS at `DATABASE_URL`. The example sets
+    /// up a throwaway database with the helpers `#[djogi_test]` uses; an
+    /// application gets its context from its pool and its tables from its
+    /// migrations.
+    /// ```no_run
+    /// use djogi::geo::{GeoPoint, LineString, MultiLineString};
+    /// use djogi::prelude::*;
+    ///
+    /// #[model(table = "route_tracks", pk = HeerId, no_default)]
+    /// #[derive(Debug, Clone)]
+    /// pub struct RouteTrack {
+    ///     pub route_id: i64,
+    ///     pub leg: i64,
+    ///     pub path: LineString,
+    /// }
+    ///
+    /// #[tokio::main]
+    /// async fn main() -> Result<(), DjogiError> {
+    ///     let (cleanup, mut ctx) =
+    ///         djogi::testing::setup_test_db_with_extensions(&["postgis"]).await?;
+    ///     djogi::testing::sync_models(&mut ctx, &[RouteTrack::descriptor()]).await?;
+    ///
+    ///     let a = LineString::new(&[GeoPoint::new(0.0, 0.0)?, GeoPoint::new(1.0, 1.0)?])?;
+    ///     let b = LineString::new(&[GeoPoint::new(2.0, 2.0)?, GeoPoint::new(3.0, 3.0)?])?;
+    ///     let c = LineString::new(&[GeoPoint::new(10.0, 10.0)?, GeoPoint::new(11.0, 11.0)?])?;
+    ///     for (route_id, leg, path) in [(1, 1, a.clone()), (1, 2, b.clone()), (2, 1, c.clone())] {
+    ///         let track = RouteTrack {
+    ///             // Placeholders; the database assigns the id and timestamps.
+    ///             id: djogi::HeerId::from_i64(0).expect("placeholder id"),
+    ///             created_at: djogi::DateTime::UNIX_EPOCH,
+    ///             updated_at: djogi::DateTime::UNIX_EPOCH,
+    ///             route_id,
+    ///             leg,
+    ///             path,
+    ///         };
+    ///         RouteTrack::create(&mut ctx, track).await?;
+    ///     }
+    ///
+    ///     // One MultiLineString per route, its members in leg order.
+    ///     let mut routes: Vec<(i64, MultiLineString)> = RouteTrack::objects()
+    ///         .group_by(|f| f.route_id())
+    ///         .annotate(|f| f.path().line_agg().order_by(f.leg().asc()))
+    ///         .fetch_all(&mut ctx)
+    ///         .await?;
+    ///     routes.sort_by_key(|(route_id, _)| *route_id);
+    ///     assert_eq!(
+    ///         routes,
+    ///         vec![
+    ///             (1, MultiLineString::new(vec![a, b])?),
+    ///             (2, MultiLineString::new(vec![c])?),
+    ///         ]
+    ///     );
+    ///
+    ///     djogi::testing::teardown_test_db(cleanup).await;
+    ///     Ok(())
+    /// }
+    /// ```
     #[must_use = "aggregates are lazy — dropping one silently omits the column"]
     pub fn line_agg(self) -> crate::expr::AggregateExpr<crate::geo::MultiLineString> {
         crate::expr::AggregateExpr::unary_agg(
@@ -9487,10 +9572,9 @@ mod distance_tests {
 
     #[cfg(feature = "spatial")]
     #[test]
-    fn polygon_agg_emits_st_collect_portable_fallback() {
-        // Portable fallback for ST_PolygonAgg (PostGIS 3.5+) — Djogi's
-        // PostGIS floor is 3.x, so the emitter uses ST_Collect which
-        // produces an equivalent MultiPolygon for polygon-typed inputs.
+    fn polygon_agg_emits_st_collect_with_geography_cast() {
+        // polygon_agg() emits ST_Collect, which returns a MultiPolygon over
+        // single polygons.
         use crate::geo::Polygon as PolygonTy;
         use crate::pg::accumulator::SqlAccumulator;
         let field: FieldRef<Fake, PolygonTy> = FieldRef::new("territory");
@@ -9734,7 +9818,9 @@ mod distance_tests {
 
     #[cfg(feature = "spatial")]
     #[test]
-    fn line_agg_emits_st_lineagg_with_geography_cast() {
+    fn line_agg_emits_st_collect_with_geography_cast() {
+        // line_agg() emits ST_Collect, which returns a MultiLineString over
+        // single LineStrings.
         use crate::geo::LineString;
         use crate::pg::accumulator::SqlAccumulator;
         let field: FieldRef<Fake, LineString> = FieldRef::new("path");
@@ -9742,12 +9828,12 @@ mod distance_tests {
         let mut acc = SqlAccumulator::new("");
         crate::expr::sql::emit_expr(&mut acc, &agg.node, crate::query::SqlEmitContext::root())
             .expect("aggregate emission");
-        assert_eq!(acc.sql(), "ST_LineAgg(path::geometry)::geography");
+        assert_eq!(acc.sql(), "ST_Collect(path::geometry)::geography");
     }
 
     #[cfg(feature = "spatial")]
     #[test]
-    fn line_agg_with_distinct_emits_distinct_inside_st_lineagg() {
+    fn line_agg_with_distinct_emits_distinct_inside_st_collect() {
         use crate::geo::LineString;
         use crate::pg::accumulator::SqlAccumulator;
         let field: FieldRef<Fake, LineString> = FieldRef::new("path");
@@ -9755,7 +9841,7 @@ mod distance_tests {
         let mut acc = SqlAccumulator::new("");
         crate::expr::sql::emit_expr(&mut acc, &agg.node, crate::query::SqlEmitContext::root())
             .expect("aggregate emission");
-        assert_eq!(acc.sql(), "ST_LineAgg(DISTINCT path::geometry)::geography");
+        assert_eq!(acc.sql(), "ST_Collect(DISTINCT path::geometry)::geography");
     }
 
     #[cfg(feature = "spatial")]
@@ -9763,7 +9849,7 @@ mod distance_tests {
     fn line_agg_with_filter_attaches_before_cast() {
         // FILTER must precede the ::geography cast.
         // Correct shape:
-        // (ST_LineAgg(<col>::geometry) FILTER (WHERE <cond>))::geography
+        // (ST_Collect(<col>::geometry) FILTER (WHERE <cond>))::geography
         use crate::expr::Expr;
         use crate::geo::LineString;
         use crate::pg::accumulator::SqlAccumulator;
@@ -9777,8 +9863,8 @@ mod distance_tests {
             .expect("aggregate emission");
         let sql = acc.sql().to_string();
         assert!(
-            sql.starts_with("(ST_LineAgg(path::geometry)"),
-            "must start with (ST_LineAgg for FILTER attachment, got: {sql}"
+            sql.starts_with("(ST_Collect(path::geometry)"),
+            "must start with (ST_Collect for FILTER attachment, got: {sql}"
         );
         assert!(
             sql.contains(" FILTER (WHERE length_m > "),
@@ -9794,6 +9880,40 @@ mod distance_tests {
             filter_idx < cast_idx,
             "FILTER must precede ::geography cast for valid Postgres syntax; got: {sql}"
         );
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn line_agg_with_order_by_lands_inside_st_collect_parens() {
+        // The per-aggregate ORDER BY orders the collected members, so it sits
+        // inside ST_Collect's parens, before the ::geography cast.
+        use crate::geo::LineString;
+        use crate::pg::accumulator::SqlAccumulator;
+        let path: FieldRef<Fake, LineString> = FieldRef::new("path");
+        let leg: FieldRef<Fake, i64> = FieldRef::new("leg");
+        let agg = path.line_agg().order_by(leg.asc());
+        let mut acc = SqlAccumulator::new("");
+        crate::expr::sql::emit_expr(&mut acc, &agg.node, crate::query::SqlEmitContext::root())
+            .expect("aggregate emission");
+        assert_eq!(
+            acc.sql(),
+            "ST_Collect(path::geometry ORDER BY leg ASC)::geography"
+        );
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn line_agg_in_ungrouped_annotate_wraps_over_inside_the_cast() {
+        // Ungrouped annotate synthesizes OVER (): the window attaches to the
+        // aggregate call and the ::geography cast wraps the windowed unit.
+        use crate::geo::LineString;
+        use crate::pg::accumulator::SqlAccumulator;
+        let path: FieldRef<Fake, LineString> = FieldRef::new("path");
+        let agg = path.line_agg();
+        let mut acc = SqlAccumulator::new("");
+        crate::query::sql::emit_aggregate_with_window_and_cast(&mut acc, &agg.node)
+            .expect("aggregate emission");
+        assert_eq!(acc.sql(), "(ST_Collect(path::geometry) OVER ())::geography");
     }
 
     // area_of / area_of_intersection typed surface tests
