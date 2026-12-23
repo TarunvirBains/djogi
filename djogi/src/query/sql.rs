@@ -2022,15 +2022,18 @@ where
     // ── Spatial group-source delegation ─────────────────────────────────────
     #[cfg(feature = "spatial")]
     if let Some(ref src) = gaq.spatial_source {
+        // Each builder renders the source it takes from `gaq` itself — the
+        // one `gaq.check_operands()` validates — so no other spec can reach
+        // the SQL.
         return match src {
-            crate::query::grouped::SpatialGroupSource::Join(spec) => {
-                build_spatial_join_grouped_select(gaq, spec)
+            crate::query::grouped::SpatialGroupSource::Join(_) => {
+                build_spatial_join_grouped_select(gaq)
             }
-            crate::query::grouped::SpatialGroupSource::Cluster(spec) => {
-                build_cluster_grouped_select(gaq, spec)
+            crate::query::grouped::SpatialGroupSource::Cluster(_) => {
+                build_cluster_grouped_select(gaq)
             }
-            crate::query::grouped::SpatialGroupSource::Geohash(spec) => {
-                build_geohash_grouped_select(gaq, spec)
+            crate::query::grouped::SpatialGroupSource::Geohash(_) => {
+                build_geohash_grouped_select(gaq)
             }
         };
     }
@@ -2122,10 +2125,12 @@ where
 /// field names. They are pushed as SQL text (not bound parameters) on the same
 /// basis as every other column or table name in this file. No user input flows
 /// through these slots.
+/// Reached only through [`build_grouped_annotated_select`], for a region
+/// join source; the join it renders is the queryset's own source, the one
+/// `gaq.check_operands()` validates.
 #[cfg(feature = "spatial")]
-pub(crate) fn build_spatial_join_grouped_select<T, K, A>(
+fn build_spatial_join_grouped_select<T, K, A>(
     gaq: &crate::query::grouped::GroupedAnnotatedQuerySet<T, K, A>,
-    spec: &crate::query::spatial_grouping::SpatialJoinSpec,
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model,
@@ -2133,6 +2138,9 @@ where
     A: crate::query::annotate::IntoAggregateTuple,
 {
     gaq.check_operands()?;
+    let Some(crate::query::grouped::SpatialGroupSource::Join(spec)) = &gaq.spatial_source else {
+        unreachable!("build_grouped_annotated_select routes only a region join here");
+    };
     let mut acc = SqlAccumulator::new("SELECT ");
 
     // Key columns first (positional decode). For the spatial path this emits
@@ -2262,10 +2270,11 @@ where
 /// parameters (no user-controlled SQL text).
 /// Called by [`build_grouped_annotated_select`] when
 /// `gaq.spatial_source == Some(SpatialGroupSource::Cluster(_))`.
+/// The clustering it renders is the queryset's own source, the one
+/// `gaq.check_operands()` validates.
 #[cfg(feature = "spatial")]
-pub(crate) fn build_cluster_grouped_select<T, K, A>(
+fn build_cluster_grouped_select<T, K, A>(
     gaq: &crate::query::grouped::GroupedAnnotatedQuerySet<T, K, A>,
-    spec: &crate::query::spatial_grouping::ClusterSpec,
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model,
@@ -2274,6 +2283,9 @@ where
 {
     use crate::query::spatial_grouping::CLUSTER_ID_COLUMN;
     gaq.check_operands()?;
+    let Some(crate::query::grouped::SpatialGroupSource::Cluster(spec)) = &gaq.spatial_source else {
+        unreachable!("build_grouped_annotated_select routes only a clustering here");
+    };
     // Outer SELECT: cluster_id key + aggregates.
     let mut acc = SqlAccumulator::new("SELECT ");
     acc.push_sql(CLUSTER_ID_COLUMN);
@@ -2336,10 +2348,11 @@ where
 /// by that column instead.
 /// Called by [`build_grouped_annotated_select`] when
 /// `gaq.spatial_source == Some(SpatialGroupSource::Geohash(_))`.
+/// The bucketing it renders is the queryset's own source, the one
+/// `gaq.check_operands()` validates.
 #[cfg(feature = "spatial")]
-pub(crate) fn build_geohash_grouped_select<T, K, A>(
+fn build_geohash_grouped_select<T, K, A>(
     gaq: &crate::query::grouped::GroupedAnnotatedQuerySet<T, K, A>,
-    spec: &crate::query::spatial_grouping::GeohashSpec,
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model,
@@ -2347,6 +2360,9 @@ where
     A: crate::query::annotate::IntoAggregateTuple,
 {
     gaq.check_operands()?;
+    let Some(crate::query::grouped::SpatialGroupSource::Geohash(spec)) = &gaq.spatial_source else {
+        unreachable!("build_grouped_annotated_select routes only a geohash bucketing here");
+    };
     let mut acc = SqlAccumulator::new("SELECT ");
 
     // Scalar expression: the key column.
@@ -5038,7 +5054,7 @@ mod tests {
             _a: std::marker::PhantomData,
         };
         assert_eq!(gaq.check_operands(), Ok(()));
-        let sql = build_geohash_grouped_select(&gaq, &spec())
+        let sql = build_geohash_grouped_select(&gaq)
             .expect("renders")
             .into_parts()
             .0;
@@ -5435,7 +5451,7 @@ mod joined_filter_scope_tests {
             check_queryset_in(&spec.filter_scope::<Entry>(), &accepted),
             Ok(())
         );
-        let sql = build_spatial_join_grouped_select(&grouped(accepted), &spec)
+        let sql = build_spatial_join_grouped_select(&grouped(accepted))
             .expect("rendered in the scope the grouped terminal validated it in")
             .into_parts()
             .0;
@@ -5444,10 +5460,7 @@ mod joined_filter_scope_tests {
         assert!(sql.contains(" WHERE label = t.note GROUP BY "), "{sql}");
 
         assert_refused(
-            build_spatial_join_grouped_select(
-                &grouped(note_compared_with::<PlainToken>("token")),
-                &spec,
-            ),
+            build_spatial_join_grouped_select(&grouped(note_compared_with::<PlainToken>("token"))),
             "token",
         );
     }
@@ -6924,5 +6937,60 @@ mod checked_rendering_tests {
             Err(other) => panic!("expected the pair alias refused, got {other:?}"),
             Ok(acc) => panic!("expected the pair alias refused, rendered {}", acc.sql()),
         }
+    }
+
+    /// Each spatial grouping builder renders the source the queryset
+    /// carries — the one its check validated — and has no other spec it
+    /// could render instead: a source naming an encrypted column is refused,
+    /// and a plain one is exactly what renders.
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn spatial_grouping_renders_the_source_it_checked() {
+        use crate::query::field::FieldRef;
+        use crate::query::grouped::{GroupedAnnotatedQuerySet, GroupingMode, SpatialGroupSource};
+        use crate::query::spatial_grouping::{ClusterId, ClusterSpec, GeohashKey, GeohashSpec};
+        let bucketed = |column| GroupedAnnotatedQuerySet {
+            qs: QuerySet::<Vault>::new(),
+            keys: GeohashKey(None),
+            grouping: GroupingMode::Plain,
+            aggregates: FieldRef::<Vault, i64>::new("id").count(),
+            having: None,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Geohash(GeohashSpec {
+                t_geo_col: column,
+                precision: 5,
+            })),
+            _k: std::marker::PhantomData,
+            _a: std::marker::PhantomData,
+        };
+        refused(build_grouped_annotated_select(&bucketed("token")));
+        renders(
+            build_grouped_annotated_select(&bucketed("label")),
+            "ST_GeoHash(t.label::geometry, $1) AS geohash",
+        );
+        let clustered = |column| GroupedAnnotatedQuerySet {
+            qs: QuerySet::<Vault>::new(),
+            keys: ClusterId(None),
+            grouping: GroupingMode::Plain,
+            aggregates: FieldRef::<Vault, i64>::new("id").count(),
+            having: None,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Cluster(ClusterSpec {
+                t_geo_col: column,
+                eps_degrees: 0.1,
+                minpoints: 3,
+            })),
+            _k: std::marker::PhantomData,
+            _a: std::marker::PhantomData,
+        };
+        refused(build_grouped_annotated_select(&clustered("token")));
+        renders(
+            build_grouped_annotated_select(&clustered("label")),
+            "ST_ClusterDBSCAN(t.label::geometry",
+        );
     }
 }

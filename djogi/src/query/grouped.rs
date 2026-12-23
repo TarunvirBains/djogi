@@ -1318,7 +1318,7 @@ mod cluster_namespace_tests {
         // the data table's columns …
         let grouped = clustered::<Entry>("note", None, Some(cluster_id_nonnegative()));
         assert_eq!(grouped.check_operands(), Ok(()));
-        let (sql, _) = crate::query::sql::build_cluster_grouped_select(&grouped, &spec("note"))
+        let (sql, _) = crate::query::sql::build_grouped_annotated_select(&grouped)
             .expect("the statement renders")
             .into_parts();
         assert!(
