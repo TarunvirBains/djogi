@@ -987,6 +987,16 @@ async fn nested_atomic_cancellation_poisoned_outer_transaction_rolls_back_all_wo
         None,
         "poisoned outer commit must clear parent applied_tenant_id tracker"
     );
+    // The poison was rolled back, so the session is clean and the
+    // connection goes back to the pool rather than being closed.
+    let status = ctx
+        .share_pool()
+        .expect("the test context is pool-backed")
+        .status();
+    assert_eq!(
+        status.size, 1,
+        "a rolled-back poisoned scope must return its connection, got: {status:?}"
+    );
 
     let count: i64 = Account::objects()
         .count(&mut ctx)
