@@ -5,12 +5,12 @@ error[E0425]: cannot find function `stored_ciphertext_for_test` in module `djogi
      |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1265:14
+    --> djogi/src/testing.rs:1274:14
      |
-1263 | #[cfg(any(test, feature = "testing"))]
+1272 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1264 | #[doc(hidden)]
-1265 | pub async fn stored_ciphertext_for_test<M: crate::model::Model>(
+1273 | #[doc(hidden)]
+1274 | pub async fn stored_ciphertext_for_test<M: crate::model::Model>(
      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0425]: cannot find function `outbox_rows_for_test` in module `djogi::testing`
@@ -20,12 +20,12 @@ error[E0425]: cannot find function `outbox_rows_for_test` in module `djogi::test
      |                             ^^^^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1358:14
+    --> djogi/src/testing.rs:1367:14
      |
-1356 | #[cfg(any(test, feature = "testing"))]
+1365 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1357 | #[doc(hidden)]
-1358 | pub async fn outbox_rows_for_test(
+1366 | #[doc(hidden)]
+1367 | pub async fn outbox_rows_for_test(
      |              ^^^^^^^^^^^^^^^^^^^^
 
 error[E0425]: cannot find function `clear_outbox_for_test` in module `djogi::testing`
@@ -35,12 +35,12 @@ error[E0425]: cannot find function `clear_outbox_for_test` in module `djogi::tes
      |                             ^^^^^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1462:14
+    --> djogi/src/testing.rs:1471:14
      |
-1460 | #[cfg(any(test, feature = "testing"))]
+1469 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1461 | #[doc(hidden)]
-1462 | pub async fn clear_outbox_for_test(ctx: &mut DjogiContext, table: &str) -> Result<(), DjogiError> {
+1470 | #[doc(hidden)]
+1471 | pub async fn clear_outbox_for_test(ctx: &mut DjogiContext, table: &str) -> Result<(), DjogiError> {
      |              ^^^^^^^^^^^^^^^^^^^^^
 
 error[E0425]: cannot find function `install_accounts_balance_increment_trigger_for_test` in module `djogi::testing`
@@ -50,12 +50,12 @@ error[E0425]: cannot find function `install_accounts_balance_increment_trigger_f
      |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1187:14
+    --> djogi/src/testing.rs:1196:14
      |
-1185 | #[cfg(any(test, feature = "testing"))]
+1194 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1186 | #[doc(hidden)]
-1187 | pub async fn install_accounts_balance_increment_trigger_for_test(
+1195 | #[doc(hidden)]
+1196 | pub async fn install_accounts_balance_increment_trigger_for_test(
      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0425]: cannot find type `OutboxRowForTest` in module `djogi::testing`
@@ -65,12 +65,12 @@ error[E0425]: cannot find type `OutboxRowForTest` in module `djogi::testing`
      |                                   ^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1307:12
+    --> djogi/src/testing.rs:1316:12
      |
-1304 | #[cfg(any(test, feature = "testing"))]
+1313 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
 ...
-1307 | pub struct OutboxRowForTest {
+1316 | pub struct OutboxRowForTest {
      |            ^^^^^^^^^^^^^^^^
 
 error[E0425]: cannot find type `OutboxSeedForTest` in module `djogi::testing`
@@ -80,12 +80,12 @@ error[E0425]: cannot find type `OutboxSeedForTest` in module `djogi::testing`
      |                                   ^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1328:12
+    --> djogi/src/testing.rs:1337:12
      |
-1326 | #[cfg(any(test, feature = "testing"))]
+1335 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1327 | #[doc(hidden)]
-1328 | pub struct OutboxSeedForTest<'a> {
+1336 | #[doc(hidden)]
+1337 | pub struct OutboxSeedForTest<'a> {
      |            ^^^^^^^^^^^^^^^^^
 
 error[E0425]: cannot find value `insert_outbox_row_for_test` in module `djogi::testing`
@@ -95,12 +95,12 @@ error[E0425]: cannot find value `insert_outbox_row_for_test` in module `djogi::t
      |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in `djogi::testing`
      |
 note: found an item that was configured out
-    --> djogi/src/testing.rs:1421:14
+    --> djogi/src/testing.rs:1430:14
      |
-1419 | #[cfg(any(test, feature = "testing"))]
+1428 | #[cfg(any(test, feature = "testing"))]
      |          --------------------------- the item is gated here
-1420 | #[doc(hidden)]
-1421 | pub async fn insert_outbox_row_for_test(
+1429 | #[doc(hidden)]
+1430 | pub async fn insert_outbox_row_for_test(
      |              ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 7 previous errors
