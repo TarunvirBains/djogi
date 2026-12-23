@@ -2720,6 +2720,31 @@ mod tests {
         assert_eq!(check_column(&pair, "r.tableoid", usage), Ok(()));
     }
 
+    /// A UTF-16 surrogate pair written as two escapes, in the four- or
+    /// six-digit form or one of each, decodes to the one code point it
+    /// encodes; a pair out of order or broken by another character is
+    /// refused.
+    #[test]
+    fn a_surrogate_pair_decodes_to_its_code_point() {
+        for body in [
+            "\\D83D\\DE00",
+            "\\+00D83D\\+00DE00",
+            "\\D83D\\+00DE00",
+            "\\+00D83D\\DE00",
+        ] {
+            assert_eq!(
+                decode_unicode_escapes(body).as_deref(),
+                Some("\u{1F600}"),
+                "{body}"
+            );
+        }
+        assert_eq!(decode_unicode_escapes("a\\0062c").as_deref(), Some("abc"));
+        assert_eq!(decode_unicode_escapes("\\\\").as_deref(), Some("\\"));
+        for body in ["\\DE00\\D83D", "\\D83Dx\\DE00", "\\D83D\\0041"] {
+            assert_eq!(decode_unicode_escapes(body), None, "{body}");
+        }
+    }
+
     /// A statement that can see no column encrypted at rest — at any query
     /// level, in any relation, CTE declaration or lateral outer relation —
     /// leaves a name it cannot classify to PostgreSQL: an unknown,

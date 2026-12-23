@@ -1172,9 +1172,8 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
     /// - [`DjogiError::ProtectedOperand`] when a body or the consumer
     ///   compares, orders, groups or keys a column that is encrypted at rest,
     ///   or names a column no relation in scope declares.
-    /// - [`DjogiError::Validation`] when the statement has no consumer target
-    ///   (`.from_cte(...)` was never called) or a body's shape cannot render,
-    ///   such as a recursive arm without a self-edge.
+    /// - [`DjogiError::Validation`] when the statement has no consumer
+    ///   target: `.from_cte(...)` was never called.
     /// - [`DjogiError::Predicate`] when a filter cannot render as SQL.
     pub fn render_cte_sql_for_testing(&self) -> Result<String, DjogiError> {
         self.__sql_for_test()
@@ -2796,6 +2795,11 @@ mod namespace_tests {
         nested.ordering.push(token_key());
         let set_sort = set_body(nested);
         let arm_key = set_body(QuerySet::<Vault>::new().union_all(keyed()));
+        // … and the outer ordering of a set operation nested as an arm of
+        // the body.
+        let mut nested_arm = QuerySet::<Vault>::new().union_all(QuerySet::<Vault>::new());
+        nested_arm.ordering.push(token_key());
+        let nested_arm_sort = set_body(QuerySet::<Vault>::new().union_all(nested_arm));
         // … and an empty body whose filter compares `token`.
         let empty_body = selected(QuerySet::new().none().filter(|_| leaf("token")));
         let refused = |result: Result<(), DjogiError>| {
@@ -2815,6 +2819,7 @@ mod namespace_tests {
             ("body key", body_key),
             ("body sort", body_sort),
             ("set-operation arm key", arm_key),
+            ("nested set-operation arm sort", nested_arm_sort),
             ("nested set-operation sort", set_sort),
             ("empty body", empty_body),
         ] {
