@@ -25,6 +25,8 @@ services:
       # names the old data directory and leaves the data as it was. Give the
       # service a new named volume for a fresh cluster, or migrate the old data
       # with a supported major-upgrade procedure.
+      # `docker compose down -v` deletes this volume and everything in it: use
+      # it only to reset a throwaway database, never as an upgrade step.
       - djogi_pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U djogi"]
