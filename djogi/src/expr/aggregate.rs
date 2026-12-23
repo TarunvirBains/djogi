@@ -2356,6 +2356,17 @@ mod tests {
         assert_eq!(acc.sql(), "GROUPING(region, dept, product)");
     }
 
+    /// `grouping_of` validates its arguments with the fully reserved keyword
+    /// list only; a keyword reserved as a function or type name reaches
+    /// PostgreSQL, which decides what the bare name means.
+    #[test]
+    fn grouping_of_accepts_function_and_type_name_keywords() {
+        let agg = crate::grouping_of(&["left"]);
+        let mut acc = SqlAccumulator::new("");
+        emit_expr(&mut acc, &agg.node, SqlEmitContext::root()).expect("emit");
+        assert_eq!(acc.sql(), "GROUPING(left)");
+    }
+
     #[test]
     #[should_panic(expected = "GROUPING() with no args")]
     fn grouping_of_empty_panics() {

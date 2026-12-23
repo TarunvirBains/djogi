@@ -2979,6 +2979,22 @@ mod tests {
         assert!(cp.validate_idents().is_ok());
     }
 
+    /// The pair join renders a closure model's columns qualified
+    /// (`la.<column>`), where any keyword is a valid column reference; the
+    /// shared validator refuses fully reserved keywords only.
+    #[test]
+    fn closure_metadata_accepts_function_and_type_name_keywords() {
+        let cp = ClosurePairJoin {
+            table: "mini_ancestries",
+            source_column: "left",
+            ancestor_column: "right",
+            depth_column: "inner",
+            path_count_column: "full",
+            storage: None,
+        };
+        assert!(cp.validate_idents().is_ok());
+    }
+
     #[test]
     fn closure_pair_join_validate_idents_rejects_sql_injection_table() {
         // A hostile / typo'd ClosureModel that returned a "table name"

@@ -202,12 +202,9 @@ The `name` value must be:
    surface as [E_DJG_VDF_004](#error-taxonomy); the uppercase-byte
    case has its own code at [E_DJG_VDF_012](#error-taxonomy) so the
    more precise diagnostic helps adopters who reach for camelCase.
-2. Not a Postgres keyword that cannot appear unquoted — a fully
-   reserved keyword or one reserved except as a function or type name
-   (rejected at parse time using the sorted const slices
-   `RESERVED_KEYWORDS` and `TYPE_FUNC_NAME_KEYWORDS` in
-   `djogi-macros/src/ident.rs`; the lookup is byte-level via
-   `binary_search`, never via regex).
+2. Not a Postgres reserved keyword (rejected at parse time using the
+   sorted const slice in `djogi-macros/src/ident.rs::RESERVED_KEYWORDS`;
+   the lookup is byte-level via `binary_search`, never via regex).
    Violations surface as [E_DJG_VDF_014](#error-taxonomy) — a
    separate code from the general shape rule (E_DJG_VDF_004) so the
    diagnostic can point at the keyword conflict directly.
@@ -1721,7 +1718,7 @@ documentation reference; the user-facing diagnostic uses prose.
 | `E_DJG_VDF_011` | (Reserved for Tier 2 — emitted by the peer-projection cluster when it lands) | n/a |
 | `E_DJG_VDF_012` | `name` contains an uppercase ASCII byte (Postgres unquoted-identifier case folding would silently rename the alias) | `name = <ident>` |
 | `E_DJG_VDF_013` | `scopes` list contains a duplicate scope identifier (e.g., `scopes = [public, public]`) | second occurrence of the duplicate identifier inside `scopes = [...]` |
-| `E_DJG_VDF_014` | `name` is a Postgres keyword that cannot appear unquoted — fully reserved, or reserved except as a function or type name (rejected at parse time using the sorted const slices `RESERVED_KEYWORDS` and `TYPE_FUNC_NAME_KEYWORDS` in `djogi-macros/src/ident.rs`). Distinct from E_DJG_VDF_004 (general shape) so the diagnostic can point adopters at the keyword conflict rather than at a generic shape rule. | `name = <ident>` |
+| `E_DJG_VDF_014` | `name` is a Postgres reserved keyword (rejected at parse time using the sorted const slice in `djogi-macros/src/ident.rs::RESERVED_KEYWORDS`). Distinct from E_DJG_VDF_004 (general shape) so the diagnostic can point adopters at the keyword conflict rather than at a generic shape rule. | `name = <ident>` |
 | `E_DJG_VDF_015` | `#[derived(...)]` declared on a model with `#[model(pk = None)]`. Derived visages require a primary key for row hydration and for the documented parity-test workflow; the framework rejects the combination at parse time rather than silently emitting a broken visage surface. | `#[derived(...)]` attribute span |
 | `E_DJG_VDF_016` | A derived entry's `ty` does not implement `PartialEq`, surfaced via the macro-emitted `assert_derived_parity` inherent method's `!=` comparison. Macros operate in token space and cannot inspect trait impls; the rejection comes from rustc's E0277 check on the emitted impl block. The macro **must** emit a `where <Ty>: PartialEq` bound (one per distinct derived `ty`) on the inherent impl, so the diagnostic anchors at the `assert_derived_parity` impl site rather than at the inner `!=` token. | `ty = <type>` |
 | `E_DJG_VDF_017` | JSONB simple-column passthrough from a same-host `Jsonb` storage column: the trimmed `sql` literal is either byte-identical to the `ident` of a same-host model storage column (e.g. `metadata`) or a simple quoted spelling of that ident (e.g. `"metadata"`), and the matched column's declared Rust type, after stripping transparent `Option<_>` and `Tracked<_>` wrappers via `attrs::unwrap_schema_type`, has the rightmost identifier `Jsonb` followed by `<`. Stripping the transparent wrappers means `Tracked<Jsonb<T>>` (a `#[field(track)]` JSONB column), `Option<Jsonb<T>>`, `Option<Tracked<Jsonb<T>>>`, and `Tracked<Option<Jsonb<T>>>` all satisfy this condition. The derived `name` and derived `ty` alias spelling are **not** escape hatches — the guard fires for same-name, cross-name, quoted-identifier, and unresolved type-alias passthrough shapes. Rejected at parse time because a projected `Jsonb<NarrowSchema>` would deserialize admin-only keys into `extra` and `Jsonb<T>::Serialize` would merge them back on the wire regardless of the visage field alias. See [`docs/spec/jsonb-per-audience-schema.md §Error taxonomy extension`](./jsonb-per-audience-schema.md#error-taxonomy-extension) for the full condition pair and fixture corpus. | `sql = "..."` literal |

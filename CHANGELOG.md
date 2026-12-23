@@ -712,9 +712,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `INSERT` / `SELECT` text (and `current_schema` read the session schema
   instead of the column), and a name containing an uppercase letter created
   one identifier and queried another. These now fail with a diagnostic on the
-  field identifier or table literal. The runtime identifier validator rejects
-  the same keywords, and `#[derived]` field names follow the same keyword
-  rule (#525).
+  field identifier or table literal (#525).
 
 ## [0.1.0-alpha.21] - 2026-12-25
 

@@ -3740,6 +3740,24 @@ mod tests {
             assert!(plain.validate_execute().is_ok());
         }
 
+        /// A named arbiter is checked against the fully reserved keyword
+        /// list only, by the constructor and again before execution.
+        #[test]
+        fn conflict_constraint_names_accept_function_and_type_name_keywords() {
+            let stmt = QuerySet::<Vault>::new()
+                .insert_into::<Entry, _, _>(|_, _| {
+                    vec![
+                        field::<Entry, String>("note")
+                            .copy_from(field::<Vault, String>("label").as_insert_source()),
+                    ]
+                })
+                .on_conflict_do_nothing(ConflictTarget::constraint("left"));
+            assert!(stmt.validate_execute().is_ok());
+            assert!(
+                std::panic::catch_unwind(|| ConflictTarget::<Entry>::constraint("select")).is_err()
+            );
+        }
+
         #[test]
         fn debug_output_carries_no_values() {
             const CANARY: &str = "insert-select-canary";

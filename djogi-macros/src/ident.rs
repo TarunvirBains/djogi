@@ -174,10 +174,12 @@ const RESERVED_KEYWORDS: &[&str] = &[
 ];
 
 /// Postgres 18 keywords that are reserved except as a function or type
-/// name (catcode `T`). They cannot name a column unquoted, so they are
-/// rejected alongside [`RESERVED_KEYWORDS`]. Lowercase, sorted — mirrors
-/// `djogi/src/ident.rs::TYPE_FUNC_NAME_KEYWORDS`; keep the two in sync.
-/// Authoritative source: Appendix C (SQL Key Words) of the Postgres 18
+/// name (catcode `T`). They cannot name a column unquoted, so `#[model]`
+/// rejects them alongside [`RESERVED_KEYWORDS`] as field and table names.
+/// Used at expansion only: the runtime identifier validators in `djogi`
+/// reject fully reserved keywords only, because the names they check can
+/// render as output labels, where PostgreSQL accepts every keyword.
+/// Lowercase, sorted. Authoritative source: Appendix C (SQL Key Words) of the Postgres 18
 /// manual — entries where the "PostgreSQL" column reads "reserved (can be
 /// function or type)".
 const TYPE_FUNC_NAME_KEYWORDS: &[&str] = &[

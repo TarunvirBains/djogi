@@ -1171,6 +1171,39 @@ mod qualify_alias_tests {
         }
     }
 
+    /// An alias is an output label (`... AS <alias>`), where PostgreSQL
+    /// accepts a keyword reserved only as a function or type name; every
+    /// alias setter takes one and renders it as written.
+    #[test]
+    fn window_aliases_accept_function_and_type_name_keywords() {
+        use crate::query::field::FieldRef;
+        use crate::query::protected::test_models::{ENTRY_COLUMNS, fake_storage_model};
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+        let note = || FieldRef::<Entry, String>::new("note");
+        for alias in ["left", "current_schema"] {
+            let mut acc = SqlAccumulator::new("");
+            RowNumber::new()
+                .alias(alias)
+                .push_annotated_column(&mut acc);
+            assert!(
+                acc.sql().ends_with(&format!(" AS {alias}")),
+                "{}",
+                acc.sql()
+            );
+            let _ = PercentRankWindow::new().alias(alias);
+            let _ = NtileWindow::new(4).alias(alias);
+            let _ = FirstValueWindow::<String>::new(note()).alias(alias);
+            let _ = LeadWindow::<String>::new(note()).alias(alias);
+            let _ = NthValueWindow::<String>::new(note(), 2).alias(alias);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "reserved Postgres keyword")]
+    fn window_aliases_still_refuse_fully_reserved_keywords() {
+        let _ = RowNumber::new().alias("select");
+    }
+
     #[test]
     fn an_alias_naming_a_column_of_the_rows_is_refused() {
         let columns = ["id", "label", "token"];

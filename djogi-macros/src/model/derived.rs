@@ -651,10 +651,7 @@ fn is_reserved_postgres_keyword(value: &str) -> bool {
     // want to surface here.
     crate::ident::check_one(value, Span::call_site()).is_err_and(|e| {
         let msg = e.to_string();
-        // Both keyword categories that cannot appear unquoted: fully
-        // reserved, and reserved except as a function or type name.
         msg.contains("reserved Postgres keyword")
-            || msg.contains("reserved except as a function or type name")
     })
 }
 
@@ -1550,6 +1547,26 @@ mod tests {
             struct M { f: i32 }
         });
         assert!(msg.contains("E_DJG_VDF_014"), "got: {msg}");
+    }
+
+    /// A derived name is an output label (`(<sql>) AS <name>`), where
+    /// PostgreSQL accepts a keyword reserved only as a function or type
+    /// name.
+    #[test]
+    fn derived_names_accept_function_and_type_name_keywords() {
+        for name in [quote! { left }, quote! { current_schema }] {
+            let s = parse_struct(quote! {
+                #[derived(
+                    name = #name,
+                    ty = i32,
+                    scopes = [public],
+                    sql = "1",
+                    rust = "1",
+                )]
+                struct M { f: i32 }
+            });
+            assert!(parse_derived_attrs(&s).is_ok(), "{name}");
+        }
     }
 
     #[test]
