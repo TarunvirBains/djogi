@@ -487,3 +487,30 @@ fn pool_context_atomic_panic_clears_parent_tenant_trackers() {
 
     let _role_name: &str = TEST_NON_SUPERUSER_ROLE;
 }
+
+#[test]
+fn parallel_callers_can_provision_the_shared_role() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread Tokio runtime");
+
+    runtime.block_on(async {
+        let (cleanup, _admin_ctx) = setup_test_db()
+            .await
+            .expect("setup_test_db must succeed against DATABASE_URL");
+
+        let results = futures::future::join_all(
+            (0..8).map(|_| connect_test_db_as_non_superuser(&cleanup)),
+        )
+        .await;
+        let errors: Vec<String> = results
+            .iter()
+            .filter_map(|result| result.as_ref().err().map(ToString::to_string))
+            .collect();
+
+        drop(results);
+        teardown_test_db(cleanup).await;
+        assert!(errors.is_empty(), "parallel provisioning failed: {errors:?}");
+    });
+}

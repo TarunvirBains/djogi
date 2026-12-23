@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with code 1 for both. Code that matched `LedgerIo` for these two failures
   should match the new variants instead.
 
+### Fixed
+
+- `djogi::testing::connect_test_db_as_non_superuser` no longer fails when
+  several tests call it at the same time.
+
 ## [0.1.0-alpha.18] - 2026-12-22
 
 ### Added

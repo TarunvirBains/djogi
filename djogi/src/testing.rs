@@ -523,6 +523,9 @@ pub const TEST_NON_SUPERUSER_ROLE: &str = "djogi_test_user";
 /// itself never needs to be sanitised at the call site.
 pub const TEST_NON_SUPERUSER_PASSWORD: &str = "djogi_test_user";
 
+/// Advisory lock key that serializes changes to [`TEST_NON_SUPERUSER_ROLE`].
+const NON_SUPERUSER_ROLE_LOCK_KEY: i64 = i64::from_be_bytes(*b"djtstrol");
+
 /// Compose canonical Phase 0 SQL through the migration bootstrap composer.
 ///
 /// Integration tests use this to build replay fixtures from the same SQL
@@ -614,6 +617,23 @@ pub async fn connect_test_db_as_non_superuser(
         }
     });
 
+    // Roles belong to the whole server, so tests running in parallel share this
+    // one. Without the lock, two callers can both find it missing and both try
+    // to create it, or alter it at the same moment; PostgreSQL rejects the
+    // loser. The lock is released when `admin_client` closes, including on an
+    // early return.
+    admin_client
+        .execute(
+            "SELECT pg_advisory_lock($1)",
+            &[&NON_SUPERUSER_ROLE_LOCK_KEY],
+        )
+        .await
+        .map_err(|e| {
+            DjogiError::Db(DbError::other(format!(
+                "non-superuser role lock failed: {e}"
+            )))
+        })?;
+
     // ── Step 2 — idempotent role bootstrap ──────────────────────────────────
     // The `pg_roles` lookup uses parameter binding (no SQL composition with
     // user-controlled data). The role / password constants are compile-time
@@ -657,7 +677,6 @@ pub async fn connect_test_db_as_non_superuser(
             "non-superuser role provisioning failed: {e}"
         )))
     })?;
-    drop(admin_client);
 
     // ── Step 3 — connect to the per-test DB and grant access ────────────────
     let (test_admin_client, test_admin_conn) = tokio_postgres::connect(&test_admin_url, NoTls)
@@ -686,6 +705,8 @@ pub async fn connect_test_db_as_non_superuser(
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("non-superuser grants failed: {e}"))))?;
     drop(test_admin_client);
+    // Role and grants are in place; let the next caller in.
+    drop(admin_client);
 
     // ── Step 4 — open a non-superuser pool against the per-test database ────
     let pool = DjogiPool::connect(&non_super_url).await?;
