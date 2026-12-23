@@ -60,7 +60,10 @@ pub struct Vehicle {
 ```
 
 The proxy declares the **same** table name + a `proxy_for = ParentType`
-attribute. Field declarations mirror the parent (proxies and parents share
+attribute. `ParentType` is a single type name in scope — the parent itself,
+or an import or type alias of it (`use fleet::Vehicle as Base;`,
+`type Base = fleet::Vehicle;`); the proxy records the model the name
+resolves to. Field declarations mirror the parent (proxies and parents share
 storage; the field shape must match):
 
 ```rust

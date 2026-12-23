@@ -652,7 +652,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a model that maps an events model's `<table>_outbox` table
   (`StorageIdentityError::OutboxTableCollision`). A project that declared
   one table name in two apps must rename one table or make one model a
-  proxy (#514).
+  proxy. A proxy's parent is recorded as the model its `proxy_for` type
+  resolves to, so an import alias, a type alias or an aliased proxy names
+  the same parent (#514).
 
 - Migration snapshots now record each encrypted column's storage identity
   (`ColumnSchema::codec_identity`: owning model and column), and the differ

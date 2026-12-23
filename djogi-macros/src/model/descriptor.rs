@@ -1089,16 +1089,21 @@ fn try_expand(
         None => quote! { ::core::option::Option::None },
     };
 
-    // 3 — `#[model(proxy_for = ParentType)]` lowers the bare
-    // identifier to a `&'static str` carrying the parent's Rust type
-    // name. The migration differ uses this discriminator to skip DDL
+    // 3 — `#[model(proxy_for = ParentType)]` records the parent's Rust
+    // type name. The migration differ uses this discriminator to skip DDL
     // emission for proxies; the runtime composer uses it to
     // identify proxy querysets that need default-filter / default-order
-    // composition.
+    // composition, and the storage registry follows it to the storage
+    // owner. The name is the resolved type's own (`StorageModel::TYPE_NAME`),
+    // not the spelling in the attribute: an import or type alias of the
+    // parent names the same model, and a spelling would name none.
     let proxy_for_tokens = match &model_attrs.proxy_for {
         Some(ident) => {
-            let value = ident.to_string();
-            quote! { ::core::option::Option::Some(#value) }
+            quote! {
+                ::core::option::Option::Some(
+                    <#ident as ::djogi::__private::StorageModel>::TYPE_NAME
+                )
+            }
         }
         None => quote! { ::core::option::Option::None },
     };
@@ -1699,6 +1704,31 @@ fn fts_descriptor_tokens(spec: &Option<FtsSpec>) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A proxy's descriptor records its parent through the type its
+    /// `proxy_for` identifier resolves to, so an import or type alias
+    /// records the parent model rather than the alias.
+    #[test]
+    fn proxy_parent_identity_comes_from_the_resolved_type() {
+        let expanded: String = crate::model::expand(
+            quote::quote! { table = "vehicles", proxy_for = Base },
+            quote::quote! { pub struct Truck { pub plate: String } },
+        )
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+        assert!(
+            expanded.contains(
+                "proxy_for:::core::option::Option::Some(<Baseas::djogi::__private::StorageModel>::TYPE_NAME)"
+            ),
+            "{expanded}"
+        );
+        assert!(
+            !expanded.contains("proxy_for:::core::option::Option::Some(\"Base\")"),
+            "{expanded}"
+        );
+    }
 
     #[test]
     fn test_is_jsonb_type_bare() {

@@ -1416,6 +1416,15 @@ name = "raw_identifier_columns"
 path = "../tests/integration/raw_identifier_columns.rs"
 harness = true
 
+# A proxy's parent named through an import alias, a type alias or an aliased
+# proxy is the model that type resolves to: descriptors, the storage
+# registry, migration projection and reads agree. Its own binary, so the
+# inventory holds only these models.
+[[test]]
+name = "proxy_parent_aliases"
+path = "../tests/integration/proxy_parent_aliases.rs"
+harness = true
+
 # Every supported `Option` / `Tracked` field shape binds, decodes and
 # dirty-tracks according to its declared wrapper order.
 [[test]]

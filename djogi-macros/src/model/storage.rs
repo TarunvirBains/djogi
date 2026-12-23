@@ -261,12 +261,11 @@ impl StorageFields {
             let nullable = f.shape.is_nullable();
             quote! { ::djogi::__private::StorageColumn::new(#column, #codec, #nullable) }
         });
+        // The model's own type name, as its descriptor records it.
+        let own = name.to_string();
         let owner = match &model_attrs.proxy_for {
             Some(parent) => quote! { <#parent as ::djogi::__private::StorageModel>::STORAGE_OWNER },
-            None => {
-                let own = name.to_string();
-                quote! { #own }
-            }
+            None => quote! { #own },
         };
         // A proxy's table holds every column its storage owner declares,
         // including ones the proxy does not map; queries classify column
@@ -338,6 +337,7 @@ impl StorageFields {
         };
         quote! {
             impl #impl_generics ::djogi::__private::StorageModel for #name #ty_generics #where_clause {
+                const TYPE_NAME: &'static str = #own;
                 const STORAGE_OWNER: &'static str = #owner;
                 const STORAGE_TABLE: &'static str = #table;
                 const STORAGE_COLUMNS: &'static [::djogi::__private::StorageColumn] = &[
@@ -517,6 +517,31 @@ mod tests {
             emitted.contains("constSTORAGE_EVENTS:bool=false;"),
             "{emitted}"
         );
+    }
+
+    /// Every model records its own type name — a proxy included, whose
+    /// owner is its parent's.
+    #[test]
+    fn every_model_records_its_own_type_name() {
+        for (attr, item, own) in [
+            (
+                quote! { table = "vehicles" },
+                quote! { pub struct Vehicle { pub plate: String } },
+                "Vehicle",
+            ),
+            (
+                quote! { table = "vehicles", proxy_for = Base },
+                quote! { pub struct Truck { pub plate: String } },
+                "Truck",
+            ),
+        ] {
+            let (fields, item, attrs) = build_with_item(attr, item);
+            let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+            assert!(
+                emitted.contains(&format!("constTYPE_NAME:&'staticstr=\"{own}\";")),
+                "{emitted}"
+            );
+        }
     }
 
     #[test]

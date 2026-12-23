@@ -963,6 +963,7 @@ mod tests {
         macro_rules! forge_payload {
             ($name:ident) => {
                 impl crate::storage_identity::StorageModel for $name {
+                    const TYPE_NAME: &'static str = stringify!($name);
                     const STORAGE_OWNER: &'static str = stringify!($name);
                     const STORAGE_TABLE: &'static str = "forged_rows";
                     const STORAGE_COLUMNS: &'static [StorageColumn] = &COLUMNS;

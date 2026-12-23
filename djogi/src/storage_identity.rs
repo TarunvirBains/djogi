@@ -53,6 +53,13 @@ use crate::descriptor::ModelDescriptor;
 /// column's identity.
 #[doc(hidden)]
 pub trait StorageModel {
+    /// The model's own Rust type name, exactly as its
+    /// [`ModelDescriptor::type_name`](crate::descriptor::ModelDescriptor::type_name)
+    /// records it: the identity other models' metadata refers to it by. A
+    /// proxy's descriptor records its parent through this constant of the
+    /// type its `proxy_for` names, so an import or type alias of the parent
+    /// records the parent model rather than the alias.
+    const TYPE_NAME: &'static str;
     /// Rust type name of the model that owns the table's storage identity —
     /// the model itself, or for a proxy the root of its proxy chain.
     const STORAGE_OWNER: &'static str;
@@ -320,7 +327,9 @@ pub enum StorageIdentityError {
         /// The events model the outbox table belongs to.
         events_model: &'static str,
     },
-    /// A proxy names a parent type that is not a registered model.
+    /// A proxy's parent is not a registered model. The parent is recorded
+    /// as the model its `proxy_for` type resolves to, so this means that
+    /// model is not registered in this binary.
     #[error(
         "proxy model `{proxy}` names `{parent}` as its parent, which is not a registered model"
     )]
