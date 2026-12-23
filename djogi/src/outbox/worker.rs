@@ -22,7 +22,8 @@
 //! provenance: an earlier release could serialize a decrypted field into it.
 //! No worker primitive hands such a row to a publisher:
 //! - [`claim_pending`] claims only rows stamped with at least the current
-//!   version, and first moves older-version pending rows to `quarantined`;
+//!   version and, in the same statement, moves older-version pending rows
+//!   to `quarantined`;
 //! - [`recover_stale`] returns an expired lease stamped with at least the
 //!   current version to `pending` but an older-version one to `quarantined`;
 //! - a retry ([`mark_failed`]) returns a row to `pending`, where the claim
