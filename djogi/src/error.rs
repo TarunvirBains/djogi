@@ -2861,4 +2861,15 @@ mod tests {
             "Display must indicate minimum requirement, got: {msg}"
         );
     }
+
+    #[test]
+    fn unsupported_postgres_version_display_uses_the_given_minimum() {
+        // A minimum that is not the production floor: the number in the text
+        // can only come from the argument.
+        let err = DjogiError::unsupported_postgres_version(17, 4, 23);
+        assert_eq!(
+            err.to_string(),
+            "PostgreSQL 17.4 is below the minimum supported version 23. Upgrade to PostgreSQL 23 or later"
+        );
+    }
 }

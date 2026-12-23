@@ -435,6 +435,11 @@ fn generated_expression_change_uses_in_place_set_expression_as() {
         alter_sql.up
     );
     assert!(
+        alter_sql.up.contains("(djogi targets PG 19+)"),
+        "UP header must name the PostgreSQL 19 floor: {}",
+        alter_sql.up
+    );
+    assert!(
         !alter_sql.up.contains("DROP COLUMN"),
         "UP must not emit destructive DROP COLUMN: {}",
         alter_sql.up
