@@ -1235,7 +1235,7 @@ mod tests {
     #[test]
     fn a_service_with_another_name_on_a_postgres_image_is_reported() {
         let services = format!(
-            "      db:\n        image: postgres:17\n      geo:\n        image: postgis/postgis:18-3.6\n      cache:\n        image: redis:7\n      worker:\n        ports:\n          - 8080:8080\n      pinned:\n        image: {IMAGE}\n"
+            "      db:\n        image: postgres:17\n      geo:\n        image: postgis/postgis:17-3.5\n      cache:\n        image: redis:7\n      worker:\n        ports:\n          - 8080:8080\n      pinned:\n        image: {IMAGE}\n"
         );
         let mut jobs = pinned_lanes();
         jobs.push(job_with_services("other", &services));
@@ -1252,7 +1252,7 @@ mod tests {
             "{findings:?}"
         );
         assert!(
-            findings[1].contains("jobs.other.services.geo.image is `postgis/postgis:18-3.6`"),
+            findings[1].contains("jobs.other.services.geo.image is `postgis/postgis:17-3.5`"),
             "{findings:?}"
         );
     }
