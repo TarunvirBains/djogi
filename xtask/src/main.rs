@@ -1,4 +1,3 @@
-mod block_yaml;
 mod check_justifications;
 mod check_secrets;
 mod check_spatial_ci;
