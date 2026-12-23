@@ -1115,6 +1115,19 @@ where
 /// If the closure panics, `atomic()` rolls back (or rolls back to the
 /// savepoint, in the nested case) **before** the panic resumes. The
 /// transaction never leaks. See the module-level docs for rationale.
+/// # Errors
+/// - The closure's error, after the rollback (to the savepoint, nested).
+/// - `DjogiError::Db` with SQLSTATE `25P02` (`in_failed_sql_transaction`)
+///   when the closure returned `Ok` after handling a failed statement's
+///   error. PostgreSQL aborts a transaction at its first failed statement
+///   and turns its `COMMIT` into a rollback, so the outermost scope rolls
+///   the transaction back, discards the on-commit callbacks and returns the
+///   server's error; a nested scope's `RELEASE SAVEPOINT` fails the same
+///   way. Run a statement that may fail inside a nested `atomic()`, whose
+///   savepoint rolls back the failure alone.
+/// - [`DjogiError::TransactionPoisoned`] when a nested scope was cancelled
+///   before its savepoint was cleaned up.
+/// - The database error of `BEGIN`, `COMMIT` or a savepoint command.
 /// # Examples
 /// ```ignore
 /// let mut ctx = DjogiContext::from_pool(pool.clone());
@@ -1182,6 +1195,8 @@ where
 /// - The underlying `BEGIN ISOLATION LEVEL <level>` SQL error if
 ///   Postgres refuses the request (`25001` after the first
 ///   statement, etc.). Classified by Postgres' SQLSTATE.
+/// - Every error [`atomic`] returns, `25P02` for a transaction a handled
+///   failed statement aborted included.
 /// # Example
 /// ```ignore
 /// use djogi::DjogiContext;
@@ -1487,7 +1502,10 @@ impl<'a> EventWriteScope<'a> {
     /// The body's error, or — when the body succeeded — a failed `COMMIT`
     /// or `RELEASE SAVEPOINT`. A failed release poisons the enclosing
     /// transaction, so it cannot commit the write the caller was told
-    /// failed.
+    /// failed. A body (a hook, say) that handled a failed statement's
+    /// error left the transaction aborted: the commit then rolls it back
+    /// and returns `25P02` with the callbacks discarded, and a savepoint's
+    /// release fails with `25P02`.
     ///
     /// # Panics
     /// Resumes the body's panic after rolling back.

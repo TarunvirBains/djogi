@@ -235,6 +235,14 @@ impl DjogiContext {
     /// should prefer [`atomic()`](crate::transaction::atomic) so on-commit
     /// callbacks dispatch correctly; this constructor is the low-level escape
     /// hatch for callers who really do need to hand-manage a transaction.
+    ///
+    /// `conn` must have an open transaction (`BEGIN` issued). [`commit`]
+    /// detects a transaction a failed statement aborted, but it cannot tell
+    /// a connection with no transaction: there PostgreSQL accepts the
+    /// `COMMIT` with a warning, so [`commit`] returns `Ok` without having
+    /// committed anything.
+    ///
+    /// [`commit`]: Self::commit
     pub fn from_connection(conn: PgConnection) -> Self {
         Self::new(ContextInner::Transaction(conn), Self::build_sassi())
     }
@@ -734,6 +742,10 @@ impl DjogiContext {
     /// succeeded. Returns `Err(DjogiError::Db(..))` if the commit failed or
     /// the context was pool-backed (pool contexts have no transaction to
     /// commit — calling `.commit()` on one is a caller error).
+    ///
+    /// The context must hold an open transaction — one from
+    /// [`begin`](Self::begin), or a connection passed to
+    /// [`from_connection`](Self::from_connection) after `BEGIN`.
     /// # On-commit callbacks
     /// After the commit returns `Ok(())`, every callback registered via
     /// [`on_commit`](Self::on_commit) fires in FIFO order.,
@@ -743,24 +755,50 @@ impl DjogiContext {
     /// If the underlying commit fails, the callbacks are dropped without
     /// running (the transaction did not commit, so post-commit side effects
     /// are inappropriate).
-    pub async fn commit(mut self) -> Result<(), DjogiError> {
-        if let Some(poison_err) = self.transaction_poison_error() {
-            if let Err(rb_err) = self.rollback_in_place().await {
-                tracing::error!(
+    /// # Errors
+    /// - `DjogiError::Db` with SQLSTATE `25P02` (`in_failed_sql_transaction`)
+    ///   when a statement of the transaction failed and its error was
+    ///   handled: PostgreSQL aborted the transaction at that statement and
+    ///   would turn the `COMMIT` into a rollback, so the commit rolls it back
+    ///   instead, discards the callbacks and returns the server's error. Run
+    ///   a statement that may fail inside a nested
+    ///   [`atomic()`](crate::transaction::atomic), whose savepoint contains
+    ///   the failure.
+    /// - The poison error when the transaction was poisoned (a cancelled
+    ///   nested scope), after rolling it back.
+    /// - The database error when `COMMIT` itself fails.
+    ///
+    /// When the commit fails with the session's state unknown, or its future
+    /// is dropped before it completes, the connection is closed instead of
+    /// returned to the pool, so no other checkout can inherit the session.
+    pub async fn commit(self) -> Result<(), DjogiError> {
+        // Dirty by default: dropping the guard — on an error with the
+        // session's state unknown, or at any await if this future is
+        // dropped — closes the connection.
+        let mut guard = pinned_ctx::OwnedPinnedCtx::new(self);
+        if let Some(poison_err) = guard.transaction_poison_error() {
+            match guard.rollback_in_place().await {
+                Ok(()) => guard.mark_clean(),
+                Err(rb_err) => tracing::error!(
                     error = %rb_err.diagnostic(),
                     "DjogiContext::commit: rollback of poisoned transaction failed; detaching connection",
-                );
-                self.detach_transaction_connection();
+                ),
             }
             return Err(poison_err);
         }
 
-        self.commit_in_place().await
+        let (result, closed) = guard.commit_checked().await;
+        if closed {
+            guard.mark_clean();
+        }
+        result
     }
 
     /// Commit the underlying transaction without consuming the context.
     /// Crate-private so `transaction::atomic` can keep its dirty-drop
     /// guard armed across the awaited COMMIT and callback-drain lifecycle.
+    /// Fails like [`commit`](Self::commit); the caller's guard decides what
+    /// happens to the connection after an error.
     pub(crate) async fn commit_in_place(&mut self) -> Result<(), DjogiError> {
         if let Some(poison_err) = self.transaction_poison_error() {
             if let Err(rb_err) = self.rollback_in_place().await {
@@ -772,16 +810,61 @@ impl DjogiContext {
             return Err(poison_err);
         }
 
-        match &mut self.inner {
-            ContextInner::Pool(_) => Err(DjogiError::Db(DbError::other(
-                "DjogiContext::commit called on a pool-backed context",
-            ))),
-            ContextInner::Transaction(conn) => {
-                conn.batch_execute("COMMIT").await?;
+        self.commit_checked().await.0
+    }
+
+    /// One simple-query batch that commits only a transaction no failed
+    /// statement has aborted.
+    ///
+    /// PostgreSQL answers a `COMMIT` of an aborted transaction with a
+    /// rollback and no error, and the driver reports neither the command
+    /// tag nor the transaction status. In a batch, PostgreSQL abandons the
+    /// remaining statements at the first error, so in an aborted
+    /// transaction the probe fails with `25P02` and the `COMMIT` never runs;
+    /// a healthy transaction pays no extra round trip.
+    const CHECKED_COMMIT: &'static str = "SELECT 1; COMMIT";
+
+    /// Commit, then run the on-commit callbacks.
+    ///
+    /// Returns the outcome and whether the transaction is known to have
+    /// ended, so the session is clean: `true` after a commit, and after a
+    /// failed statement's abort was found — the transaction is rolled back
+    /// here, its callbacks discarded, and its `25P02` error returned
+    /// whatever the rollback did — when that rollback succeeded; `false`
+    /// when the session's state is unknown. (A pair rather than an error
+    /// struct: `DjogiError` alone is close to clippy's large-error limit.)
+    async fn commit_checked(&mut self) -> (Result<(), DjogiError>, bool) {
+        let committed = match &mut self.inner {
+            ContextInner::Pool(_) => {
+                return (
+                    Err(DjogiError::Db(DbError::other(
+                        "DjogiContext::commit called on a pool-backed context",
+                    ))),
+                    false,
+                );
+            }
+            ContextInner::Transaction(conn) => conn.batch_execute(Self::CHECKED_COMMIT).await,
+        };
+        match committed {
+            Ok(()) => {
                 let on_commit = std::mem::take(&mut self.on_commit);
                 drain_on_commit(on_commit).await;
-                Ok(())
+                (Ok(()), true)
             }
+            Err(error) if is_in_failed_transaction(&error) => {
+                let closed = match self.rollback_in_place().await {
+                    Ok(()) => true,
+                    Err(rb_err) => {
+                        tracing::error!(
+                            error = %rb_err.diagnostic(),
+                            "DjogiContext::commit: rollback of an aborted transaction failed",
+                        );
+                        false
+                    }
+                };
+                (Err(error), closed)
+            }
+            Err(error) => (Err(error), false),
         }
     }
 
@@ -1878,6 +1961,16 @@ pub(crate) async fn drain_on_commit(callbacks: Vec<OnCommitCallback>) {
             }
         }
     }
+}
+
+/// `true` for the error a statement gets in a transaction an earlier
+/// failed statement aborted (SQLSTATE `25P02`).
+fn is_in_failed_transaction(error: &DjogiError) -> bool {
+    matches!(
+        error,
+        DjogiError::Db(db)
+            if db.code() == Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
+    )
 }
 
 #[cfg(test)]

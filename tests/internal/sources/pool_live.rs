@@ -25,8 +25,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use djogi::DjogiError;
 use djogi::pg::pool::{DjogiPool, ENV_DATABASE_MAX_CONNECTIONS};
+use djogi::{DjogiContext, DjogiError};
+use futures::FutureExt;
 use djogi::testing::{TestDbCleanup, setup_test_db, teardown_test_db};
 use tokio::sync::{Mutex, MutexGuard, oneshot};
 
@@ -610,5 +611,55 @@ async fn pool_status_exposes_deadpool_counters() {
     // No checkouts yet — the pool is empty, not pre-filled.
     assert_eq!(status.size, 0);
 
+    teardown_test_db(cleanup).await;
+}
+
+// ---------------------------------------------------------------------------
+// Transaction-backed contexts — a cancelled commit
+// ---------------------------------------------------------------------------
+
+/// A commit cancelled while the server runs it never hands its session
+/// back to the pool, whatever state the session then reaches: the next
+/// transaction on a one-connection pool runs on a new backend.
+#[tokio::test]
+async fn a_cancelled_commit_never_returns_its_connection_to_the_pool() {
+    let (cleanup, url) = provision_test_db().await;
+    let pool = DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("pool builds");
+    let ctx = DjogiContext::from_pool(pool.clone());
+
+    let mut tx = ctx.begin().await.expect("begin");
+    let first: i32 = tx
+        .raw_scalar("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the backend pid");
+    assert!(
+        tx.raw_execute("SELECT 1 / 0", &[]).await.is_err(),
+        "the failing statement aborts the transaction"
+    );
+    assert!(
+        tx.commit().now_or_never().is_none(),
+        "the commit waits on the server, so this drops it mid-flight"
+    );
+
+    let mut next = ctx
+        .begin()
+        .await
+        .expect("begin on the one-connection pool");
+    let second: i32 = next
+        .raw_scalar("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the backend pid");
+    assert_ne!(
+        first, second,
+        "the cancelled commit's session came back to the pool"
+    );
+    next.commit().await.expect("a new transaction commits");
+
+    drop(ctx);
+    drop(pool);
     teardown_test_db(cleanup).await;
 }

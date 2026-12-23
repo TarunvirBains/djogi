@@ -151,6 +151,14 @@ that catches the error can still commit its other writes, each with
 exactly its own events. Rollback of the enclosing `atomic()` scope removes
 everything it contains.
 
+A hook that runs a statement which fails, and handles the error, leaves
+the write's transaction aborted — PostgreSQL ends a transaction at its
+first failed statement. The write then fails with SQLSTATE `25P02` and
+commits nothing; inside an enclosing transaction the write's savepoint
+cannot be released, so that transaction fails as well. A hook that must
+carry on after a statement that may fail runs it inside a nested
+`atomic()` (see [transactions](./transactions.md#a-failed-statement-aborts-the-transaction)).
+
 A failed `save` does not rehydrate the caller's value: it is replaced by
 the stored row only once the whole write commits, and the dirty flags of
 its `Tracked` fields are cleared only then, so a retry sends the same

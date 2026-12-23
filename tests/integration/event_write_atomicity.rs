@@ -34,6 +34,12 @@ const FAIL_AFTER_DELETE: &str = "fail-after-delete";
 const PANIC_AFTER_CREATE: &str = "panic-after-create";
 /// `after_create` signals the write is under way, then never completes.
 const STALL_AFTER_CREATE: &str = "stall-after-create";
+/// `after_create` runs a statement that fails and handles its error,
+/// which aborts the transaction the write runs in.
+const CATCH_DB_ERROR_AFTER_CREATE: &str = "catch-db-error-after-create";
+/// `after_create` runs a statement that fails inside a nested `atomic()`
+/// and handles the error that `atomic()` returns.
+const CONTAIN_DB_ERROR_AFTER_CREATE: &str = "contain-db-error-after-create";
 
 fn probe_label<S: serde::Serializer>(label: &str, serializer: S) -> Result<S::Ok, S::Error> {
     if label.starts_with(FAIL_PROJECTION) {
@@ -51,6 +57,25 @@ pub struct AtomicEvent {
     #[serde(serialize_with = "probe_label")]
     pub label: String,
     pub note: Tracked<String>,
+}
+
+/// A plain model whose unique key lets a hook run a statement that fails.
+#[model(table = "atomic_keys", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct AtomicKey {
+    #[field(unique)]
+    pub key: String,
+}
+
+fn atomic_key(key: &str) -> AtomicKey {
+    AtomicKey {
+        key: key.to_owned(),
+        ..Default::default()
+    }
+}
+
+fn is_unique_violation(result: &Result<(), DjogiError>) -> bool {
+    matches!(result, Err(DjogiError::Db(e)) if e.code().map(|c| c.code()) == Some("23505"))
 }
 
 /// On-commit callbacks that ran, by the label of the row whose hook
@@ -105,6 +130,24 @@ impl djogi::hooks::ModelHooks for AtomicEvent {
         }
         if self.label.starts_with(PANIC_AFTER_CREATE) {
             panic!("after_create panicked");
+        }
+        if self.label.starts_with(CATCH_DB_ERROR_AFTER_CREATE) {
+            AtomicKey::create(ctx, atomic_key(&self.label)).await?;
+            let duplicate = AtomicKey::create(ctx, atomic_key(&self.label))
+                .await
+                .map(|_| ());
+            assert!(is_unique_violation(&duplicate), "{duplicate:?}");
+            return Ok(());
+        }
+        if self.label.starts_with(CONTAIN_DB_ERROR_AFTER_CREATE) {
+            AtomicKey::create(ctx, atomic_key(&self.label)).await?;
+            let duplicate = atomic_key(&self.label);
+            let contained = djogi::transaction::atomic(&mut *ctx, |tx| {
+                Box::pin(async move { AtomicKey::create(tx, duplicate).await.map(|_| ()) })
+            })
+            .await;
+            assert!(is_unique_violation(&contained), "{contained:?}");
+            return Ok(());
         }
         if self.label.starts_with(STALL_AFTER_CREATE) {
             let signal = STALLED
@@ -212,6 +255,78 @@ async fn pool_create_refused_by_its_after_hook_writes_nothing(mut ctx: DjogiCont
     assert!(stored_labels(&mut ctx).await.is_empty());
     assert!(outbox_events(&mut ctx).await.is_empty());
     assert_eq!(committed(&label), 0, "a rolled-back write runs no callback");
+}
+
+async fn stored_keys(ctx: &mut DjogiContext) -> usize {
+    AtomicKey::objects()
+        .fetch_all(ctx)
+        .await
+        .expect("read keys")
+        .len()
+}
+
+fn assert_aborted<T: std::fmt::Debug>(result: Result<T, DjogiError>) {
+    match result {
+        Err(DjogiError::Db(e)) => assert_eq!(e.code().map(|c| c.code()), Some("25P02"), "{e}"),
+        other => panic!("expected the aborted transaction's error, got {other:?}"),
+    }
+}
+
+/// A hook that handles a failed statement leaves the write's transaction
+/// aborted, so PostgreSQL would turn its `COMMIT` into a rollback: the
+/// write fails with the server's error and its callbacks never run.
+#[djogi::djogi_test(sync_models = [AtomicEvent, AtomicKey])]
+async fn pool_create_whose_hook_handles_a_database_error_commits_nothing(mut ctx: DjogiContext) {
+    let label = format!("{CATCH_DB_ERROR_AFTER_CREATE}:pool");
+    assert_aborted(AtomicEvent::create(&mut ctx, event(&label)).await);
+    assert_eq!(committed(&label), 0, "a rolled-back write runs no callback");
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+    assert_eq!(stored_keys(&mut ctx).await, 0);
+}
+
+/// Inside an enclosing transaction the write's savepoint cannot be
+/// released once its hook handled a failed statement, so the enclosing
+/// transaction fails as well and commits nothing.
+#[djogi::djogi_test(sync_models = [AtomicEvent, AtomicKey])]
+async fn a_write_inside_a_transaction_whose_hook_handles_a_database_error_commits_nothing(
+    mut ctx: DjogiContext,
+) {
+    let label = format!("{CATCH_DB_ERROR_AFTER_CREATE}:in-transaction");
+    let marker = label.clone();
+    let result = djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            AtomicEvent::create(tx, event("in-transaction-before")).await?;
+            let write = AtomicEvent::create(tx, event(&marker)).await;
+            assert!(write.is_err(), "the write's savepoint cannot be released");
+            Ok::<_, DjogiError>(())
+        })
+    })
+    .await;
+    assert!(
+        matches!(result, Err(DjogiError::TransactionPoisoned { .. })),
+        "{result:?}"
+    );
+    assert_eq!(committed(&label), 0);
+    assert_eq!(committed("in-transaction-before"), 0);
+    assert!(stored_labels(&mut ctx).await.is_empty());
+    assert!(outbox_events(&mut ctx).await.is_empty());
+    assert_eq!(stored_keys(&mut ctx).await, 0);
+}
+
+/// A hook that runs the statement that may fail inside a nested
+/// `atomic()` keeps the write's transaction healthy: the savepoint rolls
+/// back, the hook handles the error, and the write commits.
+#[djogi::djogi_test(sync_models = [AtomicEvent, AtomicKey])]
+async fn a_hook_that_contains_its_failed_statement_in_a_savepoint_commits(mut ctx: DjogiContext) {
+    let label = format!("{CONTAIN_DB_ERROR_AFTER_CREATE}:pool");
+    AtomicEvent::create(&mut ctx, event(&label))
+        .await
+        .expect("the contained failure leaves the write committable");
+    assert_eq!(committed(&label), 1);
+    assert_eq!(stored_labels(&mut ctx).await, vec![label.clone()]);
+    assert_eq!(outbox_events(&mut ctx).await, vec![pair("create", &label)]);
+    assert_eq!(stored_keys(&mut ctx).await, 1);
 }
 
 #[djogi::djogi_test(sync_models = [AtomicEvent])]

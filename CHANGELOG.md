@@ -468,6 +468,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A transaction whose failed statement was handled no longer reports a
+  commit.** PostgreSQL aborts a transaction at its first failed statement
+  and turns the `COMMIT` that ends it into a rollback without an error, so
+  `atomic()`, `atomic_with()` and `DjogiContext::commit` returned success —
+  and ran their on-commit callbacks — after a closure handled a database
+  error and returned `Ok`. The commit now checks the transaction first: an
+  aborted one is rolled back, its callbacks are discarded, and the commit
+  returns the server's `25P02` error. Run a statement that may fail inside
+  a nested `atomic()`. `DjogiContext::commit` also closes its connection
+  instead of returning it to the pool when the commit fails with the
+  session's state unknown or is cancelled. A context built with
+  `DjogiContext::from_connection` needs an open transaction: on a
+  connection with none, `commit` returns `Ok` without having committed
+  anything.
+
 - **Generated code names standard items by full path.** Model descriptors
   emitted bare `None` / `Some`, `#[derive(DjogiEnum)]` bare `Ok` / `Err`,
   `#[djogi_test]` a bare `Err`, `#[djogi::main]` a relative `std::` path,
@@ -506,8 +521,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rehydrates the caller's value only after the whole write succeeded, so a
   failed save keeps its changes and dirty flags for a retry, and on-commit
   callbacks registered by an events model's hooks run when the write's own
-  transaction commits instead of being dropped on a pool-backed context
-  (#514).
+  transaction commits instead of being dropped on a pool-backed context. A
+  hook that handles a failed statement fails the write with `25P02`; inside
+  an enclosing transaction the write's savepoint cannot be released, so
+  that transaction fails as well (#514).
 
 - **Set-based writes of events models publish or refuse.** A count-only
   queryset `update(...).execute(ctx)` (and the generated `bulk_update`),

@@ -158,6 +158,13 @@ when the write's own transaction commits on a pool-backed context — they
 are not dropped — and are discarded with a rolled-back write. See the
 [outbox guide](./outbox.md#every-write-commits-with-its-events).
 
+A hook that runs a statement which fails and handles the error does not
+save the write: PostgreSQL aborted its transaction at that statement, so
+the write fails with SQLSTATE `25P02` (and, inside `atomic()`, so does the
+enclosing transaction). Run such a statement in a nested `atomic()` inside
+the hook, whose savepoint rolls back the failure alone; see
+[transactions](./transactions.md#a-failed-statement-aborts-the-transaction).
+
 ---
 
 ## `#[model(auditable)]` — who-created-this
