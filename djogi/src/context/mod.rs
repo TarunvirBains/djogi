@@ -797,7 +797,7 @@ impl DjogiContext {
                 Err(rb_err) => {
                     tracing::error!(
                         error = %rb_err.diagnostic(),
-                        "DjogiContext::commit: rollback of a poisoned transaction failed",
+                        "transaction commit: rollback of a poisoned transaction failed",
                     );
                     false
                 }
@@ -852,7 +852,7 @@ impl DjogiContext {
                     Err(rb_err) => {
                         tracing::error!(
                             error = %rb_err.diagnostic(),
-                            "DjogiContext::commit: rollback of an aborted transaction failed",
+                            "transaction commit: rollback of an aborted transaction failed",
                         );
                         false
                     }
