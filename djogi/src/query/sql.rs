@@ -6878,6 +6878,44 @@ mod checked_rendering_tests {
         ));
     }
 
+    /// Aggregates whose rendering sets a flag, so a test can see whether a
+    /// builder rendered its projection before it returned.
+    struct RenderProbe<'a>(&'a std::cell::Cell<bool>);
+
+    impl crate::query::annotate::sealed::Sealed for RenderProbe<'_> {}
+
+    impl crate::query::annotate::IntoAggregateTuple for RenderProbe<'_> {
+        type Decoded = ();
+
+        fn push_columns(&self, acc: &mut SqlAccumulator) {
+            self.0.set(true);
+            acc.push_sql(", 1 AS probe");
+        }
+
+        fn push_columns_bare(&self, acc: &mut SqlAccumulator) {
+            self.push_columns(acc);
+        }
+
+        fn push_columns_bare_after(&self, acc: &mut SqlAccumulator, _has_previous_columns: bool) {
+            self.push_columns(acc);
+        }
+
+        fn decode_tuple(&self, _row: &tokio_postgres::Row) -> Result<(), tokio_postgres::Error> {
+            Ok(())
+        }
+
+        fn __check_operands(
+            &self,
+            _scope: &crate::query::protected::OperandScope,
+        ) -> Result<(), ProtectedOperandError> {
+            Ok(())
+        }
+
+        fn annotation_count(&self) -> usize {
+            1
+        }
+    }
+
     /// A qualify alias that collides with a column of the rows it filters is
     /// refused before the annotated select renders any of its projection:
     /// the projection callback has not run when the refusal returns.
@@ -6924,9 +6962,10 @@ mod checked_rendering_tests {
         // A pair's rows name the left side's `label` `l_label`.
         let pair_colliding = crate::expr::Rank::new().alias("l_label").lte(3);
         let pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
+        let probed = Cell::new(false);
         match crate::query::joined::build_joined_annotated_select_for_fetch(
             &pair,
-            &crate::expr::Rank::new().alias("ranked"),
+            &RenderProbe(&probed),
             Some(&pair_colliding),
             None,
             None,
@@ -6937,6 +6976,51 @@ mod checked_rendering_tests {
             Err(other) => panic!("expected the pair alias refused, got {other:?}"),
             Ok(acc) => panic!("expected the pair alias refused, rendered {}", acc.sql()),
         }
+        assert!(
+            !probed.get(),
+            "the pair projection rendered before the refusal"
+        );
+        // PostgreSQL truncates `l_` and a 62-byte column to 63 bytes; an
+        // alias equal to the truncated name is refused the same way.
+        use crate::storage_identity::StorageColumn;
+        static LONG_COLUMNS: [StorageColumn; 2] = [
+            StorageColumn::new("id", None, false),
+            StorageColumn::new(
+                "a_column_name_long_enough_that_its_pair_alias_gets_truncated_x",
+                None,
+                false,
+            ),
+        ];
+        fake_storage_model!(LongCols, "long_cols", LONG_COLUMNS);
+        let truncated = crate::expr::Rank::new()
+            .alias("l_a_column_name_long_enough_that_its_pair_alias_gets_truncated_")
+            .lte(3);
+        let long_pair = QuerySet::<LongCols>::new().cross_join_with(QuerySet::<Entry>::new());
+        match crate::query::joined::build_joined_annotated_select_for_fetch(
+            &long_pair,
+            &RenderProbe(&probed),
+            Some(&truncated),
+            None,
+            None,
+        ) {
+            Err(crate::DjogiError::Validation(message)) => {
+                assert!(
+                    message.contains(
+                        "l_a_column_name_long_enough_that_its_pair_alias_gets_truncated_"
+                    ),
+                    "{message}"
+                );
+            }
+            Err(other) => panic!("expected the truncated pair alias refused, got {other:?}"),
+            Ok(acc) => panic!(
+                "expected the truncated pair alias refused, rendered {}",
+                acc.sql()
+            ),
+        }
+        assert!(
+            !probed.get(),
+            "the pair projection rendered before the truncated refusal"
+        );
     }
 
     /// Each spatial grouping builder renders the source the queryset
