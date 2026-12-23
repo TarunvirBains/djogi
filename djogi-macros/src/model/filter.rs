@@ -244,12 +244,14 @@ pub fn expand(
     // point at the restricted handle's `is_null()` rather than the plain
     // column's `explicit_pg_predicate()`. A helper whose name collides with
     // a user-field setter is skipped.
-    let null_helpers = |ident: &syn::Ident, column: &str, encrypted: bool| -> Vec<TokenStream> {
+    let null_helpers = |column: &str, encrypted: bool| -> Vec<TokenStream> {
+        // Named by the column, never the Rust identifier: a raw identifier
+        // (`r#ref`) must not reach a generated string.
         let closure_form = |test: &str| {
             if encrypted {
-                format!("f.{ident}().{test}()")
+                format!("`{test}()` on the `{column}` field's restricted handle")
             } else {
-                format!("f.{ident}().explicit_pg_predicate().{test}()")
+                format!("`explicit_pg_predicate().{test}()` on the `{column}` field's handle")
             }
         };
         let mut methods = Vec::new();
@@ -270,7 +272,7 @@ pub fn expand(
                 "Append a `{column} {sql}` check to the filter. Value-free — \
                  requires no `IntoFilterValue` impl on the column's inner type, \
                  so it works on every nullable column. Selects the same rows as \
-                 `{closure}` in the closure API.\n\n\
+                 {closure} in the closure API.\n\n\
                  This is a generated inherent method on the filter struct. If \
                  your crate already defines a method of this name in its own \
                  `impl` block for this filter, the two collide \
@@ -315,7 +317,7 @@ pub fn expand(
                      ciphertext cannot be compared with a value, so `IS NULL` / `IS NOT NULL` \
                      are the only filters this column accepts."
                 );
-                let helpers = null_helpers(ident, &column, true);
+                let helpers = null_helpers(&column, true);
                 return Some(quote! {
                     #[doc = #doc]
                     #[inline]
@@ -366,7 +368,7 @@ pub fn expand(
             let mut methods = vec![generic_setter];
             // Method names derive from the stripped column base so they line
             // up with the SQL column literal and the collision set.
-            methods.extend(null_helpers(ident, &column, false));
+            methods.extend(null_helpers(&column, false));
 
             Some(quote! { #(#methods)* })
         })
