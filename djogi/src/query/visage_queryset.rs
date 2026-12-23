@@ -382,10 +382,12 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
     /// call it, exists only with the `testing` feature (or under
     /// `cfg(test)`) so a production build cannot reach it, and is
     /// `#[doc(hidden)]`.
-    /// Rendering runs the terminals' operand check first, so it returns
-    /// [`DjogiError::ProtectedOperand`] for a filter or ordering on a
-    /// column encrypted at rest, and [`DjogiError::Predicate`] for a filter
-    /// that cannot render.
+    /// Rendering runs the terminals' operand check first: a comparison or
+    /// an ordering on a column encrypted at rest returns
+    /// [`DjogiError::ProtectedOperand`], while a null test (`IS NULL` /
+    /// `IS NOT NULL`) directly on a nullable encrypted column is permitted
+    /// and renders; a filter that cannot render returns
+    /// [`DjogiError::Predicate`].
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, DjogiError> {

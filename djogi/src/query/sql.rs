@@ -6424,6 +6424,12 @@ mod checked_rendering_tests {
         assert!(refuses_token(build_visage_exists(&view("token"))));
         assert!(refuses_token(view("token").__sql_for_test()));
         renders(build_visage_select(&view("label")), " ORDER BY label ASC");
+        // A null test directly on the nullable encrypted column is
+        // permitted: the hook renders it.
+        let null_test = VisageQuerySet::<VaultView>::new_for_visage("vaults", "id, label")
+            .filter(crate::query::field::FieldRef::<Vault, Option<String>>::new("token").is_null());
+        let sql = null_test.__sql_for_test().expect("a null test renders");
+        assert!(sql.contains("token IS NULL"), "{sql}");
     }
 
     struct EntryView;
