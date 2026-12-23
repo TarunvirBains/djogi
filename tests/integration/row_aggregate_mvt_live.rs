@@ -170,3 +170,30 @@ async fn queryset_as_geobuf_keeps_a_default_filter_literal(mut ctx: djogi::Djogi
         "the default filter must match the text `$1`"
     );
 }
+
+/// A qualify alias naming a model column is refused on a `none()` queryset
+/// too: the row-export terminals check it before their empty-input return.
+#[djogi::djogi_test(extensions = ["postgis"], sync_models = [TileFeature])]
+async fn a_colliding_qualify_alias_is_refused_on_an_empty_export(mut ctx: djogi::DjogiContext) {
+    let annotated = || {
+        TileFeature::objects()
+            .none()
+            .annotate(|f| RowNumber::new().order_by(f.name().asc()).alias("rank"))
+            .qualify(|_| {
+                RowNumber::new()
+                    .order_by(TileFeatureFields.name().asc())
+                    .alias("name")
+                    .lte(1)
+            })
+    };
+    let refused_name = |result: Result<Vec<u8>, djogi::DjogiError>| match result {
+        Err(djogi::DjogiError::Validation(message)) => message.contains("`name`"),
+        _ => false,
+    };
+    assert!(refused_name(
+        annotated().as_mvt("airports").fetch_one(&mut ctx).await
+    ));
+    assert!(refused_name(
+        annotated().as_geobuf("location").fetch_one(&mut ctx).await
+    ));
+}
