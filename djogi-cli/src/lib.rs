@@ -362,6 +362,8 @@ pub enum MigrateCommand {
     /// without executing their SQL (`--fake`).
     /// See `djogi migrations apply --help` for crash-recovery behavior,
     /// including already-faked reruns and snapshot rebuilds.
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
+    /// server is below the minimum.
     Apply {
         #[arg(long)]
         workspace: Option<PathBuf>,
@@ -563,6 +565,8 @@ pub enum MigrationsCommand {
     /// re-apply proceeds automatically. If the snapshot is missing or
     /// stale, reconcile it with `djogi migrations attune` or
     /// `repair snapshot-rebuild`.
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
+    /// server is below the minimum.
     Apply {
         /// Workspace root override. Defaults to the current working
         /// directory.
@@ -603,6 +607,8 @@ pub enum MigrationsCommand {
     /// `--dry-run` to preview the selected target set without executing SQL.
     /// Lossy rollback stays fail-closed unless `--allow-data-loss` and
     /// `--reason` are both supplied.
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
+    /// server is below the minimum.
     Rollback {
         /// Stop once this version remains applied. Versions newer than
         /// `--to` are selected for rollback; `--to` itself is kept.
@@ -645,6 +651,8 @@ pub enum MigrationsCommand {
     /// applies, and missing snapshots. Every subcommand requires
     /// explicit confirmation — invoking the CLI subcommand IS the
     /// operator acknowledgment.
+    /// Requires PostgreSQL 19 or later — exits with code 2 if the
+    /// server is below the minimum.
     Repair {
         /// The specific repair operation to perform.
         #[command(subcommand)]
@@ -1754,5 +1762,46 @@ mod tests {
             result.is_ok(),
             "rollback --allow-data-loss with --reason should parse"
         );
+    }
+
+    #[test]
+    fn help_names_the_minimum_server_for_every_command_that_checks_it() {
+        use clap::CommandFactory as _;
+
+        let minimum = djogi::pg::preflight::MINIMUM_PG_MAJOR;
+        let requires = format!("PostgreSQL {minimum} or later");
+        let below = format!("below version {minimum}");
+        let cases: [(&[&str], &str); 13] = [
+            (&["migrations", "status"], &requires),
+            (&["migrations", "apply"], &requires),
+            (&["migrate", "apply"], &requires),
+            (&["migrations", "attune"], &requires),
+            (&["migrations", "verify"], &below),
+            (&["migrations", "rollback"], &requires),
+            (&["migrations", "repair"], &requires),
+            (&["migrations", "baseline"], &requires),
+            (&["db", "reset"], &requires),
+            (&["db", "seed"], &requires),
+            (&["verify"], &requires),
+            (&["analyze"], &requires),
+            (&["live"], &requires),
+        ];
+        let mut cli = Cli::command();
+        for (path, needle) in cases {
+            let mut command = &mut cli;
+            for name in path {
+                command = command
+                    .find_subcommand_mut(name)
+                    .unwrap_or_else(|| panic!("no subcommand {path:?}"));
+            }
+            // Wrapping may split the sentence across lines.
+            let help = command.render_long_help().to_string();
+            let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                help.contains(needle),
+                "`djogi {}` --help must say {needle:?}:\n{help}",
+                path.join(" ")
+            );
+        }
     }
 }
