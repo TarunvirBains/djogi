@@ -798,12 +798,12 @@ mod tests {
 
     #[test]
     fn each_missing_lane_is_reported() {
-        for missing in 0..JOBS.len() {
+        for (missing, job) in JOBS.iter().enumerate() {
             let mut jobs = pinned_lanes();
             jobs.remove(missing);
             let findings = workflow_image_findings(&workflow(&jobs));
-            assert_eq!(findings.len(), 1, "without {}: {findings:?}", JOBS[missing]);
-            assert!(findings[0].contains(JOBS[missing]), "{findings:?}");
+            assert_eq!(findings.len(), 1, "without {job}: {findings:?}");
+            assert!(findings[0].contains(job), "{findings:?}");
         }
     }
 
