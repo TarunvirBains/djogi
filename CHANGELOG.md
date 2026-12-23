@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `RepairError` has two new variants. `Verify(VerifyRunError)` reports a
+  failed live-database projection during a snapshot rebuild (#414), and
+  `ArtifactIo { path, source }` reports a migration file that could not be
+  read (#415). Both were previously flattened into a `LedgerIo` message; the
+  original error is now reachable through `Error::source()`. The CLI exits
+  with code 1 for both. Code that matched `LedgerIo` for these two failures
+  should match the new variants instead.
+
 ## [0.1.0-alpha.18] - 2026-12-22
 
 ### Added

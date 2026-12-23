@@ -1619,7 +1619,7 @@ async fn attune_squash_with_publish_pushes_to_remote_origin(mut ctx: djogi::Djog
         .expect("git init");
     assert!(init.status.success());
 
-    for (k, v) in [("user.email", "t7@kindnudge.app"), ("user.name", "T7")] {
+    for (k, v) in [("user.email", "t7@example.com"), ("user.name", "T7")] {
         let _ = std::process::Command::new("git")
             .arg("-C")
             .arg(&migrations_root)
@@ -1892,7 +1892,7 @@ fn init_parent_with_migrations_submodule(work: &std::path::Path, db: &str) -> St
         .output()
         .expect("git init parent");
     assert!(init_parent.status.success());
-    for (k, v) in [("user.email", "u1@kindnudge.app"), ("user.name", "U1")] {
+    for (k, v) in [("user.email", "u1@example.com"), ("user.name", "U1")] {
         let _ = Command::new("git")
             .arg("-C")
             .arg(work)
@@ -1912,7 +1912,7 @@ fn init_parent_with_migrations_submodule(work: &std::path::Path, db: &str) -> St
         .output()
         .expect("git init migrations");
     assert!(init_migs.status.success());
-    for (k, v) in [("user.email", "u1@kindnudge.app"), ("user.name", "U1")] {
+    for (k, v) in [("user.email", "u1@example.com"), ("user.name", "U1")] {
         let _ = Command::new("git")
             .arg("-C")
             .arg(&migrations_root)
