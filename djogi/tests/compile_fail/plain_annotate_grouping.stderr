@@ -5,20 +5,20 @@ error[E0277]: the trait bound `AggregateExpr<i32, MetadataAgg>: djogi::query::an
      |                                           ^^^^^^^^ the trait `djogi::query::annotate::PlainAnnotationSlot` is not implemented for `AggregateExpr<i32, MetadataAgg>`
      |
 help: the trait `djogi::query::annotate::PlainAnnotationSlot` is implemented for `AggregateExpr<V>`
-    --> djogi/src/query/annotate.rs:571:1
+    --> djogi/src/query/annotate.rs:588:1
      |
- 571 | / impl<V> PlainAnnotationSlot for AggregateExpr<V, ValueAgg> where
- 572 | |     V: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static
+ 588 | / impl<V> PlainAnnotationSlot for AggregateExpr<V, ValueAgg> where
+ 589 | |     V: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static
      | |___________________________________________________________________^
      = note: required for `AggregateExpr<i32, MetadataAgg>` to implement `djogi::query::annotate::PlainAnnotationTuple`
 note: required by a bound in `annotate::<impl QuerySet<T>>::annotate`
-    --> djogi/src/query/annotate.rs:1309:12
+    --> djogi/src/query/annotate.rs:1344:12
      |
-1275 | impl<T: Model> QuerySet<T> {
+1310 | impl<T: Model> QuerySet<T> {
 ...
-1306 |     pub fn annotate<F, A>(self, f: F) -> AnnotatedQuerySet<T, A>
+1341 |     pub fn annotate<F, A>(self, f: F) -> AnnotatedQuerySet<T, A>
 ...
-1309 |         A: PlainAnnotationTuple,
+1344 |         A: PlainAnnotationTuple,
      |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `annotate::<impl QuerySet<T>>::annotate`
 
 error: aborting due to 1 previous error

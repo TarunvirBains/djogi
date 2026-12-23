@@ -387,6 +387,10 @@ where
         acc.push_sql(" AS rk0");
     }
 
+    fn __computed_outputs(&self) -> &'static [&'static str] {
+        &["rk0"]
+    }
+
     fn decode_tuple(row: &tokio_postgres::Row) -> Result<Self::Decoded, tokio_postgres::Error> {
         let region_pk: Option<R::Pk> = row.try_get::<_, Option<R::Pk>>(0)?;
         Ok(RegionKey {
@@ -479,6 +483,10 @@ impl IntoGroupKeyTuple for GeohashKey {
     fn decode_tuple(row: &tokio_postgres::Row) -> Result<Self::Decoded, tokio_postgres::Error> {
         let hash: Option<String> = row.try_get::<_, Option<String>>(0)?;
         Ok(GeohashKey(hash))
+    }
+
+    fn __computed_outputs(&self) -> &'static [&'static str] {
+        &["geohash"]
     }
 }
 

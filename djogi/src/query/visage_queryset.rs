@@ -347,7 +347,14 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
         use crate::query::protected::{OperandScope, check_orderings, check_q};
         let scope = OperandScope::of::<V::Model>();
         check_q(&scope, &self.condition)?;
-        check_orderings(&scope, &self.ordering)
+        // The ordering may name a derived projection: an output column of
+        // the visage's select list, which PostgreSQL resolves first. Its SQL
+        // is the adopter's own, outside this validation like any raw SQL.
+        let derived = V::PROJECTIONS.iter().filter_map(|entry| match entry {
+            crate::__private::ProjectionEntry::Derived { alias, .. } => Some(*alias),
+            crate::__private::ProjectionEntry::Column(_) => None,
+        });
+        check_orderings(&scope.with_outputs(derived), &self.ordering)
     }
 
     /// Project this visage queryset to a single exposed column for subquery

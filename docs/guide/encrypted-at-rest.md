@@ -185,6 +185,14 @@ of a lateral join, the other side of a pair join, a child joined by
 — and is refused only if that column is encrypted. A relation derived from a
 query (a lateral join's outer relation, a CTE, a `MERGE` source) exposes only
 the columns it projects. Unquoted names fold case, so `TOKEN` names `token`.
+A bare name in a statement's own `ORDER BY` (or `DISTINCT ON`) reaches the
+values its select list computes first, as in PostgreSQL — an annotation's
+alias, a visage's derived projection, a grouped statement's `geohash` or
+`rk0` key or aggregate slot — so it orders by that value even when an
+encrypted input column has the same name; a qualified name, a filter,
+`HAVING`, a grouping set and the ordering inside a window resolve among the
+input columns only. A derived projection's SQL is your own, which this
+validation does not read, as with raw SQL.
 A reference that cannot be classified is refused rather than trusted:
 
 - a string that is not a column name as PostgreSQL reads one — an

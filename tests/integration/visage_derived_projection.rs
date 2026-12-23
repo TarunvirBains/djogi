@@ -456,3 +456,41 @@ async fn computed_sql_may_end_in_a_line_comment(mut ctx: DjogiContext) {
         vec![parcel.id]
     );
 }
+
+/// A visage query may order by a derived projection's name: the select list
+/// computes `facility_site`, and PostgreSQL resolves a bare `ORDER BY` name
+/// against it first.
+#[djogi::djogi_test(sync_models = [Consignment])]
+async fn visage_queryset_orders_by_a_derived_projection(mut ctx: DjogiContext) {
+    for (inbound, outbound, direction) in [
+        ("FAC-B", "WH-Z", "inbound"),
+        ("FAC-Y", "WH-A", "outbound"),
+        ("FAC-C", "WH-X", "inbound"),
+    ] {
+        Consignment::create(
+            &mut ctx,
+            Consignment {
+                inbound_site: inbound.to_string(),
+                outbound_site: outbound.to_string(),
+                direction: direction.to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create consignment");
+    }
+    let by_site = djogi::query::OrderExpr::__from_macro_column(
+        "facility_site",
+        djogi::query::Direction::Asc,
+        djogi::query::NullsOrder::Default,
+    );
+    let sites: Vec<String> = ConsignmentPublic::filter(|_| Q::<Consignment>::always_true())
+        .order_by(vec![by_site])
+        .fetch_all(&mut ctx)
+        .await
+        .expect("ordering by the derived projection runs")
+        .into_iter()
+        .map(|consignment| consignment.facility_site)
+        .collect();
+    assert_eq!(sites, vec!["FAC-B", "FAC-C", "WH-A"]);
+}

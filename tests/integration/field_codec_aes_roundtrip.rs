@@ -2314,6 +2314,72 @@ async fn string_operands_that_are_not_declared_columns_are_refused(mut ctx: djog
     assert_eq!(grouped.len(), 1);
 }
 
+/// A proxy of `SecretBox` that maps none of its encrypted fields: only the
+/// framework columns. Its table still holds `token`.
+#[model(table = "secret_box_371", pk = HeerId, no_default, proxy_for = SecretBox)]
+#[derive(Clone, Debug)]
+pub struct SecretBoxStamp {}
+
+/// The statement's `ORDER BY` reaches the select list before the input
+/// columns, as PostgreSQL resolves a bare name: an annotation aliased
+/// `token` on a proxy that maps no `token` orders by the annotation, though
+/// the table beneath holds an encrypted column of that name — which the
+/// filter, an input-only clause, still may not compare.
+#[djogi::djogi_test(sync_models = [SecretBox])]
+async fn an_annotation_alias_shadows_an_encrypted_input_column_in_order_by(
+    mut ctx: djogi::DjogiContext,
+) {
+    use djogi::query::{Direction, NullsOrder, OrderExpr, ProtectedOperandError};
+    for label in ["one", "two", "three"] {
+        SecretBox::create(&mut ctx, secret_box(&format!("tok-{label}"), None))
+            .await
+            .expect("create");
+    }
+    let token = |direction| OrderExpr::__from_macro_column("token", direction, NullsOrder::Default);
+    let ranks: Vec<i64> = SecretBoxStamp::objects()
+        .order_by(move |_| token(Direction::Desc))
+        .annotate(|f| {
+            djogi::expr::Rank::new()
+                .order_by(f.id().asc())
+                .alias("token")
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("ORDER BY token names the annotation")
+        .into_iter()
+        .map(|(_, rank)| rank)
+        .collect();
+    assert_eq!(ranks, vec![3, 2, 1], "ordered by the rank, descending");
+    // A filter is resolved against the input columns: `token` is the
+    // encrypted column there.
+    let refused = SecretBoxStamp::objects()
+        .filter(|_| {
+            djogi::query::field::__macro_support::__make_field_ref::<SecretBoxStamp, String>(
+                None, "token",
+            )
+            .eq("x".to_string())
+        })
+        .annotate(|f| {
+            djogi::expr::Rank::new()
+                .order_by(f.id().asc())
+                .alias("token")
+        })
+        .fetch_all(&mut ctx)
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(DjogiError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                }
+            ))
+        ),
+        "{refused:?}"
+    );
+}
+
 /// PostgreSQL's system columns are plain columns of every physical table,
 /// encrypted columns beside them notwithstanding: a table holding one still
 /// groups by `tableoid` or `ctid`, however spelt.

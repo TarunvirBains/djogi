@@ -49,6 +49,15 @@ pub trait IntoGroupKeyTuple: sealed::Sealed {
 
     /// Decode the N leading columns of a grouped row into `Decoded`.
     fn decode_tuple(row: &tokio_postgres::Row) -> Result<Self::Decoded, tokio_postgres::Error>;
+
+    /// The aliases of the key values the select list computes — `geohash`,
+    /// a region key's `rk0` — which the statement's own `ORDER BY` reaches
+    /// before any input column. A key that passes an input column through
+    /// under its own name contributes none.
+    #[doc(hidden)]
+    fn __computed_outputs(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 // ── Arity 1: single FieldRef<M, V> ───────────────────────────────────────
@@ -613,7 +622,16 @@ impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTup
         if let Some(having) = &self.having {
             check_expr(&scope, having, OperandUse::Predicate)?;
         }
-        check_orderings(&scope, &self.order)?;
+        // The statement's `ORDER BY` may name a computed key or an
+        // aggregate's slot; `HAVING` above cannot.
+        let ordered = scope.with_outputs(
+            self.keys
+                .__computed_outputs()
+                .iter()
+                .copied()
+                .chain(self.aggregates.__output_names()),
+        );
+        check_orderings(&ordered, &self.order)?;
         #[cfg(feature = "spatial")]
         if let Some(source) = &self.spatial_source {
             // The source column renders where the filter does: in the join

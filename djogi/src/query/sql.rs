@@ -1816,15 +1816,18 @@ pub(crate) fn annotated_scope<T: Model>() -> OperandScope {
 /// `, <agg_expr> AS __djogi_agg_N` once per tuple arity slot; this
 /// emitter owns the `t.*` prefix and the `FROM` / `WHERE` / `ORDER BY`
 /// / `LIMIT` / `OFFSET` tail around it.
+/// The annotated `SELECT t.<columns>, <annotations> FROM <table> AS t ...`,
+/// whose `ORDER BY` may name the annotations' output aliases `outputs`.
 fn build_select_with_annotations<T, F>(
     qs: &QuerySet<T>,
+    outputs: Vec<&'static str>,
     push_columns: F,
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model + FromPgRow,
     F: FnOnce(&mut SqlAccumulator),
 {
-    let scope = annotated_scope::<T>();
+    let scope = annotated_scope::<T>().with_outputs(outputs);
     crate::query::protected::check_queryset_in(&scope, qs)?;
     let mut acc = SqlAccumulator::new("");
     // `SELECT t.<c1>, t.<c2>, ...` prefix — the `t` alias is what the
@@ -1877,7 +1880,9 @@ where
     F: FnOnce(&A, &mut SqlAccumulator),
 {
     annotations.__check_operands(&annotated_scope::<T>())?;
-    let inner = build_select_with_annotations(qs, |acc| push_columns(annotations, acc))?;
+    let inner = build_select_with_annotations(qs, annotations.__output_names(), |acc| {
+        push_columns(annotations, acc)
+    })?;
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
@@ -1914,7 +1919,9 @@ where
 {
     annotations.__check_operands(&annotated_scope::<T>())?;
     let inner =
-        build_spatial_row_select_with_annotations(qs, |acc| push_columns(annotations, acc))?;
+        build_spatial_row_select_with_annotations(qs, annotations.__output_names(), |acc| {
+            push_columns(annotations, acc)
+        })?;
     let Some(qualify) = qualify else {
         return Ok(inner);
     };
@@ -1929,16 +1936,19 @@ where
     Ok(wrapped)
 }
 
+/// The spatial variant of [`build_select_with_annotations`], which casts
+/// geography columns to geometry for the row export.
 #[cfg(feature = "spatial")]
 fn build_spatial_row_select_with_annotations<T, F>(
     qs: &QuerySet<T>,
+    outputs: Vec<&'static str>,
     push_columns: F,
 ) -> Result<SqlAccumulator, PortablePredicateError>
 where
     T: Model + FromPgRow,
     F: FnOnce(&mut SqlAccumulator),
 {
-    let scope = annotated_scope::<T>();
+    let scope = annotated_scope::<T>().with_outputs(outputs);
     crate::query::protected::check_queryset_in(&scope, qs)?;
     let mut acc = SqlAccumulator::new("SELECT ");
     let desc = T::descriptor();
@@ -6596,5 +6606,196 @@ mod checked_rendering_tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    // A proxy-shaped model: the physical `vaults` table, its encrypted
+    // columns included, mapped as `id` and `label` only.
+    fake_storage_model!(
+        VaultLabels,
+        "vaults",
+        VAULT_COLUMNS,
+        projection = ["id", "label"]
+    );
+
+    /// A visage of `Vault` whose `site` is a derived projection.
+    struct VaultSiteView;
+    impl crate::visage_boundary::private::Sealed<Vault> for VaultSiteView {}
+    impl crate::visage_boundary::DjogiVisageOf<Vault> for VaultSiteView {}
+    impl crate::visage::private::Sealed for VaultSiteView {}
+    impl crate::visage::DjogiVisage for VaultSiteView {
+        type Model = Vault;
+        const SCOPE: &'static str = "public";
+        const COLUMNS: &'static [&'static str] = &["id", "site"];
+        const PROJECTIONS: &'static [crate::__private::ProjectionEntry] = &[
+            crate::__private::ProjectionEntry::Column("id"),
+            crate::__private::ProjectionEntry::Derived {
+                alias: "site",
+                sql: "label || '!'",
+            },
+        ];
+        const PROJECTION_LIST: &'static str = "id, (label || '!') AS site";
+    }
+
+    /// A statement's own `ORDER BY` reaches the values its select list
+    /// computes before any input column, as PostgreSQL resolves a bare name
+    /// there: an annotation's alias, a visage's derived projection, a
+    /// grouped statement's computed key — even one named like an encrypted
+    /// input column. A qualified name, the filter, `HAVING` and the ordering
+    /// inside a window see the input columns only.
+    #[test]
+    fn statement_orderings_reach_computed_outputs_first() {
+        use crate::query::annotate::IntoAggregateTuple;
+        use crate::query::field::FieldRef;
+        use crate::query::visage_queryset::{VisageQuerySet, build_visage_select};
+        let unknown = |result: Result<(), crate::DjogiError>| {
+            matches!(
+                result,
+                Err(crate::DjogiError::ProtectedOperand(
+                    ProtectedOperandError::UnknownColumn { .. }
+                        | ProtectedOperandError::UnresolvedColumn { .. }
+                ))
+            )
+        };
+        let ranked = crate::expr::Rank::new()
+            .order_by(FieldRef::<Vault, i64>::new("label").desc())
+            .alias("ranked");
+        let by = |column| {
+            QuerySet::<Vault>::new()
+                .order_by(move |_| vec![FieldRef::<Vault, String>::new(column).asc()])
+        };
+        let annotated = |qs: &QuerySet<Vault>| {
+            build_annotated_select_for_fetch(qs, &ranked, |a, acc| a.push_columns(acc), None)
+        };
+        renders(annotated(&by("ranked")), " ORDER BY ranked ASC");
+        renders(annotated(&by("RANKED")), " ORDER BY RANKED ASC");
+        assert!(unknown(annotated(&by("t.ranked")).map(|_| ())), "qualified");
+        assert!(
+            unknown(annotated(&QuerySet::<Vault>::new().filter(|_| leaf("ranked"))).map(|_| ())),
+            "filter"
+        );
+        // An ordering inside a window is an expression over the input rows.
+        let windowed = (
+            ranked.clone(),
+            crate::expr::DenseRank::new()
+                .order_by(FieldRef::<Vault, i64>::new("ranked").desc())
+                .alias("dense"),
+        );
+        assert!(
+            unknown(
+                build_annotated_select_for_fetch(
+                    &QuerySet::<Vault>::new(),
+                    &windowed,
+                    |a, acc| a.push_columns(acc),
+                    None,
+                )
+                .map(|_| ())
+            ),
+            "window ordering"
+        );
+        #[cfg(feature = "spatial")]
+        renders(
+            build_spatial_row_select_with_annotations_for_fetch(
+                &by("ranked"),
+                &ranked,
+                |a, acc| a.push_columns(acc),
+                None,
+            ),
+            " ORDER BY ranked ASC",
+        );
+        // The proxy maps no `token`, so an alias may take that name: the
+        // statement's ORDER BY reaches the alias, its filter the encrypted
+        // input column.
+        let token_rank = crate::expr::Rank::new()
+            .order_by(FieldRef::<VaultLabels, i64>::new("label").desc())
+            .alias("token");
+        let on_proxy = |qs: &QuerySet<VaultLabels>| {
+            build_annotated_select_for_fetch(qs, &token_rank, |a, acc| a.push_columns(acc), None)
+        };
+        renders(
+            on_proxy(
+                &QuerySet::<VaultLabels>::new()
+                    .order_by(|_| vec![FieldRef::<VaultLabels, String>::new("token").asc()]),
+            ),
+            " ORDER BY token ASC",
+        );
+        refused(on_proxy(
+            &QuerySet::<VaultLabels>::new().filter(|_| leaf("token")),
+        ));
+        // A visage's derived projection is an output column too.
+        let site = VisageQuerySet::<VaultSiteView>::new_for_visage(
+            "vaults",
+            <VaultSiteView as crate::visage::DjogiVisage>::PROJECTION_LIST,
+        );
+        renders(
+            build_visage_select(
+                &site
+                    .clone()
+                    .order_by(vec![FieldRef::<Vault, String>::new("site").asc()]),
+            ),
+            " ORDER BY site ASC",
+        );
+        assert!(
+            unknown(
+                build_visage_select(&site.filter(leaf("site")))
+                    .map(|_| ())
+                    .map_err(Into::into)
+            ),
+            "visage filter"
+        );
+    }
+
+    /// A geohash statement over a table with its own encrypted `geohash`
+    /// column: its ORDER BY reaches the computed cell, as PostgreSQL resolves
+    /// the bare name against the select list first, while `HAVING` reaches
+    /// the encrypted input column.
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn a_computed_key_named_like_an_encrypted_column_orders_by_the_key() {
+        use crate::query::grouped::{GroupedAnnotatedQuerySet, GroupingMode, SpatialGroupSource};
+        use crate::query::spatial_grouping::{GeohashKey, GeohashSpec};
+        use crate::storage_identity::StorageColumn;
+        static SHADOW_COLUMNS: [StorageColumn; 3] = [
+            StorageColumn::new("id", None, false),
+            StorageColumn::new("location", None, false),
+            StorageColumn::new("geohash", Some("aes256_gcm_v1"), false),
+        ];
+        fake_storage_model!(Shadow, "shadows", SHADOW_COLUMNS);
+        let gaq = |order: Vec<crate::query::order::OrderExpr>, having| GroupedAnnotatedQuerySet {
+            qs: QuerySet::<Shadow>::new(),
+            keys: GeohashKey(None),
+            grouping: GroupingMode::Plain,
+            aggregates: crate::query::field::FieldRef::<Shadow, i64>::new("id").count(),
+            having,
+            order,
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Geohash(GeohashSpec {
+                t_geo_col: "location",
+                precision: 5,
+            })),
+            _k: std::marker::PhantomData,
+            _a: std::marker::PhantomData,
+        };
+        let geohash = || crate::query::field::FieldRef::<Shadow, String>::new("geohash");
+        let ordered = gaq(vec![geohash().asc()], None);
+        assert_eq!(ordered.check_operands(), Ok(()));
+        renders(
+            build_grouped_annotated_select(&ordered),
+            " GROUP BY 1 ORDER BY geohash ASC",
+        );
+        // The aggregate's slot is an output column as well.
+        let by_count = gaq(
+            vec![crate::query::field::FieldRef::<Shadow, i64>::new("__djogi_agg_0").desc()],
+            None,
+        );
+        assert_eq!(by_count.check_operands(), Ok(()));
+        let having = gaq(Vec::new(), Some(equals("geohash")));
+        assert!(matches!(
+            having.check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn {
+                column: "geohash",
+                ..
+            })
+        ));
     }
 }

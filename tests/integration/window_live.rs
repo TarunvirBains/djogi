@@ -11,6 +11,14 @@ pub struct WindowElephant {
     pub label: String,
 }
 
+/// Another model with a `ranked` column, whose field handle orders by that
+/// name.
+#[model(table = "window_rank_labels", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct RankLabel {
+    pub ranked: i64,
+}
+
 fn elephant(herd_id: i64, score: i64, label: &str) -> WindowElephant {
     WindowElephant {
         id: djogi::HeerId::from_i64(0).expect("HeerId sentinel"),
@@ -144,4 +152,34 @@ async fn a_qualify_alias_naming_a_model_column_is_refused(mut ctx: djogi::DjogiC
         .expect("qualify on the annotation");
     assert_eq!(top.len(), 1);
     assert_eq!(top[0].0.label, "a1");
+}
+
+/// The statement's `ORDER BY` may name an annotation's alias: PostgreSQL
+/// resolves a bare `ORDER BY` name against the select list first. Here the
+/// ordering comes from another model's `ranked` field, which the elephants'
+/// table does not have.
+#[djogi::djogi_test(sync_models = [WindowElephant])]
+async fn ordering_by_an_annotation_alias_runs(mut ctx: djogi::DjogiContext) {
+    seed_elephants(&mut ctx, &[(1, 30, "c"), (1, 10, "a"), (1, 20, "b")]).await;
+    let ranked = <RankLabel as djogi::model::Model>::Fields::default()
+        .ranked()
+        .desc();
+    let rows: Vec<(WindowElephant, i64)> = WindowElephant::objects()
+        .order_by(move |_| ranked)
+        .annotate(|e| Rank::new().order_by(e.score().asc()).alias("ranked"))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("ordering by the annotation's alias runs");
+    let order: Vec<(String, i64)> = rows
+        .into_iter()
+        .map(|(elephant, rank)| (elephant.label, rank))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ("c".to_string(), 3),
+            ("b".to_string(), 2),
+            ("a".to_string(), 1)
+        ]
+    );
 }

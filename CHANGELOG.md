@@ -158,7 +158,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL then refuses. PostgreSQL's system columns (`tableoid`,
   `ctid`, `xmin`, `xmax`, `cmin`, `cmax`) are plain columns of every
   physical table on every statement, though not of a derived relation such
-  as a CTE. Any string
+  as a CTE. A bare name in a statement's own `ORDER BY` or `DISTINCT ON`
+  reaches the values its select list computes before any input column, as
+  in PostgreSQL — an annotation's alias, a visage's derived projection, a
+  grouped statement's `geohash` or `rk0` key or aggregate slot — even where
+  an encrypted input column shares the name; a qualified name, a filter,
+  `HAVING`, a grouping set and a window's ordering see only the input
+  columns. Any string
   that is not a column name as PostgreSQL reads one is refused on every
   statement (`InvalidReference`) — a cast or commented spelling, an
   expression, or a name PostgreSQL would truncate — since it can hold a

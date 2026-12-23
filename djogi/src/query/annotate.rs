@@ -160,6 +160,16 @@ pub trait AnnotationSlot: annotation_slot_sealed::Sealed {
         Ok(())
     }
 
+    /// The name of the output column this slot renders as, in slot position
+    /// `slot`: an aggregate's framework alias (`__djogi_agg_<slot>`) unless
+    /// the slot carries its own, as a window does. A statement's own
+    /// `ORDER BY` reaches it before any input column, as PostgreSQL resolves
+    /// a bare name there.
+    #[doc(hidden)]
+    fn __output_name(&self, slot: usize) -> &'static str {
+        aggregate_alias(slot)
+    }
+
     /// Validate that this slot's alias does not collide with a model column name.
     /// # What
     /// Called by [`AnnotatedQuerySet::fetch_all`] with `T::COLUMNS` before
@@ -373,6 +383,13 @@ pub trait IntoAggregateTuple: sealed::Sealed {
         &self,
         row: &tokio_postgres::Row,
     ) -> Result<Self::Decoded, tokio_postgres::Error>;
+
+    /// The names of the output columns these annotations render as, one per
+    /// slot in slot order (see [`AnnotationSlot::__output_name`]).
+    #[doc(hidden)]
+    fn __output_names(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
 
     /// Number of SELECT-list annotation slots this value contributes.
     /// Validate every slot's column operands against columns encrypted at
@@ -658,6 +675,10 @@ macro_rules! impl_window_annotation_slot {
                 }
             }
 
+            fn __output_name(&self, slot: usize) -> &'static str {
+                self.alias_name().unwrap_or_else(|| aggregate_alias(slot))
+            }
+
             fn check_no_column_collision(
                 &self,
                 model_columns: &'static [&'static str],
@@ -782,6 +803,10 @@ macro_rules! impl_window_annotation_slot_generic_v {
                 }
             }
 
+            fn __output_name(&self, slot: usize) -> &'static str {
+                self.alias_name().unwrap_or_else(|| aggregate_alias(slot))
+            }
+
             fn check_no_column_collision(
                 &self,
                 model_columns: &'static [&'static str],
@@ -893,6 +918,10 @@ where
         scope: &crate::query::protected::OperandScope,
     ) -> Result<(), crate::query::ProtectedOperandError> {
         AnnotationSlot::__check_operands(self, scope)
+    }
+
+    fn __output_names(&self) -> Vec<&'static str> {
+        vec![AnnotationSlot::__output_name(self, 0)]
     }
 
     fn annotation_count(&self) -> usize {
@@ -1027,6 +1056,10 @@ macro_rules! impl_into_aggregate_tuple {
             ) -> Result<(), crate::query::ProtectedOperandError> {
                 $( AnnotationSlot::__check_operands(&self.$slot, scope)?; )+
                 Ok(())
+            }
+
+            fn __output_names(&self) -> Vec<&'static str> {
+                vec![$( AnnotationSlot::__output_name(&self.$slot, $slot), )+]
             }
 
             fn annotation_count(&self) -> usize {
@@ -1183,7 +1216,9 @@ where
             } = self;
             // The statement renders `FROM <table> AS t`; the filter, ordering
             // and annotations are validated where they render.
-            let scope = crate::query::sql::annotated_scope::<T>();
+            // The statement's `ORDER BY` may name an annotation's alias.
+            let scope =
+                crate::query::sql::annotated_scope::<T>().with_outputs(aggregates.__output_names());
             crate::query::protected::check_queryset_in(&scope, &qs)?;
             aggregates.__check_operands(&scope)?;
             // Short-circuit: `QuerySet::none()` yields an empty result

@@ -161,7 +161,9 @@ where
 {
     use crate::query::protected::{OperandUse, check_projection, check_queryset_in};
     // The inner select renders `FROM <table> AS t`.
-    let scope = crate::query::sql::annotated_scope::<T>();
+    // The inner select's `ORDER BY` may name an annotation's alias.
+    let scope =
+        crate::query::sql::annotated_scope::<T>().with_outputs(aqs.aggregates.__output_names());
     check_queryset_in(&scope, &aqs.qs)?;
     aqs.aggregates.__check_operands(&scope)?;
     check_projection(

@@ -991,3 +991,76 @@ async fn bucket_by_cell_groups_by_the_computed_cell_beside_a_geohash_column(
             .all(|(GeohashKey(cell), _)| cell.as_deref().is_some_and(|cell| cell.len() == 5))
     );
 }
+
+/// A grouped statement may order by the key value its select list computes:
+/// the geohash cell (`geohash`) or a region's key (`rk0`). PostgreSQL
+/// resolves a bare `ORDER BY` name against the select list first, and
+/// `stores_polish` has no column of either name.
+#[djogi::djogi_test(extensions = ["postgis"], sync_models = [Store, Neighborhood])]
+async fn grouped_statements_order_by_their_computed_keys(mut ctx: djogi::DjogiContext) {
+    let n1 = Neighborhood::create(
+        &mut ctx,
+        neighborhood(
+            "r1",
+            square_polygon(GeoPoint::new(37.7, -122.4).unwrap(), 0.1),
+        ),
+    )
+    .await
+    .unwrap();
+    let n2 = Neighborhood::create(
+        &mut ctx,
+        neighborhood(
+            "r2",
+            square_polygon(GeoPoint::new(40.6, -73.8).unwrap(), 0.1),
+        ),
+    )
+    .await
+    .unwrap();
+    for (name, lat, lon) in [
+        ("sf", 37.7, -122.4),
+        ("nyc", 40.6, -73.8),
+        ("la", 34.0, -118.2),
+    ] {
+        Store::create(&mut ctx, store(name, lat, lon))
+            .await
+            .unwrap();
+    }
+    let descending = |name| {
+        djogi::query::OrderExpr::__from_macro_column(
+            name,
+            djogi::query::Direction::Desc,
+            djogi::query::NullsOrder::Default,
+        )
+    };
+
+    let cells: Vec<String> = Store::objects()
+        .bucket_by_cell(|f| f.location(), GeohashPrecision::P5)
+        .annotate(|f| f.id().count_star())
+        .order_by(move |_, _| descending("geohash"))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("ordering by the computed cell runs")
+        .into_iter()
+        .filter_map(|(GeohashKey(cell), _)| cell)
+        .collect();
+    let mut sorted = cells.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(cells.len(), 3);
+    assert_eq!(cells, sorted, "ordered by the cell, descending");
+
+    let regions: Vec<Option<djogi::HeerId>> = Store::objects()
+        .group_by_region(|f| f.location(), Neighborhood::objects())
+        .annotate(|f| f.id().count_star())
+        .order_by(move |_, _| descending("rk0"))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("ordering by the region key runs")
+        .into_iter()
+        .map(|(key, _)| key.region_pk)
+        .collect();
+    let mut expected = vec![Some(n1.id), Some(n2.id)];
+    expected.sort_by(|a, b| b.cmp(a));
+    // `ORDER BY rk0 DESC` puts the unassigned bucket (NULL) first.
+    expected.insert(0, None);
+    assert_eq!(regions, expected);
+}

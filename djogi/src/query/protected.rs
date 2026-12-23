@@ -108,6 +108,16 @@
 //!   columns it projects, classified where it takes them from, plus the
 //!   plain columns it adds (a `CYCLE` mark, a walk's depth); every column of
 //!   an inline `VALUES` list holds a bound value and is plain.
+//! - A bare name in a statement's own `ORDER BY` — and in its `DISTINCT ON`
+//!   list, which PostgreSQL reads by the same rules — reaches the values the
+//!   statement's select list computes before any input column, as
+//!   PostgreSQL resolves it: an annotation's alias, a visage's derived
+//!   projection, a grouped statement's computed key (`geohash`, `rk0`) or
+//!   aggregate slot. Such a value is plain — its operands are checked where
+//!   it renders, and a derived projection's SQL is the adopter's own, outside
+//!   this validation like any raw SQL. A qualified name, and every name in a
+//!   filter, `HAVING`, a grouping set, or the ordering inside a window or an
+//!   aggregate, resolves among the input relations only.
 //! - An outer reference carries the model it was built for, and is checked
 //!   against that model's table as a policy on the typed handle — when that
 //!   table holds an encrypted column, it must name a column the table
@@ -767,6 +777,14 @@ pub struct OperandScope {
     /// The lateral outer relation a lateral subquery's outer references
     /// render against.
     lateral_outer: Option<crate::query::portable::LateralOuterScope>,
+    /// The names of the values the statement's own select list computes —
+    /// annotation aliases, a visage's derived projections, a grouped
+    /// statement's computed keys and aggregate slots. A bare name in the
+    /// statement's own `ORDER BY` or `DISTINCT ON` reaches one of them before
+    /// any input column, as PostgreSQL resolves it ([`check_orderings`]).
+    /// Empty for a select list that only passes input columns through, and
+    /// inside every subquery, which cannot see the enclosing select list.
+    outputs: Vec<&'static str>,
 }
 
 impl OperandScope {
@@ -781,6 +799,7 @@ impl OperandScope {
             fields,
             subject,
             lateral_outer: None,
+            outputs: Vec::new(),
         }
     }
 
@@ -821,7 +840,39 @@ impl OperandScope {
             ctes: Vec::new(),
         });
         self.fields = fields;
+        // A subquery's `ORDER BY` cannot name the enclosing select list.
+        self.outputs.clear();
         self
+    }
+
+    /// This scope with `outputs` among the values its statement's select
+    /// list computes (see the `outputs` field): plain values, whose own
+    /// operands are checked where they render.
+    #[must_use]
+    pub(crate) fn with_outputs(mut self, outputs: impl IntoIterator<Item = &'static str>) -> Self {
+        self.outputs.extend(outputs);
+        self
+    }
+
+    /// Whether `reference` is a bare name one of the statement's computed
+    /// output columns carries, compared as PostgreSQL matches a bare
+    /// `ORDER BY` name against the select list: an unquoted name folds to
+    /// lowercase, a quoted one compares exactly.
+    fn names_output(&self, reference: &str) -> bool {
+        if self.outputs.is_empty() {
+            return false;
+        }
+        match parse_reference(reference) {
+            Some(Reference {
+                qualifier: None,
+                column: Part::Name(name),
+                ..
+            }) => self
+                .outputs
+                .iter()
+                .any(|output| output.eq_ignore_ascii_case(&name)),
+            _ => false,
+        }
     }
 
     /// This scope with the lateral outer relation `L` (visible as `alias`)
@@ -1423,7 +1474,8 @@ pub(crate) fn check_queryset_in<T: Model>(
     check_q(scope, &qs.condition)?;
     check_orderings(scope, &qs.ordering)?;
     if let DistinctMode::On(columns) = &qs.distinct {
-        for column in columns {
+        // PostgreSQL reads `DISTINCT ON` keys by the rules of `ORDER BY`.
+        for column in columns.iter().filter(|column| !scope.names_output(column)) {
             check_reference(scope, column, OperandUse::DistinctKey, NullTest::No)?;
         }
     }
@@ -1727,14 +1779,21 @@ pub(crate) fn check_order(
     }
 }
 
-/// Validate a list of ordering keys.
+/// Validate a statement's own ordering keys — its `ORDER BY`, not an
+/// ordering inside a window or an aggregate, which [`check_order`] checks
+/// against the input rows. A bare name one of the statement's computed
+/// output columns carries is that output column: PostgreSQL resolves a bare
+/// `ORDER BY` name against the select list before the input columns, and a
+/// computed value is plain. Every other key resolves among the input
+/// relations.
 pub(crate) fn check_orderings(
     scope: &OperandScope,
     orderings: &[OrderExpr],
 ) -> Result<(), ProtectedOperandError> {
-    orderings
-        .iter()
-        .try_for_each(|order| check_order(scope, order, OperandUse::Ordering))
+    orderings.iter().try_for_each(|order| match order {
+        OrderExpr::Column { column, .. } if scope.names_output(column) => Ok(()),
+        _ => check_order(scope, order, OperandUse::Ordering),
+    })
 }
 
 fn check_window(scope: &OperandScope, window: &WindowSpec) -> Result<(), ProtectedOperandError> {
