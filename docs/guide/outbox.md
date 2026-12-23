@@ -267,8 +267,8 @@ table's storage owner) and a model without events with
 | `worker::purge_unverified::<M>(ctx)` | Deletes every unverified row of `M`'s outbox in any state, `published` and `failed` included; returns the count. |
 | `worker::release_quarantined_insecurely::<M>(ctx)` | Re-stamps the quarantined rows of `M`'s table with the current version and re-queues them, once every quarantined payload is a JSON object keyed only by columns `M` publishes today. Refused for a proxy (the outbox belongs to the table's storage owner), for a model without events, for a table with a column encrypted at rest, and — with no row changed — when any payload carries another key or is not an object. Logged at `warn` with the caller's location. |
 
-A claim and stale recovery quarantine rows without logging or counting
-them, so nothing announces a new quarantined row. Monitor each events
+A claim and stale recovery quarantine rows without logging them or
+counting them separately, so nothing announces a new quarantined row. Monitor each events
 model's outbox with `worker::quarantined_rows::<M>(ctx, limit)` — from a
 scheduled job or a health check of an application binary — and treat a
 non-empty result as work for an operator: a row there means an older
