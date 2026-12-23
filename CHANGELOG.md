@@ -179,8 +179,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as PostgreSQL decodes them with the default escape character, surrogate
   pairs included. The relation, schema and catalog may qualify it
   (`sales.region`, `public.sales.region`). Grouping-set columns keep these
-  spellings; a `UESCAPE` clause, an escape PostgreSQL refuses, a comment
-  and any other unquoted spelling are refused as `InvalidReference`. A
+  spellings; a `UESCAPE` clause, an escape PostgreSQL refuses, a zero byte
+  in any part, a comment and any other unquoted spelling are refused as
+  `InvalidReference`. A
   schema-qualified relation must be a table the statement reads under its
   own name, never an alias even when it spells the table's name; the
   schema and catalog parts are verified by PostgreSQL, which the builder

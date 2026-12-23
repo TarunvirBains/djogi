@@ -74,7 +74,8 @@
 //!   or database a table is in, and PostgreSQL refuses a reference whose
 //!   schema or catalog does not hold the relation. Anything else (an
 //!   expression, a cast, a comment, a `UESCAPE` clause, an escape PostgreSQL
-//!   refuses, a longer name PostgreSQL would truncate) is SQL text, not a
+//!   refuses, a zero byte in any part, a longer name PostgreSQL would
+//!   truncate) is SQL text, not a
 //!   column name, and fails closed with
 //!   [`ProtectedOperandError::InvalidReference`]: PostgreSQL could resolve
 //!   it to a column the comparison below never saw. Arbitrary SQL belongs
@@ -1089,8 +1090,15 @@ fn is_sql_space(byte: u8) -> bool {
 /// double-quoted identifier, `"..."` or `U&"..."`, of at most 63 bytes once
 /// each `""` is read as the one `"` it stands for and a `U&` name's escapes
 /// are decoded ([`decode_unicode_escapes`]). `None` for anything else (see
-/// the module docs), a `UESCAPE` clause and comments included.
+/// the module docs), a `UESCAPE` clause, comments and a zero byte anywhere
+/// included.
 fn parse_reference(reference: &str) -> Option<Reference<'_>> {
+    // PostgreSQL forbids a zero byte in an identifier, quoted or not, and
+    // the protocol cannot carry one in a query; a part holding one must not
+    // be read as a different name or left out of resolution.
+    if reference.as_bytes().contains(&0) {
+        return None;
+    }
     let plain = |name: &str| crate::ident::check_plain_ident(name, false).is_ok();
     // Whitespace around the whole reference is the space between it and the
     // SQL around it, as PostgreSQL reads it between any two tokens.
@@ -2903,6 +2911,15 @@ mod tests {
             "U&\"\\+00D800\\+00D800\"",
             decoded_64,
             unicode_64,
+            // A zero byte in any quoted part — the column, the relation, the
+            // schema or the catalog, ordinary or Unicode-escaped.
+            "vaults.\"lab\0el\"",
+            "\"vau\0lts\".label",
+            "\"bad\0schema\".vaults.label",
+            "\"cat\0alog\".public.vaults.label",
+            "U&\"tok\0en\"",
+            "public.U&\"vau\0lts\".label",
+            "U&\"c\0at\".public.vaults.label",
         ] {
             for usage in [
                 OperandUse::Grouping,

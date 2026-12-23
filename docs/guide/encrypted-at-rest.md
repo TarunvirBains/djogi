@@ -201,8 +201,9 @@ A reference that cannot be classified is refused rather than trusted:
 
 - a string that is not a column name as PostgreSQL reads one — an
   expression (`"lower(token)"`), a cast, a comment, a `U&"..."` name with a
-  `UESCAPE` clause or an escape PostgreSQL refuses, a name longer than
-  PostgreSQL keeps — is SQL text PostgreSQL could still resolve to `token`,
+  `UESCAPE` clause or an escape PostgreSQL refuses, a zero byte in any part,
+  a name longer than PostgreSQL keeps — is SQL text PostgreSQL could still
+  resolve to `token`,
   so it fails with `ProtectedOperandError::InvalidReference`, which does not
   repeat the text. A column name may be double-quoted, Unicode-escaped and
   qualified by its relation, schema and catalog, as in SQL
