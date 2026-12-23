@@ -588,10 +588,11 @@ macro_rules! impl_zero_arg_f64_window {
 
             /// Set the output alias. Required before SQL emission.
             /// # Panics
-            /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
-            /// than PostgreSQL's usable identifier length, outside the
-            /// unquoted-identifier grammar, a reserved keyword, or starting
-            /// with the `__djogi_` prefix. A `qualify` condition whose alias
+            /// Panics on an alias [`RowNumber::alias`] refuses: one that is
+            /// empty or longer than 63 bytes, is not an ASCII letter or
+            /// underscore followed by ASCII letters, digits or underscores,
+            /// is a fully reserved PostgreSQL keyword, or starts with the
+            /// `__djogi_` prefix in any letter case. A `qualify` condition whose alias
             /// names a column of the queried rows, compared as PostgreSQL
             /// reads both names, is refused when the query runs, as
             /// [`RowNumber::alias`] describes.
@@ -740,10 +741,11 @@ impl NtileWindow {
 
     /// Set the output alias.
     /// # Panics
-    /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
-    /// than PostgreSQL's usable identifier length, outside the
-    /// unquoted-identifier grammar, a reserved keyword, or starting
-    /// with the `__djogi_` prefix. A `qualify` condition whose alias
+    /// Panics on an alias [`RowNumber::alias`] refuses: one that is
+    /// empty or longer than 63 bytes, is not an ASCII letter or
+    /// underscore followed by ASCII letters, digits or underscores,
+    /// is a fully reserved PostgreSQL keyword, or starts with the
+    /// `__djogi_` prefix in any letter case. A `qualify` condition whose alias
     /// names a column of the queried rows, compared as PostgreSQL
     /// reads both names, is refused when the query runs, as
     /// [`RowNumber::alias`] describes.
@@ -845,10 +847,11 @@ macro_rules! define_column_arg_window_fn {
 
             /// Set the output alias.
             /// # Panics
-            /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
-            /// than PostgreSQL's usable identifier length, outside the
-            /// unquoted-identifier grammar, a reserved keyword, or starting
-            /// with the `__djogi_` prefix. A `qualify` condition whose alias
+            /// Panics on an alias [`RowNumber::alias`] refuses: one that is
+            /// empty or longer than 63 bytes, is not an ASCII letter or
+            /// underscore followed by ASCII letters, digits or underscores,
+            /// is a fully reserved PostgreSQL keyword, or starts with the
+            /// `__djogi_` prefix in any letter case. A `qualify` condition whose alias
             /// names a column of the queried rows, compared as PostgreSQL
             /// reads both names, is refused when the query runs, as
             /// [`RowNumber::alias`] describes.
@@ -990,10 +993,11 @@ macro_rules! impl_lead_lag {
 
             /// Set the output alias.
             /// # Panics
-            /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
-            /// than PostgreSQL's usable identifier length, outside the
-            /// unquoted-identifier grammar, a reserved keyword, or starting
-            /// with the `__djogi_` prefix. A `qualify` condition whose alias
+            /// Panics on an alias [`RowNumber::alias`] refuses: one that is
+            /// empty or longer than 63 bytes, is not an ASCII letter or
+            /// underscore followed by ASCII letters, digits or underscores,
+            /// is a fully reserved PostgreSQL keyword, or starts with the
+            /// `__djogi_` prefix in any letter case. A `qualify` condition whose alias
             /// names a column of the queried rows, compared as PostgreSQL
             /// reads both names, is refused when the query runs, as
             /// [`RowNumber::alias`] describes.
@@ -1100,10 +1104,11 @@ impl<V> NthValueWindow<V> {
 
     /// Set the output alias.
     /// # Panics
-    /// Panics on an alias [`RowNumber::alias`] refuses: empty, longer
-    /// than PostgreSQL's usable identifier length, outside the
-    /// unquoted-identifier grammar, a reserved keyword, or starting
-    /// with the `__djogi_` prefix. A `qualify` condition whose alias
+    /// Panics on an alias [`RowNumber::alias`] refuses: one that is
+    /// empty or longer than 63 bytes, is not an ASCII letter or
+    /// underscore followed by ASCII letters, digits or underscores,
+    /// is a fully reserved PostgreSQL keyword, or starts with the
+    /// `__djogi_` prefix in any letter case. A `qualify` condition whose alias
     /// names a column of the queried rows, compared as PostgreSQL
     /// reads both names, is refused when the query runs, as
     /// [`RowNumber::alias`] describes.
