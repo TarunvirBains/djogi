@@ -123,8 +123,10 @@ Every generated handle for an encrypted field is restricted accordingly:
   and `DISTINCT ON` are compile errors.
 - `{Model}OuterRef` returns `EncryptedOuterRef`, which has no operations: the
   column cannot be a correlated subquery operand.
-- `{Model}Filter` has a setter taking `NullLookup` for a nullable encrypted
-  field and no setter for a non-nullable one.
+- `{Model}Filter` has a setter taking `NullLookup`, and the generated
+  `{field}_is_null()` / `{field}_is_not_null()` checks every nullable field
+  gets, for a nullable encrypted field — all of them null tests — and no
+  setter for a non-nullable one.
 
 ```rust
 let with_token = Account::objects()

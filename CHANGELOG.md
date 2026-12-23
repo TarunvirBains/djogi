@@ -393,8 +393,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   copies, expressions, ordering, grouping, `DISTINCT ON`, aggregates and
   correlated operands are compile errors; a nullable encrypted field keeps
   `is_null()` / `is_not_null()`, which now lower to SQL instead of failing
-  portable lowering. `{Model}Filter` exposes a `NullLookup` setter for a
-  nullable encrypted field and no setter for a non-nullable one. Value
+  portable lowering. `{Model}Filter` exposes a `NullLookup` setter and the
+  generated `{field}_is_null()` / `{field}_is_not_null()` checks for a
+  nullable encrypted field, and no setter for a non-nullable one. Value
   operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
   report the encryption restriction instead of "is not an iterator".
 

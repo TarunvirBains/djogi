@@ -2056,6 +2056,24 @@ async fn encrypted_null_tests_and_plain_updates(mut ctx: djogi::DjogiContext) {
         vec![with_note.id]
     );
 
+    // The filter builder's generated null checks, which every nullable
+    // field gets, are null tests too.
+    let builder_absent = SecretRequest::objects()
+        .filter_struct(SecretRequestFilter::new().note_is_null())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("generated is-null check");
+    assert_eq!(
+        builder_absent.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![without_note.id]
+    );
+    let builder_present = SecretRequest::objects()
+        .filter_struct(SecretRequestFilter::new().note_is_not_null())
+        .count(&mut ctx)
+        .await
+        .expect("generated is-not-null check");
+    assert_eq!(builder_present, 1);
+
     let updated = SecretRequest::objects()
         .filter(|f| f.note().is_null())
         .update(|f| f.request_key().set("k-2-renamed".to_string()))
