@@ -797,12 +797,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_lane_is_reported() {
-        let mut jobs = pinned_lanes();
-        jobs.remove(4);
-        let findings = workflow_image_findings(&workflow(&jobs));
-        assert_eq!(findings.len(), 1, "findings: {findings:?}");
-        assert!(findings[0].contains(JOBS[4]), "{findings:?}");
+    fn each_missing_lane_is_reported() {
+        for missing in 0..JOBS.len() {
+            let mut jobs = pinned_lanes();
+            jobs.remove(missing);
+            let findings = workflow_image_findings(&workflow(&jobs));
+            assert_eq!(findings.len(), 1, "without {}: {findings:?}", JOBS[missing]);
+            assert!(findings[0].contains(JOBS[missing]), "{findings:?}");
+        }
     }
 
     #[test]
@@ -874,12 +876,14 @@ mod tests {
 
     #[test]
     fn a_job_written_twice_with_different_quoting_is_reported() {
-        let mut jobs = pinned_lanes();
-        jobs.push(lane("\"test\"", &running(IMAGE)));
-        let findings = workflow_image_findings(&workflow(&jobs));
-        assert_eq!(findings.len(), 1, "findings: {findings:?}");
-        assert!(findings[0].contains(JOBS[0]), "{findings:?}");
-        assert!(findings[0].contains("more than once"), "{findings:?}");
+        for job in JOBS {
+            let mut jobs = pinned_lanes();
+            jobs.push(lane(&format!("\"{job}\""), &running(IMAGE)));
+            let findings = workflow_image_findings(&workflow(&jobs));
+            assert_eq!(findings.len(), 1, "{job}: {findings:?}");
+            assert!(findings[0].contains(job), "{findings:?}");
+            assert!(findings[0].contains("more than once"), "{findings:?}");
+        }
     }
 
     #[test]
@@ -1269,22 +1273,24 @@ mod tests {
 
     #[test]
     fn a_named_job_without_a_postgres_service_is_reported() {
-        let mut jobs = pinned_lanes();
-        jobs[4] = job_with_services("spatial", "      cache:\n        image: redis:7\n");
-        let findings = workflow_image_findings(&workflow(&jobs));
-        assert_eq!(findings.len(), 1, "findings: {findings:?}");
-        assert!(findings[0].contains("jobs.spatial"), "{findings:?}");
-        assert!(
-            findings[0].contains("no services.postgres.image"),
-            "{findings:?}"
-        );
-        // Without any services at all, too.
-        jobs[4] =
-            "  spatial:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout\n"
-                .to_string();
-        let findings = workflow_image_findings(&workflow(&jobs));
-        assert_eq!(findings.len(), 1, "findings: {findings:?}");
-        assert!(findings[0].contains("jobs.spatial"), "{findings:?}");
+        for (index, job) in JOBS.iter().enumerate() {
+            let mut jobs = pinned_lanes();
+            jobs[index] = job_with_services(job, "      cache:\n        image: redis:7\n");
+            let findings = workflow_image_findings(&workflow(&jobs));
+            assert_eq!(findings.len(), 1, "{job}: {findings:?}");
+            assert!(findings[0].contains(&format!("jobs.{job}")), "{findings:?}");
+            assert!(
+                findings[0].contains("no services.postgres.image"),
+                "{findings:?}"
+            );
+            // Without any services at all, too.
+            jobs[index] = format!(
+                "  {job}:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout\n"
+            );
+            let findings = workflow_image_findings(&workflow(&jobs));
+            assert_eq!(findings.len(), 1, "{job}: {findings:?}");
+            assert!(findings[0].contains(&format!("jobs.{job}")), "{findings:?}");
+        }
     }
 
     #[test]
