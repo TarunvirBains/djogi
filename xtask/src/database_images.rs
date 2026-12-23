@@ -194,7 +194,7 @@ fn check_compose(source: &str) -> Vec<String> {
         if let Some(include) = top.iter().find(|entry| entry.name == "include") {
             findings.at(
                 include.key,
-                "`include` adds services from other files, which the guard does not read",
+                "`include` adds services from other files, which the guard does not read; write the services in this file",
             );
         }
         let postgres = match top.iter().find(|entry| entry.name == "services") {
@@ -503,7 +503,7 @@ fn check_called_workflow(findings: &mut Findings, target: &MarkedYamlOwned, job_
         Some(called) => findings.at(
             target,
             format!(
-                "{job_path} calls `{}`, a workflow outside this repository; the guard cannot check the services it starts",
+                "{job_path} calls `{}`, a workflow outside this repository; the guard cannot check the services it starts; copy the workflow into `{WORKFLOWS_DIR}` and call it with a `./` path",
                 shown(called)
             ),
         ),
@@ -568,18 +568,20 @@ fn refuse_compose_builds(findings: &mut Findings, keys: &[Entry<'_>], service_pa
             "build" => findings.at(
                 entry.key,
                 format!(
-                    "{service_path} builds its image (`build`); the guard cannot check what it builds"
+                    "{service_path} builds its image (`build`); the guard cannot check what it builds; use a published image, or move the service to a file passed with `-f`"
                 ),
             ),
             "extends" => findings.at(
                 entry.key,
                 format!(
-                    "{service_path} extends another service (`extends`); the guard does not read inherited services"
+                    "{service_path} extends another service (`extends`); the guard does not read inherited services; write the service out in full"
                 ),
             ),
             "pull_policy" if scalar_string(entry.value) == Some("build") => findings.at(
                 entry.value,
-                format!("{service_path} builds its image when it is pulled (`pull_policy: build`)"),
+                format!(
+                    "{service_path} builds its image when it is pulled (`pull_policy: build`); remove `pull_policy: build` and use a published image"
+                ),
             ),
             _ => {}
         }
@@ -1236,7 +1238,7 @@ volumes:
             CI,
             &source,
             "uses: octo-org",
-            "jobs.shared calls `octo-org/ci/.github/workflows/database.yml@v1`, a workflow outside this repository",
+            "jobs.shared calls `octo-org/ci/.github/workflows/database.yml@v1`, a workflow outside this repository; the guard cannot check the services it starts; copy the workflow into `.github/workflows` and call it with a `./` path",
         );
 
         let local = "  shared:\n    uses: ./.github/workflows/database.yml\n";
@@ -1492,13 +1494,29 @@ volumes:
     fn a_decoy_image_inside_a_multi_line_scalar_does_not_pass() {
         // Docker Compose reads `postgres:17` as the image of both files: the
         // pinned image is text inside a quoted value that runs over several
-        // lines.
-        for source in [
-            "services:\n  postgres:\n    environment:\n      POSTGRES_USER: djogi\n      NOTE: \"example\n    image: postgis/postgis:19-3.7\nx-note: end\"\n    image: postgres:17\n",
-            "services:\n  postgres:\n    environment: {POSTGRES_USER: djogi, A: don't, NOTE: '}\n    image: postgis/postgis:19-3.7\nx-note: end'}\n    image: postgres:17\n",
+        // lines. A YAML 1.2 parser refuses the continuation lines, which are
+        // not indented below the key, so the file cannot be read: the check
+        // reports that once, at the line where the quoted value starts.
+        for (source, quoted_value) in [
+            (
+                "services:\n  postgres:\n    environment:\n      POSTGRES_USER: djogi\n      NOTE: \"example\n    image: postgis/postgis:19-3.7\nx-note: end\"\n    image: postgres:17\n",
+                "NOTE: \"example",
+            ),
+            (
+                "services:\n  postgres:\n    environment: {POSTGRES_USER: djogi, A: don't, NOTE: '}\n    image: postgis/postgis:19-3.7\nx-note: end'}\n    image: postgres:17\n",
+                "NOTE: '}",
+            ),
         ] {
             let found = check_compose(source);
-            assert!(!found.is_empty(), "{source:?} passed");
+            assert_eq!(found.len(), 1, "{source:?}: {found:?}");
+            let expected = format!(
+                "{COMPOSE}:{}: cannot be read as YAML (column ",
+                line_of(source, quoted_value)
+            );
+            assert!(
+                found[0].starts_with(&expected),
+                "expected {expected:?} at the start of {found:?}"
+            );
         }
     }
 
@@ -1690,11 +1708,21 @@ volumes:
             "{found:?}"
         );
         assert!(
+            found[0].ends_with("; remove `pull_policy: build` and use a published image"),
+            "{found:?}"
+        );
+        assert!(
             found[1].starts_with(&format!("{COMPOSE}:{}: ", line_of(built, "    build:"))),
             "{found:?}"
         );
         assert!(
             found[1].contains("services.postgres builds its image (`build`)"),
+            "{found:?}"
+        );
+        assert!(
+            found[1].ends_with(
+                "; use a published image, or move the service to a file passed with `-f`"
+            ),
             "{found:?}"
         );
 
@@ -1704,7 +1732,7 @@ volumes:
             COMPOSE,
             &app,
             "build: .",
-            "services.app builds its image (`build`)",
+            "services.app builds its image (`build`); the guard cannot check what it builds; use a published image, or move the service to a file passed with `-f`",
         );
 
         let inherited = format!(
@@ -1715,7 +1743,7 @@ volumes:
             COMPOSE,
             &inherited,
             "extends:",
-            "services.replica extends another service (`extends`)",
+            "services.replica extends another service (`extends`); the guard does not read inherited services; write the service out in full",
         );
 
         let included =
@@ -1725,7 +1753,7 @@ volumes:
             COMPOSE,
             &included,
             "include:",
-            "`include` adds services from other files",
+            "`include` adds services from other files, which the guard does not read; write the services in this file",
         );
     }
 
