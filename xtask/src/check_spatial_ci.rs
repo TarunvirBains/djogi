@@ -11,6 +11,8 @@ const CARGO_TOML: &str = "djogi/Cargo.toml";
 const COMPOSE: &str = "docker-compose.yml";
 const MANIFEST: &str = "tests/spatial-ci-tests.txt";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
+/// The directory GitHub reads workflow files from.
+const WORKFLOWS_DIR: &str = ".github/workflows";
 /// The one image every database service lane must run.
 const POSTGIS_IMAGE: &str = "postgis/postgis:19-3.7";
 /// Workflow jobs that start a `services.postgres` container.
@@ -82,6 +84,14 @@ fn run_inner() -> Result<(), String> {
         ));
     }
     failures.extend(workflow_image_findings(&workflow));
+    let other_workflows = other_workflow_paths()
+        .map_err(|error| format!("{WORKFLOWS_DIR}: failed to read: {error}"))?;
+    for path in other_workflows {
+        let file = path.display().to_string();
+        let source = fs::read_to_string(&path)
+            .map_err(|error| format!("{file}: failed to read: {error}"))?;
+        failures.extend(workflow_findings(&file, &source, &[]));
+    }
     let compose = fs::read_to_string(COMPOSE)
         .map_err(|error| format!("{COMPOSE}: failed to read: {error}"))?;
     failures.extend(compose_image_findings(&compose));
@@ -119,14 +129,14 @@ fn run_inner() -> Result<(), String> {
 
 /// The findings of one inspected file.
 struct Findings {
-    file: &'static str,
+    file: String,
     items: Vec<String>,
 }
 
 impl Findings {
-    fn new(file: &'static str) -> Self {
+    fn new(file: &str) -> Self {
         Self {
-            file,
+            file: file.to_string(),
             items: Vec::new(),
         }
     }
@@ -308,17 +318,45 @@ fn check_services(
     }
 }
 
-/// One finding per database service of the workflow that does not run
-/// [`POSTGIS_IMAGE`], and per job of [`DB_JOBS`] that is missing or does not
-/// declare a `postgres` service. Every job and every service is read, so
-/// YAML the reader does not support anywhere on the way counts too.
-fn workflow_image_findings(workflow: &str) -> Vec<String> {
-    let mut findings = Findings::new(WORKFLOW);
-    check_workflow(workflow, &mut findings);
+/// The findings for the workflow file `file`: one per database service that
+/// does not run [`POSTGIS_IMAGE`], and one per job of `required_jobs` that is
+/// missing or does not declare a `postgres` service. Every job and every
+/// service is read, so YAML the reader does not support anywhere on the way
+/// counts too.
+fn workflow_findings(file: &str, workflow: &str, required_jobs: &[&str]) -> Vec<String> {
+    let mut findings = Findings::new(file);
+    check_workflow(workflow, required_jobs, &mut findings);
     findings.items
 }
 
-fn check_workflow(workflow: &str, findings: &mut Findings) {
+/// The findings for [`WORKFLOW`], which must hold the jobs of [`DB_JOBS`].
+fn workflow_image_findings(workflow: &str) -> Vec<String> {
+    workflow_findings(WORKFLOW, workflow, &DB_JOBS)
+}
+
+/// The workflow files other than [`WORKFLOW`] in [`WORKFLOWS_DIR`], sorted by
+/// path. A database service in one of them has to run [`POSTGIS_IMAGE`] too.
+fn other_workflow_paths() -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(WORKFLOWS_DIR)? {
+        let path = entry?.path();
+        if path != Path::new(WORKFLOW) && path.is_file() && has_workflow_extension(&path) {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+/// GitHub runs the `.yml` and `.yaml` files in the workflow directory. The
+/// extension is compared without regard to ASCII case, which can only make the
+/// guard read more files.
+fn has_workflow_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"))
+}
+
+fn check_workflow(workflow: &str, required_jobs: &[&str], findings: &mut Findings) {
     let Some(document) = findings.read("", Document::parse(workflow)) else {
         return;
     };
@@ -328,7 +366,11 @@ fn check_workflow(workflow: &str, findings: &mut Findings) {
     let jobs = match section(findings, &document, &root, "", "jobs") {
         Section::Found(mapping) => mapping,
         Section::Absent => {
-            findings.general("no `jobs` mapping".to_string());
+            // A file that has to hold jobs and has none is a finding; any other
+            // file without jobs starts no database.
+            if !required_jobs.is_empty() {
+                findings.general("no `jobs` mapping".to_string());
+            }
             return;
         }
         Section::Unreadable => return,
@@ -338,7 +380,7 @@ fn check_workflow(workflow: &str, findings: &mut Findings) {
         let Some(mapping) = findings.read(&job_path, document.mapping_below(job)) else {
             continue;
         };
-        let required = DB_JOBS.contains(&job.name);
+        let required = required_jobs.contains(&job.name);
         check_services(
             findings,
             &document,
@@ -348,7 +390,7 @@ fn check_workflow(workflow: &str, findings: &mut Findings) {
             required,
         );
     }
-    for job in DB_JOBS {
+    for job in required_jobs {
         if let Some(None) = findings.read("jobs", jobs.get(job)) {
             findings.general(format!(
                 "{} is missing; it must run `{POSTGIS_IMAGE}` as services.postgres",
@@ -516,9 +558,10 @@ fn include_paths(path: &Path, source: &str) -> Vec<PathBuf> {
 mod tests {
     use super::{
         COMPOSE, CargoTest, WORKFLOW, active_yaml_lines, compose_image_findings,
-        finalize_cargo_test, source_requires_spatial_ci, string_assignment,
-        workflow_image_findings,
+        finalize_cargo_test, has_workflow_extension, source_requires_spatial_ci, string_assignment,
+        workflow_findings, workflow_image_findings,
     };
+    use std::path::Path;
 
     #[test]
     fn string_assignment_reads_quoted_values() {
@@ -1386,6 +1429,178 @@ mod tests {
                 findings[0].contains("no services.postgres.image"),
                 "{findings:?}"
             );
+        }
+    }
+
+    /// The DevSkim workflow as the repository has it: a workflow of its own
+    /// without any service container.
+    const DEVSKIM_WORKFLOW: &str = r#"# Static security linting with Microsoft DevSkim. Findings are uploaded to the
+# repository's Security tab.
+
+name: DevSkim
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  schedule:
+    - cron: '40 23 * * 0'
+
+jobs:
+  lint:
+    name: DevSkim
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Run DevSkim scanner
+        uses: microsoft/DevSkim-Action@734c6ed89671b1c7a5211ed334c79db261e3f221 # v1
+
+      - name: Upload DevSkim scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: devskim-results.sarif
+"#;
+
+    /// A workflow of the shape of the repository's other workflows: several
+    /// jobs with `needs`, `if`, `outputs` and `permissions` entries and flow
+    /// sequences, none of them with a service container.
+    const JOB_CHAIN_WORKFLOW: &str = r#"name: Scan public text
+on:
+  issues:
+    types: [opened, edited]
+permissions:
+  contents: read
+jobs:
+  scan:
+    name: Scan public text for credential-shaped strings
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      has_findings: ${{ steps.scan.outputs.has_findings }}
+    steps:
+      - id: scan
+        run: |
+          services:
+            postgres:
+              image: a-script-is-not-a-service:1
+  comment_and_fail:
+    name: Post a comment and fail on findings
+    needs: scan
+    if: needs.scan.outputs.has_findings == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+"#;
+
+    /// A workflow file other than `ci.yml`, as the guard labels its findings.
+    const OTHER_FILE: &str = ".github/workflows/other.yml";
+
+    /// A job named `build` whose `postgres` service is `body`.
+    fn other_workflow(body: &str) -> String {
+        format!(
+            "name: Other\njobs:\n  build:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n{body}    steps:\n      - uses: actions/checkout\n"
+        )
+    }
+
+    #[test]
+    fn the_repository_workflows_without_services_produce_no_findings() {
+        for (file, source) in [
+            (".github/workflows/devskim.yml", DEVSKIM_WORKFLOW),
+            (".github/workflows/job-chain.yml", JOB_CHAIN_WORKFLOW),
+        ] {
+            let findings = workflow_findings(file, source, &[]);
+            assert!(findings.is_empty(), "{file}: {findings:?}");
+        }
+    }
+
+    #[test]
+    fn a_database_service_in_another_workflow_file_must_run_the_pinned_image() {
+        // The finding names that file and the line, like any other.
+        let pinned = other_workflow(&running(IMAGE));
+        assert!(workflow_findings(OTHER_FILE, &pinned, &[]).is_empty());
+
+        let wrong = other_workflow(&running("postgres:17"));
+        let findings = workflow_findings(OTHER_FILE, &wrong, &[]);
+        assert_refused_at(
+            &findings,
+            OTHER_FILE,
+            &wrong,
+            "image: postgres:17",
+            "jobs.build.services.postgres.image is `postgres:17`",
+        );
+
+        // A service with another name on a postgres image, too.
+        let other_name = "name: Other\njobs:\n  build:\n    runs-on: ubuntu-latest\n    services:\n      db:\n        image: postgis/postgis:17-3.5\n    steps:\n      - uses: actions/checkout\n".to_string();
+        let findings = workflow_findings(OTHER_FILE, &other_name, &[]);
+        assert_refused_at(
+            &findings,
+            OTHER_FILE,
+            &other_name,
+            "image: postgis/postgis:17-3.5",
+            "jobs.build.services.db.image",
+        );
+    }
+
+    #[test]
+    fn another_workflow_file_is_read_with_the_same_rules() {
+        let tagged =
+            "name: Other\njobs:\n  build:\n    runs-on: ubuntu-latest\n    !!str name: Build\n";
+        let findings = workflow_findings(OTHER_FILE, tagged, &[]);
+        assert_refused_at(&findings, OTHER_FILE, tagged, "!!str name", "on a key");
+        assert!(findings[0].contains("jobs.build"), "{findings:?}");
+
+        let flow = "name: Other\njobs:\n  build:\n    runs-on: ubuntu-latest\n    services: {postgres: {image: 'postgres:17'}}\n";
+        let findings = workflow_findings(OTHER_FILE, flow, &[]);
+        assert_refused_at(
+            &findings,
+            OTHER_FILE,
+            flow,
+            "services: {postgres",
+            "flow collection",
+        );
+    }
+
+    #[test]
+    fn the_named_jobs_are_required_of_ci_yml_only() {
+        // Another file needs none of them, and may have no jobs at all.
+        assert!(workflow_findings(OTHER_FILE, "name: Empty\n", &[]).is_empty());
+        assert!(workflow_findings(OTHER_FILE, &other_workflow(&running(IMAGE)), &[]).is_empty());
+        // ci.yml without them is a finding for each.
+        assert_eq!(workflow_image_findings("name: Empty\n").len(), 1);
+        let one_job = other_workflow(&running(IMAGE));
+        assert_eq!(workflow_image_findings(&one_job).len(), JOBS.len());
+    }
+
+    #[test]
+    fn workflow_files_are_recognised_by_their_extension() {
+        for name in [
+            "ci.yml",
+            "a.yaml",
+            "a.YML",
+            "a.Yaml",
+            ".hidden.yml",
+            "a.b.yml",
+        ] {
+            assert!(has_workflow_extension(Path::new(name)), "{name}");
+        }
+        for name in [
+            "README.md",
+            "a",
+            "yml",
+            "a.yml.bak",
+            "a.yml~",
+            "a.json",
+            "a.yaml.txt",
+        ] {
+            assert!(!has_workflow_extension(Path::new(name)), "{name}");
         }
     }
 }
