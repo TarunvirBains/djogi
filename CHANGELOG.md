@@ -783,7 +783,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.14...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.18...HEAD
+[0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18
 [0.1.0-alpha.14]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
 [0.1.0-alpha.13]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.12...v0.1.0-alpha.13
 [0.1.0-alpha.2]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
