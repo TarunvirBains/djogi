@@ -95,6 +95,8 @@ fn run_inner() -> Result<(), String> {
     let compose = fs::read_to_string(COMPOSE)
         .map_err(|error| format!("{COMPOSE}: failed to read: {error}"))?;
     failures.extend(compose_image_findings(&compose));
+    let tracked = crate::check_secrets::list_repo_files()?;
+    failures.extend(crate::database_images::findings(Path::new("."), &tracked)?);
     if !active_workflow_lines
         .iter()
         .any(|line| line == &format!("done < {MANIFEST}"))

@@ -422,11 +422,14 @@ fn report(findings: &[Finding], mode: ScanMode) -> ExitCode {
 
 // ===== file enumeration =====
 
-fn list_repo_files() -> Result<Vec<PathBuf>, String> {
+/// The repository's tracked files (`git ls-files`), relative to the current
+/// directory. Under act, whose copy of the workspace has no git metadata,
+/// every file on disk outside build and git state instead.
+pub(crate) fn list_repo_files() -> Result<Vec<PathBuf>, String> {
     match list_tracked_files() {
         Ok(files) => Ok(files),
         Err(error) if should_use_act_filesystem_fallback(&error) => {
-            eprintln!("check-secrets: git ls-files unavailable under act; using filesystem sweep");
+            eprintln!("git ls-files unavailable under act; listing the files on disk instead");
             list_filesystem_repo_files(Path::new("."))
         }
         Err(error) => Err(error),

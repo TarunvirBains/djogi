@@ -3,6 +3,7 @@ mod check_justifications;
 mod check_secrets;
 mod check_spatial_ci;
 mod check_test_surface;
+mod database_images;
 mod gc_target_cache;
 
 use std::process::ExitCode;
