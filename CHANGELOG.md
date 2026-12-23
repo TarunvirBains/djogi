@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.18] - 2026-12-22
+
 ### Added
+
+- `#[model(...)]` generates `{field}_is_null()` and `{field}_is_not_null()`
+  on `{Model}Filter` for every `Option<T>` field. They need no
+  `IntoFilterValue` impl on `T`, so columns such as `Option<Jsonb<P>>` can be
+  null-checked through the filter struct. A method whose name matches another
+  field's setter is not generated; use
+  `|f| f.field_name().explicit_pg_predicate().is_null()` for that column (#318).
 
 - Added `migrate::select_migration_records` for read-only comparison of both checksums and lifecycle state in each app stream (#548).
 - Added `migrate::fetch_seed_record` to check the status and checksum of a seed without running it or bootstrapping the ledger (#546).
@@ -774,7 +783,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.14...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.18...HEAD
+[0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18
 [0.1.0-alpha.14]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
 [0.1.0-alpha.13]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.12...v0.1.0-alpha.13
 [0.1.0-alpha.2]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.1...v0.1.0-alpha.2

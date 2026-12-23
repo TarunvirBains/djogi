@@ -696,3 +696,56 @@ async fn set_tenant_tracks_applied_tenant_in_transaction(mut ctx: djogi::DjogiCo
 
     tx.commit().await.expect("commit transaction");
 }
+
+/// `Jsonb<T>` has no portable predicate form, so this covers the null-only
+/// filter methods on a column that plain `f.specs().is_null()` cannot lower.
+#[djogi::djogi_test(sync_models = [TypedPost])]
+async fn filter_struct_null_checks_match_closure_on_jsonb_column(mut ctx: djogi::DjogiContext) {
+    let empty = TypedPost::create(
+        &mut ctx,
+        TypedPost {
+            title: "without specs".to_string(),
+            specs: None,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create row without specs");
+    let filled = TypedPost::create(
+        &mut ctx,
+        TypedPost {
+            title: "with specs".to_string(),
+            specs: Some(typed_specs_with_extra()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create row with specs");
+
+    let struct_null = TypedPost::objects()
+        .filter_struct(TypedPostFilter::new().specs_is_null())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("filter struct IS NULL");
+    let closure_null = TypedPost::objects()
+        .filter(|f| f.specs().explicit_pg_predicate().is_null())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("closure IS NULL");
+    let struct_not_null = TypedPost::objects()
+        .filter_struct(TypedPostFilter::new().specs_is_not_null())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("filter struct IS NOT NULL");
+    let closure_not_null = TypedPost::objects()
+        .filter(|f| f.specs().explicit_pg_predicate().is_not_null())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("closure IS NOT NULL");
+
+    let ids = |rows: Vec<TypedPost>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!(ids(struct_null), [empty.id]);
+    assert_eq!(ids(closure_null), [empty.id]);
+    assert_eq!(ids(struct_not_null), [filled.id]);
+    assert_eq!(ids(closure_not_null), [filled.id]);
+}

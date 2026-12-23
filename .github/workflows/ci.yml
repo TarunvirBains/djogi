@@ -274,7 +274,7 @@ jobs:
     env:
       # lihaaf#100 resolves dependencies from Cargo's compiler artifacts,
       # including the per-unit directories introduced in Rust 1.100.
-      LIHAAF_REV: cf8b8fe38aae7e659a1fd42191587b94cbaf06b2
+      LIHAAF_VERSION: 0.3.0
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -346,19 +346,19 @@ jobs:
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
         with:
           path: target
-          key: ${{ runner.os }}-cargo-target-lihaaf-${{ env.LIHAAF_REV }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-target-lihaaf-${{ env.LIHAAF_REV }}-
+          key: ${{ runner.os }}-cargo-target-lihaaf-${{ env.LIHAAF_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-target-lihaaf-${{ env.LIHAAF_VERSION }}-
 
       - name: Cache lihaaf binary
         id: cache-lihaaf
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ~/.cargo/bin/cargo-lihaaf
-          key: ${{ runner.os }}-lihaaf-${{ env.LIHAAF_REV }}
+          key: ${{ runner.os }}-lihaaf-${{ env.LIHAAF_VERSION }}
 
       - name: Install lihaaf (compile-fixture CI gate)
         if: steps.cache-lihaaf.outputs.cache-hit != 'true'
-        run: cargo install --git https://github.com/TarunvirBains/lihaaf.git --rev "$LIHAAF_REV" --locked lihaaf
+        run: cargo install lihaaf --version "$LIHAAF_VERSION" --locked
 
       # Run the default, spatial and network macro suites. Review compiler
       # diagnostic changes locally before refreshing committed snapshots.
