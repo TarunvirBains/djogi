@@ -139,3 +139,34 @@ async fn queryset_as_geobuf_zero_rows_is_ok(mut ctx: djogi::DjogiContext) {
         "zero-row Geobuf filter should normalize SQL NULL to an empty Vec"
     );
 }
+
+#[model(
+    table = "tile_features",
+    pk = HeerId,
+    no_default,
+    proxy_for = TileFeature,
+    default_filter = |f| f.name.eq("$1"),
+)]
+#[derive(Debug, Clone)]
+pub struct DollarTileFeature {
+    pub name: String,
+    pub location: GeoPoint,
+}
+
+#[djogi::djogi_test(extensions = ["postgis"], sync_models = [TileFeature])]
+async fn queryset_as_geobuf_keeps_a_default_filter_literal(mut ctx: djogi::DjogiContext) {
+    TileFeature::create(&mut ctx, tile_feature("$1", 37.62131, -122.37896))
+        .await
+        .expect("create feature");
+
+    let bytes: Vec<u8> = DollarTileFeature::objects()
+        .as_geobuf("location")
+        .fetch_one(&mut ctx)
+        .await
+        .expect("ST_AsGeobuf terminal must execute");
+
+    assert!(
+        !bytes.is_empty(),
+        "the default filter must match the text `$1`"
+    );
+}
