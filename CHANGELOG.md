@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.19] - 2026-12-23
+
 ### Changed
 
 - `RepairError` has two new variants. `Verify(VerifyRunError)` reports a
@@ -21,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `djogi::testing::connect_test_db_as_non_superuser` no longer fails when
   several tests call it at the same time.
+- `CteQuerySet::cycle(...)` returns `DjogiError::Validation` when the term
+  already has a `CYCLE` clause. The second call used to replace the first
+  without an error, so the query tracked only the second call's columns. If
+  your code calls it twice on one term, list every column in a single call
+  (#453).
 
 ## [0.1.0-alpha.18] - 2026-12-22
 
@@ -798,7 +805,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.18...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.19...HEAD
+[0.1.0-alpha.19]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.19
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18
 [0.1.0-alpha.14]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
 [0.1.0-alpha.13]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.12...v0.1.0-alpha.13

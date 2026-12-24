@@ -146,7 +146,7 @@ use std::future::Future;
 /// Builder-bag of options that govern one
 /// [`Model::materialize_closure`](crate::model::Model::materialize_closure)
 /// call.
-/// Constructed via [`Default::default`] and tuned with the four setter
+/// Constructed via [`Default::default`] and tuned with the two setter
 /// methods. A `Default::default()`-bag walks every source row to its
 /// natural depth — the right baseline for the initial population of a
 /// closure table.
@@ -196,13 +196,14 @@ impl<Pk: ToSql + Sync + Send + 'static> Default for MaterializeClosureOptions<Pk
 }
 
 impl<Pk: ToSql + Sync + Send + 'static> MaterializeClosureOptions<Pk> {
-    /// Set the recursive-walk depth cap. See [`Self::max_depth`].
+    /// Set the recursive-walk depth cap, replacing any prior one. See [`Self::max_depth`].
     pub fn with_max_depth(mut self, n: u32) -> Self {
         self.max_depth = Some(n);
         self
     }
 
-    /// Restrict the walk to this set of source rows. See [`Self::roots`].
+    /// Restrict the walk to this set of source rows, replacing any prior set. See
+    /// [`Self::roots`].
     pub fn with_roots(mut self, ids: Vec<Pk>) -> Self {
         self.roots = Some(ids);
         self
@@ -1183,6 +1184,24 @@ mod tests {
             "3 roots + 1 depth cap = 4 binds, got {}",
             acc.bind_count()
         );
+    }
+
+    #[test]
+    fn closure_options_keep_the_last_value() {
+        let opts = opts_default()
+            .with_roots(vec![
+                HeerId::from_i64(1).unwrap(),
+                HeerId::from_i64(2).unwrap(),
+            ])
+            .with_roots(vec![HeerId::from_i64(3).unwrap()])
+            .with_max_depth(5)
+            .with_max_depth(2)
+            .with_max_depth(3);
+        assert_eq!(opts.max_depth, Some(3));
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts);
+        let sql = acc.sql();
+        assert!(sql.contains("s.id IN ($1)"), "{sql}");
+        assert_eq!(acc.bind_count(), 2, "one root + one depth: {sql}");
     }
 
     #[test]

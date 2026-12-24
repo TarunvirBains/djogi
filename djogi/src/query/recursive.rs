@@ -451,6 +451,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// breadcrumb that should never render more than 5 ancestors).
     /// The bound is bound as a positional `$n` parameter — the value
     /// never appears verbatim in the emitted SQL.
+    /// Calling it again replaces the depth.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn with_max_depth(mut self, n: u32) -> Self {
         self.max_depth = Some(n);
@@ -468,6 +469,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// Mutually exclusive with [`search_depth_first_by`](Self::search_depth_first_by)
     /// last call wins. Type-state would be heavy for v0.1.0; mutual
     /// exclusion is documented behaviour.
+    /// Calling it again replaces the column.
     /// `__djogi_search_seq` is macro-internal — the `__djogi_` prefix
     /// is framework-reserved (see
     /// `docs/spec/reserved-identifiers.md`), so a model field cannot
@@ -492,6 +494,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// Same auto-prepended outer `ORDER BY __djogi_search_seq`,
     /// same mutual-exclusion rule. Same `IntoSqlField` bridge as
     /// [`search_breadth_first_by`](Self::search_breadth_first_by).
+    /// Calling it again replaces the column.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn search_depth_first_by<V, S>(mut self, field: S) -> Self
     where
@@ -1364,6 +1367,42 @@ mod tests {
             "max_depth + root_id = 2 binds, got {}",
             acc.bind_count()
         );
+    }
+
+    #[test]
+    fn with_max_depth_keeps_the_last_value() {
+        let qs = root().with_max_depth(5).with_max_depth(2).with_max_depth(3);
+        assert_eq!(qs.max_depth, Some(3));
+        let acc = build_recursive_select(qs).expect("recursive select");
+        assert_eq!(acc.bind_count(), 2, "root id + one depth: {}", acc.sql());
+    }
+
+    #[test]
+    fn filters_and_order_by_accumulate() {
+        let qs = root()
+            .filter(|f| f.label().eq("a".to_string()))
+            .filter(|f| f.label().eq("b".to_string()))
+            .filter_expr(|f| f.label().as_expr().eq("c"))
+            .filter_expr(|f| f.label().as_expr().eq("d"))
+            .order_by(|f| f.label().asc())
+            .order_by(|f| f.label().desc());
+        assert_eq!(qs.ordering.len(), 2);
+        let acc = build_recursive_select(qs).expect("recursive select");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 5, "root id + four filters: {sql}");
+        assert!(!sql.contains(" OR "), "{sql}");
+    }
+
+    #[test]
+    fn search_order_called_twice_keeps_the_last_column() {
+        let qs = root()
+            .search_breadth_first_by(FieldRef::<MiniTree, String>::new("label"))
+            .search_breadth_first_by(FieldRef::<MiniTree, String>::new("parent_id"));
+        assert_eq!(qs.search_mode, Some(SearchMode::Breadth("parent_id")));
+        let qs = root()
+            .search_depth_first_by(FieldRef::<MiniTree, String>::new("label"))
+            .search_depth_first_by(FieldRef::<MiniTree, String>::new("parent_id"));
+        assert_eq!(qs.search_mode, Some(SearchMode::Depth("parent_id")));
     }
 
     #[test]

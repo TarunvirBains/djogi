@@ -22,6 +22,15 @@
 //! [`exclude_cycle_rows`](CteQuerySet::exclude_cycle_rows), not a closure
 //! filter, because the mark is not a model field and has no `M::Fields`
 //! accessor.
+//! # Calling a builder method twice
+//! - [`RecursiveArm::join_on`] and [`cycle`](CteQuerySet::cycle) define a part
+//!   that a term has at most once, so a second call on the same term is an error.
+//! - `filter`, `order_by`, `with` and `with_recursive` accumulate. Two terms
+//!   cannot share a name.
+//! - `limit`, `offset` and [`from_cte`](CteQuerySet::from_cte) keep the last
+//!   value.
+//! - [`exclude_cycle_rows`](CteQuerySet::exclude_cycle_rows) has no further
+//!   effect.
 //! # Postgres floor
 //! `CYCLE` requires Postgres 14+; djogi targets Postgres 18+ exclusively.
 //! # Why RPITIT
@@ -280,6 +289,9 @@ impl<M: Model> RecursiveArm<M> {
     }
 
     /// Declare the recursive self-edge `t.<table_col> = cte.<cte_col>`.
+    /// # Errors
+    /// [`DjogiError::Validation`] when the arm already has a self-edge, or when
+    /// either name is not a valid identifier.
     pub fn join_on(
         mut self,
         table_col: &'static str,
@@ -376,7 +388,12 @@ impl<M: Model> CteQuerySet<M> {
         })
     }
 
-    /// Select from a previously-declared CTE term.
+    /// Select from a previously-declared CTE term. Calling it again replaces the
+    /// selection.
+    /// # Errors
+    /// [`DjogiError::Validation`] when `name` is not a valid identifier or not a
+    /// declared term, or when [`exclude_cycle_rows`](Self::exclude_cycle_rows)
+    /// was called and the term has no `CYCLE` clause.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn from_cte(mut self, name: &'static str) -> Result<Self, DjogiError> {
         validate_cte_name(name)?;
@@ -514,14 +531,16 @@ impl<M: Model> CteQuerySet<M> {
         self
     }
 
-    /// Apply `LIMIT n` to the consumer `SELECT`.
+    /// Apply `LIMIT n` to the consumer `SELECT`. Replaces any prior `limit` value.
+    /// Panics if `n > i64::MAX`, like [`QuerySet::limit`].
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn limit(mut self, n: u64) -> Self {
         self.consumer = self.consumer.limit(n);
         self
     }
 
-    /// Apply `OFFSET n` to the consumer `SELECT`.
+    /// Apply `OFFSET n` to the consumer `SELECT`. Replaces any prior `offset` value.
+    /// Panics if `n > i64::MAX`, like [`QuerySet::offset`].
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn offset(mut self, n: u64) -> Self {
         self.consumer = self.consumer.offset(n);
@@ -530,7 +549,17 @@ impl<M: Model> CteQuerySet<M> {
 }
 
 impl<M: Model + FromPgRow> CteQuerySet<M> {
-    /// Attach a Postgres `CYCLE` clause to the most-recent recursive term.
+    /// Attach a Postgres `CYCLE` clause to the most recently added term, which
+    /// must be recursive.
+    /// A term has at most one `CYCLE` clause, so list every tracked column in a
+    /// single call. When several recursive terms need one, call this after each
+    /// `with_recursive`.
+    /// # Errors
+    /// [`DjogiError::Validation`] when the term already has a `CYCLE` clause;
+    /// when there is no term, or the most recent one is not recursive; when
+    /// `cycle_columns` is empty or names a column `M` does not project; or when
+    /// the mark or path column is not a valid identifier, repeats the other, or
+    /// collides with a column of `M`.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn cycle(
         mut self,
@@ -599,6 +628,12 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
                 "cycle(...) requires the most-recent CTE term to be recursive".to_string(),
             ));
         }
+        if last.cycle.is_some() {
+            return Err(DjogiError::Validation(format!(
+                "cycle(...) called twice on CTE term {:?} — a recursive term has at most one CYCLE clause; list every tracked column in a single cycle(...) call, made before the next term is added",
+                last.name
+            )));
+        }
         last.cycle = Some(CteCycle {
             cycle_columns: cycle_columns.to_vec(),
             mark_column,
@@ -608,7 +643,11 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
     }
 
     /// Drop cycle-marked rows from the consumer result by emitting
-    /// `WHERE NOT <mark>` on the outer consumer `SELECT`.
+    /// `WHERE NOT <mark>` on the outer consumer `SELECT`. Calling it again has no
+    /// further effect.
+    /// # Errors
+    /// [`DjogiError::Validation`] when no term was selected with
+    /// [`from_cte`](Self::from_cte), or the selected term has no `CYCLE` clause.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn exclude_cycle_rows(mut self) -> Result<Self, DjogiError> {
         let from = self.from.ok_or_else(|| {
@@ -893,7 +932,8 @@ impl<M: Model> CteQuerySet<M>
 where
     M: FromPgRow,
 {
-    /// Return the count of rows the CTE consumer would yield.
+    /// Return the number of rows the consumer `SELECT` matches. `limit`, `offset`
+    /// and `order_by` do not affect the count.
     pub fn count<'ctx>(
         self,
         ctx: &'ctx mut crate::context::DjogiContext,
@@ -915,7 +955,8 @@ where
         }
     }
 
-    /// Return whether the CTE consumer yields at least one row.
+    /// Return whether the consumer `SELECT` matches at least one row. `limit` and
+    /// `offset` do not affect the result.
     pub fn exists<'ctx>(
         self,
         ctx: &'ctx mut crate::context::DjogiContext,
@@ -1606,6 +1647,207 @@ mod tests {
             .cycle(&["id"], "is_cycle", "cycle_path")
             .expect_err("cycle on non-recursive term must reject");
         assert!(matches!(err, crate::DjogiError::Validation(_)));
+    }
+
+    /// `WITH RECURSIVE walk` over `MiniNode`, without a `CYCLE` clause.
+    fn recursive_walk() -> CteQuerySet<MiniNode> {
+        MiniNode::objects()
+            .with_recursive(
+                "walk",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("walk")
+                    .join_on("parent_id", "id")
+                    .expect("join_on"),
+            )
+            .expect("with_recursive")
+    }
+
+    fn assert_second_cycle_refused(err: crate::DjogiError) {
+        match err {
+            crate::DjogiError::Validation(msg) => {
+                assert!(msg.contains("cycle(...) called twice"), "{msg}");
+                assert!(msg.contains("\"walk\""), "{msg}");
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cycle_called_twice_on_one_term_is_rejected() {
+        let err = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("first cycle")
+            .cycle(&["active"], "loops", "loop_path")
+            .expect_err("a second CYCLE clause on one term must reject");
+        assert_second_cycle_refused(err);
+    }
+
+    #[test]
+    fn cycle_called_twice_with_the_same_arguments_is_rejected() {
+        let err = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("first cycle")
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect_err("a repeated CYCLE clause must reject");
+        assert_second_cycle_refused(err);
+    }
+
+    #[test]
+    fn cycle_called_again_after_selecting_the_term_is_rejected() {
+        let err = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("first cycle")
+            .from_cte("walk")
+            .expect("from_cte")
+            .exclude_cycle_rows()
+            .expect("exclude_cycle_rows")
+            .cycle(&["parent_id"], "loops", "loop_path")
+            .expect_err("replacing the mark in use must reject");
+        assert_second_cycle_refused(err);
+    }
+
+    #[test]
+    fn each_recursive_term_accepts_its_own_cycle_clause() {
+        let cte = recursive_walk()
+            .cycle(&["id"], "walk_cycle", "walk_path")
+            .expect("cycle on walk")
+            .with_recursive(
+                "trail",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("trail")
+                    .join_on("parent_id", "id")
+                    .expect("join_on"),
+            )
+            .expect("with_recursive trail")
+            .cycle(&["id"], "trail_cycle", "trail_path")
+            .expect("cycle on trail")
+            .from_cte("trail")
+            .expect("from_cte");
+        let sql = cte.render_cte_sql_for_testing().expect("render");
+        assert!(
+            sql.contains("CYCLE id SET walk_cycle USING walk_path"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("CYCLE id SET trail_cycle USING trail_path"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn cte_limit_and_offset_keep_the_last_value() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .limit(5)
+            .offset(10)
+            .limit(2)
+            .offset(4)
+            .limit(3)
+            .offset(6);
+        assert_eq!(cte.consumer.limit, Some(3));
+        assert_eq!(cte.consumer.offset, Some(6));
+        let sql = cte.render_cte_sql_for_testing().expect("render");
+        assert_eq!(sql.matches(" LIMIT ").count(), 1, "{sql}");
+        assert_eq!(sql.matches(" OFFSET ").count(), 1, "{sql}");
+    }
+
+    #[test]
+    fn cte_filter_and_order_by_accumulate() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .filter(|f| f.active().eq(true))
+            .filter(|f| f.active().eq(false))
+            .order_by(|f| f.active().asc())
+            .order_by(|f| f.active().desc());
+        assert_eq!(cte.consumer.ordering.len(), 2);
+        let acc = build_cte_select(&cte).expect("render");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 2, "{sql}");
+        assert!(!sql.contains(" OR "), "{sql}");
+    }
+
+    #[test]
+    fn exclude_cycle_rows_called_twice_emits_one_mark() {
+        let cte = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("cycle")
+            .from_cte("walk")
+            .expect("from_cte")
+            .exclude_cycle_rows()
+            .expect("first exclude_cycle_rows")
+            .exclude_cycle_rows()
+            .expect("second exclude_cycle_rows");
+        let sql = cte.render_cte_sql_for_testing().expect("render");
+        assert_eq!(sql.matches("NOT is_cycle").count(), 1, "{sql}");
+    }
+
+    #[test]
+    fn recursive_arm_filter_accumulates() {
+        let cte = MiniNode::objects()
+            .with_recursive(
+                "walk",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("walk")
+                    .join_on("parent_id", "id")
+                    .expect("join_on")
+                    .filter(|f| f.active().eq(true))
+                    .filter(|f| f.active().eq(false)),
+            )
+            .expect("with_recursive")
+            .from_cte("walk")
+            .expect("from_cte");
+        let acc = build_cte_select(&cte).expect("render");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 2, "{sql}");
+        assert!(!sql.contains(" OR "), "{sql}");
+    }
+
+    #[test]
+    fn with_recursive_called_twice_with_one_name_is_rejected() {
+        let err = recursive_walk()
+            .with_recursive(
+                "walk",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("walk")
+                    .join_on("parent_id", "id")
+                    .expect("join_on"),
+            )
+            .expect_err("a repeated term name must reject");
+        match err {
+            crate::DjogiError::Validation(msg) => {
+                assert!(msg.contains("declared more than once"), "{msg}");
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cte_count_ignores_limit_offset_and_order_by() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .order_by(|f| f.active().asc())
+            .limit(2)
+            .offset(4);
+        let acc = build_cte_count(&cte).expect("count build");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 0, "{sql}");
+        assert!(!sql.contains(" ORDER BY "), "{sql}");
+    }
+
+    #[test]
+    fn cte_exists_ignores_limit_and_offset() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .limit(2)
+            .offset(4);
+        let acc = build_cte_exists(&cte).expect("exists build");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 0, "{sql}");
+        assert!(sql.ends_with(" SELECT 1 FROM walk LIMIT 1)"), "{sql}");
     }
 
     #[test]
