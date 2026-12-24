@@ -919,8 +919,8 @@ async fn a_move_that_empties_the_old_app_needs_the_carried_entries(mut ctx: Djog
     remove_workspace(&work);
 }
 
-/// The way out of #666 as it works today, so that this test and the guide change
-/// with the fix: while nothing has been composed since the move was composed,
+/// A second way out of #666 that works today, which the guide does not give:
+/// while nothing has been composed since the move was composed,
 /// paste the table's entries from the old app's committed snapshot into the new
 /// app's file, and `apply` runs the move. The refusal needs a binary that links
 /// the models.
