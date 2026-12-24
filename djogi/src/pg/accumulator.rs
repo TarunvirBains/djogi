@@ -239,15 +239,22 @@ impl SqlAccumulator {
     /// must fall *inside* the cast (`(AGG(...) OVER (...))::geography`),
     /// so the windowed-emission path pops the suffix, appends OVER,
     /// then re-appends the suffix.
-    /// Pure SQL-string operation — does not affect bind slots.
+    /// Does not affect bind slots: a suffix that would cut into a placeholder
+    /// is left in place and the call returns `false`.
     pub fn pop_sql_suffix(&mut self, suffix: &str) -> bool {
-        if self.sql.ends_with(suffix) {
-            let new_len = self.sql.len() - suffix.len();
-            self.sql.truncate(new_len);
-            true
-        } else {
-            false
+        let Some(rest) = self.sql.strip_suffix(suffix) else {
+            return false;
+        };
+        let new_len = rest.len();
+        if self
+            .placeholders
+            .last()
+            .is_some_and(|placeholder| placeholder.end > new_len)
+        {
+            return false;
         }
+        self.sql.truncate(new_len);
+        true
     }
 }
 
@@ -454,6 +461,187 @@ mod tests {
             binds.is_empty(),
             "no bind values expected after push_null_literal"
         );
+    }
+
+    // ── Splicing and suffix tests ─────────────────────────────────────────────
+
+    /// Strings, names, comments, JSON paths and casts can all hold a dollar
+    /// sign followed by digits. Only the bind between them is renumbered.
+    #[test]
+    fn extend_with_renumbers_only_pushed_placeholders() {
+        for text in [
+            "'$1'",
+            "'it''s $1'",
+            "$tag$ $1 $tag$",
+            "\"tenant$1\".name",
+            "tenant$1.settings",
+            "/* $1 */ id",
+            "payload #>> '{$1}'",
+            "NULL::tenant$1.status",
+        ] {
+            let mut inner = SqlAccumulator::new("SELECT ");
+            inner.push_sql(text);
+            inner.push_sql(" WHERE id = ");
+            inner.push_bind(7_i64);
+            inner.push_sql(" AND code = ");
+            inner.push_sql(text);
+
+            let mut outer = SqlAccumulator::new("SELECT ");
+            outer.push_bind(1_i64);
+            outer.push_sql(" UNION ");
+            outer.extend_with(inner);
+
+            assert_eq!(
+                outer.sql(),
+                format!("SELECT $1 UNION SELECT {text} WHERE id = $2 AND code = {text}")
+            );
+            assert_eq!(outer.bind_count(), 2);
+        }
+    }
+
+    /// Positions stay right when an accumulator is spliced twice and its
+    /// placeholders gain a digit on the way.
+    #[test]
+    fn extend_with_tracks_placeholders_through_nested_splices() {
+        let mut inner = SqlAccumulator::new("tenant$1 = ");
+        inner.push_bind(1_i64);
+
+        let mut middle = SqlAccumulator::new("(");
+        middle.push_list_binds(2_i64..=10);
+        middle.push_sql(") ");
+        middle.extend_with(inner);
+
+        let mut outer = SqlAccumulator::new("");
+        outer.push_bind(0_i64);
+        outer.push_sql(" ");
+        outer.extend_with(middle);
+        outer.push_sql(" LIMIT ");
+        outer.push_bind(99_i64);
+
+        let (sql, binds) = outer.into_parts();
+        assert_eq!(
+            sql,
+            "$1 ($2, $3, $4, $5, $6, $7, $8, $9, $10) tenant$1 = $11 LIMIT $12"
+        );
+        assert_eq!(binds.len(), 12);
+        assert_eq!(format!("{:?}", binds[0]), "0");
+        assert_eq!(format!("{:?}", binds[10]), "1");
+        assert_eq!(format!("{:?}", binds[11]), "99");
+    }
+
+    /// A suffix that overlaps a placeholder is left in place, so a bind can
+    /// never lose its placeholder.
+    #[test]
+    fn pop_sql_suffix_refuses_to_cut_a_placeholder() {
+        let mut acc = SqlAccumulator::new("ST_Union(");
+        acc.push_bind(1_i64);
+        assert!(!acc.pop_sql_suffix("1"));
+        assert!(!acc.pop_sql_suffix("($1"));
+        assert_eq!(acc.sql(), "ST_Union($1");
+
+        acc.push_sql(")::geography");
+        assert!(acc.pop_sql_suffix("::geography"));
+        assert!(acc.pop_sql_suffix(")"));
+        assert_eq!(acc.sql(), "ST_Union($1");
+    }
+
+    /// One part of a generated statement.
+    enum Part {
+        Text(&'static str),
+        Bind(i64),
+        /// A statement built on its own and spliced in.
+        Splice(Vec<Part>),
+    }
+
+    fn build(parts: &[Part]) -> SqlAccumulator {
+        let mut acc = SqlAccumulator::new("");
+        for part in parts {
+            match part {
+                Part::Text(text) => acc.push_sql(text),
+                Part::Bind(value) => acc.push_bind(*value),
+                Part::Splice(inner) => acc.extend_with(build(inner)),
+            }
+        }
+        acc
+    }
+
+    /// Write the same statement without an accumulator: text as it is, binds
+    /// numbered from one in reading order.
+    fn write_out(parts: &[Part], sql: &mut String, values: &mut Vec<String>) {
+        for part in parts {
+            match part {
+                Part::Text(text) => sql.push_str(text),
+                Part::Bind(value) => {
+                    values.push(value.to_string());
+                    let _ = write!(sql, "${}", values.len());
+                }
+                Part::Splice(inner) => write_out(inner, sql, values),
+            }
+        }
+    }
+
+    /// A repeatable choice below `bound`: the same seed always builds the same
+    /// statement.
+    fn choose(state: &mut u64, bound: usize) -> usize {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 33) as usize % bound
+    }
+
+    fn random_parts(state: &mut u64, depth: u32) -> Vec<Part> {
+        const TEXTS: [&str; 10] = [
+            " ",
+            "1",
+            "'$1'",
+            "'$10.00'::money",
+            "tenant$1.settings",
+            "\"tenant$1\".name",
+            "$tag$ $1 $tag$",
+            "/* $2 */",
+            "$9999999999",
+            "é$1",
+        ];
+        let kinds = if depth == 0 { 2 } else { 3 };
+        let mut parts = Vec::new();
+        for _ in 0..choose(state, 8) {
+            parts.push(match choose(state, kinds) {
+                0 => Part::Text(TEXTS[choose(state, TEXTS.len())]),
+                1 => Part::Bind(choose(state, 1_000) as i64),
+                _ => Part::Splice(random_parts(state, depth - 1)),
+            });
+        }
+        parts
+    }
+
+    /// Splicing changes placeholder numbers and no other byte. The expected
+    /// statement is written out separately, so neither side searches the text.
+    #[test]
+    fn splicing_changes_placeholder_numbers_and_nothing_else() {
+        for lead in [0_i64, 1, 8, 9, 10, 98, 99, 100] {
+            for seed in 0..500_u64 {
+                let mut state = seed;
+                let mut parts: Vec<Part> = (0..lead).map(Part::Bind).collect();
+                parts.push(Part::Splice(random_parts(&mut state, 3)));
+                parts.push(Part::Bind(-1));
+
+                let mut expected = String::new();
+                let mut values = Vec::new();
+                write_out(&parts, &mut expected, &mut values);
+
+                let acc = build(&parts);
+                assert_eq!(acc.sql(), expected, "lead {lead}, seed {seed}");
+                let places: Vec<&str> = acc
+                    .placeholders
+                    .iter()
+                    .map(|place| &acc.sql[place.clone()])
+                    .collect();
+                let numbers: Vec<String> = (1..=values.len()).map(|n| format!("${n}")).collect();
+                assert_eq!(places, numbers, "lead {lead}, seed {seed}");
+                let bound: Vec<String> = acc.binds.iter().map(|bind| format!("{bind:?}")).collect();
+                assert_eq!(bound, values, "lead {lead}, seed {seed}");
+            }
+        }
     }
 
     // ── Bind-position overflow tests (issue #76) ──────────────────────────────
