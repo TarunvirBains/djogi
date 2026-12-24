@@ -26,6 +26,22 @@ pub struct DollarEntry {
     pub score: i64,
 }
 
+#[model(table = "placeholder_notes")]
+#[derive(Model, Debug, Clone)]
+#[derived(
+    name   = label,
+    ty     = String,
+    scopes = [public],
+    sql    = "code || '$1'",
+    rust   = "model.code.clone() + \"$1\"",
+)]
+pub struct Note {
+    #[field(expose(public))]
+    pub code: String,
+    #[field(expose(public))]
+    pub score: i64,
+}
+
 #[test]
 fn union_keeps_dollar_digits_in_a_default_filter_literal() {
     let left = DollarEntry::objects().filter(|f| f.score().gte(10_i64));
@@ -102,4 +118,67 @@ fn cte_accepts_a_schema_name_with_a_large_number() {
         .expect("sql");
 
     assert!(sql.contains("FROM tenant$9999999999.settings s)) >= $2"), "{sql}");
+}
+
+#[test]
+fn nested_set_op_in_a_cte_keeps_dollar_digits() {
+    let arms = DollarEntry::objects()
+        .filter(|f| f.score().gte(10_i64))
+        .union(DollarEntry::objects().filter(|f| f.score().lt(5_i64)));
+    let sql = DollarEntry::objects()
+        .with(
+            "recent",
+            DollarEntry::objects().filter(|f| f.score().eq(7_i64)),
+        )
+        .expect("first term")
+        .with("combined", arms)
+        .expect("second term")
+        .from_cte("combined")
+        .expect("from_cte")
+        .__sql_for_test()
+        .expect("sql");
+
+    assert!(sql.contains("score = $1"), "{sql}");
+    assert!(sql.contains("score >= $2"), "{sql}");
+    assert!(sql.contains("score < $3"), "{sql}");
+    let literals = sql.matches("code = '$").count();
+    assert!(literals >= 3, "{sql}");
+    assert_eq!(sql.matches("code = '$1'").count(), literals, "{sql}");
+}
+
+#[test]
+fn lateral_keeps_dollar_digits_in_the_inner_query() {
+    let outer = Entry::objects().filter(|f| f.score().gte(10_i64));
+    let inner = Entry::objects()
+        .filter_expr(|_| Entry::computed().tenant_rank().gte(Expr::literal(5_i64)));
+    let sql = outer.join_lateral(inner).__sql_for_test().expect("sql");
+
+    assert!(sql.contains("score >= $1"), "{sql}");
+    assert!(sql.contains("FROM tenant$1.settings s)) >= $2"), "{sql}");
+}
+
+#[test]
+fn cross_model_set_op_keeps_dollar_digits() {
+    let left = Entry::objects().filter(|f| f.score().gte(10_i64));
+    let right = DollarEntry::objects().filter(|f| f.score().lt(5_i64));
+    let sql = djogi::query::union_as::<Entry, _, _>(left, right)
+        .__sql_for_test()
+        .expect("sql");
+    let (_, right_sql) = sql.split_once(") UNION (").expect("two arms");
+
+    assert!(right_sql.contains("code = '$1'"), "{sql}");
+    assert!(right_sql.contains("score < $2"), "{sql}");
+}
+
+#[test]
+fn visage_set_op_keeps_dollar_digits_in_derived_sql() {
+    let left = NotePublic::filter(|f| f.score().gte(10_i64));
+    let right = NotePublic::filter(|f| f.score().lt(5_i64));
+    let sql = djogi::query::union_as::<NotePublic, _, _>(left, right)
+        .__sql_for_test()
+        .expect("sql");
+    let (_, right_sql) = sql.split_once(") UNION (").expect("two arms");
+
+    assert!(right_sql.contains("(code || '$1') AS label"), "{sql}");
+    assert!(right_sql.contains("score < $2"), "{sql}");
 }
