@@ -1007,7 +1007,7 @@ let mothers_descendants: RecursiveQuerySet<Elephant> = Elephant::objects()
 
 - **`.with_max_depth(n: u32)`** — adds `AND parent.depth < $n` in the
   recursive term. When omitted, the walk runs to natural exhaustion or
-  until the always-on `CYCLE` clause fires.
+  until the always-on `CYCLE` clause fires. Calling it again replaces the depth.
 - **`CYCLE id SET is_cycle USING cycle_path`** — emitted unconditionally
   on every recursive query. Postgres marks cyclic paths and stops
   re-visiting them, so a corrupt self-FK graph never hangs. The

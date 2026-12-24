@@ -22,6 +22,15 @@
 //! [`exclude_cycle_rows`](CteQuerySet::exclude_cycle_rows), not a closure
 //! filter, because the mark is not a model field and has no `M::Fields`
 //! accessor.
+//! # Calling a builder method twice
+//! - [`RecursiveArm::join_on`] and [`cycle`](CteQuerySet::cycle) define a part
+//!   that a term has at most once, so a second call on the same term is an error.
+//! - `filter`, `order_by`, `with` and `with_recursive` accumulate. Two terms
+//!   cannot share a name.
+//! - `limit`, `offset` and [`from_cte`](CteQuerySet::from_cte) keep the last
+//!   value.
+//! - [`exclude_cycle_rows`](CteQuerySet::exclude_cycle_rows) has no further
+//!   effect.
 //! # Postgres floor
 //! `CYCLE` requires Postgres 14+; djogi targets Postgres 18+ exclusively.
 //! # Why RPITIT
@@ -280,6 +289,9 @@ impl<M: Model> RecursiveArm<M> {
     }
 
     /// Declare the recursive self-edge `t.<table_col> = cte.<cte_col>`.
+    /// # Errors
+    /// [`DjogiError::Validation`] when the arm already has a self-edge, or when
+    /// either name is not a valid identifier.
     pub fn join_on(
         mut self,
         table_col: &'static str,
@@ -376,7 +388,12 @@ impl<M: Model> CteQuerySet<M> {
         })
     }
 
-    /// Select from a previously-declared CTE term.
+    /// Select from a previously-declared CTE term. Calling it again replaces the
+    /// selection.
+    /// # Errors
+    /// [`DjogiError::Validation`] when `name` is not a valid identifier or not a
+    /// declared term, or when [`exclude_cycle_rows`](Self::exclude_cycle_rows)
+    /// was called and the term has no `CYCLE` clause.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn from_cte(mut self, name: &'static str) -> Result<Self, DjogiError> {
         validate_cte_name(name)?;
@@ -514,14 +531,14 @@ impl<M: Model> CteQuerySet<M> {
         self
     }
 
-    /// Apply `LIMIT n` to the consumer `SELECT`.
+    /// Apply `LIMIT n` to the consumer `SELECT`. Replaces any prior `limit` value.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn limit(mut self, n: u64) -> Self {
         self.consumer = self.consumer.limit(n);
         self
     }
 
-    /// Apply `OFFSET n` to the consumer `SELECT`.
+    /// Apply `OFFSET n` to the consumer `SELECT`. Replaces any prior `offset` value.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn offset(mut self, n: u64) -> Self {
         self.consumer = self.consumer.offset(n);
@@ -530,7 +547,17 @@ impl<M: Model> CteQuerySet<M> {
 }
 
 impl<M: Model + FromPgRow> CteQuerySet<M> {
-    /// Attach a Postgres `CYCLE` clause to the most-recent recursive term.
+    /// Attach a Postgres `CYCLE` clause to the most recently added term, which
+    /// must be recursive.
+    /// A term has at most one `CYCLE` clause, so list every tracked column in a
+    /// single call. When several recursive terms need one, call this after each
+    /// `with_recursive`.
+    /// # Errors
+    /// [`DjogiError::Validation`] when the term already has a `CYCLE` clause;
+    /// when there is no term, or the most recent one is not recursive; when
+    /// `cycle_columns` is empty or names a column `M` does not project; or when
+    /// the mark or path column is not a valid identifier, repeats the other, or
+    /// collides with a column of `M`.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn cycle(
         mut self,
@@ -614,7 +641,11 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
     }
 
     /// Drop cycle-marked rows from the consumer result by emitting
-    /// `WHERE NOT <mark>` on the outer consumer `SELECT`.
+    /// `WHERE NOT <mark>` on the outer consumer `SELECT`. Calling it again has no
+    /// further effect.
+    /// # Errors
+    /// [`DjogiError::Validation`] when no term was selected with
+    /// [`from_cte`](Self::from_cte), or the selected term has no `CYCLE` clause.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn exclude_cycle_rows(mut self) -> Result<Self, DjogiError> {
         let from = self.from.ok_or_else(|| {
@@ -899,7 +930,8 @@ impl<M: Model> CteQuerySet<M>
 where
     M: FromPgRow,
 {
-    /// Return the count of rows the CTE consumer would yield.
+    /// Return the number of rows the consumer `SELECT` matches. `limit`, `offset`
+    /// and `order_by` do not affect the count.
     pub fn count<'ctx>(
         self,
         ctx: &'ctx mut crate::context::DjogiContext,
@@ -921,7 +953,8 @@ where
         }
     }
 
-    /// Return whether the CTE consumer yields at least one row.
+    /// Return whether the consumer `SELECT` matches at least one row. `limit` and
+    /// `offset` do not affect the result.
     pub fn exists<'ctx>(
         self,
         ctx: &'ctx mut crate::context::DjogiContext,

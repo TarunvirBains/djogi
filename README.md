@@ -54,10 +54,14 @@ let ancestors = Category::objects()
         RecursiveArm::<Category>::referencing("ancestors")
             .join_on("id", "parent_id")?,
     )?
+    .cycle(&["id"], "is_cycle", "cycle_path")?
     .from_cte("ancestors")?
+    .exclude_cycle_rows()?
     .fetch_all(&mut ctx)
     .await?;
 ```
+
+`.cycle(...)` applies to the recursive term added just before it. A term has at most one `CYCLE` clause, so list every tracked column in one call; a second call on the same term returns `DjogiError::Validation`.
 
 When a query shape still falls outside the typed surface, the raw SQL escape hatches remain available. The point is that ordinary non-recursive and recursive CTE work no longer needs them.
 

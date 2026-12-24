@@ -146,7 +146,7 @@ use std::future::Future;
 /// Builder-bag of options that govern one
 /// [`Model::materialize_closure`](crate::model::Model::materialize_closure)
 /// call.
-/// Constructed via [`Default::default`] and tuned with the four setter
+/// Constructed via [`Default::default`] and tuned with the two setter
 /// methods. A `Default::default()`-bag walks every source row to its
 /// natural depth — the right baseline for the initial population of a
 /// closure table.
@@ -196,13 +196,14 @@ impl<Pk: ToSql + Sync + Send + 'static> Default for MaterializeClosureOptions<Pk
 }
 
 impl<Pk: ToSql + Sync + Send + 'static> MaterializeClosureOptions<Pk> {
-    /// Set the recursive-walk depth cap. See [`Self::max_depth`].
+    /// Set the recursive-walk depth cap, replacing any prior one. See [`Self::max_depth`].
     pub fn with_max_depth(mut self, n: u32) -> Self {
         self.max_depth = Some(n);
         self
     }
 
-    /// Restrict the walk to this set of source rows. See [`Self::roots`].
+    /// Restrict the walk to this set of source rows, replacing any prior set. See
+    /// [`Self::roots`].
     pub fn with_roots(mut self, ids: Vec<Pk>) -> Self {
         self.roots = Some(ids);
         self

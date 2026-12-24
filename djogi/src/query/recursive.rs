@@ -451,6 +451,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// breadcrumb that should never render more than 5 ancestors).
     /// The bound is bound as a positional `$n` parameter — the value
     /// never appears verbatim in the emitted SQL.
+    /// Calling it again replaces the depth.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn with_max_depth(mut self, n: u32) -> Self {
         self.max_depth = Some(n);
@@ -468,6 +469,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// Mutually exclusive with [`search_depth_first_by`](Self::search_depth_first_by)
     /// last call wins. Type-state would be heavy for v0.1.0; mutual
     /// exclusion is documented behaviour.
+    /// Calling it again replaces the column.
     /// `__djogi_search_seq` is macro-internal — the `__djogi_` prefix
     /// is framework-reserved (see
     /// `docs/spec/reserved-identifiers.md`), so a model field cannot
@@ -492,6 +494,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// Same auto-prepended outer `ORDER BY __djogi_search_seq`,
     /// same mutual-exclusion rule. Same `IntoSqlField` bridge as
     /// [`search_breadth_first_by`](Self::search_breadth_first_by).
+    /// Calling it again replaces the column.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn search_depth_first_by<V, S>(mut self, field: S) -> Self
     where

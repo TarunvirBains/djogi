@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `djogi::testing::connect_test_db_as_non_superuser` no longer fails when
   several tests call it at the same time.
+- `CteQuerySet::cycle(...)` returns `DjogiError::Validation` when the term
+  already has a `CYCLE` clause. The second call used to replace the first
+  without an error, so the query tracked only the second call's columns. If
+  your code calls it twice on one term, list every column in a single call
+  (#453).
 
 ## [0.1.0-alpha.18] - 2026-12-22
 
