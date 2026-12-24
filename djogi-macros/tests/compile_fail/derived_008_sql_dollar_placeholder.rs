@@ -3,7 +3,7 @@
 //!
 //! `validate_sql_surface` in `djogi-macros/src/model/derived.rs`
 //! invokes `contains_unquoted_dollar_digit` which detects a `$`
-//! followed by one or more ASCII digits at any unquoted position.
+//! followed by an ASCII digit outside strings, comments and names.
 //! `$1`, `$2`, etc. are reserved for future cross-model references
 //! and cannot appear in derived expressions in v0.1.0.
 

@@ -696,8 +696,7 @@ fn validate_sql_surface(sql: &str, span: Span) -> syn::Result<()> {
             "derived `sql` contains a `$N` placeholder token — `$1`, `$2`, ... \
              tokens are reserved for future cross-model references and \
              cannot appear in derived expressions in v0.1.0 (E_DJG_VDF_008). \
-             If a literal `$N` must appear in the output, route it through \
-             `chr(36) || '<digit>'` until proper escaping lands.",
+             To write the text `$1`, quote it as a string literal: `'$1'`",
         ));
     }
 
@@ -732,7 +731,11 @@ fn contains_unquoted_byte(sql: &str, target: u8) -> bool {
     walk_unquoted_tokens(sql).any(|tok| matches!(tok, SqlTok::Byte(b) if b == target))
 }
 
-fn contains_unquoted_dollar_digit(sql: &str) -> bool {
+/// Return `true` if `sql` contains a parameter token: a dollar sign followed
+/// by a digit, outside strings, comments and names.
+/// Only used to refuse attribute SQL at compile time. Placeholders in a query
+/// are never located this way.
+pub(super) fn contains_unquoted_dollar_digit(sql: &str) -> bool {
     let bytes = sql.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -741,20 +744,43 @@ fn contains_unquoted_dollar_digit(sql: &str) -> bool {
             i = skip_single_quoted(bytes, i);
             continue;
         }
-        // Skip dollar-quoted body. The dollar-quote tag opener has the
-        // shape `$<optional-tag>$` where `<optional-tag>` is an
-        // optional identifier-shape sequence followed by another `$`.
-        // If the opener parses cleanly, the body runs until the
-        // matching closing tag. Anything else (e.g. `$1`) falls
-        // through to the placeholder detector below.
+        // Skip a double-quoted name. A doubled quote inside it reads as two
+        // names side by side, which skips the same bytes.
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            i = (i + 1).min(bytes.len());
+            continue;
+        }
+        // Skip an unquoted name or keyword. After its first character a name
+        // may contain dollar signs, so `tenant$1` holds no parameter.
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' || !bytes[i].is_ascii() {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric()
+                    || matches!(bytes[i], b'_' | b'$')
+                    || !bytes[i].is_ascii())
+            {
+                i += 1;
+            }
+            // `E'...'` is an escape string, not a name followed by a string.
+            if matches!(&bytes[start..i], b"E" | b"e") && bytes.get(i) == Some(&b'\'') {
+                i = skip_escape_string(bytes, i);
+            }
+            continue;
+        }
         if bytes[i] == b'$' {
+            // A dollar-quote tag cannot start with a digit, so this is a
+            // parameter.
+            if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+                return true;
+            }
+            // Skip a dollar-quoted body, up to its matching closing tag.
             if let Some((tag_len, body_start)) = parse_dollar_open(bytes, i) {
                 i = skip_dollar_body(bytes, body_start, &bytes[i..i + tag_len]);
                 continue;
-            }
-            // Detect `$N` — `$` followed by one or more ASCII digits.
-            if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-                return true;
             }
         }
         // Skip `--`-style line comment.
@@ -764,18 +790,42 @@ fn contains_unquoted_dollar_digit(sql: &str) -> bool {
             }
             continue;
         }
-        // Skip `/* ... */`-style block comment.
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        // Skip a block comment. PostgreSQL nests them.
+        if bytes[i..].starts_with(b"/*") {
+            let mut depth = 1_usize;
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
-            i = (i + 2).min(bytes.len());
             continue;
         }
         i += 1;
     }
     false
+}
+
+/// Skip an `E'...'` escape string. `start` is the index of its opening quote.
+/// Returns the index past the closing quote. A backslash protects the byte
+/// after it, and a doubled quote is an embedded quote.
+fn skip_escape_string(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\'' if bytes.get(i + 1) == Some(&b'\'') => i += 2,
+            b'\'' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
 }
 
 fn leading_keyword(sql: &str) -> Option<String> {
@@ -1547,6 +1597,47 @@ mod tests {
             struct M { f: i32 }
         });
         assert!(msg.contains("E_DJG_VDF_007"), "got: {msg}");
+    }
+
+    #[test]
+    fn dollar_digit_scan_accepts_text_and_names() {
+        for sql in [
+            "tenant$1.settings",
+            "\"tenant$1\".settings",
+            "score::tenant$1.points",
+            "_$1",
+            "é$1",
+            "'$1'",
+            "'it''s $1'",
+            "$tag$ $1 $tag$",
+            "$$ $1 $$",
+            "-- $1\nscore",
+            "/* $1 */ score",
+            "payload #>> '{$1}'",
+            "E'it\\'s $1'",
+            "e'a''b\\' $1'",
+            "/* a /* b */ $1 */ score",
+        ] {
+            assert!(!contains_unquoted_dollar_digit(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn dollar_digit_scan_finds_parameter_tokens() {
+        for sql in [
+            "$1",
+            "score+$12",
+            "($1)",
+            "1$1",
+            "$1$1",
+            "'a' || $1",
+            "\"tenant$1\".rank + $2",
+            "tenant$1.rank + $2",
+            "E'\\'' || $1",
+            "/* a /* b */ c */ $1",
+        ] {
+            assert!(contains_unquoted_dollar_digit(sql), "{sql}");
+        }
     }
 
     #[test]

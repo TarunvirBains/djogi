@@ -330,7 +330,8 @@ Validations performed at parse time:
 3. **Reserved `$N` placeholders.** Any token consisting of a literal
    `$` byte followed by one or more ASCII digit bytes is reserved
    for future cross-model references and rejects at parse time with
-   [E_DJG_VDF_008](#error-taxonomy). The grammar locks now even
+   [E_DJG_VDF_008](#error-taxonomy). Strings, comments and names
+   that contain the same bytes are accepted. The grammar locks now even
    though execution is deferred; see
    [Reserved syntax: `$N`](#reserved-syntax-n).
 4. **Aggregate / window function rejection (best-effort guard).**
@@ -1295,14 +1296,14 @@ at this phase and rejects at parse time with
 [E_DJG_VDF_008](#error-taxonomy).
 
 The reservation locks the grammar for a future cross-model
-reference feature that has not been designed yet. Reserving the
-syntax now prevents an adopter from writing a literal `$1` (e.g., as
-part of a JSONB path) and expecting the framework to render it
-verbatim; when the feature lands, that expectation would break.
+reference feature that has not been designed yet.
 
-The error message points adopters at the tracking issue and
-suggests escape patterns (use `chr(36) || '1'` if a literal `$1`
-must appear in the output, until proper escaping lands).
+Only the bare token is reserved. A string literal such as `'$1'`, a
+JSONB path such as `'{$1}'`, a comment, and a name that contains a
+dollar sign, such as the schema in `tenant$1.settings`, are accepted
+and reach PostgreSQL exactly as written, including when the visage is
+an arm of a set operation. The error message says to quote `$1` when
+it is meant as text.
 
 Cross-model references, when designed:
 
@@ -2158,49 +2159,49 @@ debt the framework's docs convention exists to prevent.
 
 - `compile_pass`: consignment-shaped fixture, single-derived-field
   visage, multi-scope shared derived
-  (`phase85_derived_fields.rs`); fallibility-shape variant
+  (`derived_fields.rs`); fallibility-shape variant
   exercising the syntactic-tail `?` lift
-  (`phase85_derived_fields_fallible.rs`); restored
+  (`derived_fields_fallible.rs`); restored
   `DjogiVisage::Model` associated-type contract
-  (`phase85_derived_visage_model_assoc.rs`) — pins the spec's
+  (`derived_visage_model_assoc.rs`) — pins the spec's
   `<V::Model as Model>::table_name()` ergonomics across every
   emitted visage scope.
 - `compile_fail`: one fixture per `E_DJG_VDF_*` macro-time error,
   with span-anchored expected diagnostic. The shipped inventory:
-  - `phase85_derived_001_missing_required_key.rs` — E_DJG_VDF_001
+  - `derived_001_missing_required_key.rs` — E_DJG_VDF_001
     (missing required `name` key, anchored at attribute span).
-  - `phase85_derived_002_column_collision.rs` — E_DJG_VDF_002
+  - `derived_002_column_collision.rs` — E_DJG_VDF_002
     (collision against an exposed model column in any overlapping
     scope; anchored at `name = ...` token).
-  - `phase85_derived_003_derived_collision.rs` — E_DJG_VDF_003
+  - `derived_003_derived_collision.rs` — E_DJG_VDF_003
     (collision between two derived `name`s in an overlapping scope;
     anchored at the second declaration).
-  - `phase85_derived_004_name_shape_too_long.rs` — E_DJG_VDF_004
+  - `derived_004_name_shape_too_long.rs` — E_DJG_VDF_004
     (length cap; complement of the parser-side unit tests covering
     leading byte / body byte rules).
-  - `phase85_derived_005_djogi_prefix.rs` — E_DJG_VDF_005
+  - `derived_005_djogi_prefix.rs` — E_DJG_VDF_005
     (framework-reserved `__djogi_` prefix).
-  - `phase85_derived_006_unknown_scope.rs` — E_DJG_VDF_006
+  - `derived_006_unknown_scope.rs` — E_DJG_VDF_006
     (unknown scope identifier in `scopes = [...]`).
-  - `phase85_derived_007_sql_statement_separator.rs` —
+  - `derived_007_sql_statement_separator.rs` —
     E_DJG_VDF_007 (statement-separator arm; the leading
     DDL/DML-keyword arm shares the same diagnostic surface and is
     covered by parser-side unit tests).
-  - `phase85_derived_008_sql_dollar_placeholder.rs` —
+  - `derived_008_sql_dollar_placeholder.rs` —
     E_DJG_VDF_008 (`$N` placeholder reservation).
-  - `phase85_derived_009_sql_aggregate_keyword.rs` —
+  - `derived_009_sql_aggregate_keyword.rs` —
     E_DJG_VDF_009 (aggregate / window guard).
-  - `phase85_derived_relation_form_overlap.rs` — E_DJG_VDF_010
+  - `derived_relation_form_overlap.rs` — E_DJG_VDF_010
     (relation-form / derived overlap in the same scope).
-  - `phase85_derived_012_name_uppercase_byte.rs` —
+  - `derived_012_name_uppercase_byte.rs` —
     E_DJG_VDF_012 (uppercase byte in `name`).
-  - `phase85_derived_013_duplicate_scope.rs` — E_DJG_VDF_013
+  - `derived_013_duplicate_scope.rs` — E_DJG_VDF_013
     (per-list duplicate scope identifier).
-  - `phase85_derived_014_reserved_keyword_name.rs` —
+  - `derived_014_reserved_keyword_name.rs` —
     E_DJG_VDF_014 (Postgres reserved keyword as `name`).
-  - `phase85_derived_015_pk_none_host.rs` — E_DJG_VDF_015
+  - `derived_015_pk_none_host.rs` — E_DJG_VDF_015
     (`#[derived(...)]` on a `pk = None` host model).
-  - `phase85_derived_partial_eq_required.rs` — E_DJG_VDF_016
+  - `derived_partial_eq_required.rs` — E_DJG_VDF_016
     (derived `ty` lacks `PartialEq`; diagnostic anchored at the
     macro-emitted impl block, not the inner `!=` token).
 - `compile_fail`: **Tier-1 accessor exclusion pin.** Visage with a
@@ -2208,7 +2209,7 @@ debt the framework's docs convention exists to prevent.
   Expected diagnostic: rustc's "no method named `<derived>`" error
   surfacing from `{Visage}Fields`. Pin the message stem; the rest
   may drift across rustc versions
-  (`phase85_derived_tier1_accessor_excluded.rs`).
+  (`derived_tier1_accessor_excluded.rs`).
 - E_DJG_VDF_011 is reserved for Tier 2 (peer-projection cluster);
   no Tier-1 fixture exists because the diagnostic is not yet
   emitted by the macro. The fixture lands alongside the
