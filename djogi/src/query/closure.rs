@@ -1195,6 +1195,7 @@ mod tests {
             ])
             .with_roots(vec![HeerId::from_i64(3).unwrap()])
             .with_max_depth(5)
+            .with_max_depth(2)
             .with_max_depth(3);
         assert_eq!(opts.max_depth, Some(3));
         let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts);

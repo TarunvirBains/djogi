@@ -1371,7 +1371,7 @@ mod tests {
 
     #[test]
     fn with_max_depth_keeps_the_last_value() {
-        let qs = root().with_max_depth(5).with_max_depth(3);
+        let qs = root().with_max_depth(5).with_max_depth(2).with_max_depth(3);
         assert_eq!(qs.max_depth, Some(3));
         let acc = build_recursive_select(qs).expect("recursive select");
         assert_eq!(acc.bind_count(), 2, "root id + one depth: {}", acc.sql());

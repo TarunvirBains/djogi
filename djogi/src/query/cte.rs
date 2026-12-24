@@ -532,6 +532,7 @@ impl<M: Model> CteQuerySet<M> {
     }
 
     /// Apply `LIMIT n` to the consumer `SELECT`. Replaces any prior `limit` value.
+    /// Panics if `n > i64::MAX`, like [`QuerySet::limit`].
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn limit(mut self, n: u64) -> Self {
         self.consumer = self.consumer.limit(n);
@@ -539,6 +540,7 @@ impl<M: Model> CteQuerySet<M> {
     }
 
     /// Apply `OFFSET n` to the consumer `SELECT`. Replaces any prior `offset` value.
+    /// Panics if `n > i64::MAX`, like [`QuerySet::offset`].
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn offset(mut self, n: u64) -> Self {
         self.consumer = self.consumer.offset(n);
@@ -628,7 +630,7 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
         }
         if last.cycle.is_some() {
             return Err(DjogiError::Validation(format!(
-                "cycle(...) called twice on CTE term {:?} — a recursive term has at most one CYCLE clause; list every tracked column in a single cycle(...) call",
+                "cycle(...) called twice on CTE term {:?} — a recursive term has at most one CYCLE clause; list every tracked column in a single cycle(...) call, made before the next term is added",
                 last.name
             )));
         }
@@ -1740,9 +1742,11 @@ mod tests {
             .limit(5)
             .offset(10)
             .limit(2)
-            .offset(4);
-        assert_eq!(cte.consumer.limit, Some(2));
-        assert_eq!(cte.consumer.offset, Some(4));
+            .offset(4)
+            .limit(3)
+            .offset(6);
+        assert_eq!(cte.consumer.limit, Some(3));
+        assert_eq!(cte.consumer.offset, Some(6));
         let sql = cte.render_cte_sql_for_testing().expect("render");
         assert_eq!(sql.matches(" LIMIT ").count(), 1, "{sql}");
         assert_eq!(sql.matches(" OFFSET ").count(), 1, "{sql}");
@@ -1831,6 +1835,19 @@ mod tests {
         let sql = acc.sql();
         assert_eq!(acc.bind_count(), 0, "{sql}");
         assert!(!sql.contains(" ORDER BY "), "{sql}");
+    }
+
+    #[test]
+    fn cte_exists_ignores_limit_and_offset() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .limit(2)
+            .offset(4);
+        let acc = build_cte_exists(&cte).expect("exists build");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 0, "{sql}");
+        assert!(sql.ends_with(" SELECT 1 FROM walk LIMIT 1)"), "{sql}");
     }
 
     #[test]
