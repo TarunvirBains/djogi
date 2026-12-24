@@ -2861,8 +2861,9 @@ fn pick_enum_variant_anchor(
 /// Severity ladder: `NoOp` < `Additive` < `Reversible` <
 /// `Destructive` < `Lossy` < `Unsupported`. `PkTypeFlip` is
 /// orthogonal: when present, it wins as the headline classification,
-/// but it carries `co_destructive` / `co_lossy` flags so co-existing
-/// destructive or lossy ops still surface to the runner gate.
+/// and it carries `co_destructive` / `co_lossy` flags that record
+/// co-existing destructive or lossy ops. Compose refuses such a delta,
+/// because a primary key change composes alone.
 /// `Unsupported` always wins, even over `PkTypeFlip`, because an
 /// unsupported transition has no executable plan at all.
 /// `AddColumn` is classified per the column's actual shape:
@@ -2954,11 +2955,11 @@ fn classify(ops: &[SchemaOperation]) -> Classification {
         )
     });
 
-    // PkTypeFlip is orthogonal — surface co-flags so the gate logic
-    // can still apply destructive / lossy semantics. Compute each
-    // flag independently: a list with only Lossy ops must not also
-    // claim co_destructive, and a list with only Destructive ops
-    // must not claim co_lossy.
+    // PkTypeFlip is orthogonal — record co-flags so the classification
+    // still shows destructive / lossy operations beside the flip.
+    // Compute each flag independently: a list with only Lossy ops must
+    // not also claim co_destructive, and a list with only Destructive
+    // ops must not claim co_lossy.
     if has_pk_flip {
         let mut co_destructive = false;
         let mut co_lossy = false;
