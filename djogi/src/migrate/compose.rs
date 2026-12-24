@@ -8984,4 +8984,426 @@ mod tests {
         assert!(staged.requires_out_of_transaction);
         cleanup_workspace(&work);
     }
+
+    /// Artifacts compose writes for a primary key change composed on its
+    /// own, pinned by digest so that any change to them is deliberate.
+    mod primary_key_change_output {
+        use super::*;
+        use crate::migrate::diff::PkFlipJoinTableOption;
+        use crate::migrate::schema::{
+            ForeignKeySchema, OnDeleteSchema, PartitionSchema, RelationKindSchema,
+        };
+
+        const APP: &str = "catalog";
+
+        fn bucket() -> BucketKey {
+            BucketKey {
+                database: "main".to_string(),
+                app: APP.to_string(),
+            }
+        }
+
+        /// The framework `id` column as the projection renders it for each
+        /// primary key kind.
+        fn id_column(kind: &PkKindSchema) -> ColumnSchema {
+            let (sql_type, default_sql) = match kind {
+                PkKindSchema::HeerId => ("BIGINT", "heerid_next()"),
+                PkKindSchema::HeerIdRecencyBiased => ("BIGINT", "heerid_next_desc()"),
+                PkKindSchema::RanjId => ("UUID", "ranjid_next()"),
+                PkKindSchema::RanjIdRecencyBiased => ("UUID", "ranjid_next_desc()"),
+                other => panic!("not a flippable kind: {other:?}"),
+            };
+            ColumnSchema {
+                default_sql: Some(default_sql.to_string()),
+                ..col("id", sql_type, false)
+            }
+        }
+
+        fn fk_column(name: &str, target: &str, nullable: bool) -> ColumnSchema {
+            ColumnSchema {
+                foreign_key: Some(ForeignKeySchema {
+                    deferrable: false,
+                    initially_deferred: false,
+                    on_delete: OnDeleteSchema::Restrict,
+                    ref_column: "id".to_string(),
+                    ref_table: target.to_string(),
+                }),
+                on_delete: Some(OnDeleteSchema::Restrict),
+                relation_kind: Some(RelationKindSchema::ForeignKey),
+                ..col(name, "BIGINT", nullable)
+            }
+        }
+
+        fn table(name: &str, kind: PkKindSchema, mut extra: Vec<ColumnSchema>) -> TableSchema {
+            let mut columns = vec![id_column(&kind)];
+            columns.append(&mut extra);
+            TableSchema {
+                app: Some(APP.to_string()),
+                columns,
+                exclusion_constraints: Vec::new(),
+                fts: None,
+                is_through: false,
+                moved_from_app: None,
+                partition: None,
+                primary_key: PrimaryKeySchema {
+                    columns: vec!["id".to_string()],
+                    kind,
+                },
+                rationale: None,
+                renamed_from: None,
+                rls_enabled: false,
+                table: name.to_string(),
+                table_comment: None,
+                storage_params: None,
+                tablespace: None,
+                tenant_key: None,
+            }
+        }
+
+        fn schema(tables: Vec<TableSchema>) -> AppliedSchema {
+            AppliedSchema {
+                djogi_version: "0.1.0".to_string(),
+                enums: BTreeMap::new(),
+                format_version: SNAPSHOT_FORMAT_VERSION.to_string(),
+                generated_at: "2026-12-22T00:00:00Z".to_string(),
+                indexes: Vec::new(),
+                models: tables.into_iter().map(|t| (t.table.clone(), t)).collect(),
+                registered_apps: vec![APP.to_string()],
+            }
+        }
+
+        /// One primary-key-change-only shape: the schema before and after,
+        /// and the join-table layout the CLI would pass from `Djogi.toml`.
+        struct Shape {
+            name: &'static str,
+            before: AppliedSchema,
+            after: AppliedSchema,
+            option: PkFlipJoinTableOption,
+        }
+
+        fn shapes() -> Vec<Shape> {
+            use PkKindSchema::{HeerId, HeerIdRecencyBiased, RanjId, RanjIdRecencyBiased};
+            let authors =
+                |kind: PkKindSchema| table("authors", kind, vec![col("name", "TEXT", false)]);
+            let books = || {
+                table(
+                    "books",
+                    HeerId,
+                    vec![fk_column("author_id", "authors", false)],
+                )
+            };
+            let nodes = |kind: PkKindSchema| {
+                table("nodes", kind, vec![fk_column("parent_id", "nodes", true)])
+            };
+            let cyc_a =
+                |kind: PkKindSchema| table("cyc_a", kind, vec![fk_column("b_id", "cyc_b", true)]);
+            let cyc_b = || table("cyc_b", HeerId, vec![fk_column("a_id", "cyc_a", true)]);
+            let through = |name: &str, left: (&str, &str), right: (&str, &str)| TableSchema {
+                is_through: true,
+                ..table(
+                    name,
+                    HeerId,
+                    vec![
+                        fk_column(left.0, left.1, false),
+                        fk_column(right.0, right.1, false),
+                    ],
+                )
+            };
+            let posts = || table("posts", HeerId, vec![col("title", "TEXT", false)]);
+            let tags = |kind: PkKindSchema| table("tags", kind, vec![col("label", "TEXT", false)]);
+            let jt_parent = |name: &str, kind: PkKindSchema| table(name, kind, Vec::new());
+            let events = |kind: PkKindSchema| TableSchema {
+                partition: Some(PartitionSchema::Range {
+                    column: "ts".to_string(),
+                }),
+                ..table(
+                    "p_events",
+                    kind,
+                    vec![
+                        col("ts", "TIMESTAMPTZ", false),
+                        col("payload", "TEXT", true),
+                    ],
+                )
+            };
+            let cross = |kind: PkKindSchema| {
+                schema(vec![
+                    jt_parent("jt_books", kind.clone()),
+                    jt_parent("jt_tags", kind),
+                    through(
+                        "jt_book_tags",
+                        ("book_id", "jt_books"),
+                        ("tag_id", "jt_tags"),
+                    ),
+                ])
+            };
+            let a = PkFlipJoinTableOption::OptionA;
+            vec![
+                Shape {
+                    name: "single_heer_asc_to_desc",
+                    before: schema(vec![authors(HeerId)]),
+                    after: schema(vec![authors(HeerIdRecencyBiased)]),
+                    option: a,
+                },
+                Shape {
+                    name: "single_heer_desc_to_asc",
+                    before: schema(vec![authors(HeerIdRecencyBiased)]),
+                    after: schema(vec![authors(HeerId)]),
+                    option: a,
+                },
+                Shape {
+                    name: "single_ranj_asc_to_desc",
+                    before: schema(vec![table(
+                        "badges",
+                        RanjId,
+                        vec![col("label", "TEXT", false)],
+                    )]),
+                    after: schema(vec![table(
+                        "badges",
+                        RanjIdRecencyBiased,
+                        vec![col("label", "TEXT", false)],
+                    )]),
+                    option: a,
+                },
+                Shape {
+                    name: "parent_with_child",
+                    before: schema(vec![authors(HeerId), books()]),
+                    after: schema(vec![authors(HeerIdRecencyBiased), books()]),
+                    option: a,
+                },
+                Shape {
+                    name: "two_unrelated_parents",
+                    before: schema(vec![authors(HeerId), tags(HeerId)]),
+                    after: schema(vec![
+                        authors(HeerIdRecencyBiased),
+                        tags(HeerIdRecencyBiased),
+                    ]),
+                    option: a,
+                },
+                Shape {
+                    name: "self_reference",
+                    before: schema(vec![nodes(HeerId)]),
+                    after: schema(vec![nodes(HeerIdRecencyBiased)]),
+                    option: a,
+                },
+                Shape {
+                    name: "cycle",
+                    before: schema(vec![cyc_a(HeerId), cyc_b()]),
+                    after: schema(vec![cyc_a(HeerIdRecencyBiased), cyc_b()]),
+                    option: a,
+                },
+                Shape {
+                    name: "join_table_one_flipping_parent",
+                    before: schema(vec![
+                        posts(),
+                        tags(HeerId),
+                        through("post_tags", ("post_id", "posts"), ("tag_id", "tags")),
+                    ]),
+                    after: schema(vec![
+                        posts(),
+                        tags(HeerIdRecencyBiased),
+                        through("post_tags", ("post_id", "posts"), ("tag_id", "tags")),
+                    ]),
+                    option: a,
+                },
+                Shape {
+                    name: "cross_flipping_join_option_a",
+                    before: cross(HeerId),
+                    after: cross(HeerIdRecencyBiased),
+                    option: a,
+                },
+                Shape {
+                    name: "cross_flipping_join_option_b",
+                    before: cross(HeerId),
+                    after: cross(HeerIdRecencyBiased),
+                    option: PkFlipJoinTableOption::OptionB,
+                },
+                Shape {
+                    name: "partitioned_parent",
+                    before: schema(vec![events(HeerId)]),
+                    after: schema(vec![events(HeerIdRecencyBiased)]),
+                    option: a,
+                },
+            ]
+        }
+
+        fn digest(text: &str) -> String {
+            compute_checksum([text])
+        }
+
+        /// Compose `shape` into a fresh workspace and return
+        /// `(up.sql, down.sql, replay plan, checksum_up, checksum_down)`.
+        fn compose_shape(shape: &Shape) -> (String, String, String, String, Option<String>) {
+            let work = temp_workspace(shape.name);
+            let guard = lock_for(&work);
+            let models = BTreeMap::from([(bucket(), shape.after.clone())]);
+            let snapshots = BTreeMap::from([(bucket(), shape.before.clone())]);
+            let apps = [AppLifecycle {
+                label: APP.to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            }];
+            let report = compose(ComposeRequest {
+                workspace_root: &work,
+                models: &models,
+                snapshots: &snapshots,
+                apps: &apps,
+                name: shape.name,
+                allow_destructive: false,
+                force_overwrite: false,
+                now: OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_000),
+                _guard: &guard,
+                pk_flip_join_table_option: Some(shape.option),
+                skip_phase_zero_auto_emit: false,
+            })
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{}: a primary key change alone must compose: {e}",
+                    shape.name
+                )
+            });
+            assert_eq!(report.composed_buckets.len(), 1, "{}", shape.name);
+            let composed = &report.composed_buckets[0];
+            let up = common::read_workspace_file_to_string(&work, &composed.up_sql_path)
+                .expect("up.sql");
+            let down = common::read_workspace_file_to_string(&work, &composed.down_sql_path)
+                .expect("down.sql");
+            let plan = common::read_workspace_file_to_string(&work, &composed.replay_plan_path)
+                .expect("replay plan");
+            let pending = load_pending(&composed.pending_json_path).expect("pending plan");
+            drop(guard);
+            cleanup_workspace(&work);
+            (up, down, plan, pending.checksum_up, pending.checksum_down)
+        }
+
+        /// `(shape, up.sql, down.sql, replay plan, checksum_up, checksum_down)`.
+        /// The first three are `compute_checksum` digests of the file text.
+        type Pinned = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+        );
+        const EXPECTED: [Pinned; 11] = [
+            (
+                "single_heer_asc_to_desc",
+                "V1:68e1c30f276bfb620c9e5831151205b54e8306cf1427db1d3c3f04106fd6d857",
+                "V1:b1a484b8734b20359dae92bb65e96ed73acece84d7634ed31791e80e4d7f74a0",
+                "V1:05f676bc10789a8e0a97fcf1ad3b64d07cd1ca45069d53da675a63c7184b140a",
+                "V1:2cd92912f60059ec761a086cd6a26a9ba8ca0097281c87fbe954f2b160477722",
+                Some("V1:a8fb48d77615f36eddc3c0000b79cdadee9d5fe136611609f389419a65aa50dd"),
+            ),
+            (
+                "single_heer_desc_to_asc",
+                "V1:e5bb1cf4937c323a9c59e44eec1faf0d3937d0449481c1a028a5664e9f2c2d6d",
+                "V1:65adb1ea9233edc8b7492b94e5d5160d8eaf3c620bf9fa0653e9b5f3110a07c5",
+                "V1:158661d2fe8485edeca938cac18f84abc419f5b118e6609fbcd435ce0850dde7",
+                "V1:97fb26c5eaf7e9be7a0c004cd9395a1a363b616b9a9b1c2dd3e903b5bc3a1950",
+                Some("V1:a8fb48d77615f36eddc3c0000b79cdadee9d5fe136611609f389419a65aa50dd"),
+            ),
+            (
+                "single_ranj_asc_to_desc",
+                "V1:27bc075c2627d83ad52a874780cae743ee4e1bab4627207b7da7054d87c7edcc",
+                "V1:75031b2001f3661095c5c2b640728571dc6ed245740ba78dc98806db3a982120",
+                "V1:7763553aea68bb7b2a06407c53a51334455d994483eeb2088e5de19757a8b07b",
+                "V1:4a95cf7211ce3ef8ddf1951bc5903d1dea4b44afe981e32b9a7ce18c0b4f62e5",
+                Some("V1:134b907e3d52f75d1c0e8fa72dca39ab44d32cdc614254a2278ef25972daf73d"),
+            ),
+            (
+                "parent_with_child",
+                "V1:9310dbb8527ba3f1d9fb77d7cd564d586aa236c1a00c837f7285916ef7367430",
+                "V1:09e315c3dbc5a791a8856675ac6f86669118181d929649f3383471d95a6ec3a9",
+                "V1:6c2f5101987cda9bb4a29cb4f3a219177c0dddd963cfe80754d80f1564752c25",
+                "V1:f90d1fa9d28b29ade8939d546c9c93626a40cb6cc2948df88c1884428e8db37c",
+                Some("V1:5f748358202921d072b4b2498ac274127c7a74b2967b17c80fc1653e161f7332"),
+            ),
+            (
+                "two_unrelated_parents",
+                "V1:afbeb3e5ad1aa45a7b2cc6f3428d0b81908d9ec6bc6e39b908b16a445b2fdaeb",
+                "V1:00a64ed4219b6713963e280cf93226fad21821f5dd1e31e696763c43b366b4f9",
+                "V1:293cc18c0ee7bf2f0ef807e2e38925adab5a2bcafecfb4759c6e70f0197f2d44",
+                "V1:e29177755a0c71aae313dc93eb727355f87462b88ddae26494269df3820cefcc",
+                Some("V1:c39d99578ee4ec26a42b809d47a3a831d7d885808c1c6fa01f2f43f330485e69"),
+            ),
+            (
+                "self_reference",
+                "V1:3c6906d393da20e1387d37f2a1f49cadba8bcecd545d70e77bf30b50e5d21b8b",
+                "V1:a64a7e109c1183a67d8e1d82aa726a38d939f0e4b58e647523485f68b54276a5",
+                "V1:c86e402499c8115b34b58c5c3f8058ecb31027c3a05781414b77284cc6149951",
+                "V1:351a361d58444166f1a66ea56c38bc937fa8b093f2115df570c98905a303f8bc",
+                Some("V1:7b10ac52ec1483459064b83a87527767c9c4f4f89de9a44c1cced23d14f3c3de"),
+            ),
+            (
+                "cycle",
+                "V1:3549c74bac375acfc05344c577c2a2a255a10e59115d2e6463589fc4648bf8dc",
+                "V1:f96e567913a1e5bd3cfb5ce4cd7f3e5b4220b3e81eccb65947bda47367512485",
+                "V1:8777e8b34b3d76f89ed539f3e7fbed1f19789c7c59876e5c71b77c4285c8cc36",
+                "V1:82bd7216903d4e0fd9612c1f9449e4cedda2101913caa0ff354bc38836a712c8",
+                Some("V1:b4807907388258bec15b8b3a2f48988a8540c8fbbfff7fe664717874300ec4ca"),
+            ),
+            (
+                "join_table_one_flipping_parent",
+                "V1:078e3cb22dd1e6e3f71c9a363533d51749a87dff9a93aede3f9bb797d3ec9891",
+                "V1:2e856682de5b88011ebc94da64cf6672ea7ec38ae768e43351de5a48ee4fd696",
+                "V1:1e40596fa309d6461c98ac9017dbba8593fc7eac30d37218795efed59c0c4f30",
+                "V1:cb013e8f92a0295e9b161ebf341847612324e4e5e6c411bdcd2a34c87cab32e7",
+                Some("V1:196958b073d5533d4fe9fb98eaaba80edc7f10d9a729b9f03e88a64024b10bc8"),
+            ),
+            (
+                "cross_flipping_join_option_a",
+                "V1:388ff27067e2d36c6b367669f9bc4bdcc0f50572e2103ef2a3258417310bffef",
+                "V1:fdc792d31eff807018901ae1e5b38fc823e830d00fdb502742508014ed55f51b",
+                "V1:4712b05a3fa7eac7f13c3b4e1b86d386f5a27ce2a857ac8b8064c6ffbe9b7e83",
+                "V1:65f74b3206936bf88f6d760926090c48d2409c9f546a2b174c29dd2dcb72aafa",
+                Some("V1:d11e61b44f971c61fbcd066cfed2b1effe9bb0364e9c61c41f33bc407ea57199"),
+            ),
+            (
+                "cross_flipping_join_option_b",
+                "V1:5d61bbec41387ff286460b51d1ec0f03475febc6681960cb344d383709960ce1",
+                "V1:50e04bf705c2684d83c0305466adc26bd49dd1cb4bff6fcb6c5259e94472e2a1",
+                "V1:e7777fb25a24fb513df34609ca34d2cdcbf5a334e6f179a99386496ed2847f96",
+                "V1:c266c9368cc986d2266b725f53df0da8ce30eaced071dfcd0f9e8684fb16f4b1",
+                Some("V1:b9ecbc8d74d4d8b0c5a2279b531b09871d3b106a052ddbdcb752399be7fd3445"),
+            ),
+            (
+                "partitioned_parent",
+                "V1:dd6a38f8063b656d12b8dd37132bd1e2d830baf3b1f93baf24cd7d95cf3692c7",
+                "V1:03277143e37b1c4cebc586890bd072cbc8b81795de91b7bf592ecaca837c65af",
+                "V1:439172ab8e34c10639198f60ddb959f1e61868bf871973cc6403d102f3e54672",
+                "V1:a19b27b580c783c99203e95464c18f7febd9d49c6973e4d53496eadd24c1ad73",
+                Some("V1:cc37ed0c27c14c6e064ca28a73ec4d35fd7edb594273c7a2d8964496a9b5267e"),
+            ),
+        ];
+
+        #[test]
+        fn primary_key_change_alone_composes_to_the_pinned_artifacts() {
+            let shapes = shapes();
+            assert_eq!(shapes.len(), EXPECTED.len());
+            for (shape, expected) in shapes.iter().zip(EXPECTED) {
+                assert_eq!(shape.name, expected.0);
+                let (up, down, plan, checksum_up, checksum_down) = compose_shape(shape);
+                let actual = (
+                    digest(&up),
+                    digest(&down),
+                    digest(&plan),
+                    checksum_up,
+                    checksum_down,
+                );
+                let pinned = (
+                    expected.1.to_string(),
+                    expected.2.to_string(),
+                    expected.3.to_string(),
+                    expected.4.to_string(),
+                    expected.5.map(str::to_string),
+                );
+                assert_eq!(
+                    actual, pinned,
+                    "{}: compose output changed\n--- up.sql\n{up}\n--- replay plan\n{plan}",
+                    shape.name
+                );
+            }
+        }
+    }
 }
