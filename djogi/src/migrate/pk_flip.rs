@@ -244,6 +244,22 @@ pub(crate) fn refuse_flip_with_other_operations(delta: &SchemaDelta) -> Result<(
         .map(|group| format!("`{}`", group.parent_table))
         .collect::<Vec<_>>()
         .join(", ");
+    // Compose repeats these two operations for as long as their annotation
+    // stays in the models, so the order of the two migrations matters.
+    let repeats = delta.operations.iter().any(|op| {
+        matches!(
+            op,
+            SchemaOperation::RenameApp { .. } | SchemaOperation::MoveModelBetweenApps { .. }
+        )
+    });
+    let order = if repeats {
+        ". Put the primary key change first: `renamed_from` and `moved_from_app` make later \
+         composes repeat the rename or the move. After an applied rename, remove `renamed_from`; \
+         after an applied move, see \"PK-type flip migrations\" in the migrations guide before \
+         you remove `moved_from_app`"
+    } else {
+        ""
+    };
     Err(SqlEmitError::Unsupported {
         reason: format!(
             "the primary key of {tables} changes, and a primary key change is applied as \
@@ -251,7 +267,7 @@ pub(crate) fn refuse_flip_with_other_operations(delta: &SchemaDelta) -> Result<(
              that cannot carry other changes, but this migration also contains: {others}. \
              Compose the primary key change and the other changes as separate migrations: \
              keep only one of the two in the models, compose and apply it, then restore \
-             the rest and compose again",
+             the rest and compose again{order}",
             others = others.join("; "),
         ),
     })

@@ -8948,6 +8948,7 @@ mod tests {
                     assert!(reason.contains("AddColumn authors.nickname"), "{reason}");
                     assert!(!reason.contains("AlterColumn authors.id"), "{reason}");
                     assert!(reason.contains("separate migrations"), "{reason}");
+                    assert!(!reason.contains("renamed_from"), "{reason}");
                 }
                 other => panic!("expected UnsupportedDelta, got {other}"),
             }
@@ -9178,6 +9179,281 @@ mod tests {
             !common::workspace_path_exists(&work, "target"),
             "no pending artifacts"
         );
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_after_an_applied_app_rename_needs_the_annotation_removed() {
+        let state = |app: &str, kind: PkKindSchema| {
+            let bucket = BucketKey {
+                database: "main".into(),
+                app: app.into(),
+            };
+            let authors = TableSchema {
+                app: Some(app.to_string()),
+                ..flip_table("authors", kind)
+            };
+            let schema = flip_schema(&bucket, vec![authors], Vec::new());
+            BTreeMap::from([(bucket, schema)])
+        };
+        let catalog = |renamed_from: Option<&str>| {
+            [AppLifecycle {
+                label: "catalog".to_string(),
+                database: "main".to_string(),
+                renamed_from: renamed_from.map(str::to_string),
+                tombstone: false,
+            }]
+        };
+        let models = state("catalog", PkKindSchema::HeerIdRecencyBiased);
+        let annotated = catalog(Some("catalog_old"));
+        let cleared = catalog(None);
+
+        // The rename is applied: only the new label has a snapshot.
+        let work = temp_workspace("flip-after-applied-rename");
+        let guard = lock_for(&work);
+        let renamed = state("catalog", PkKindSchema::HeerId);
+        let err = compose(compose_request(
+            &work, &guard, &models, &renamed, &annotated, "flip", true,
+        ))
+        .expect_err("the annotation repeats the rename");
+        match err {
+            ComposeError::UnsupportedDelta { reason, .. } => {
+                assert!(
+                    reason.contains("RenameApp catalog_old -> catalog"),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains("Put the primary key change first"),
+                    "{reason}"
+                );
+                assert!(reason.contains("remove `renamed_from`"), "{reason}");
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+        let report = compose(compose_request(
+            &work, &guard, &models, &renamed, &cleared, "flip", true,
+        ))
+        .expect("composes once the annotation is gone");
+        assert!(matches!(
+            report.composed_buckets[0].classification,
+            Classification::PkTypeFlip { .. }
+        ));
+        drop(guard);
+        cleanup_workspace(&work);
+
+        // The other order: the key change is applied under the old label.
+        let work = temp_workspace("rename-after-applied-flip");
+        let guard = lock_for(&work);
+        let flipped = state("catalog_old", PkKindSchema::HeerIdRecencyBiased);
+        let report = compose(compose_request(
+            &work, &guard, &models, &flipped, &annotated, "rename", true,
+        ))
+        .expect("the rename composes after the primary key change");
+        assert_eq!(report.composed_buckets.len(), 1);
+        drop(guard);
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_after_an_applied_model_move_needs_the_old_snapshot_edited() {
+        let table =
+            |app: &str, name: &str, kind: PkKindSchema, moved_from: Option<&str>| TableSchema {
+                app: Some(app.to_string()),
+                moved_from_app: moved_from.map(str::to_string),
+                ..flip_table(name, kind)
+            };
+        let state = |billing: Vec<TableSchema>, catalog: Vec<TableSchema>| {
+            let billing_bucket = BucketKey {
+                database: "main".into(),
+                app: "billing".into(),
+            };
+            let catalog_bucket = BucketKey {
+                database: "main".into(),
+                app: "catalog".into(),
+            };
+            let billing_schema = flip_schema(&billing_bucket, billing, Vec::new());
+            let catalog_schema = flip_schema(&catalog_bucket, catalog, Vec::new());
+            BTreeMap::from([
+                (billing_bucket, billing_schema),
+                (catalog_bucket, catalog_schema),
+            ])
+        };
+        let app = |label: &str| AppLifecycle {
+            label: label.to_string(),
+            database: "main".to_string(),
+            renamed_from: None,
+            tombstone: false,
+        };
+        let apps = [app("billing"), app("catalog")];
+        let invoices = || table("billing", "invoices", PkKindSchema::HeerId, None);
+        let old = PkKindSchema::HeerId;
+        let new = PkKindSchema::HeerIdRecencyBiased;
+        let moved =
+            |kind: &PkKindSchema| table("catalog", "authors", kind.clone(), Some("billing"));
+        let models = state(vec![invoices()], vec![moved(&new)]);
+
+        // The move is applied, but only the snapshot of `catalog` was
+        // written: the one of `billing` still lists the table.
+        let work = temp_workspace("flip-after-applied-move");
+        let guard = lock_for(&work);
+        let stale = state(
+            vec![invoices(), table("billing", "authors", old.clone(), None)],
+            vec![moved(&old)],
+        );
+        let err = compose(compose_request(
+            &work, &guard, &models, &stale, &apps, "flip", true,
+        ))
+        .expect_err("the annotation repeats the move");
+        match err {
+            ComposeError::UnsupportedDelta { bucket, reason } => {
+                assert_eq!(bucket.app, "catalog");
+                assert!(
+                    reason.contains("MoveModelBetweenApps authors (billing -> catalog)"),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains("Put the primary key change first"),
+                    "{reason}"
+                );
+                assert!(reason.contains("PK-type flip migrations"), "{reason}");
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+
+        // Removing the annotation alone plans to drop the moved table.
+        let unannotated = state(
+            vec![invoices()],
+            vec![table("catalog", "authors", new.clone(), None)],
+        );
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &unannotated,
+            &stale,
+            &apps,
+            "flip",
+            true,
+        ))
+        .expect_err("the old snapshot still lists the table");
+        match err {
+            ComposeError::DestructiveRequiresAllowDestructive { bucket, .. } => {
+                assert_eq!(bucket.app, "billing");
+            }
+            other => panic!("expected DestructiveRequiresAllowDestructive, got {other}"),
+        }
+
+        // With the table gone from the old snapshot, the annotation is inert.
+        let edited = state(vec![invoices()], vec![moved(&old)]);
+        let report = compose(compose_request(
+            &work, &guard, &models, &edited, &apps, "flip", true,
+        ))
+        .expect("composes once the old snapshot no longer lists the table");
+        assert_eq!(report.composed_buckets.len(), 1);
+        assert!(matches!(
+            report.composed_buckets[0].classification,
+            Classification::PkTypeFlip { .. }
+        ));
+        drop(guard);
+        cleanup_workspace(&work);
+
+        // The other order: the key change is applied in the app the model leaves.
+        let work = temp_workspace("move-after-applied-flip");
+        let guard = lock_for(&work);
+        let flipped = state(
+            vec![invoices(), table("billing", "authors", new.clone(), None)],
+            Vec::new(),
+        );
+        let report = compose(compose_request(
+            &work, &guard, &models, &flipped, &apps, "move", true,
+        ))
+        .expect("the move composes after the primary key change");
+        assert_eq!(report.composed_buckets.len(), 1);
+        assert_eq!(report.composed_buckets[0].bucket.app, "catalog");
+        drop(guard);
+        cleanup_workspace(&work);
+    }
+
+    /// Compose works from the models and the recorded snapshot only, so
+    /// deleting a pending migration and its files is enough to compose its
+    /// changes again. The deleted migration here stands in for a combined
+    /// one: compose no longer writes those.
+    #[test]
+    fn primary_key_change_composes_after_a_pending_migration_is_deleted() {
+        let work = temp_workspace("flip-after-deleted-pending");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+        let apps = main_app();
+        let state = |kind: PkKindSchema, with_nickname: bool| {
+            let mut authors = flip_table("authors", kind);
+            if with_nickname {
+                authors.columns.push(col("nickname", "TEXT", true));
+            }
+            let schema = flip_schema(&bucket, vec![authors], Vec::new());
+            BTreeMap::from([(bucket.clone(), schema)])
+        };
+        let snapshots = state(PkKindSchema::HeerId, false);
+
+        let stand_in = state(PkKindSchema::HeerId, true);
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &stand_in,
+            &snapshots,
+            &apps,
+            "change-everything",
+            true,
+        ))
+        .expect("the stand-in composes");
+        let deleted = &report.composed_buckets[0];
+        for path in [
+            &deleted.up_sql_path,
+            &deleted.down_sql_path,
+            &deleted.replay_plan_path,
+            &deleted.pending_json_path,
+        ] {
+            common::remove_workspace_file(&work, path).expect("delete a pending file");
+        }
+
+        let combined = state(PkKindSchema::HeerIdRecencyBiased, true);
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &combined,
+            &snapshots,
+            &apps,
+            "change-everything",
+            true,
+        ))
+        .expect_err("the models still hold both changes");
+        assert!(
+            matches!(err, ComposeError::UnsupportedDelta { .. }),
+            "{err}"
+        );
+
+        let flip_only = state(PkKindSchema::HeerIdRecencyBiased, false);
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &flip_only,
+            &snapshots,
+            &apps,
+            "change-primary-key",
+            true,
+        ))
+        .expect("the primary key change composes alone");
+        let composed = &report.composed_buckets[0];
+        assert!(matches!(
+            composed.classification,
+            Classification::PkTypeFlip { .. }
+        ));
+        let pending = read_written_pending(&work, &report, "main", "");
+        assert_eq!(pending.version, composed.version);
+        assert_ne!(pending.version, deleted.version);
+        assert!(
+            !common::workspace_path_exists(&work, &deleted.up_sql_path),
+            "the deleted migration does not come back"
+        );
+        drop(guard);
         cleanup_workspace(&work);
     }
 
@@ -10015,6 +10291,65 @@ mod tests {
             ),
         ];
 
+        /// Shapes without a pinned digest: the plan restores the action and
+        /// the deferral of a foreign key, and a one-to-one reference stays
+        /// unique through an index.
+        #[test]
+        fn primary_key_change_plan_carries_the_rules_of_a_referencing_column() {
+            let reference = |on_delete: OnDeleteSchema, deferrable: bool| {
+                let mut column = fk_column("author_id", "authors", false);
+                column.on_delete = Some(on_delete);
+                if let Some(fk) = column.foreign_key.as_mut() {
+                    fk.on_delete = on_delete;
+                    fk.deferrable = deferrable;
+                    fk.initially_deferred = deferrable;
+                }
+                column
+            };
+            let one_to_one = ColumnSchema {
+                relation_kind: Some(RelationKindSchema::OneToOne),
+                unique: true,
+                ..reference(OnDeleteSchema::Restrict, false)
+            };
+            let cases = [
+                (
+                    "cascading_child",
+                    reference(OnDeleteSchema::Cascade, false),
+                    "ALTER TABLE books ADD CONSTRAINT books_author_id_fkey \
+                     FOREIGN KEY (author_id) REFERENCES authors(id) ON DELETE CASCADE;",
+                ),
+                (
+                    "deferrable_child",
+                    reference(OnDeleteSchema::Restrict, true),
+                    "ALTER TABLE books ADD CONSTRAINT books_author_id_fkey \
+                     FOREIGN KEY (author_id) REFERENCES authors(id) ON DELETE RESTRICT \
+                     DEFERRABLE INITIALLY DEFERRED;",
+                ),
+                (
+                    "one_to_one_child",
+                    one_to_one,
+                    "CREATE UNIQUE INDEX CONCURRENTLY idx_books_author_id_desc \
+                     ON books (author_id_desc)",
+                ),
+            ];
+            for (name, author_id, expected) in cases {
+                let state = |kind: PkKindSchema| {
+                    schema(vec![
+                        table("authors", kind, vec![col("name", "TEXT", false)]),
+                        table("books", PkKindSchema::HeerId, vec![author_id.clone()]),
+                    ])
+                };
+                let shape = Shape {
+                    name,
+                    before: state(PkKindSchema::HeerId),
+                    after: state(PkKindSchema::HeerIdRecencyBiased),
+                    option: PkFlipJoinTableOption::OptionA,
+                };
+                let (_, _, plan, _, _) = compose_shape(&shape);
+                assert!(plan.contains(expected), "{name}: {plan}");
+            }
+        }
+
         #[test]
         fn primary_key_change_alone_composes_to_the_pinned_artifacts() {
             let shapes = shapes();
@@ -10038,7 +10373,8 @@ mod tests {
                 );
                 assert_eq!(
                     actual, pinned,
-                    "{}: compose output changed\n--- up.sql\n{up}\n--- replay plan\n{plan}",
+                    "{}: compose output changed\n--- up.sql\n{up}\n--- down.sql\n{down}\n\
+                     --- replay plan\n{plan}",
                     shape.name
                 );
             }

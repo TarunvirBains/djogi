@@ -6308,6 +6308,7 @@ mod tests {
             app: "catalog".into(),
         };
         let work = temp_workspace("pk-change-two-migrations");
+        let snapshot_path = reconstruct_snapshot_path(&work, &bucket);
         let [v1, flipped, rest] = author_schemas(&bucket, &table);
         let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
         let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_400 + d);
@@ -6332,15 +6333,17 @@ mod tests {
             0,
             "flip"
         );
-        assert_verify_clean(&mut ctx, &bucket, &flipped).await;
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
 
-        compose_bucket_migration(&work, &bucket, rest.clone(), flipped, "the-rest", day(2));
+        compose_bucket_migration(&work, &bucket, rest, flipped, "the-rest", day(2));
         assert_eq!(
             run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
             0,
             "rest"
         );
-        assert_verify_clean(&mut ctx, &bucket, &rest).await;
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
 
         let id_default = ctx
             .raw_scalar::<String>(
@@ -6424,6 +6427,68 @@ mod tests {
             "rest"
         );
         assert_verify_clean(&mut ctx, &bucket, &rest).await;
+        safe_remove_workspace(&work);
+    }
+
+    /// The same two migrations in the other order: the other changes first,
+    /// then the primary key change.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn other_changes_then_primary_key_change_apply_as_two_migrations(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let table = format!("reordered_authors_{n}");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let work = temp_workspace("pk-change-after-other-changes");
+        let snapshot_path = reconstruct_snapshot_path(&work, &bucket);
+        let [v1, _, both] = author_schemas(&bucket, &table);
+        // The last state, but with the old primary key kind and `id` default.
+        let mut others = both.clone();
+        let authors = others.models.get_mut(&table).expect("authors table");
+        authors.primary_key = v1.models[&table].primary_key.clone();
+        authors.columns[0] = v1.models[&table].columns[0].clone();
+        let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
+        let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_600 + d);
+
+        compose_bucket_migration(&work, &bucket, v1.clone(), empty, "create-authors", day(0));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "create"
+        );
+
+        compose_bucket_migration(&work, &bucket, others.clone(), v1, "the-rest", day(1));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "rest"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
+
+        compose_bucket_migration(&work, &bucket, both, others, "change-primary-key", day(2));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "flip"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
+
+        let id_default = ctx
+            .raw_scalar::<String>(
+                "SELECT column_default FROM information_schema.columns \
+                 WHERE table_name = $1 AND column_name = 'id'",
+                &[&table],
+            )
+            .await
+            .expect("id default");
+        assert_eq!(id_default, "heerid_next_desc()");
         safe_remove_workspace(&work);
     }
 
