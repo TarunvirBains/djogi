@@ -7049,6 +7049,95 @@ mod tests {
         safe_remove_workspace(&work);
     }
 
+    /// A primary key change composed together with other changes in the
+    /// same app is an operator-actionable refusal (exit 2) that writes no
+    /// migration, pending or bootstrap file.
+    #[test]
+    fn compose_exits_two_for_a_primary_key_change_composed_with_other_changes() {
+        use djogi::migrate::{save_snapshot, snapshot_path};
+        let work = temp_workspace("compose_flip_with_other_changes");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let ascending_id = djogi::migrate::ColumnSchema {
+            default_sql: Some("heerid_next()".to_string()),
+            ..id_col()
+        };
+        let before = bucket_snapshot(
+            "catalog",
+            std::collections::BTreeMap::from([(
+                "authors".to_string(),
+                djogi::migrate::TableSchema {
+                    primary_key: djogi::migrate::PrimaryKeySchema {
+                        columns: vec!["id".to_string()],
+                        kind: djogi::migrate::PkKindSchema::HeerId,
+                    },
+                    ..simple_table(
+                        "catalog",
+                        "authors",
+                        vec![ascending_id, text_col("name", false)],
+                    )
+                },
+            )]),
+            vec![],
+        );
+        save_snapshot(&before, &snapshot_path(&work, &bucket)).expect("write snapshot");
+        let combined = bucket_snapshot(
+            "catalog",
+            std::collections::BTreeMap::from([(
+                "authors".to_string(),
+                simple_table(
+                    "catalog",
+                    "authors",
+                    vec![
+                        id_col(),
+                        text_col("name", false),
+                        text_col("nickname", true),
+                    ],
+                ),
+            )]),
+            vec![],
+        );
+        let exit = compose_with_inputs(
+            &work,
+            "flip and more",
+            false,
+            false,
+            &std::collections::BTreeMap::from([(bucket.clone(), combined)]),
+            &[AppLifecycle {
+                label: "catalog".to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            }],
+            time::OffsetDateTime::from_unix_timestamp(1_749_513_600).unwrap(),
+            None,
+        );
+        assert_eq!(
+            exit,
+            ExitCode::from(2),
+            "the refusal is operator-actionable"
+        );
+        let written: Vec<String> =
+            djogi::migrate::read_workspace_dir(&work, djogi::migrate::bucket_dir(&work, &bucket))
+                .expect("bucket directory holds the snapshot")
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .filter(|name| name.ends_with(".sdjql") || name.ends_with(".plan.json"))
+                .collect();
+        assert!(written.is_empty(), "no migration files: {written:?}");
+        assert!(
+            !djogi::migrate::workspace_path_exists(&work, "migrations/main/_global_"),
+            "no bootstrap migration"
+        );
+        assert!(
+            !djogi::migrate::workspace_path_exists(&work, "target"),
+            "no pending artifacts"
+        );
+        safe_remove_workspace(&work);
+    }
+
     /// All operator-actionable compose refusals should map to exit code
     /// `2`; these are conditions the operator must fix and rerun.
     #[test]
