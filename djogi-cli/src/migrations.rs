@@ -6211,6 +6211,222 @@ mod tests {
         assert_eq!(exit, 2, "missing baseline must refuse on applied bucket");
     }
 
+    async fn verify_errors(
+        ctx: &mut djogi::context::DjogiContext,
+        bucket: &BucketKey,
+        snapshot: &djogi::migrate::AppliedSchema,
+    ) -> Vec<String> {
+        let report = djogi::migrate::verify_bucket(
+            ctx,
+            bucket,
+            snapshot,
+            &djogi::config::PolicyConfig::default(),
+            false,
+            true,
+        )
+        .await
+        .expect("verify runs");
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == djogi::migrate::VerifySeverity::Error)
+            .map(|d| format!("{} {}", d.code, d.message))
+            .collect()
+    }
+
+    async fn assert_verify_clean(
+        ctx: &mut djogi::context::DjogiContext,
+        bucket: &BucketKey,
+        snapshot: &djogi::migrate::AppliedSchema,
+    ) {
+        let errors = verify_errors(ctx, bucket, snapshot).await;
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// Three states of one table: ascending identifiers, descending
+    /// identifiers, and descending identifiers plus a nullable `name`, a new
+    /// column and a new index.
+    fn author_schemas(bucket: &BucketKey, table: &str) -> [djogi::migrate::AppliedSchema; 3] {
+        use djogi::migrate::PkKindSchema::{HeerId, HeerIdRecencyBiased};
+        let state = |kind: djogi::migrate::PkKindSchema,
+                     id_default: &str,
+                     columns: Vec<djogi::migrate::ColumnSchema>,
+                     indexes: Vec<djogi::migrate::IndexSchema>| {
+            let mut all = vec![djogi::migrate::ColumnSchema {
+                default_sql: Some(id_default.to_string()),
+                ..id_col()
+            }];
+            all.extend(columns);
+            let authors = djogi::migrate::TableSchema {
+                primary_key: djogi::migrate::PrimaryKeySchema {
+                    columns: vec!["id".to_string()],
+                    kind,
+                },
+                ..simple_table(&bucket.app, table, all)
+            };
+            bucket_snapshot(
+                &bucket.app,
+                std::collections::BTreeMap::from([(table.to_string(), authors)]),
+                indexes,
+            )
+        };
+        [
+            state(
+                HeerId,
+                "heerid_next()",
+                vec![text_col("name", false)],
+                vec![],
+            ),
+            state(
+                HeerIdRecencyBiased,
+                "heerid_next_desc()",
+                vec![text_col("name", false)],
+                vec![],
+            ),
+            state(
+                HeerIdRecencyBiased,
+                "heerid_next_desc()",
+                vec![text_col("name", true), text_col("nickname", true)],
+                vec![btree_index(table, &format!("{table}_name_idx"), "name")],
+            ),
+        ]
+    }
+
+    /// The workflow the compose refusal recommends: the primary key change in
+    /// one migration, the other changes in the next. Both apply through the
+    /// CLI and leave the database matching the recorded snapshot.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn primary_key_change_and_other_changes_apply_as_two_migrations(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let table = format!("split_authors_{n}");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let work = temp_workspace("pk-change-two-migrations");
+        let [v1, flipped, rest] = author_schemas(&bucket, &table);
+        let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
+        let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_400 + d);
+
+        compose_bucket_migration(&work, &bucket, v1.clone(), empty, "create-authors", day(0));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "create"
+        );
+
+        compose_bucket_migration(
+            &work,
+            &bucket,
+            flipped.clone(),
+            v1,
+            "change-primary-key",
+            day(1),
+        );
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "flip"
+        );
+        assert_verify_clean(&mut ctx, &bucket, &flipped).await;
+
+        compose_bucket_migration(&work, &bucket, rest.clone(), flipped, "the-rest", day(2));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "rest"
+        );
+        assert_verify_clean(&mut ctx, &bucket, &rest).await;
+
+        let id_default = ctx
+            .raw_scalar::<String>(
+                "SELECT column_default FROM information_schema.columns \
+                 WHERE table_name = $1 AND column_name = 'id'",
+                &[&table],
+            )
+            .await
+            .expect("id default");
+        assert_eq!(id_default, "heerid_next_desc()");
+        safe_remove_workspace(&work);
+    }
+
+    /// An earlier release applied only the primary key change of a combined
+    /// migration and recorded every change. Editing the recorded snapshot so
+    /// that it describes the database makes the next compose emit the rest.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn combined_primary_key_change_from_an_earlier_release_can_be_repaired(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let table = format!("combined_authors_{n}");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let work = temp_workspace("pk-change-combined-repair");
+        let snapshot_path = reconstruct_snapshot_path(&work, &bucket);
+        let [v1, flipped, rest] = author_schemas(&bucket, &table);
+        let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
+        let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_500 + d);
+
+        compose_bucket_migration(&work, &bucket, v1.clone(), empty, "create-authors", day(0));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "create"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        let before_change = String::from_utf8(
+            djogi::migrate::serialize_snapshot(&recorded).expect("serialize snapshot"),
+        )
+        .expect("snapshot is UTF-8");
+
+        // The state an earlier release left: only the primary key changed, but
+        // the snapshot records the other changes too.
+        compose_bucket_migration(&work, &bucket, flipped, v1, "change-everything", day(1));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "change"
+        );
+        djogi::migrate::save_snapshot(&rest, &snapshot_path).expect("record every change");
+        let missing = verify_errors(&mut ctx, &bucket, &rest).await;
+        assert_eq!(
+            missing.len(),
+            3,
+            "name, nickname and the index: {missing:?}"
+        );
+
+        // The repair: the snapshot from before the migration, with the primary
+        // key kind and its default as the database has them.
+        let edited = before_change
+            .replace("\"HeerId\"", "\"HeerIdRecencyBiased\"")
+            .replace("\"heerid_next()\"", "\"heerid_next_desc()\"");
+        assert_ne!(edited, before_change, "the edit must change the snapshot");
+        safe_write_workspace_file(
+            &work,
+            "migrations/main/catalog/schema_snapshot.json",
+            &edited,
+        );
+        let repaired = load_snapshot(&snapshot_path).expect("edited snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &repaired).await;
+
+        compose_bucket_migration(&work, &bucket, rest.clone(), repaired, "the-rest", day(2));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "rest"
+        );
+        assert_verify_clean(&mut ctx, &bucket, &rest).await;
+        safe_remove_workspace(&work);
+    }
+
     #[djogi::djogi_test]
     #[serial_test::serial]
     async fn apply_refuses_on_dropped_index_drift(mut ctx: djogi::context::DjogiContext) {
