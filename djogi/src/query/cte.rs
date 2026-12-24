@@ -599,6 +599,12 @@ impl<M: Model + FromPgRow> CteQuerySet<M> {
                 "cycle(...) requires the most-recent CTE term to be recursive".to_string(),
             ));
         }
+        if last.cycle.is_some() {
+            return Err(DjogiError::Validation(format!(
+                "cycle(...) called twice on CTE term {:?} — a recursive term has at most one CYCLE clause; list every tracked column in a single cycle(...) call",
+                last.name
+            )));
+        }
         last.cycle = Some(CteCycle {
             cycle_columns: cycle_columns.to_vec(),
             mark_column,
@@ -1606,6 +1612,91 @@ mod tests {
             .cycle(&["id"], "is_cycle", "cycle_path")
             .expect_err("cycle on non-recursive term must reject");
         assert!(matches!(err, crate::DjogiError::Validation(_)));
+    }
+
+    /// `WITH RECURSIVE walk` over `MiniNode`, without a `CYCLE` clause.
+    fn recursive_walk() -> CteQuerySet<MiniNode> {
+        MiniNode::objects()
+            .with_recursive(
+                "walk",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("walk")
+                    .join_on("parent_id", "id")
+                    .expect("join_on"),
+            )
+            .expect("with_recursive")
+    }
+
+    fn assert_second_cycle_refused(err: crate::DjogiError) {
+        match err {
+            crate::DjogiError::Validation(msg) => {
+                assert!(msg.contains("cycle(...) called twice"), "{msg}");
+                assert!(msg.contains("\"walk\""), "{msg}");
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cycle_called_twice_on_one_term_is_rejected() {
+        let err = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("first cycle")
+            .cycle(&["active"], "loops", "loop_path")
+            .expect_err("a second CYCLE clause on one term must reject");
+        assert_second_cycle_refused(err);
+    }
+
+    #[test]
+    fn cycle_called_twice_with_the_same_arguments_is_rejected() {
+        let err = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("first cycle")
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect_err("a repeated CYCLE clause must reject");
+        assert_second_cycle_refused(err);
+    }
+
+    #[test]
+    fn cycle_called_again_after_selecting_the_term_is_rejected() {
+        let err = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("first cycle")
+            .from_cte("walk")
+            .expect("from_cte")
+            .exclude_cycle_rows()
+            .expect("exclude_cycle_rows")
+            .cycle(&["parent_id"], "loops", "loop_path")
+            .expect_err("replacing the mark in use must reject");
+        assert_second_cycle_refused(err);
+    }
+
+    #[test]
+    fn each_recursive_term_accepts_its_own_cycle_clause() {
+        let cte = recursive_walk()
+            .cycle(&["id"], "walk_cycle", "walk_path")
+            .expect("cycle on walk")
+            .with_recursive(
+                "trail",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("trail")
+                    .join_on("parent_id", "id")
+                    .expect("join_on"),
+            )
+            .expect("with_recursive trail")
+            .cycle(&["id"], "trail_cycle", "trail_path")
+            .expect("cycle on trail")
+            .from_cte("trail")
+            .expect("from_cte");
+        let sql = cte.render_cte_sql_for_testing().expect("render");
+        assert!(
+            sql.contains("CYCLE id SET walk_cycle USING walk_path"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("CYCLE id SET trail_cycle USING trail_path"),
+            "{sql}"
+        );
     }
 
     #[test]
