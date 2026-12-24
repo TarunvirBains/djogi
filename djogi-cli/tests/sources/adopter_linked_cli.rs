@@ -923,25 +923,20 @@ fn dropguard_unlinked_app_refuses_even_with_allow_destructive() {
         "diagnostic must name the unlinked app: {stderr}"
     );
 
-    // FIX-2: assert ZERO DROP statements were emitted. The guard fires at
-    // compose's step 2b — AFTER Phase-0 auto-emit (step 0) but BEFORE the
-    // differ (step 3). So:
+    // Assert that no DROP statement was emitted. The guard fires at
+    // compose's step 2b, before the differ (step 3) and before the
+    // bootstrap migration is written, so a refused compose writes no
+    // migration, snapshot or pending file:
     //
-    //   * the billing app gets NO migration file at all — its directory
-    //     holds only the seed `schema_snapshot.json`. The DROP-TABLE
-    //     migration the guard prevented is therefore absent;
-    //   * no `*.sdjql` anywhere contains a DROP. The only migration written
-    //     is the Phase-0 bootstrap (comment-only down, no DROP). Because the
-    //     differ never ran, the linked tracker models produced no migration
-    //     either — a successful run WOULD emit a tracker CREATE whose `.down`
+    //   * the billing app gets NO migration file — its directory holds
+    //     only the seed `schema_snapshot.json`. The DROP-TABLE migration
+    //     the guard prevented is therefore absent;
+    //   * no `*.sdjql` anywhere contains a DROP. Because the differ never
+    //     ran, the linked tracker models produced no migration either — a
+    //     successful run WOULD emit a tracker CREATE whose `.down`
     //     contains `DROP TABLE`, so a guard that leaked past step 3 would
-    //     trip this assertion. That makes the check non-tautological;
-    //   * no billing pending JSON was staged. (Phase-0's own
-    //     `target/djogi_pending/main/.phase_zero/`
-    //     `V00000000000000__phase_zero_bootstrap.json` legitimately exists —
-    //     Phase-0 emission precedes the guard — so the bare directory's
-    //     existence is NOT a refusal violation; the billing-specific pending
-    //     artifact is.)
+    //     trip this assertion;
+    //   * no billing pending JSON was staged.
     let billing_dir = work.join("migrations/main/billing");
     let billing_migrations: Vec<_> = walk_sdjql(&billing_dir);
     assert!(

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.20] - 2026-12-24
+
+### Fixed
+
+- `djogi migrations compose` refuses a migration that changes a model's
+  primary key kind together with another change in the same app, and lists
+  those changes (`ComposeError::UnsupportedDelta`, exit code `2`). Such a
+  migration previously applied only the primary key change while recording
+  every change as applied, so the database silently lacked the others, and a
+  drop composed this way also skipped the `--allow-destructive` check.
+  `plan_delta` refuses the same delta with `SqlEmitError::Unsupported`. Compose
+  the primary key change and the other changes as separate migrations; the
+  migrations guide explains the order to use and how to recover a migration
+  composed this way by an earlier release (#574). A model that moves to another
+  app and changes its primary key kind in the same compose is not detected yet
+  (#588).
+
 ## [0.1.0-alpha.19] - 2026-12-23
 
 ### Changed
@@ -805,7 +822,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.19...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.20...HEAD
+[0.1.0-alpha.20]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.20
 [0.1.0-alpha.19]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.19
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18
 [0.1.0-alpha.14]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.13...v0.1.0-alpha.14

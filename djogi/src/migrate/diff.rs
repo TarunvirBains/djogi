@@ -606,12 +606,15 @@ pub struct PkTypeFlipGroup {
     /// `Some` here is the trigger; the runner reads `pg_inherits`
     /// to enumerate leaves at apply time.
     pub partitioned_parent: Option<PkFlipPartitionedMeta>,
-    /// Co-existing destructive ops in the same delta. Mirrors the
-    /// per-delta `co_destructive` flag — duplicated here so the SQL
-    /// emitter / runner can decide gating without re-walking the
-    /// delta classification.
+    /// Whether the delta carried a destructive operation when the differ
+    /// built this group. Compose and the segment planner refuse a primary key
+    /// change beside any other operation, so this is `false` for a group that
+    /// reaches lowering, unless cross-bucket enum reconciliation removed a
+    /// `DropEnum` afterwards. Replay plans record the classification of the
+    /// delta, not this flag.
     pub co_destructive: bool,
-    /// Co-existing lossy ops in the same delta.
+    /// Whether the delta carried a lossy operation when the differ built this
+    /// group. `false` for a group that reaches lowering.
     pub co_lossy: bool,
     /// Join-table cutover layout — `OptionA` (default) emits one
     /// shared cutover transaction across both parents and the join
@@ -1264,12 +1267,10 @@ pub struct PkFlipPartitionedMeta {
 /// Computed from the operations in the delta. Severity ladder:
 /// `NoOp` < `Additive` < `Reversible` < `Destructive` < `Lossy` <
 /// `Unsupported`. `PkTypeFlip` is orthogonal: any delta carrying a
-/// `PkTypeFlip` operation classifies as `PkTypeFlip`, but the
-/// `co_destructive` / `co_lossy` flags surface co-existing severity
-/// so the PK-flip orchestration knows whether the delta also drops a
-/// column / index / FK or tightens a nullability — letting the
-/// `--allow-destructive` gate fire even when the headline
-/// classification is the flip.
+/// `PkTypeFlip` operation classifies as `PkTypeFlip`, and the
+/// `co_destructive` / `co_lossy` flags record whether it also carried
+/// destructive or lossy operations. Compose refuses such a delta, because a
+/// primary key change composes alone.
 /// `Destructive` no longer carries the runner-side
 /// `allow_destructive` flag — that's a `djogi migrations apply`
 /// argument, not a differ property. The runner reads its own opt-in
@@ -1305,11 +1306,11 @@ pub enum Classification {
     /// At least one PK-type flip. Routes through the PK-flip
     /// expand/contract orchestration rather than the standard
     /// transactional apply.
-    /// `co_destructive` / `co_lossy` surface co-existing severity so
-    /// the gate logic can apply `--allow-destructive` semantics
-    /// even when the headline classification is the flip. Without
-    /// these flags a delta containing both `PkTypeFlip` and
-    /// `DropColumn` would silently bypass the destructive gate.
+    /// `co_destructive` / `co_lossy` record whether the delta also carried
+    /// destructive or lossy operations. A primary key change composes alone:
+    /// compose refuses any other change beside it
+    /// ([`ComposeError::UnsupportedDelta`](crate::migrate::compose::ComposeError::UnsupportedDelta)),
+    /// so a composed migration records `false` for both.
     PkTypeFlip {
         co_destructive: bool,
         co_lossy: bool,
@@ -2860,8 +2861,9 @@ fn pick_enum_variant_anchor(
 /// Severity ladder: `NoOp` < `Additive` < `Reversible` <
 /// `Destructive` < `Lossy` < `Unsupported`. `PkTypeFlip` is
 /// orthogonal: when present, it wins as the headline classification,
-/// but it carries `co_destructive` / `co_lossy` flags so co-existing
-/// destructive or lossy ops still surface to the runner gate.
+/// and it carries `co_destructive` / `co_lossy` flags that record
+/// co-existing destructive or lossy ops. Compose refuses such a delta,
+/// because a primary key change composes alone.
 /// `Unsupported` always wins, even over `PkTypeFlip`, because an
 /// unsupported transition has no executable plan at all.
 /// `AddColumn` is classified per the column's actual shape:
@@ -2953,11 +2955,11 @@ fn classify(ops: &[SchemaOperation]) -> Classification {
         )
     });
 
-    // PkTypeFlip is orthogonal — surface co-flags so the gate logic
-    // can still apply destructive / lossy semantics. Compute each
-    // flag independently: a list with only Lossy ops must not also
-    // claim co_destructive, and a list with only Destructive ops
-    // must not claim co_lossy.
+    // PkTypeFlip is orthogonal — record co-flags so the classification
+    // still shows destructive / lossy operations beside the flip.
+    // Compute each flag independently: a list with only Lossy ops must
+    // not also claim co_destructive, and a list with only Destructive
+    // ops must not claim co_lossy.
     if has_pk_flip {
         let mut co_destructive = false;
         let mut co_lossy = false;
@@ -4094,10 +4096,10 @@ mod tests {
 
     #[test]
     fn pk_flip_with_concurrent_drop_surfaces_co_destructive_flag() {
-        // PkTypeFlip must NOT mask co-existing destructive ops.
-        // A flip + DropTable in the same delta
-        // classifies as PkTypeFlip { co_destructive: true } so the
-        // runner's --allow-destructive gate still fires.
+        // PkTypeFlip must NOT mask co-existing destructive ops in the
+        // classification: a flip + DropTable delta classifies as
+        // PkTypeFlip { co_destructive: true }. Compose then refuses the
+        // delta because a primary key change composes alone.
         let asc = ModelDescriptor {
             pk_type: PkType::HeerId,
             ..synth_model("widgets", "Widget")
@@ -4152,8 +4154,8 @@ mod tests {
         // which is true whenever max == Lossy because Lossy > Destructive
         // in the severity ordering. That conflated the two flags so a
         // delta carrying ONLY a Lossy op (no Destructive op) wrongly
-        // surfaced co_destructive=true and tripped the
-        // --allow-destructive gate.
+        // surfaced co_destructive=true and misreported a
+        // destructive operation.
         // The fix scans ops independently: co_destructive only when
         // some op classifies as Destructive, co_lossy only when some op
         // classifies as Lossy. This test pins both flags to their

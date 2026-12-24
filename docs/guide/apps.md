@@ -41,7 +41,7 @@ Models without `#[model(app = ...)]` fall into the synthetic global bucket, whic
 
 - **`database`** — required. One of `"main"`, `"crud_log"`, `"event_log"`, or a user-defined target. No default. An app without an explicit `database` is a compile error so tables never silently land in the wrong place.
 - **`label`** — optional. Defaults to the struct identifier lowercased byte-by-byte (`Vehicles` → `"vehicles"`). Override when the default would be awkward (`BillingAccounts` → default `"billingaccounts"`, probably want `label = "billing_accounts"`).
-- **`renamed_from`** — optional. Declares that this app is the continuation of a prior label. Phase 7's differ generates a `ALTER SCHEMA ... RENAME` instead of drop-and-create.
+- **`renamed_from`** — optional. Declares that this app is the continuation of a prior label. Compose records the rename and moves the app's migration folder instead of planning a drop and a create; no SQL runs on the tables.
 - **`tombstone`** — optional flag. Marks the app for retirement; see the next section.
 
 `(database, label)` is the identity pair. Two apps with the same label but different databases are legitimate — `main/audit/` and `crud_log/audit/` are distinct migration directories.
@@ -93,7 +93,7 @@ djogi::apps! {
 pub struct Invoice { /* ... */ }
 ```
 
-Compose + apply this. Phase 7's differ sees `moved_from_app = OldBilling` on `Invoice`, generates `ALTER TABLE oldbilling.invoices SET SCHEMA billing` (or equivalent), and the table physically moves. `OldBilling` still exists in source but now owns no models.
+Before you compose, carry the entries of the table from the `schema_snapshot.json` of `OldBilling` to the file of `Billing`, as described for a model that moves between apps under [A primary key change is a migration of its own](./migrations.md#a-primary-key-change-is-a-migration-of-its-own) in the migrations guide. Without that step compose refuses here, because no model of `OldBilling` is left while its file still lists the table. Do the step; do not mark `OldBilling` as `tombstone` to get past the refusal. Where the old app keeps other models, `apply` can refuse the move instead, or compose can report a destructive change that must not be forced (#652, #665). Then compose + apply. The differ sees that the carried entry still names `OldBilling` and records the move in Djogi's own records; no SQL runs on the table itself. `OldBilling` still exists in source but now owns no models.
 
 **Cycle 2 — tombstone `OldBilling`:**
 
