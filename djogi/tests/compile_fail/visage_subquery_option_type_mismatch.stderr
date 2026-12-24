@@ -11,6 +11,8 @@ error[E0308]: mismatched types
 note: method defined here
     --> djogi/src/query/field.rs:3003:12
      |
+2977 | impl<M: Model, U: DjogiVisageScalar + Send + Sync + 'static> DjogiField<M, Option<U>> {
+...
 3003 |     pub fn in_visage<__V>(
      |            ^^^^^^^^^
 note: the `in_visage` call is resolved to the method in `djogi::query::DjogiField<M, std::option::Option<U>>`, shadowing the method of the same name on the inherent impl for `djogi::query::DjogiField<M, V>`

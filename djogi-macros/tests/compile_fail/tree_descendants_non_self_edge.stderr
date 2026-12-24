@@ -11,6 +11,8 @@ error[E0308]: mismatched types
 note: method defined here
     --> djogi/src/query/queryset.rs:1691:12
      |
+ 657 | impl<T: Model> QuerySet<T> {
+...
 1691 |     pub fn tree_descendants(
      |            ^^^^^^^^^^^^^^^^
 
