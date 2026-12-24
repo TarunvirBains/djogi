@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.20] - 2026-12-24
+
 ### Fixed
 
 - `djogi migrations compose` refuses a migration that changes a model's
@@ -820,7 +822,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.19...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.20...HEAD
+[0.1.0-alpha.20]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.20
 [0.1.0-alpha.19]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.19
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18
 [0.1.0-alpha.14]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
