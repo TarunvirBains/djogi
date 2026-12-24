@@ -1186,6 +1186,23 @@ mod tests {
     }
 
     #[test]
+    fn closure_options_keep_the_last_value() {
+        let opts = opts_default()
+            .with_roots(vec![
+                HeerId::from_i64(1).unwrap(),
+                HeerId::from_i64(2).unwrap(),
+            ])
+            .with_roots(vec![HeerId::from_i64(3).unwrap()])
+            .with_max_depth(5)
+            .with_max_depth(3);
+        assert_eq!(opts.max_depth, Some(3));
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts);
+        let sql = acc.sql();
+        assert!(sql.contains("s.id IN ($1)"), "{sql}");
+        assert_eq!(acc.bind_count(), 2, "one root + one depth: {sql}");
+    }
+
+    #[test]
     fn empty_edges_descriptor_reports_zero_count() {
         // Sanity: a descriptor with no self-FK fields reports
         // `self_fk_count() == 0`. Exercised in the impl path via

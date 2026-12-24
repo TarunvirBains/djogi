@@ -1700,6 +1700,107 @@ mod tests {
     }
 
     #[test]
+    fn cte_limit_and_offset_keep_the_last_value() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .limit(5)
+            .offset(10)
+            .limit(2)
+            .offset(4);
+        assert_eq!(cte.consumer.limit, Some(2));
+        assert_eq!(cte.consumer.offset, Some(4));
+        let sql = cte.render_cte_sql_for_testing().expect("render");
+        assert_eq!(sql.matches(" LIMIT ").count(), 1, "{sql}");
+        assert_eq!(sql.matches(" OFFSET ").count(), 1, "{sql}");
+    }
+
+    #[test]
+    fn cte_filter_and_order_by_accumulate() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .filter(|f| f.active().eq(true))
+            .filter(|f| f.active().eq(false))
+            .order_by(|f| f.active().asc())
+            .order_by(|f| f.active().desc());
+        assert_eq!(cte.consumer.ordering.len(), 2);
+        let acc = build_cte_select(&cte).expect("render");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 2, "{sql}");
+        assert!(!sql.contains(" OR "), "{sql}");
+    }
+
+    #[test]
+    fn exclude_cycle_rows_called_twice_emits_one_mark() {
+        let cte = recursive_walk()
+            .cycle(&["id"], "is_cycle", "cycle_path")
+            .expect("cycle")
+            .from_cte("walk")
+            .expect("from_cte")
+            .exclude_cycle_rows()
+            .expect("first exclude_cycle_rows")
+            .exclude_cycle_rows()
+            .expect("second exclude_cycle_rows");
+        let sql = cte.render_cte_sql_for_testing().expect("render");
+        assert_eq!(sql.matches("NOT is_cycle").count(), 1, "{sql}");
+    }
+
+    #[test]
+    fn recursive_arm_filter_accumulates() {
+        let cte = MiniNode::objects()
+            .with_recursive(
+                "walk",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("walk")
+                    .join_on("parent_id", "id")
+                    .expect("join_on")
+                    .filter(|f| f.active().eq(true))
+                    .filter(|f| f.active().eq(false)),
+            )
+            .expect("with_recursive")
+            .from_cte("walk")
+            .expect("from_cte");
+        let acc = build_cte_select(&cte).expect("render");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 2, "{sql}");
+        assert!(!sql.contains(" OR "), "{sql}");
+    }
+
+    #[test]
+    fn with_recursive_called_twice_with_one_name_is_rejected() {
+        let err = recursive_walk()
+            .with_recursive(
+                "walk",
+                MiniNode::objects(),
+                RecursiveArm::<MiniNode>::referencing("walk")
+                    .join_on("parent_id", "id")
+                    .expect("join_on"),
+            )
+            .expect_err("a repeated term name must reject");
+        match err {
+            crate::DjogiError::Validation(msg) => {
+                assert!(msg.contains("declared more than once"), "{msg}");
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cte_count_ignores_limit_offset_and_order_by() {
+        let cte = recursive_walk()
+            .from_cte("walk")
+            .expect("from_cte")
+            .order_by(|f| f.active().asc())
+            .limit(2)
+            .offset(4);
+        let acc = build_cte_count(&cte).expect("count build");
+        let sql = acc.sql();
+        assert_eq!(acc.bind_count(), 0, "{sql}");
+        assert!(!sql.contains(" ORDER BY "), "{sql}");
+    }
+
+    #[test]
     fn cycle_with_empty_columns_is_rejected() {
         let err = MiniNode::objects()
             .with_recursive(
