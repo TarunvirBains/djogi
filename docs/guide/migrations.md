@@ -102,6 +102,8 @@ Composes a new migration from descriptor diff against the last committed snapsho
 - `--allow-destructive` — required when the diff produces drops or touches a tombstoned app. Without this flag, destructive deltas refuse with a structural error.
 - `--force-overwrite` — discards hand-edits to existing migration files (D013 override). The byte-equality check that gates this flag is purely structural — the deterministic emitter produces identical bytes on identical inputs, so any manual edit shows up as a difference.
 
+A change to a model's primary key kind must be composed on its own. When the same app has any other change in the same compose, compose refuses with exit code `2` and lists those changes; see [PK-type flip migrations](#pk-type-flip-migrations).
+
 Output: `V<timestamp>__<slug>.sdjql` + `.down.sdjql` per affected bucket, plus per-bucket pending staging under `target/djogi_pending/<database>/<app>.json`. Auto-emitted Phase 0 uses the hidden namespace `target/djogi_pending/<database>/.phase_zero/<version>.json` so it can coexist with normal global pending and diagnostics can name the hidden artifact distinctly from `_global_.json`. New compose output never writes Phase 0 to `_global_.json`; legacy normal-global Phase 0 pending is read only by the bootstrap emitter as a compatibility fallback when the hidden file is absent.
 
 ### `djogi migrations apply`
@@ -373,13 +375,13 @@ Every `SchemaDelta` carries a `Classification` that determines runner behaviour:
 | `Destructive` | Contains drops (`DropTable`, `DropColumn`, `DropIndex`, `DropForeignKey`, `DropEnum`) | Refused unless `--allow-destructive` |
 | `Lossy` | Drops a non-nullable, non-default column (data loss with no fallback) | Stricter than `Destructive` — runner refuses regardless of flag; rollback paths route through `LossyRollbackPolicy::Allow { reason }` to opt in |
 | `Unsupported { reason }` | Differ cannot lower the change safely | Operator must hand-edit the migration |
-| `PkTypeFlip { co_destructive, co_lossy }` | At least one PK-type flip | Routes through T9's expand/contract orchestration; `co_*` flags surface co-existing severity so destructive gating still applies even when the headline classification is the flip |
+| `PkTypeFlip { co_destructive, co_lossy }` | A primary key kind change | Applied through the primary key change plan (shadow column, backfill, concurrent index, cutover). A primary key change composes alone, so a composed migration records `false` for both flags |
 
 Phase 7.5 layered a second classification dimension (`OnlineSafe` / `FastLockDestructiveGuarded` / `ExpandContract` / `OfflineOnly`) that captures lock-time and live-row impact orthogonally. The two dimensions compose: a change can be `Reversible` on the structural axis and `ExpandContract` on the online-safety axis (typical of FK additions), and the runner gates on both.
 
 ## PK-type flip migrations
 
-Phase 7 T9 ships native support for PK-type flips between the four built-in HeerId / RanjId variants (`HeerId`, `HeerIdRecencyBiased`, `RanjId`, `RanjIdRecencyBiased`). The differ detects the flip, the segment planner emits the expand/contract dance (shadow column → backfill → cutover → finalise), and the runner walks segments transactionally where safe and non-transactionally where required.
+Djogi changes a primary key between the four built-in HeerId / RanjId variants (`HeerId`, `HeerIdRecencyBiased`, `RanjId`, `RanjIdRecencyBiased`) without rewriting the table. The differ detects the change, the segment planner emits the expand/contract sequence (shadow column → backfill → concurrent unique index → NOT NULL proof → cutover), and the runner walks the segments transactionally where safe and non-transactionally where required.
 
 ```rust
 // Before
@@ -391,7 +393,24 @@ pub struct Event { /* ... */ }
 pub struct Event { /* ... */ }
 ```
 
-`djogi migrations compose` produces a single migration containing the full DAG: drop dependent FKs, prepare shadow column, backfill, swap columns, recreate FKs in dependency order. Composite cycles, partitioned tables, and join tables are handled. PK flips that involve a **custom** PK (declared via `djogi::primary_key!`) — either a Custom-to-Custom shape change or a Custom↔built-in transition — are explicitly rejected at compose time in v0.1.0 with a typed `SchemaOperation::Unsupported` diagnostic that surfaces the `type_name`, `sql_type`, and `default_sql` of both sides; adopters who genuinely need such a flip must write the migration by hand. See `docs/spec/migrations.md` §10.10a (Primary-Key Flip Support Matrix) for the full reject rationale and the post-v0.1.0 extensibility plan.
+`djogi migrations compose` produces one migration for the change. Its cutover drops and re-creates the foreign keys that the app's models declare to that table, so self-references, tables in the same app that reference it, join tables, foreign-key cycles and partitioned tables are handled together. Foreign keys from other apps, from other schemas or from tables that Djogi does not manage are not part of the plan: PostgreSQL then refuses to drop the old key, and the cutover rolls back. PK flips that involve a **custom** PK (declared via `djogi::primary_key!`) — either a Custom-to-Custom shape change or a Custom↔built-in transition — are explicitly rejected at compose time in v0.1.0 with a typed `SchemaOperation::Unsupported` diagnostic that surfaces the `type_name`, `sql_type`, and `default_sql` of both sides; adopters who genuinely need such a flip must write the migration by hand. See `docs/spec/migrations.md` §10.10a (Primary-Key Flip Support Matrix) for the full reject rationale and the post-v0.1.0 extensibility plan.
+
+### A primary key change is a migration of its own
+
+The primary key change runs as its own multi-step plan, and that plan carries no other change. When the same app changes anything else in the same compose — a table, a column, an index, an app rename or a model moving between apps — `djogi migrations compose` refuses with exit code `2` and lists those changes. Compose them as separate migrations: keep only one of the two sets of changes in the models, compose and apply it, then restore the rest and compose again. Either order works. Changes in other apps are not affected; each app's migration is checked on its own.
+
+### Migrations composed by earlier releases
+
+Earlier releases composed a primary key change together with other changes in the same app and then applied only the primary key change, while recording every change as applied. If such a migration is still pending, delete its three files under `migrations/<database>/<app>/` (`V…__<name>.sdjql`, `V…__<name>.down.sdjql` and `V…__<name>.plan.json`) and its pending file `target/djogi_pending/<database>/<app>.json`, then compose again. Check first that the `version` in the pending file is this migration's: a later compose replaces that file. The later migration then contains the same changes. If an earlier release composed it too, it has the same defect: delete the three files of both migrations and the pending file, then compose again. If this release composed it, delete only the three files of the older migration and keep the pending file. `djogi_version` in the pending file says which release composed it.
+
+If it was already applied, the database lacks the other changes and `djogi migrations verify` lists them. Make the recorded snapshot describe the database, then let compose emit what is missing:
+
+1. Take `migrations/<database>/<app>/schema_snapshot.json` as it was before that migration from version control.
+2. For each table whose primary key changed, set `primary_key.kind` to the new kind and the `default_sql` of its `id` column to the new default (`heerid_next()`, `heerid_next_desc()`, `ranjid_next()` or `ranjid_next_desc()`). If later migrations were applied too, start from the current file instead and take back only the entries that `verify` reports.
+3. Run `djogi migrations verify` until it reports no error.
+4. Run `djogi migrations compose` (with `--allow-destructive` if the missing changes drop something) and `djogi migrations apply`.
+
+Commit the edited snapshot together with the new migration. `verify` does not compare CHECK constraints, comments, enum types, exclusion constraints, storage parameters or tablespaces; compare those entries yourself. Do not use `djogi migrations repair snapshot-rebuild` for this: it does not record the primary key kind, the app, enum types, CHECK constraints or comments, so the next compose would be wrong.
 
 ## Out-of-order policy
 
