@@ -1,6 +1,8 @@
 error[E0053]: method `before_create` has an incompatible type for trait
   --> $DIR/hooks_invalid_signature.rs:29:9
    |
+26 | impl ModelHooks for Widget {
+...
 29 |         &self,
    |         ^^^^^ types differ in mutability
    |

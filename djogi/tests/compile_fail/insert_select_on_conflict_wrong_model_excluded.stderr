@@ -11,6 +11,8 @@ error[E0308]: mismatched types
 note: method defined here
     --> djogi/src/query/field.rs:1066:12
      |
+ 983 | impl<M: Model, V> DjogiField<M, V> {
+...
 1066 |     pub fn conflict_set<S: Model>(
      |            ^^^^^^^^^^^^
 

@@ -1,8 +1,8 @@
-error[E0277]: expected an `FnOnce(AnimalFields, ValuesFields<(i64, f64)>)` closure, found `&str`
+error[E0277]: expected `FnOnce(AnimalFields, ValuesFields<(i64, f64)>)` signature, found `&str`
    --> $DIR/values_join_raw_on_unavailable.rs:20:55
     |
  20 |     let _bad = Animal::objects().join_values(weights, "w.animal_id = animals.id");
-    |                                  -----------          ^^^^^^^^^^^^^^^^^^^^^^^^^^ expected an `FnOnce(AnimalFields, ValuesFields<(i64, f64)>)` closure, found `&str`
+    |                                  -----------          ^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `FnOnce(AnimalFields, ValuesFields<(i64, f64)>)` signature, found `&str`
     |                                  |
     |                                  required by a bound introduced by this call
     |
