@@ -606,15 +606,15 @@ pub struct PkTypeFlipGroup {
     /// `Some` here is the trigger; the runner reads `pg_inherits`
     /// to enumerate leaves at apply time.
     pub partitioned_parent: Option<PkFlipPartitionedMeta>,
-    /// Whether the delta that produced this group also carried a destructive
-    /// operation. Compose and the segment planner refuse such a delta (a
-    /// primary key change composes alone), so a group that reaches lowering
-    /// has `false` here; the flag keeps the shape of the classification that
-    /// replay plans record.
+    /// Whether the delta carried a destructive operation when the differ
+    /// built this group. Compose and the segment planner refuse a primary key
+    /// change beside any other operation, so this is `false` for a group that
+    /// reaches lowering, unless cross-bucket enum reconciliation removed a
+    /// `DropEnum` afterwards. Replay plans record the classification of the
+    /// delta, not this flag.
     pub co_destructive: bool,
-    /// Whether the delta that produced this group also carried a lossy
-    /// operation. Always `false` for a group that reaches lowering, for the
-    /// same reason as `co_destructive`.
+    /// Whether the delta carried a lossy operation when the differ built this
+    /// group. `false` for a group that reaches lowering.
     pub co_lossy: bool,
     /// Join-table cutover layout — `OptionA` (default) emits one
     /// shared cutover transaction across both parents and the join

@@ -343,7 +343,7 @@ pub enum ComposeError {
     /// unwind the run.
     Diff(super::diff::DiffError),
     /// Bootstrap auto-emit failed. `migrations compose` was wired to
-    /// emit a bootstrap migration before its delta-based work for any
+    /// emit a bootstrap migration, before any other file is written, for any
     /// database that doesn't already have one. The wrapped error names
     /// the failing step (composition vs. filesystem write vs.
     /// pending-JSON serialize).
@@ -482,7 +482,7 @@ pub struct ComposeRequest<'a> {
     /// Production callers leave this `false` (the default behaviour):
     /// every database referenced in `models` ∪ `apps` that doesn't
     /// already have a bootstrap migration on disk receives one before
-    /// the regular delta-based work runs.
+    /// any other file is written.
     /// Tests that exercise compose's lower-level write / rollback
     /// machinery in isolation (no real schema, just the file dance)
     /// set this to `true` to keep the per-bucket directory free of
@@ -507,7 +507,7 @@ pub struct ComposeReport {
     /// during this compose run. Auto-emit wires each database so any
     /// database whose
     /// `migrations/<db>/_global_/V00000000000000__phase_zero_bootstrap.sdjql`
-    /// is missing receives one before the delta-based work runs. Empty
+    /// is missing receives one before any other file is written. Empty
     /// when every database already had a bootstrap migration on disk.
     pub emitted_phase_zero: Vec<super::bootstrap::EmittedPhaseZero>,
     /// Buckets whose deltas were entirely consumed by cross-bucket
@@ -1790,22 +1790,19 @@ pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
         return Err(ComposeError::NothingToCompose);
     }
 
-    // 6. Classification gates — use fresh classifications from step 5e.
-    for delta in &mut effective {
-        match &delta.classification {
-            Classification::Unsupported { reason } => {
-                return Err(ComposeError::UnsupportedDelta {
-                    bucket: delta.bucket.clone(),
-                    reason: reason.clone(),
-                });
-            }
-            Classification::Destructive | Classification::Lossy if !req.allow_destructive => {
-                return Err(ComposeError::DestructiveRequiresAllowDestructive {
-                    bucket: delta.bucket.clone(),
-                    classification: delta.classification.clone(),
-                });
-            }
-            _ => {}
+    // 6. Destructive gate — uses the classifications from step 5e. Step 5g
+    // already refused every unsupported delta.
+    for delta in &effective {
+        if !req.allow_destructive
+            && matches!(
+                delta.classification,
+                Classification::Destructive | Classification::Lossy
+            )
+        {
+            return Err(ComposeError::DestructiveRequiresAllowDestructive {
+                bucket: delta.bucket.clone(),
+                classification: delta.classification.clone(),
+            });
         }
     }
 
