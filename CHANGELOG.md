@@ -17,10 +17,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with code 1 for both. Code that matched `LedgerIo` for these two failures
   should match the new variants instead.
 
+### Breaking
+
+- `#[computed(sql = "...")]` refuses a parameter token such as `$1` at compile
+  time. It previously read whichever value the surrounding query bound first.
+  To use a value, combine it where the field is used, with `Expr::literal(...)`.
+  To write the text `$1`, quote it: `'$1'` (#605).
+
 ### Fixed
 
 - `djogi::testing::connect_test_db_as_non_superuser` no longer fails when
   several tests call it at the same time.
+- Combining queries no longer changes text that looks like a bind placeholder.
+  In CTEs, lateral joins, set operations and `as_mvt` / `as_geobuf`, a proxy
+  default filter on the text `$10.00` could filter on `$11.00`, and computed
+  SQL naming a schema such as `tenant$1` could read `tenant$2`. Numbers above
+  4294967295 caused a panic (#605).
+- `#[derived(sql = "...")]` accepts names that contain a dollar sign, such as
+  `tenant$1.settings`, and text such as `$1` inside an escape string or a nested
+  comment. A parameter after an escape string is no longer missed (#605).
 
 ## [0.1.0-alpha.18] - 2026-12-22
 

@@ -97,7 +97,7 @@ The typed `ConditionBuilder` shape is built on `tokio-postgres + deadpool-postgr
 |---|---|
 | `QuerySet<T>` + filter closures | Developer-facing API; accumulates a typed `Condition` tree |
 | `Condition` → `ConditionBuilder` | Djogi-internal: walks the tree, emits `push_sql` / `push_bind` calls onto a `pg::accumulator::SqlAccumulator` with correct `$n` numbering |
-| `SqlAccumulator` | Owns the raw SQL string + the `Vec<Box<dyn ToSql + Sync + Send>>` bound-values buffer |
+| `SqlAccumulator` | Owns the raw SQL string + the `Vec<Box<dyn ToSql + Sync + Send>>` bound-values buffer, and records where each placeholder is. Composing two queries renumbers only those positions, so other text such as `'$1'` or `tenant$1` is never changed |
 | `tokio_postgres::Client::query` | Executes the built query; rows decode through `FromPgRow` into the model type |
 
 Developers can drop down to Djogi's raw SQL helpers for queries that exceed the `QuerySet` surface, but this is an explicit bypass that must be justified at the call site:
