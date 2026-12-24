@@ -75,11 +75,16 @@
 
 use std::fmt::Write as _;
 
-use super::diff::{PkFlipChild, PkFlipDirection, PkFlipFamily, PkTypeFlipGroup};
+use super::diff::{
+    ColumnChange, PkFlipChild, PkFlipDirection, PkFlipFamily, PkTypeFlipGroup, SchemaDelta,
+    SchemaOperation,
+};
 use super::projection::BucketKey;
 use super::schema::{OnDeleteSchema, PartitionSchema};
 use super::segment::{MigrationPlan, Segment, SegmentKind};
-use super::sql::{LossyRollbackKind, LossyRollbackWarning, OperationSql};
+use super::sql::{
+    LossyRollbackKind, LossyRollbackWarning, OperationSql, SqlEmitError, lower_operation,
+};
 
 // ── Public façade ────────────────────────────────────────────────────────
 
@@ -169,12 +174,94 @@ fn validate_group(group: &PkTypeFlipGroup) -> Result<(), PkFlipError> {
     Ok(())
 }
 
+/// The column `DEFAULT` the cutover installs on the flipped primary key:
+/// the generator of the new kind, written the way the projection renders
+/// the `id` column's default for that kind.
+fn cutover_default_sql(group: &PkTypeFlipGroup) -> String {
+    format!("{}()", next_fn_name(parent_family(group), group.direction))
+}
+
+/// The flip groups an operation carries: one for a
+/// [`SchemaOperation::PkTypeFlipGroup`], every member for a
+/// [`SchemaOperation::PkTypeFlipMultiGroup`], none otherwise.
+fn flip_groups(op: &SchemaOperation) -> &[PkTypeFlipGroup] {
+    match op {
+        SchemaOperation::PkTypeFlipGroup(group) => std::slice::from_ref(group),
+        SchemaOperation::PkTypeFlipMultiGroup(groups) => groups.as_slice(),
+        _ => &[],
+    }
+}
+
+/// Whether `op` is the `id` DEFAULT change a flip group's cutover installs
+/// itself. The differ emits it beside every flip because the projected `id`
+/// default follows the primary key kind.
+fn is_carried_by_flip(op: &SchemaOperation, groups: &[&PkTypeFlipGroup]) -> bool {
+    let SchemaOperation::AlterColumn {
+        table,
+        column,
+        change: ColumnChange::SetDefault(Some(default)),
+    } = op
+    else {
+        return false;
+    };
+    column == PARENT_PK_COLUMN
+        && groups
+            .iter()
+            .any(|group| group.parent_table == *table && cutover_default_sql(group) == *default)
+}
+
+/// Refuse a delta that carries a primary key flip together with any
+/// operation the flip plan does not perform itself.
+///
+/// A flip lowers to its own multi-segment plan (shadow column, backfill,
+/// concurrent index, cutover). The only other operation that plan covers is
+/// the `id` DEFAULT change of each flipped table, which the cutover installs.
+/// Any other operation in the same delta would be written to the
+/// migration's SQL file and recorded as applied without ever running, so
+/// the delta is refused with [`SqlEmitError::Unsupported`], naming every
+/// such operation in delta order. An operation that cannot be lowered at
+/// all reports its own lowering error instead.
+///
+/// Returns `Ok(())` for a delta without a flip group.
+#[allow(clippy::result_large_err)]
+pub(crate) fn refuse_flip_with_other_operations(delta: &SchemaDelta) -> Result<(), SqlEmitError> {
+    let groups: Vec<&PkTypeFlipGroup> = delta.operations.iter().flat_map(flip_groups).collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let mut others: Vec<String> = Vec::new();
+    for op in &delta.operations {
+        if !flip_groups(op).is_empty() || is_carried_by_flip(op, &groups) {
+            continue;
+        }
+        others.push(lower_operation(op)?.label);
+    }
+    if others.is_empty() {
+        return Ok(());
+    }
+    let tables = groups
+        .iter()
+        .map(|group| format!("`{}`", group.parent_table))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(SqlEmitError::Unsupported {
+        reason: format!(
+            "the primary key of {tables} changes, and a primary key change is applied as \
+             its own multi-step plan (shadow column, backfill, concurrent index, cutover) \
+             that cannot carry other changes, but this migration also contains: {others}. \
+             Compose the primary key change and the other changes as separate migrations: \
+             keep only one of the two in the models, compose and apply it, then restore \
+             the rest and compose again",
+            others = others.join("; "),
+        ),
+    })
+}
+
 /// Build the segment list for a single [`PkTypeFlipGroup`].
-/// Public-in-crate so the segment planner can splice this directly
-/// into a multi-bucket plan when the caller is composing a delta
-/// that mixes a flip with non-flip ops in OTHER buckets (the same
-/// bucket cannot mix both — the differ enforces that invariant via
-/// the per-bucket op list).
+/// Crate-visible so the segment planner can lower a flip group directly. A
+/// delta may carry a flip group only beside the `id` DEFAULT change the
+/// cutover installs; [`refuse_flip_with_other_operations`] enforces that
+/// before any group is lowered.
 pub(crate) fn build_segments(group: &PkTypeFlipGroup) -> Result<Vec<Segment>, PkFlipError> {
     validate_group(group)?;
     if let Some(part) = &group.partitioned_parent {
@@ -3338,6 +3425,47 @@ mod tests {
             }
         }
         out.trim().to_string()
+    }
+
+    #[test]
+    fn cutover_default_is_the_projected_id_default_of_the_new_kind() {
+        use crate::descriptor::PkType;
+        use crate::migrate::projection::pk_default_sql;
+        let cases = [
+            (
+                PkKindSchema::HeerId,
+                PkKindSchema::HeerIdRecencyBiased,
+                PkFlipDirection::AscToDesc,
+                PkType::HeerIdDesc,
+            ),
+            (
+                PkKindSchema::HeerIdRecencyBiased,
+                PkKindSchema::HeerId,
+                PkFlipDirection::DescToAsc,
+                PkType::HeerId,
+            ),
+            (
+                PkKindSchema::RanjId,
+                PkKindSchema::RanjIdRecencyBiased,
+                PkFlipDirection::AscToDesc,
+                PkType::RanjIdDesc,
+            ),
+            (
+                PkKindSchema::RanjIdRecencyBiased,
+                PkKindSchema::RanjId,
+                PkFlipDirection::DescToAsc,
+                PkType::RanjId,
+            ),
+        ];
+        for (from, to, direction, target) in cases {
+            let group = PkTypeFlipGroup {
+                parent_from: from,
+                parent_to: to,
+                direction,
+                ..synth_group_single_table()
+            };
+            assert_eq!(Some(cutover_default_sql(&group)), pk_default_sql(&target));
+        }
     }
 
     #[test]

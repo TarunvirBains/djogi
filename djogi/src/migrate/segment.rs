@@ -124,13 +124,16 @@ impl Segment {
 }
 
 /// Plan a [`SchemaDelta`] into an ordered sequence of segments.
-/// **Pure function.** No I/O; no env reads; no profile gating per
-/// .2. Same input always produces the same output.
+/// **Pure function.** No I/O; no env reads; no profile gating. Same input
+/// always produces the same output.
 /// **Hard-error surfaces.** Returns the same errors as
 /// [`crate::migrate::sql::lower_delta`] — `Unsupported` and
-/// `PkTypeFlipMustRouteToT9` propagate up. The planner does not try
-/// to recover from a hard error; the "fail loudly" stance
-/// applies.
+/// `PkTypeFlipMustRouteToT9` propagate up. A delta that carries a primary
+/// key flip group together with any operation other than the flipped
+/// tables' `id` DEFAULT change fails with [`SqlEmitError::Unsupported`]:
+/// the flip lowers to its own plan, so the other operations would never run.
+/// The planner does not try to recover from a hard error; the "fail loudly"
+/// stance applies.
 /// **No-op short-circuit.** A delta with `Classification::NoOp`
 /// returns a [`MigrationPlan`] with an empty `segments` vector. The
 /// runner short-circuits when it sees an empty plan.
@@ -147,11 +150,14 @@ pub fn plan_delta(delta: &SchemaDelta) -> Result<MigrationPlan, SqlEmitError> {
         });
     }
 
-    // PK-flip fast-path: a delta carrying a `PkTypeFlipGroup` /
-    // `PkTypeFlipMultiGroup` consumes the entire migration (whole-
-    // migration non-transactional, per §6.2 deterministic
-    // A). Route to the dedicated multi-segment emitter and ignore
-    // the standard per-operation path.
+    // A primary key flip lowers to its own multi-segment plan and carries
+    // no other operation except the `id` DEFAULT change its cutover
+    // installs; refuse any other combination before lowering.
+    super::pk_flip::refuse_flip_with_other_operations(delta)?;
+
+    // PK-flip fast path: a delta carrying a `PkTypeFlipGroup` /
+    // `PkTypeFlipMultiGroup` lowers through the dedicated multi-segment
+    // emitter; the migration as a whole runs outside a single transaction.
     // **Single-parent groups** (`PkTypeFlipGroup`) lower as
     // back-to-back 5-segment plans in input order — correct because
     // single-parent groups never reference partner shadow columns.
@@ -1116,6 +1122,209 @@ mod tests {
         };
         let err = plan_delta(&delta).expect_err("must error");
         assert!(matches!(err, SqlEmitError::Unsupported { .. }));
+    }
+
+    fn planner_flip_group(parent: &str) -> PkTypeFlipGroup {
+        PkTypeFlipGroup {
+            parent_table: parent.to_string(),
+            parent_from: PkKindSchema::HeerId,
+            parent_to: PkKindSchema::HeerIdRecencyBiased,
+            direction: crate::migrate::diff::PkFlipDirection::AscToDesc,
+            children: Vec::new(),
+            self_fk: None,
+            join_tables: Vec::new(),
+            cycles: Vec::new(),
+            partitioned_parent: None,
+            co_destructive: false,
+            co_lossy: false,
+            join_table_option: PkFlipJoinTableOption::OptionA,
+        }
+    }
+
+    fn planner_delta(operations: Vec<SchemaOperation>) -> SchemaDelta {
+        let classification = crate::migrate::diff::classify_operations(&operations);
+        SchemaDelta {
+            bucket: bucket(),
+            operations,
+            classification,
+        }
+    }
+
+    fn id_default_change(table: &str, default: Option<&str>) -> SchemaOperation {
+        SchemaOperation::AlterColumn {
+            table: table.to_string(),
+            column: "id".to_string(),
+            change: ColumnChange::SetDefault(default.map(str::to_string)),
+        }
+    }
+
+    #[test]
+    fn flip_with_its_id_default_change_plans_only_the_flip() {
+        let expected = crate::migrate::pk_flip::build_segments(&planner_flip_group("authors"))
+            .expect("flip segments");
+        for operations in [
+            vec![SchemaOperation::PkTypeFlipGroup(planner_flip_group(
+                "authors",
+            ))],
+            vec![
+                id_default_change("authors", Some("heerid_next_desc()")),
+                SchemaOperation::PkTypeFlipGroup(planner_flip_group("authors")),
+            ],
+        ] {
+            let plan = plan_delta(&planner_delta(operations)).expect("a flip alone plans");
+            assert_eq!(plan.segments, expected);
+        }
+
+        let members = [planner_flip_group("authors"), planner_flip_group("books")];
+        let plan = plan_delta(&planner_delta(vec![
+            id_default_change("authors", Some("heerid_next_desc()")),
+            id_default_change("books", Some("heerid_next_desc()")),
+            SchemaOperation::PkTypeFlipMultiGroup(members.to_vec()),
+        ]))
+        .expect("a multi-parent flip alone plans");
+        assert_eq!(
+            plan.segments,
+            crate::migrate::pk_flip::build_segments_multi(&members).expect("multi segments")
+        );
+    }
+
+    #[test]
+    fn flip_with_another_operation_is_refused_by_the_planner() {
+        let others: Vec<(SchemaOperation, &str)> = vec![
+            (
+                SchemaOperation::AddColumn {
+                    table: "authors".to_string(),
+                    column: col("nickname", "TEXT", true),
+                },
+                "AddColumn authors.nickname",
+            ),
+            (
+                SchemaOperation::DropTable("legacy_notes".to_string()),
+                "DropTable legacy_notes",
+            ),
+            (
+                SchemaOperation::RenameTable {
+                    from: "notes".to_string(),
+                    to: "memos".to_string(),
+                },
+                "RenameTable notes -> memos",
+            ),
+            (
+                SchemaOperation::AlterColumn {
+                    table: "authors".to_string(),
+                    column: "name".to_string(),
+                    change: ColumnChange::SetNullable(true),
+                },
+                "AlterColumn authors.name (drop NOT NULL)",
+            ),
+            (
+                SchemaOperation::AddIndex(idx("authors_name_idx", "authors", &["name"])),
+                "AddIndex authors_name_idx",
+            ),
+            (
+                SchemaOperation::AddIndex(IndexSchema {
+                    requires_out_of_transaction: true,
+                    ..idx("authors_name_cidx", "authors", &["name"])
+                }),
+                "AddIndex authors_name_cidx",
+            ),
+            (
+                SchemaOperation::AddTable(synth_table("memos")),
+                "AddTable memos",
+            ),
+            (
+                SchemaOperation::RenameApp {
+                    from: "catalog_old".to_string(),
+                    to: "catalog".to_string(),
+                },
+                "RenameApp catalog_old -> catalog",
+            ),
+            (
+                SchemaOperation::MoveModelBetweenApps {
+                    model: "authors".to_string(),
+                    from_app: "catalog_old".to_string(),
+                    to_app: "catalog".to_string(),
+                },
+                "MoveModelBetweenApps authors (catalog_old -> catalog)",
+            ),
+            (
+                id_default_change("authors", None),
+                "AlterColumn authors.id (drop DEFAULT)",
+            ),
+            (
+                id_default_change("authors", Some("generate_id()")),
+                "AlterColumn authors.id (set DEFAULT)",
+            ),
+            (
+                id_default_change("tags", Some("heerid_next_desc()")),
+                "AlterColumn tags.id (set DEFAULT)",
+            ),
+        ];
+        let flips = [
+            SchemaOperation::PkTypeFlipGroup(planner_flip_group("authors")),
+            SchemaOperation::PkTypeFlipMultiGroup(vec![
+                planner_flip_group("authors"),
+                planner_flip_group("books"),
+            ]),
+        ];
+        for (other, label) in &others {
+            for flip in &flips {
+                for operations in [
+                    vec![other.clone(), flip.clone()],
+                    vec![flip.clone(), other.clone()],
+                ] {
+                    match plan_delta(&planner_delta(operations)) {
+                        Err(SqlEmitError::Unsupported { reason }) => {
+                            assert!(reason.contains(label), "{label}: {reason}");
+                            assert!(reason.contains("`authors`"), "{label}: {reason}");
+                            assert!(reason.contains("separate migrations"), "{label}: {reason}");
+                        }
+                        result => panic!("{label}: expected a refusal, got {result:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flip_refusal_names_every_other_operation_in_delta_order() {
+        let delta = planner_delta(vec![
+            SchemaOperation::DropTable("legacy_notes".to_string()),
+            id_default_change("authors", Some("heerid_next_desc()")),
+            SchemaOperation::AddColumn {
+                table: "authors".to_string(),
+                column: col("nickname", "TEXT", true),
+            },
+            SchemaOperation::PkTypeFlipGroup(planner_flip_group("authors")),
+            SchemaOperation::AddIndex(idx("authors_name_idx", "authors", &["name"])),
+        ]);
+        let Err(SqlEmitError::Unsupported { reason }) = plan_delta(&delta) else {
+            panic!("a flip beside other operations must be refused");
+        };
+        assert!(
+            reason.contains(
+                "contains: DropTable legacy_notes; AddColumn authors.nickname; \
+                 AddIndex authors_name_idx. "
+            ),
+            "{reason}"
+        );
+        assert!(!reason.contains("AlterColumn authors.id"), "{reason}");
+    }
+
+    #[test]
+    fn unsupported_operation_beside_a_flip_reports_its_reason() {
+        let delta = planner_delta(vec![
+            SchemaOperation::PkTypeFlipGroup(planner_flip_group("authors")),
+            SchemaOperation::Unsupported {
+                reason: "partition method change".to_string(),
+            },
+        ]);
+        match plan_delta(&delta) {
+            Err(SqlEmitError::Unsupported { reason }) => {
+                assert_eq!(reason, "partition method change")
+            }
+            result => panic!("expected the operation's own reason, got {result:?}"),
+        }
     }
 
     #[test]
