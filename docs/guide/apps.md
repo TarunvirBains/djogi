@@ -93,7 +93,7 @@ djogi::apps! {
 pub struct Invoice { /* ... */ }
 ```
 
-Compose + apply this. Phase 7's differ sees `moved_from_app = OldBilling` on `Invoice`, generates `ALTER TABLE oldbilling.invoices SET SCHEMA billing` (or equivalent), and the table physically moves. `OldBilling` still exists in source but now owns no models.
+Before you compose, carry the entries of the table from the `schema_snapshot.json` of `OldBilling` to the file of `Billing`, as described for a model that moves between apps under [A primary key change is a migration of its own](./migrations.md#a-primary-key-change-is-a-migration-of-its-own) in the migrations guide. Without that step `apply` can refuse the move, or compose can report a destructive change that must not be forced (#652, #665). Then compose + apply. The differ sees `moved_from_app = OldBilling` on `Invoice` and records the move in Djogi's own records; no SQL runs on the table itself. `OldBilling` still exists in source but now owns no models.
 
 **Cycle 2 — tombstone `OldBilling`:**
 
