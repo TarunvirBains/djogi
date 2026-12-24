@@ -21,7 +21,7 @@
 //! # SQL injection guarantee
 //! Only `push_sql` inserts raw text, and its callers are restricted to:
 //! - SQL keywords (e.g. `" WHERE "`, `" ORDER BY "`, `" AND "`)
-//! - `&'static str` table names and column names baked by `#[model]` macros
+//! - `&'static str` names and SQL expressions baked by `#[model]` macros
 //!   User data always flows through `push_bind` as a parameterised value.
 //!   `push_null_literal` is the one special case — it appends the literal token
 //!   `NULL` (not a bind slot) because Postgres's three-valued logic means
@@ -30,16 +30,12 @@
 
 use postgres_types::ToSql;
 use std::fmt::Write;
+use std::ops::Range;
 
-/// Panic message used for every internal `u32` arithmetic overflow inside
-/// [`SqlAccumulator`]. Reaching it means the framework attempted to allocate
-/// more than `u32::MAX` positional bind slots — far past the parameter ceiling
-/// of any real query — or parsed an inner placeholder larger than `u32::MAX`,
-/// or computed a renumbered placeholder past the same ceiling. All of these
-/// are framework-internal invariant breaks rather than user input errors:
-/// adopters never construct `SqlAccumulator` directly and only typed binds
-/// flow through it. Sharing one message keeps the diagnostic uniform across
-/// every overflow site.
+/// Panic message for overflow of the placeholder counter in
+/// [`SqlAccumulator`]. Reaching it means a query tried to allocate more than
+/// `u32::MAX` bind slots, far past the parameter ceiling of any real query:
+/// a framework-internal invariant break, not a user input error.
 const ACCUMULATOR_OVERFLOW_MSG: &str = "djogi accumulator exceeded u32::MAX bind positions -- this is a framework-internal invariant break";
 
 /// A positional-parameter SQL accumulator for Postgres.
@@ -61,25 +57,29 @@ pub struct SqlAccumulator {
     /// Bound values in positional order matching the `$1`, `$2`, ... placeholders.
     binds: Vec<Box<dyn ToSql + Sync + Send>>,
 
+    /// Byte range in `sql` of each placeholder, in positional order. Splicing
+    /// rewrites these ranges and nothing else.
+    placeholders: Vec<Range<usize>>,
+
     /// The next positional parameter index. Starts at 1 (Postgres is 1-indexed).
     next_param: u32,
 }
 
 impl SqlAccumulator {
-    /// Create a new accumulator, pre-populated with an initial SQL fragment.
-    /// The initial SQL is typically the static prefix of the query (e.g.
-    /// `"SELECT * FROM users"`) — it must never contain user-controlled data.
+    /// Create a new accumulator, pre-populated with an initial SQL fragment,
+    /// typically the static query prefix. It must never contain user data.
     pub fn new(initial_sql: &str) -> Self {
         SqlAccumulator {
             sql: initial_sql.to_owned(),
             binds: Vec::new(),
+            placeholders: Vec::new(),
             next_param: 1,
         }
     }
 
-    /// Push a raw SQL fragment — keywords and identifiers only, never user data.
-    /// Appends `s` to the accumulated SQL string without allocating a bind slot.
-    /// The caller is responsible for ensuring `s` contains only trusted SQL text.
+    /// Push a raw SQL fragment: trusted SQL text only, never user data.
+    /// Allocates no bind slot. The text is copied unchanged when this
+    /// accumulator is spliced, so a placeholder must come from `push_bind`.
     pub fn push_sql(&mut self, s: &str) {
         self.sql.push_str(s);
     }
@@ -95,11 +95,18 @@ impl SqlAccumulator {
     where
         T: ToSql + Sync + Send + 'static,
     {
-        // `write!` against `String` writes the integer via `fmt::Write`
-        // no intermediate `String` allocation per `$n` slot.
+        self.binds.push(Box::new(v));
+        self.push_placeholder();
+    }
+
+    /// Write the next `$n` placeholder and record where it is.
+    /// Every placeholder is written here, so [`Self::extend_with`] never has
+    /// to look for one in the text.
+    fn push_placeholder(&mut self) {
+        let start = self.sql.len();
         // `write!` into `String` cannot fail, so the result is discarded.
         let _ = write!(self.sql, "${}", self.next_param);
-        self.binds.push(Box::new(v));
+        self.placeholders.push(start..self.sql.len());
         self.next_param = self
             .next_param
             .checked_add(1)
@@ -113,12 +120,8 @@ impl SqlAccumulator {
     /// as [`Self::push_bind`] and stores the supplied boxed value directly.
     #[doc(hidden)]
     pub fn push_boxed_bind(&mut self, v: Box<dyn ToSql + Sync + Send>) {
-        let _ = write!(self.sql, "${}", self.next_param);
         self.binds.push(v);
-        self.next_param = self
-            .next_param
-            .checked_add(1)
-            .expect(ACCUMULATOR_OVERFLOW_MSG);
+        self.push_placeholder();
     }
 
     /// Push a list of bind values separated by commas, for `IN (...)` / `NOT IN (...)` lists.
@@ -172,103 +175,31 @@ impl SqlAccumulator {
         self.sql.push_str("NULL");
     }
 
-    /// Splice another accumulator's accumulated SQL and binds into this one.
-    /// The other accumulator's `$1`, `$2`, ... placeholders are renumbered to
-    /// continue this accumulator's `next_param` sequence so the merged SQL
-    /// stays positional. Used by emitters that wrap an inner-built SQL in an
-    /// outer scope (e.g. derived-table qualify lowering — see
-    /// `build_annotated_select_for_fetch`).
-    /// Renumbering is a textual rewrite over `$N` runs in `other`'s SQL — `$N`
-    /// only appears in trusted positional-bind sites because every emitter
-    /// routes user data through `push_bind`, never `push_sql`. ASCII `$`
-    /// outside that role does not occur in any current emitter; if a future
-    /// emitter introduces literal `$` text it must use `push_bind` (no
-    /// scenario for a literal `$` in trusted SQL today).
+    /// Splice another accumulator's SQL and binds into this one.
+    /// `other`'s placeholders are renumbered to continue this accumulator's
+    /// sequence, so the merged SQL stays positional. Their positions were
+    /// recorded when they were written, so the SQL text is never searched for
+    /// them: a `$1` inside a string literal, a name such as `tenant$1`, and any
+    /// other text passed to [`Self::push_sql`] are copied unchanged.
     /// # Panics
-    /// Panics with [`ACCUMULATOR_OVERFLOW_MSG`] if any of the following
-    /// `u32` overflows occurs (every case is a framework-internal invariant
-    /// break):
-    /// - parsing an inner placeholder digit run yields a value greater than
-    ///   `u32::MAX` (e.g. `$9999999999`);
-    /// - a renumbered placeholder `n + offset` exceeds `u32::MAX`;
-    /// - the post-splice `next_param` increment by `other_binds.len()`
-    ///   exceeds `u32::MAX` (this also catches the case where `other_binds.len()`
-    ///   itself does not fit in `u32`).
+    /// Panics with [`ACCUMULATOR_OVERFLOW_MSG`] if the merged SQL would need
+    /// more than `u32::MAX` placeholders.
     pub fn extend_with(&mut self, other: SqlAccumulator) {
         let SqlAccumulator {
             sql: other_sql,
             binds: other_binds,
+            placeholders: other_placeholders,
             next_param: _,
         } = other;
-        let offset = self.next_param - 1;
-        if offset == 0 {
-            self.sql.push_str(&other_sql);
-        } else {
-            // Reserve up front so multiple realloc-doublings don't kick in
-            // for long inner SQL. Strict upper bound: renumbering grows each
-            // placeholder by up to 9 bytes (when offset spans many digit-count
-            // brackets — e.g. `$1` becoming `$4294967295` at the u32::MAX
-            // worst case); `+ 9 * other_binds.len()` covers it. In typical
-            // qualify-lowering cases the offset is small (offset < 1000) so
-            // growth is at most 3 bytes per placeholder; the looser reserve
-            // is the cost of an honest upper bound.
-            let reserve_extra = 9_usize
-                .checked_mul(other_binds.len())
-                .and_then(|extra| other_sql.len().checked_add(extra))
-                .expect(ACCUMULATOR_OVERFLOW_MSG);
-            self.sql.reserve(reserve_extra);
-
-            // Slice-based flush: walk byte indices, and whenever a
-            // `$<digits>` run starts, push the contiguous run BEFORE it as
-            // one `push_str`, then write the renumbered placeholder, then
-            // resume from after the digits. Avoids per-byte `push(c as
-            // char)` while keeping the renumbering logic single-pass.
-            let bytes = other_sql.as_bytes();
-            let mut start = 0;
-            let mut i = 0;
-            while i < bytes.len() {
-                if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-                    if start < i {
-                        self.sql.push_str(&other_sql[start..i]);
-                    }
-                    let mut j = i + 1;
-                    let mut n: u32 = 0;
-                    while j < bytes.len() && bytes[j].is_ascii_digit() {
-                        let digit = u32::from(bytes[j] - b'0');
-                        // Checked arithmetic guards against an inner placeholder
-                        // whose digit run would parse to a value past u32::MAX
-                        // (e.g. `$9999999999`). Non-negotiable framework
-                        // invariant — see ACCUMULATOR_OVERFLOW_MSG.
-                        n = n
-                            .checked_mul(10)
-                            .and_then(|n10| n10.checked_add(digit))
-                            .expect(ACCUMULATOR_OVERFLOW_MSG);
-                        j += 1;
-                    }
-                    // Renumbered placeholder must also stay within u32 — the
-                    // outer query's positional space is the same `u32`-bounded
-                    // namespace as the inner accumulator.
-                    let renumbered = n.checked_add(offset).expect(ACCUMULATOR_OVERFLOW_MSG);
-                    let _ = write!(self.sql, "${}", renumbered);
-                    i = j;
-                    start = j;
-                } else {
-                    i += 1;
-                }
-            }
-            if start < bytes.len() {
-                self.sql.push_str(&other_sql[start..]);
-            }
+        // A lower bound: renumbering can add digits to a placeholder.
+        self.sql.reserve(other_sql.len());
+        let mut copied = 0;
+        for placeholder in other_placeholders {
+            self.sql.push_str(&other_sql[copied..placeholder.start]);
+            self.push_placeholder();
+            copied = placeholder.end;
         }
-        // `other_binds.len()` is `usize`; on 64-bit hosts that exceeds `u32`,
-        // so an unchecked `as u32` would silently truncate. `try_from` makes
-        // truncation an explicit panic site, and `checked_add` then guards
-        // the post-splice counter increment itself.
-        let other_count = u32::try_from(other_binds.len()).expect(ACCUMULATOR_OVERFLOW_MSG);
-        self.next_param = self
-            .next_param
-            .checked_add(other_count)
-            .expect(ACCUMULATOR_OVERFLOW_MSG);
+        self.sql.push_str(&other_sql[copied..]);
         self.binds.extend(other_binds);
     }
 
@@ -526,10 +457,10 @@ mod tests {
     }
 
     // ── Bind-position overflow tests (issue #76) ──────────────────────────────
-    // These four tests pin the framework-internal invariant that every `u32`
-    // arithmetic site inside `SqlAccumulator` panics on overflow rather than
-    // wrapping silently. The tests reach into the private `next_param` field
-    // because the parent module grants child modules access to private items
+    // Two of these tests pin that the bind counter panics on overflow instead of
+    // wrapping silently. The other two pin that text no bind wrote never reaches
+    // the counter. The tests reach into the private `next_param` field because
+    // the parent module grants child modules access to private items;
     // synthesising a multi-billion-bind accumulator through the public API
     // would be impractical and is not what's under test here.
 
@@ -545,52 +476,34 @@ mod tests {
         acc.push_bind(1_i64);
     }
 
-    /// `extend_with` parses each inner `$N` digit run as a `u32`. A run whose
-    /// value would exceed `u32::MAX` (here, ten consecutive `9`s) must panic
-    /// during the `n * 10 + digit` computation rather than wrap.
-    /// The outer accumulator's `next_param` is set to `2` so `offset == 1`,
-    /// forcing the renumbering path (the `offset == 0` fast path skips
-    /// digit parsing entirely).
+    /// Text that no bind wrote is copied as it is, even when its digits do not
+    /// fit in a `u32`.
     #[test]
-    #[should_panic(expected = "djogi accumulator exceeded u32::MAX bind positions")]
-    fn extend_with_panics_on_placeholder_digit_parse_overflow() {
-        // Inner SQL is constructed via `push_sql` (bypassing `push_bind` so the
-        // bind list stays empty and the post-splice increment cannot panic
-        // before the digit-parse site does). 10 nines = 9_999_999_999, which
-        // overflows the `n * 10` step at the final digit.
+    fn extend_with_copies_oversized_dollar_digits_unchanged() {
         let mut inner = SqlAccumulator::new("");
-        inner.push_sql("$9999999999");
+        inner.push_sql("tenant$9999999999.settings");
 
         let mut outer = SqlAccumulator::new("");
-        outer.next_param = 2; // offset = 1, triggers renumbering path
+        outer.next_param = 2;
         outer.extend_with(inner);
+        assert_eq!(outer.sql(), "tenant$9999999999.settings");
     }
 
-    /// Once a placeholder digit run parses cleanly, `extend_with` adds
-    /// `offset` to it to produce the renumbered placeholder. That addition
-    /// is also bounded by `u32::MAX`. Setting `outer.next_param == u32::MAX`
-    /// makes `offset == u32::MAX - 1`; an inner placeholder of `$2` then
-    /// requires `2 + (u32::MAX - 1) = u32::MAX + 1`, which must panic.
-    /// Inner SQL is again pushed via `push_sql` so the bind list is empty
-    /// keeping the post-splice increment site out of the test path.
+    /// The outer bind count is never added to text that no bind wrote.
     #[test]
-    #[should_panic(expected = "djogi accumulator exceeded u32::MAX bind positions")]
-    fn extend_with_panics_on_renumber_offset_overflow() {
+    fn extend_with_copies_dollar_digits_unchanged_at_the_largest_offset() {
         let mut inner = SqlAccumulator::new("");
-        inner.push_sql("$2");
+        inner.push_sql("'$2'");
 
         let mut outer = SqlAccumulator::new("");
         outer.next_param = u32::MAX;
         outer.extend_with(inner);
+        assert_eq!(outer.sql(), "'$2'");
     }
 
-    /// After splicing inner SQL, `extend_with` must extend `next_param` by
-    /// the inner bind count. With `outer.next_param == u32::MAX` and an inner
-    /// accumulator carrying one bind, the post-splice increment to
-    /// `u32::MAX + 1` must panic.
-    /// The renumbering path is exercised but cannot panic first: with
-    /// `offset == u32::MAX - 1` and inner placeholder `$1`, the renumbered
-    /// value is exactly `u32::MAX` — the boundary case that *just* fits.
+    /// Each spliced placeholder advances the counter. With
+    /// `outer.next_param == u32::MAX` and one inner bind, the placeholder itself
+    /// still fits, numbered exactly `u32::MAX`, and advancing past it must panic.
     #[test]
     #[should_panic(expected = "djogi accumulator exceeded u32::MAX bind positions")]
     fn extend_with_panics_on_post_splice_bind_count_overflow() {

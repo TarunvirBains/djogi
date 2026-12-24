@@ -915,6 +915,13 @@ name = "cte_sql_shape"
 path = "../tests/internal/cte_sql_shape.rs"
 harness = true
 
+# Composed queries renumber bind placeholders only. No live database: runs
+# against the SQL builders through the `__sql_for_test` hooks.
+[[test]]
+name = "placeholder_composition"
+path = "../tests/internal/placeholder_composition.rs"
+harness = true
+
 [[test]]
 name = "lateral_sql_shape"
 path = "../tests/internal/lateral_sql_shape.rs"

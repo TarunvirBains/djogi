@@ -1,0 +1,105 @@
+// Composing queries renumbers bind placeholders and leaves all other SQL text
+// alone, including text that contains a dollar sign followed by digits.
+
+use djogi::expr::Expr;
+use djogi::prelude::*;
+
+#[model(table = "placeholder_entries")]
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub code: String,
+    pub score: i64,
+    #[computed(sql = "(SELECT s.rank FROM tenant$1.settings s)")]
+    pub tenant_rank: i64,
+    #[computed(sql = "(SELECT s.rank FROM tenant$9999999999.settings s)")]
+    pub large_tenant_rank: i64,
+}
+
+#[model(
+    table = "placeholder_entries",
+    proxy_for = Entry,
+    default_filter = |f| f.code.eq("$1"),
+)]
+#[derive(Debug, Clone)]
+pub struct DollarEntry {
+    pub code: String,
+    pub score: i64,
+}
+
+#[test]
+fn union_keeps_dollar_digits_in_a_default_filter_literal() {
+    let left = DollarEntry::objects().filter(|f| f.score().gte(10_i64));
+    let right = DollarEntry::objects().filter(|f| f.score().lt(5_i64));
+    let sql = left.union(right).__sql_for_test().expect("sql");
+    let (left_sql, right_sql) = sql.split_once(") UNION (").expect("two arms");
+
+    assert!(left_sql.contains("code = '$1'"), "{sql}");
+    assert!(left_sql.contains("score >= $1"), "{sql}");
+    assert!(right_sql.contains("code = '$1'"), "{sql}");
+    assert!(right_sql.contains("score < $2"), "{sql}");
+}
+
+#[test]
+fn cte_keeps_dollar_digits_in_a_schema_name() {
+    let sql = Entry::objects()
+        .with("recent", Entry::objects().filter(|f| f.score().gte(10_i64)))
+        .expect("first term")
+        .with(
+            "ranked",
+            Entry::objects()
+                .filter_expr(|_| Entry::computed().tenant_rank().gte(Expr::literal(5_i64))),
+        )
+        .expect("second term")
+        .from_cte("ranked")
+        .expect("from_cte")
+        .__sql_for_test()
+        .expect("sql");
+
+    assert!(sql.contains("score >= $1"), "{sql}");
+    assert!(sql.contains("FROM tenant$1.settings s)) >= $2"), "{sql}");
+}
+
+#[test]
+fn cte_keeps_dollar_digits_in_a_column_reference() {
+    let code_is_open = FilterClause::from_lookup(
+        "tenant$1.placeholder_entries.code",
+        Lookup::Eq("open".to_string()),
+    );
+    let sql = Entry::objects()
+        .with("recent", Entry::objects().filter(|f| f.score().gte(10_i64)))
+        .expect("first term")
+        .with(
+            "open_codes",
+            Entry::objects().filter_struct(code_is_open.into_condition()),
+        )
+        .expect("second term")
+        .from_cte("open_codes")
+        .expect("from_cte")
+        .__sql_for_test()
+        .expect("sql");
+
+    assert!(sql.contains("score >= $1"), "{sql}");
+    assert!(
+        sql.contains("WHERE tenant$1.placeholder_entries.code = $2"),
+        "{sql}"
+    );
+}
+
+#[test]
+fn cte_accepts_a_schema_name_with_a_large_number() {
+    let sql = Entry::objects()
+        .with("recent", Entry::objects().filter(|f| f.score().gte(10_i64)))
+        .expect("first term")
+        .with(
+            "ranked",
+            Entry::objects()
+                .filter_expr(|_| Entry::computed().large_tenant_rank().gte(Expr::literal(5_i64))),
+        )
+        .expect("second term")
+        .from_cte("ranked")
+        .expect("from_cte")
+        .__sql_for_test()
+        .expect("sql");
+
+    assert!(sql.contains("FROM tenant$9999999999.settings s)) >= $2"), "{sql}");
+}
