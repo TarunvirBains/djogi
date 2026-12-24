@@ -350,7 +350,7 @@ impl<T> Expr<T> {
     /// unsupported behaviour at the framework level — `#[doc(hidden)]`
     /// and the `__`-prefix are a convention, not a visibility gate. The
     /// only supported path is the macro-emitted `{Model}Computed`
-    /// accessor; direct calls bypass token-level validation and can
+    /// accessor; direct calls bypass its checks and can
     /// inject arbitrary SQL into `filter_expr`. This is accepted
     /// pre-alpha risk (parallel to
     /// [`crate::query::condition::Condition::__from_raw_sql_fragment`]),
@@ -375,8 +375,9 @@ impl<T> Expr<T> {
     /// the typed `Expr` surface. The macro-only `pub` constructor with
     /// a sentinel name is the working pattern.
     /// The `&'static str` argument is the user-authored SQL expression,
-    /// baked at macro expansion time after the token-level validation
-    /// pass in `model::computed`. Adopters who need a runtime-bound
+    /// baked at macro expansion time. The macro refuses empty text and
+    /// parameter tokens but does not check column names, so a misspelled
+    /// one surfaces as a PostgreSQL error. Adopters who need a runtime-bound
     /// SQL fragment must drop down to `DjogiContext::raw_query` /
     /// `raw_execute` — the typed `Expr<T>` surface stays free of
     /// runtime SQL composition.
