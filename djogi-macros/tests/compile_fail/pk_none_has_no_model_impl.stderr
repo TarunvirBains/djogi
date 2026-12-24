@@ -1,4 +1,4 @@
-error[E0599]: no associated function or constant named `create` found for struct `Custom` in the current scope
+error[E0599]: no method named `create` found for struct `Custom` in the current scope
   --> $DIR/pk_none_has_no_model_impl.rs:29:21
    |
 14 | pub struct Custom {

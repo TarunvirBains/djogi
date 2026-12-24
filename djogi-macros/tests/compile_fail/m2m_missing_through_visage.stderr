@@ -1,4 +1,4 @@
-error[E0599]: no method named `groups` found for reference `&'a PersonAdmin` in the current scope
+error[E0599]: no method named `groups` found for struct `&'a PersonAdmin` in the current scope
   --> $DIR/m2m_missing_through_visage.rs:75:18
    |
 75 |     person_admin.groups(ctx)

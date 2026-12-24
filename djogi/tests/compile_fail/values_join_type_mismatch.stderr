@@ -11,6 +11,8 @@ error[E0308]: mismatched types
 note: method defined here
    --> djogi/src/query/values.rs:715:12
     |
+706 | impl<M: Model, V: ValuesScalar> crate::query::field::FieldRef<M, V> {
+...
 715 |     pub fn eq_values(self, rhs: ValuesFieldRef<V>) -> ValuesOn<M> {
     |            ^^^^^^^^^
 
