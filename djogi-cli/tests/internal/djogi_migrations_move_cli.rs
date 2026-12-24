@@ -18,11 +18,13 @@ use djogi::migrate::{
     InventoryDescriptorProvider, LOCK_FILE_NAME, LedgerStatus, VerifySeverity,
     acquire_workspace_lock, bucket_dir, compose, load_pending, load_snapshot, pending_json_path,
     project_from_inventory, read_workspace_dir, read_workspace_file_to_string,
-    remove_workspace_dir_all, replace_db_in_url, save_snapshot, select_all_ledger_rows,
-    snapshot_path, up_filename, verify_bucket, workspace_path_exists,
+    remove_workspace_dir_all, remove_workspace_file, replace_db_in_url, save_snapshot,
+    select_all_ledger_rows, snapshot_path, up_filename, verify_bucket, workspace_path_exists,
+    write_workspace_file,
 };
 use djogi::prelude::*;
 use djogi::testing::cli::{current_database, temp_workspace, write_minimal_djogi_toml};
+use djogi::testing::outbox_rows_for_test;
 
 djogi::apps! {
     #[app(database = "main")]
@@ -267,9 +269,9 @@ async fn applied_before_the_move(ctx: &mut DjogiContext, tables: &[&str]) -> (Pa
     (work, url)
 }
 
-/// The up files composed so far for `app`, by name. An app has no folder until
-/// something is composed for it.
-fn composed(work: &Path, app: &str) -> BTreeSet<String> {
+/// The names of the files in `app`'s migration folder. An app has no folder
+/// until something is composed for it.
+fn folder_files(work: &Path, app: &str) -> BTreeSet<String> {
     let folder = bucket_dir(work, &bucket(app));
     if !workspace_path_exists(work, &folder) {
         return BTreeSet::new();
@@ -278,8 +280,63 @@ fn composed(work: &Path, app: &str) -> BTreeSet<String> {
         .expect("app folder")
         .map(|entry| entry.expect("folder entry").file_name())
         .map(|name| name.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The up files composed so far for `app`, by name.
+fn composed(work: &Path, app: &str) -> BTreeSet<String> {
+    folder_files(work, app)
+        .into_iter()
         .filter(|name| name.ends_with(".sdjql") && !name.ends_with(".down.sdjql"))
         .collect()
+}
+
+/// An app's migration folder and snapshot file as they are before a `compose`,
+/// as version control holds them.
+struct Committed {
+    app: &'static str,
+    files: BTreeSet<String>,
+    snapshot: String,
+}
+
+/// The committed state of both apps of a move from `billing` to `catalog`.
+fn committed_state(work: &Path) -> [Committed; 2] {
+    ["billing", "catalog"].map(|app| Committed {
+        app,
+        files: folder_files(work, app),
+        snapshot: read_workspace_file_to_string(work, snapshot_path(work, &bucket(app)))
+            .expect("recorded snapshot"),
+    })
+}
+
+/// Undo a `compose` none of whose migrations is applied: delete the three files
+/// and the pending file of each migration it wrote, and put both snapshot files
+/// back as they were before it.
+fn undo_compose(work: &Path, committed: &[Committed; 2]) {
+    for Committed {
+        app,
+        files,
+        snapshot,
+    } in committed
+    {
+        let written: Vec<String> = folder_files(work, app).difference(files).cloned().collect();
+        if !written.is_empty() {
+            let pending = pending_json_path(work, &bucket(app));
+            let version = load_pending(&pending).expect("pending file").version;
+            assert!(
+                written.len() == 3 && written.iter().all(|name| name.starts_with(&version)),
+                "the three files of the pending migration of {app}: {written:?}"
+            );
+            for name in &written {
+                remove_workspace_file(work, bucket_dir(work, &bucket(app)).join(name))
+                    .expect("delete a migration file");
+            }
+            remove_workspace_file(work, &pending).expect("delete the pending file");
+        }
+        write_workspace_file(work, snapshot_path(work, &bucket(app)), snapshot.as_bytes())
+            .expect("put the snapshot file back");
+        assert_eq!(&folder_files(work, app), files);
+    }
 }
 
 /// The version in `app`'s pending file: that of its latest composed migration.
@@ -417,6 +474,39 @@ async fn refused_enum_move(ctx: &mut DjogiContext) -> (PathBuf, String, AppliedS
         "{errors:?}"
     );
     (work, url, committed)
+}
+
+/// A move of `memos` and its outbox table forced through without the carried
+/// entries, with one row in each table: composed, not applied. Also returns the
+/// committed state from before that `compose`.
+async fn forced_uncarried_move(ctx: &mut DjogiContext) -> (PathBuf, String, [Committed; 2], Memo) {
+    let (work, url) = applied_before_the_move(ctx, &["memos", "memos_outbox"]).await;
+    let memo = Memo::create(
+        ctx,
+        Memo {
+            subject: "quarterly figures".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create a memo");
+    let events = outbox_rows_for_test(ctx, "memos_outbox")
+        .await
+        .expect("read the outbox");
+    assert_eq!(events.len(), 1, "creating a memo records one event");
+
+    let committed = committed_state(&work);
+    assert_eq!(
+        migrations(
+            &work,
+            &url,
+            &["compose", "--name", "forced", "--allow-destructive"]
+        )
+        .await,
+        ExitCode::SUCCESS,
+        "compose with --allow-destructive"
+    );
+    (work, url, committed, memo)
 }
 
 /// `compose` again, which must write no further migration.
@@ -830,10 +920,10 @@ async fn a_move_that_empties_the_old_app_needs_the_carried_entries(mut ctx: Djog
 }
 
 /// The way out of #666 as it works today, so that this test and the guide change
-/// with the fix: while nothing has been composed since the refusal, paste the
-/// table's entries from the old app's committed snapshot into the new app's
-/// file, and `apply` runs the move. The refusal needs a binary that links the
-/// models.
+/// with the fix: while nothing has been composed since the move was composed,
+/// paste the table's entries from the old app's committed snapshot into the new
+/// app's file, and `apply` runs the move. The refusal needs a binary that links
+/// the models.
 #[djogi::djogi_test]
 #[serial_test::serial]
 async fn pasting_the_committed_entries_lets_apply_run_a_refused_enum_move(mut ctx: DjogiContext) {
@@ -855,6 +945,137 @@ async fn pasting_the_committed_entries_lets_apply_run_a_refused_enum_move(mut ct
     );
     assert_database_matches_snapshots(&mut ctx, &work, &["billing", "catalog"]).await;
     assert_nothing_to_compose(&work, &url).await;
+    let translators = Translator::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("read the translators");
+    assert_eq!(translators.len(), 1);
+    remove_workspace(&work);
+}
+
+/// The guide's way out of a skipped carry step while no migration of that
+/// compose is applied, from its worst case: a forced compose of a table with an
+/// index and an outbox table. Undone, carried and composed again, the move
+/// applies and the recorded event is still there. `compose` needs the linked
+/// models, so only a binary that links them shows this.
+#[djogi::djogi_test]
+#[serial_test::serial]
+async fn undoing_a_forced_compose_before_carrying_the_entries_keeps_the_outbox_row(
+    mut ctx: DjogiContext,
+) {
+    let (work, url, committed, memo) = forced_uncarried_move(&mut ctx).await;
+
+    undo_compose(&work, &committed);
+    edit_snapshots(&work, |billing, catalog| {
+        carry(billing, catalog, &["memos", "memos_outbox"])
+    });
+    compose_and_apply_the_move(&mut ctx, &work, &url, "billing", "catalog").await;
+    let nothing = compose_error(&work);
+    assert!(
+        matches!(nothing, ComposeError::NothingToCompose),
+        "{nothing}"
+    );
+
+    let events = outbox_rows_for_test(&mut ctx, "memos_outbox")
+        .await
+        .expect("read the outbox");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload["subject"], memo.subject.as_str());
+    let memos = Memo::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("read the memos");
+    assert_eq!(memos.len(), 1);
+    remove_workspace(&work);
+}
+
+/// Records today's behaviour of #665, so that this test and the guide change
+/// with the fix: while the forced migrations are still pending, carrying the
+/// entries removes the drift `apply` would refuse the old app's migration for.
+/// `apply` then runs its `DROP TABLE` of the outbox table, losing the recorded
+/// event, and refuses the new app's migration only afterwards. `compose` needs
+/// the linked models, so only a binary that links them shows this.
+#[djogi::djogi_test]
+#[serial_test::serial]
+async fn carrying_the_entries_after_a_forced_compose_lets_apply_drop_the_outbox_table(
+    mut ctx: DjogiContext,
+) {
+    let (work, url, _, _) = forced_uncarried_move(&mut ctx).await;
+    let [old_app, new_app] = ["billing", "catalog"].map(|app| pending_version(&work, app));
+
+    edit_snapshots(&work, |billing, catalog| {
+        carry(billing, catalog, &["memos", "memos_outbox"])
+    });
+    assert_eq!(
+        apply(&work, &url).await,
+        ExitCode::from(2),
+        "apply the pending migrations"
+    );
+
+    assert!(
+        ledger_records_applied(&mut ctx, "billing", &old_app).await,
+        "the old app's migration ran"
+    );
+    let rows = select_all_ledger_rows(&mut ctx).await.expect("read ledger");
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.app_label == "catalog" && row.version == new_app),
+        "the new app's migration was refused"
+    );
+    let errors = database_errors(&mut ctx, &work, "catalog").await;
+    for gone in ["memos_outbox", "memos_subject_idx"] {
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains(&format!("`{gone}` exists in snapshot but is missing"))),
+            "{gone}: {errors:?}"
+        );
+    }
+    let memos = Memo::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("read the memos");
+    assert_eq!(memos.len(), 1, "the model's own table is not touched");
+    remove_workspace(&work);
+}
+
+/// The same way out for the enum case (#666): `compose` has taken the table out
+/// of the old app's snapshot, and putting that file back with the rest of the
+/// undo lets the step be done. `compose` needs the linked models, so only a
+/// binary that links them shows this.
+#[djogi::djogi_test]
+#[serial_test::serial]
+async fn undoing_the_compose_that_unlisted_an_enum_table_lets_the_move_apply(
+    mut ctx: DjogiContext,
+) {
+    let (work, url) = applied_before_the_move(&mut ctx, &["translators"]).await;
+    Translator::create(
+        &mut ctx,
+        Translator {
+            fluency: TranslatorFluency::Native,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create a translator");
+    let committed = committed_state(&work);
+    assert_eq!(
+        migrations(&work, &url, &["compose", "--name", "move"]).await,
+        ExitCode::SUCCESS,
+        "compose without the carried entries"
+    );
+    assert!(
+        !snapshot_lists(&work, "billing", "translators"),
+        "`compose` rewrote the old app's snapshot without the table"
+    );
+
+    undo_compose(&work, &committed);
+    edit_snapshots(&work, |billing, catalog| {
+        carry(billing, catalog, &["translators"])
+    });
+    compose_and_apply_the_move(&mut ctx, &work, &url, "billing", "catalog").await;
+
     let translators = Translator::objects()
         .fetch_all(&mut ctx)
         .await
