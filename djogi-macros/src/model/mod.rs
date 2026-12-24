@@ -57,8 +57,8 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     // 3 — parse `#[computed(sql = "...")]` annotations.
     // Surfaces span-precise errors for the deferred `stored` keyword,
-    // empty-SQL strings, unknown keys, and `#[field(...)]`-with-
-    // `#[computed(...)]` collisions.
+    // empty-SQL strings, parameter tokens, unknown keys, and
+    // `#[field(...)]`-with-`#[computed(...)]` collisions.
     let computed_attrs = computed::parse_computed_attrs(&struct_item)?;
 
     // #231 — parse struct-level `#[derived(...)]` attributes.
