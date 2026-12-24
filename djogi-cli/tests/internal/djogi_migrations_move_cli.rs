@@ -1,10 +1,11 @@
 //! Applying a model move in a binary that links the models.
 //!
-//! `apply` compares a named app with the tables the linked models give it, so
-//! the recorded snapshot of the app a model joins decides whether the move
-//! applies. The unit tests of `djogi-cli` link no models, and there the
-//! snapshot itself scopes that comparison, so these tests have a binary of
-//! their own. It links the models as they are after the move.
+//! Once a named app has an applied migration, `apply` compares it with the
+//! tables the linked models give it, so the recorded snapshot of the app a model
+//! joins then decides whether the move applies. The first migration of a new app
+//! is not compared. The unit tests of `djogi-cli` link no models, and there the
+//! snapshot itself scopes the comparison, so these tests have a binary of their
+//! own. It links the models as they are after the move.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,14 @@ djogi::apps! {
     // An app with no tables of its own until a model moves into it.
     #[app(database = "main")]
     pub struct Archive;
+
+    // An app whose only model, `Receipt`, has moved out of it.
+    #[app(database = "main")]
+    pub struct OldBilling;
 }
+
+/// The labels of the apps above.
+const APPS: [&str; 4] = ["billing", "catalog", "archive", "oldbilling"];
 
 #[model(table = "authors", app = Catalog, moved_from_app = Billing)]
 #[derive(Debug, Clone)]
@@ -84,6 +92,12 @@ pub struct Translator {
     pub fluency: TranslatorFluency,
 }
 
+#[model(table = "receipts", app = Billing, moved_from_app = OldBilling)]
+#[derive(Debug, Clone)]
+pub struct Receipt {
+    pub total: i64,
+}
+
 #[model(table = "books", app = Catalog)]
 #[derive(Debug, Clone)]
 pub struct Book {
@@ -104,8 +118,8 @@ fn bucket(app: &str) -> BucketKey {
 }
 
 /// The apps of the linked models, as `compose` takes them.
-fn app_lifecycles() -> [AppLifecycle; 3] {
-    ["billing", "catalog", "archive"].map(|label| AppLifecycle {
+fn app_lifecycles() -> [AppLifecycle; 4] {
+    APPS.map(|label| AppLifecycle {
         label: label.to_string(),
         database: "main".to_string(),
         renamed_from: None,
@@ -133,16 +147,25 @@ fn carry(from: &mut AppliedSchema, to: &mut AppliedSchema, tables: &[&str]) {
     to.indexes.extend(cut);
 }
 
-/// The operator's hand edit of the two committed snapshot files: `billing`'s
-/// first, then `catalog`'s.
+/// The operator's hand edit of two committed snapshot files: that of the app a
+/// model leaves first, then that of the app it joins.
+fn edit_snapshot_pair(
+    work: &Path,
+    from: &str,
+    to: &str,
+    edit: impl FnOnce(&mut AppliedSchema, &mut AppliedSchema),
+) {
+    let [from_path, to_path] = [from, to].map(|app| snapshot_path(work, &bucket(app)));
+    let mut left = load_snapshot(&from_path).expect("snapshot of the app it leaves");
+    let mut joined = load_snapshot(&to_path).expect("snapshot of the app it joins");
+    edit(&mut left, &mut joined);
+    save_snapshot(&left, &from_path).expect("write the snapshot of the app it leaves");
+    save_snapshot(&joined, &to_path).expect("write the snapshot of the app it joins");
+}
+
+/// [`edit_snapshot_pair`] for a move from `billing` to `catalog`.
 fn edit_snapshots(work: &Path, edit: impl FnOnce(&mut AppliedSchema, &mut AppliedSchema)) {
-    let [billing_path, catalog_path] =
-        ["billing", "catalog"].map(|app| snapshot_path(work, &bucket(app)));
-    let mut billing = load_snapshot(&billing_path).expect("billing snapshot");
-    let mut catalog = load_snapshot(&catalog_path).expect("catalog snapshot");
-    edit(&mut billing, &mut catalog);
-    save_snapshot(&billing, &billing_path).expect("write billing snapshot");
-    save_snapshot(&catalog, &catalog_path).expect("write catalog snapshot");
+    edit_snapshot_pair(work, "billing", "catalog", edit);
 }
 
 /// Delete `table` and its indexes from `billing`'s snapshot, by hand.
@@ -185,7 +208,8 @@ async fn apply(work: &Path, url: &str) -> ExitCode {
 }
 
 /// Create and apply every app as the code was before `tables` moved: the
-/// linked models, with `tables` still in `billing` and no `moved_from_app`.
+/// linked models, with `tables` still in the app their `moved_from_app` names
+/// and without that annotation. `tables[0]` is the moved model's own table.
 async fn applied_before_the_move(ctx: &mut DjogiContext, tables: &[&str]) -> (PathBuf, String) {
     let mut models = project_from_inventory().expect("project the linked models");
     let destination = models
@@ -194,11 +218,17 @@ async fn applied_before_the_move(ctx: &mut DjogiContext, tables: &[&str]) -> (Pa
         .map(|(bucket, _)| bucket.clone())
         .expect("the app the tables moved into");
     let mut moved_into = models.remove(&destination).expect("destination models");
-    let billing = models.get_mut(&bucket("billing")).expect("billing models");
-    carry(&mut moved_into, billing, tables);
+    let origin = moved_into.models[tables[0]]
+        .moved_from_app
+        .clone()
+        .expect("`moved_from_app` on the moved table");
+    let left = models
+        .get_mut(&bucket(&origin))
+        .expect("the app the tables left");
+    carry(&mut moved_into, left, tables);
     for name in tables {
-        let table = billing.models.get_mut(*name).expect("carried table");
-        table.app = Some("billing".to_string());
+        let table = left.models.get_mut(*name).expect("carried table");
+        table.app = Some(origin.clone());
         table.moved_from_app = None;
     }
     let in_use: BTreeSet<String> = moved_into
@@ -325,7 +355,7 @@ fn composed_since(work: &Path, app: &str, before: &BTreeSet<String>) -> String {
 /// library call the command makes, with the refusal as a value.
 fn compose_error(work: &Path) -> ComposeError {
     let models = project_from_inventory().expect("project the linked models");
-    let snapshots: BTreeMap<BucketKey, AppliedSchema> = ["billing", "catalog", "archive"]
+    let snapshots: BTreeMap<BucketKey, AppliedSchema> = APPS
         .into_iter()
         .map(|app| (bucket(app), snapshot_path(work, &bucket(app))))
         .filter(|(_, path)| workspace_path_exists(work, path))
@@ -349,9 +379,49 @@ fn compose_error(work: &Path) -> ComposeError {
     .expect_err("`compose` refuses")
 }
 
+/// Compose an uncarried move of `translators`, a table with an enum column, and
+/// see `apply` refuse it. The snapshot returned is the old app's as it was
+/// before that `compose`: the committed file.
+async fn refused_enum_move(ctx: &mut DjogiContext) -> (PathBuf, String, AppliedSchema) {
+    let (work, url) = applied_before_the_move(ctx, &["translators"]).await;
+    Translator::create(
+        ctx,
+        Translator {
+            fluency: TranslatorFluency::Native,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create a translator");
+    let committed =
+        load_snapshot(&snapshot_path(&work, &bucket("billing"))).expect("billing snapshot");
+    assert!(committed.models.contains_key("translators"));
+
+    assert_eq!(
+        migrations(&work, &url, &["compose", "--name", "move"]).await,
+        ExitCode::SUCCESS,
+        "compose the move"
+    );
+    assert!(
+        !snapshot_lists(&work, "billing", "translators"),
+        "`compose` rewrote the old app's snapshot without the table"
+    );
+    assert_eq!(
+        apply(&work, &url).await,
+        ExitCode::from(2),
+        "apply the move"
+    );
+    let errors = database_errors(ctx, &work, "catalog").await;
+    assert!(
+        errors.len() == 1 && errors[0].starts_with("D602") && errors[0].contains("translators"),
+        "{errors:?}"
+    );
+    (work, url, committed)
+}
+
 /// `compose` again, which must write no further migration.
 async fn assert_nothing_to_compose(work: &Path, url: &str) {
-    let files = || ["billing", "catalog", "archive"].map(|app| composed(work, app));
+    let files = || APPS.map(|app| composed(work, app));
     let before = files();
     assert_eq!(
         migrations(work, url, &["compose", "--name", "check"]).await,
@@ -361,21 +431,31 @@ async fn assert_nothing_to_compose(work: &Path, url: &str) {
     assert_eq!(files(), before, "nothing is left to compose");
 }
 
-/// Compose the move into `app` and apply it. The database then matches the
-/// recorded snapshots and nothing is left to compose.
-async fn compose_and_apply_the_move(ctx: &mut DjogiContext, work: &Path, url: &str, app: &str) {
-    let composed_before = composed(work, app).len();
+/// Compose the move out of `from` into `to` and apply it. The database then
+/// matches the recorded snapshots and nothing is left to compose.
+async fn compose_and_apply_the_move(
+    ctx: &mut DjogiContext,
+    work: &Path,
+    url: &str,
+    from: &str,
+    to: &str,
+) {
+    let [from_before, to_before] = [from, to].map(|app| composed(work, app).len());
     assert_eq!(
         migrations(work, url, &["compose", "--name", "move"]).await,
         ExitCode::SUCCESS,
         "compose the move"
     );
-    assert_eq!(composed(work, "billing").len(), 1, "create only");
-    assert_eq!(composed(work, app).len(), composed_before + 1, "one move");
-    let moved = pending_version(work, app);
+    assert_eq!(
+        composed(work, from).len(),
+        from_before,
+        "nothing for the app the model left"
+    );
+    assert_eq!(composed(work, to).len(), to_before + 1, "one move");
+    let moved = pending_version(work, to);
     assert_eq!(apply(work, url).await, ExitCode::SUCCESS, "apply the move");
-    assert!(ledger_records_applied(ctx, app, &moved).await, "{moved}");
-    assert_database_matches_snapshots(ctx, work, &["billing", app]).await;
+    assert!(ledger_records_applied(ctx, to, &moved).await, "{moved}");
+    assert_database_matches_snapshots(ctx, work, &[from, to]).await;
     assert_nothing_to_compose(work, url).await;
 }
 
@@ -396,7 +476,7 @@ async fn a_model_move_applies_once_its_snapshot_entries_are_carried(mut ctx: Djo
     edit_snapshots(&work, |billing, catalog| {
         carry(billing, catalog, &["authors"])
     });
-    compose_and_apply_the_move(&mut ctx, &work, &url, "catalog").await;
+    compose_and_apply_the_move(&mut ctx, &work, &url, "billing", "catalog").await;
 
     let authors = Author::objects()
         .fetch_all(&mut ctx)
@@ -411,8 +491,9 @@ async fn a_model_move_applies_once_its_snapshot_entries_are_carried(mut ctx: Djo
 }
 
 /// The two halves of the edit answer for two different failures: `apply`
-/// refuses a move while the new app's snapshot does not list the table, and
-/// `compose` repeats it while the old app's snapshot still does.
+/// refuses a move into an app that has an applied migration while that app's
+/// snapshot does not list the table, and `compose` repeats the move while the
+/// old app's snapshot still does (#652).
 #[djogi::djogi_test]
 #[serial_test::serial]
 async fn a_model_move_needs_both_halves_of_the_snapshot_edit(mut ctx: DjogiContext) {
@@ -491,7 +572,7 @@ async fn a_moved_model_keeps_its_indexes_outbox_and_enum_type(mut ctx: DjogiCont
     .expect("create an editor");
 
     edit_snapshots(&work, |billing, catalog| carry(billing, catalog, &TABLES));
-    compose_and_apply_the_move(&mut ctx, &work, &url, "catalog").await;
+    compose_and_apply_the_move(&mut ctx, &work, &url, "billing", "catalog").await;
 
     let editors = Editor::objects()
         .fetch_all(&mut ctx)
@@ -532,7 +613,7 @@ async fn a_model_moves_into_a_new_app_once_its_snapshot_is_made(mut ctx: DjogiCo
     carry(&mut billing, &mut archive, &["drafts"]);
     save_snapshot(&billing, &billing_path).expect("write billing snapshot");
     save_snapshot(&archive, &archive_path).expect("write archive snapshot");
-    compose_and_apply_the_move(&mut ctx, &work, &url, "archive").await;
+    compose_and_apply_the_move(&mut ctx, &work, &url, "billing", "archive").await;
 
     let drafts = Draft::objects()
         .fetch_all(&mut ctx)
@@ -545,9 +626,9 @@ async fn a_model_moves_into_a_new_app_once_its_snapshot_is_made(mut ctx: DjogiCo
 
 /// Records today's behaviour of #665, so that this test and the guide change
 /// with the fix: without the carried entries `compose` refuses as destructive,
-/// and allowing that would drop the outbox table and create an empty one.
-/// `compose` needs the linked models, so only a binary that links them shows
-/// this.
+/// and allowing that would drop the outbox table and the indexes in the old app
+/// and create them again in the new one, the outbox table empty. `compose` needs
+/// the linked models, so only a binary that links them shows this.
 #[djogi::djogi_test]
 #[serial_test::serial]
 async fn compose_refuses_an_uncarried_move_of_a_table_with_an_outbox_as_destructive(
@@ -596,48 +677,31 @@ async fn compose_refuses_an_uncarried_move_of_a_table_with_an_outbox_as_destruct
         new_app.contains("CREATE TABLE \"memos_outbox\""),
         "{new_app}"
     );
+    // The table's own index and the outbox table's go the same way.
+    for index in ["memos_subject_idx", "memos_outbox_pending_idx"] {
+        assert!(
+            old_app.contains(&format!("DROP INDEX \"{index}\"")),
+            "{old_app}"
+        );
+        assert!(
+            new_app.contains(&format!("CREATE INDEX \"{index}\"")),
+            "{new_app}"
+        );
+    }
     remove_workspace(&work);
 }
 
 /// Records today's behaviour of #666, so that this test and the guide change
 /// with the fix: `compose` itself takes an uncarried table with an enum column
 /// out of the old app's snapshot, `apply` refuses the move, and the next
-/// `compose` plans to create the table that exists. The refusals need a binary
-/// that links the models; the standalone `djogi` applies the move.
+/// `compose` plans to create the table that exists. `apply` refuses because the
+/// new app already has an applied migration; the first migration of a new app is
+/// not checked. The refusals also need a binary that links the models; the
+/// standalone `djogi` applies the move.
 #[djogi::djogi_test]
 #[serial_test::serial]
 async fn compose_unlists_an_uncarried_enum_table_then_plans_to_create_it(mut ctx: DjogiContext) {
-    let (work, url) = applied_before_the_move(&mut ctx, &["translators"]).await;
-    Translator::create(
-        &mut ctx,
-        Translator {
-            fluency: TranslatorFluency::Native,
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("create a translator");
-    assert!(snapshot_lists(&work, "billing", "translators"));
-
-    assert_eq!(
-        migrations(&work, &url, &["compose", "--name", "move"]).await,
-        ExitCode::SUCCESS,
-        "compose the move"
-    );
-    assert!(
-        !snapshot_lists(&work, "billing", "translators"),
-        "`compose` rewrote the old app's snapshot without the table"
-    );
-    assert_eq!(
-        apply(&work, &url).await,
-        ExitCode::from(2),
-        "apply the move"
-    );
-    let errors = database_errors(&mut ctx, &work, "catalog").await;
-    assert!(
-        errors.len() == 1 && errors[0].starts_with("D602") && errors[0].contains("translators"),
-        "{errors:?}"
-    );
+    let (work, url, _) = refused_enum_move(&mut ctx).await;
 
     let before = composed(&work, "catalog");
     assert_eq!(
@@ -675,7 +739,7 @@ async fn compose_refuses_while_the_old_snapshot_lists_the_outbox_of_a_moved_tabl
     let billing_path = snapshot_path(&work, &bucket("billing"));
     let uncut = load_snapshot(&billing_path).expect("billing snapshot");
     edit_snapshots(&work, |billing, catalog| carry(billing, catalog, &TABLES));
-    compose_and_apply_the_move(&mut ctx, &work, &url, "catalog").await;
+    compose_and_apply_the_move(&mut ctx, &work, &url, "billing", "catalog").await;
 
     // The move is applied, and the old app's snapshot lists the entries again.
     save_snapshot(&uncut, &billing_path).expect("write billing snapshot");
@@ -704,5 +768,97 @@ async fn compose_refuses_while_the_old_snapshot_lists_the_outbox_of_a_moved_tabl
         "{nothing}"
     );
     assert_nothing_to_compose(&work, &url).await;
+    remove_workspace(&work);
+}
+
+/// The apps guide's example: `Receipt` is the only model of the app it leaves.
+/// Without the carried entries `compose` refuses, because the app's snapshot
+/// still lists a table and no linked model is left for it; with them the move
+/// composes and applies. `compose` needs the linked models, so only a binary
+/// that links them shows this.
+#[djogi::djogi_test]
+#[serial_test::serial]
+async fn a_move_that_empties_the_old_app_needs_the_carried_entries(mut ctx: DjogiContext) {
+    let (work, url) = applied_before_the_move(&mut ctx, &["receipts"]).await;
+    let receipt = Receipt::create(
+        &mut ctx,
+        Receipt {
+            total: 7,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create a receipt");
+    let before = APPS.map(|app| composed(&work, app));
+
+    assert_eq!(
+        migrations(&work, &url, &["compose", "--name", "move"]).await,
+        ExitCode::from(2),
+        "compose without the carried entries"
+    );
+    let refusal = compose_error(&work);
+    assert!(
+        matches!(
+            &refusal,
+            ComposeError::LinkageDropWithoutModels { app_label, .. } if app_label == "oldbilling"
+        ),
+        "{refusal}"
+    );
+    assert_eq!(
+        APPS.map(|app| composed(&work, app)),
+        before,
+        "no migration for any app"
+    );
+
+    edit_snapshot_pair(&work, "oldbilling", "billing", |left, joined| {
+        carry(left, joined, &["receipts"])
+    });
+    compose_and_apply_the_move(&mut ctx, &work, &url, "oldbilling", "billing").await;
+    let nothing = compose_error(&work);
+    assert!(
+        matches!(nothing, ComposeError::NothingToCompose),
+        "{nothing}"
+    );
+
+    let receipts = Receipt::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("read the receipts");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!((receipts[0].id, receipts[0].total), (receipt.id, 7));
+    remove_workspace(&work);
+}
+
+/// The way out of #666 as it works today, so that this test and the guide change
+/// with the fix: while nothing has been composed since the refusal, paste the
+/// table's entries from the old app's committed snapshot into the new app's
+/// file, and `apply` runs the move. The refusal needs a binary that links the
+/// models.
+#[djogi::djogi_test]
+#[serial_test::serial]
+async fn pasting_the_committed_entries_lets_apply_run_a_refused_enum_move(mut ctx: DjogiContext) {
+    let (work, url, committed) = refused_enum_move(&mut ctx).await;
+    let moved = pending_version(&work, "catalog");
+
+    edit_snapshots(&work, |_, catalog| {
+        carry(&mut committed.clone(), catalog, &["translators"])
+    });
+    assert_eq!(
+        apply(&work, &url).await,
+        ExitCode::SUCCESS,
+        "apply the move"
+    );
+
+    assert!(
+        ledger_records_applied(&mut ctx, "catalog", &moved).await,
+        "{moved}"
+    );
+    assert_database_matches_snapshots(&mut ctx, &work, &["billing", "catalog"]).await;
+    assert_nothing_to_compose(&work, &url).await;
+    let translators = Translator::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("read the translators");
+    assert_eq!(translators.len(), 1);
     remove_workspace(&work);
 }
