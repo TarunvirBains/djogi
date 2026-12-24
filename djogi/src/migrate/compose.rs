@@ -9312,6 +9312,7 @@ mod tests {
                     reason.contains("Put the primary key change first"),
                     "{reason}"
                 );
+                assert!(reason.contains("such a model must move first"), "{reason}");
                 assert!(reason.contains("PK-type flip migrations"), "{reason}");
             }
             other => panic!("expected UnsupportedDelta, got {other}"),
@@ -9368,12 +9369,38 @@ mod tests {
         assert_eq!(report.composed_buckets[0].bucket.app, "catalog");
         drop(guard);
         cleanup_workspace(&work);
+
+        // With the table's entry carried from the old app's snapshot to the
+        // new one's, the move composes and nothing repeats it afterwards.
+        let work = temp_workspace("move-with-carried-entry");
+        let guard = lock_for(&work);
+        let carried = state(
+            vec![invoices()],
+            vec![table("billing", "authors", new.clone(), None)],
+        );
+        let report = compose(compose_request(
+            &work, &guard, &models, &carried, &apps, "move", true,
+        ))
+        .expect("the move composes from the carried entry");
+        assert_eq!(report.composed_buckets.len(), 1);
+        assert_eq!(
+            report.composed_buckets[0].classification,
+            Classification::Reversible
+        );
+        let err = compose(compose_request(
+            &work, &guard, &models, &models, &apps, "again", true,
+        ))
+        .expect_err("nothing repeats the move");
+        assert!(matches!(err, ComposeError::NothingToCompose), "{err}");
+        drop(guard);
+        cleanup_workspace(&work);
     }
 
     /// Compose works from the models and the recorded snapshot only, so
     /// deleting a pending migration and its files is enough to compose its
-    /// changes again. The deleted migration here stands in for a combined
-    /// one: compose no longer writes those.
+    /// changes again, unless it renamed the app and so moved the app's folder.
+    /// The deleted migration here stands in for a combined one: compose no
+    /// longer writes those.
     #[test]
     fn primary_key_change_composes_after_a_pending_migration_is_deleted() {
         let work = temp_workspace("flip-after-deleted-pending");

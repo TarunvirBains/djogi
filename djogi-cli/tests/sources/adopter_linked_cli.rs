@@ -925,8 +925,8 @@ fn dropguard_unlinked_app_refuses_even_with_allow_destructive() {
 
     // Assert that no DROP statement was emitted. The guard fires at
     // compose's step 2b, before the differ (step 3) and before the
-    // bootstrap migration is written, so a refused compose writes no file
-    // at all:
+    // bootstrap migration is written, so a refused compose writes no
+    // migration, snapshot or pending file:
     //
     //   * the billing app gets NO migration file — its directory holds
     //     only the seed `schema_snapshot.json`. The DROP-TABLE migration

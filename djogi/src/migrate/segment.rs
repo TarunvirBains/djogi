@@ -1312,6 +1312,37 @@ mod tests {
     }
 
     #[test]
+    fn flip_refusal_names_the_order_only_for_annotated_renames_and_moves() {
+        let reason_for = |other: SchemaOperation| {
+            let delta = planner_delta(vec![
+                other,
+                SchemaOperation::PkTypeFlipGroup(planner_flip_group("authors")),
+            ]);
+            match plan_delta(&delta) {
+                Err(SqlEmitError::Unsupported { reason }) => reason,
+                result => panic!("expected a refusal, got {result:?}"),
+            }
+        };
+        let moved = |from_app: &str| SchemaOperation::MoveModelBetweenApps {
+            model: "books".to_string(),
+            from_app: from_app.to_string(),
+            to_app: "catalog".to_string(),
+        };
+        let reason = reason_for(moved("billing"));
+        assert!(
+            reason.contains("Put the primary key change first"),
+            "{reason}"
+        );
+        // A snapshot rebuilt from the database records no app. The move it
+        // causes has no annotation and has to be composed first.
+        let reason = reason_for(moved(""));
+        assert!(
+            !reason.contains("Put the primary key change first"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn unsupported_operation_beside_a_flip_reports_its_reason() {
         let delta = planner_delta(vec![
             SchemaOperation::PkTypeFlipGroup(planner_flip_group("authors")),

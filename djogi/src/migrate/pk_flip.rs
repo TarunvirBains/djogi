@@ -244,19 +244,24 @@ pub(crate) fn refuse_flip_with_other_operations(delta: &SchemaDelta) -> Result<(
         .map(|group| format!("`{}`", group.parent_table))
         .collect::<Vec<_>>()
         .join(", ");
-    // Compose repeats these two operations for as long as their annotation
-    // stays in the models, so the order of the two migrations matters.
-    let repeats = delta.operations.iter().any(|op| {
-        matches!(
-            op,
-            SchemaOperation::RenameApp { .. } | SchemaOperation::MoveModelBetweenApps { .. }
-        )
+    // Compose repeats a rename for as long as its annotation stays in the
+    // models, and a move for as long as the snapshot of the app the model left
+    // lists the table, so a primary key change after either is refused again.
+    // A moving model that references the changed table has to move first all
+    // the same, because the plan covers only foreign keys from the same app.
+    // A move without a source app comes from a snapshot that records no app,
+    // not from an annotation, and has to be composed first.
+    let repeats = delta.operations.iter().any(|op| match op {
+        SchemaOperation::RenameApp { .. } => true,
+        SchemaOperation::MoveModelBetweenApps { from_app, .. } => !from_app.is_empty(),
+        _ => false,
     });
     let order = if repeats {
-        ". Put the primary key change first: `renamed_from` and `moved_from_app` make later \
-         composes repeat the rename or the move. After an applied rename, remove `renamed_from`; \
-         after an applied move, see \"PK-type flip migrations\" in the migrations guide before \
-         you remove `moved_from_app`"
+        ". Put the primary key change first, unless a model with `moved_from_app` references a \
+         table whose primary key changes: such a model must move first. `renamed_from` and \
+         `moved_from_app` make later composes repeat the rename or the move. After an applied \
+         rename, remove `renamed_from`; before you compose a move or remove `moved_from_app`, \
+         see \"PK-type flip migrations\" in the migrations guide"
     } else {
         ""
     };
