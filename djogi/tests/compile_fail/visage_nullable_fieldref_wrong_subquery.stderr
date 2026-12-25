@@ -11,6 +11,8 @@ error[E0308]: mismatched types
 note: method defined here
     --> djogi/src/query/field.rs:4778:12
      |
+4764 | impl<M: Model, U: DjogiVisageScalar> FieldRef<M, Option<U>> {
+...
 4778 |     pub fn in_visage<__V>(
      |            ^^^^^^^^^
 note: the `in_visage` call is resolved to the method in `djogi::FieldRef<M, std::option::Option<U>>`, shadowing the method of the same name on the inherent impl for `djogi::FieldRef<M, V>`

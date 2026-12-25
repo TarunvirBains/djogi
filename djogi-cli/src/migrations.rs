@@ -5974,16 +5974,20 @@ mod tests {
         );
         let test_db_url = replace_db_in_url(&admin_url, &test_db)
             .expect("construct per-test database URL from DATABASE_URL");
+        run_apply_against(&test_db_url, work, mode).await
+    }
 
+    /// Run `apply` from `work` against `database_url` and return its exit code.
+    async fn run_apply_against(database_url: &str, work: &std::path::Path, mode: FakeMode) -> i32 {
         let toml = format!(
-            "[database]\nurl = \"{test_db_url}\"\n\
+            "[database]\nurl = \"{database_url}\"\n\
              max_connections = 1\ndev_mode = false\n\
              [server]\nhost = \"127.0.0.1\"\nport = 8080\n"
         );
         safe_write_workspace_file(work, "Djogi.toml", &toml);
 
         let db_url_guard = DatabaseUrlEnvGuard::new();
-        db_url_guard.set(&test_db_url);
+        db_url_guard.set(database_url);
 
         let exit = {
             let work = work.to_path_buf();
@@ -6209,6 +6213,424 @@ mod tests {
 
         let exit = run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await;
         assert_eq!(exit, 2, "missing baseline must refuse on applied bucket");
+    }
+
+    async fn verify_errors(
+        ctx: &mut djogi::context::DjogiContext,
+        bucket: &BucketKey,
+        snapshot: &djogi::migrate::AppliedSchema,
+    ) -> Vec<String> {
+        let report = djogi::migrate::verify_bucket(
+            ctx,
+            bucket,
+            snapshot,
+            &djogi::config::PolicyConfig::default(),
+            false,
+            true,
+        )
+        .await
+        .expect("verify runs");
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == djogi::migrate::VerifySeverity::Error)
+            .map(|d| format!("{} {}", d.code, d.message))
+            .collect()
+    }
+
+    async fn assert_verify_clean(
+        ctx: &mut djogi::context::DjogiContext,
+        bucket: &BucketKey,
+        snapshot: &djogi::migrate::AppliedSchema,
+    ) {
+        let errors = verify_errors(ctx, bucket, snapshot).await;
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// Three states of one table: ascending identifiers, descending
+    /// identifiers, and descending identifiers plus a nullable `name`, a new
+    /// column and a new index.
+    fn author_schemas(bucket: &BucketKey, table: &str) -> [djogi::migrate::AppliedSchema; 3] {
+        use djogi::migrate::PkKindSchema::{HeerId, HeerIdRecencyBiased};
+        let state = |kind: djogi::migrate::PkKindSchema,
+                     id_default: &str,
+                     columns: Vec<djogi::migrate::ColumnSchema>,
+                     indexes: Vec<djogi::migrate::IndexSchema>| {
+            let mut all = vec![djogi::migrate::ColumnSchema {
+                default_sql: Some(id_default.to_string()),
+                ..id_col()
+            }];
+            all.extend(columns);
+            let authors = djogi::migrate::TableSchema {
+                primary_key: djogi::migrate::PrimaryKeySchema {
+                    columns: vec!["id".to_string()],
+                    kind,
+                },
+                ..simple_table(&bucket.app, table, all)
+            };
+            bucket_snapshot(
+                &bucket.app,
+                std::collections::BTreeMap::from([(table.to_string(), authors)]),
+                indexes,
+            )
+        };
+        [
+            state(
+                HeerId,
+                "heerid_next()",
+                vec![text_col("name", false)],
+                vec![],
+            ),
+            state(
+                HeerIdRecencyBiased,
+                "heerid_next_desc()",
+                vec![text_col("name", false)],
+                vec![],
+            ),
+            state(
+                HeerIdRecencyBiased,
+                "heerid_next_desc()",
+                vec![text_col("name", true), text_col("nickname", true)],
+                vec![btree_index(table, &format!("{table}_name_idx"), "name")],
+            ),
+        ]
+    }
+
+    /// The workflow the compose refusal recommends: the primary key change in
+    /// one migration, the other changes in the next. Both apply through the
+    /// CLI and leave the database matching the recorded snapshot.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn primary_key_change_and_other_changes_apply_as_two_migrations(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let table = format!("split_authors_{n}");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let work = temp_workspace("pk-change-two-migrations");
+        let snapshot_path = reconstruct_snapshot_path(&work, &bucket);
+        let [v1, flipped, rest] = author_schemas(&bucket, &table);
+        let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
+        let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_400 + d);
+
+        compose_bucket_migration(&work, &bucket, v1.clone(), empty, "create-authors", day(0));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "create"
+        );
+
+        compose_bucket_migration(
+            &work,
+            &bucket,
+            flipped.clone(),
+            v1,
+            "change-primary-key",
+            day(1),
+        );
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "flip"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
+
+        compose_bucket_migration(&work, &bucket, rest, flipped, "the-rest", day(2));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "rest"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
+
+        let id_default = ctx
+            .raw_scalar::<String>(
+                "SELECT column_default FROM information_schema.columns \
+                 WHERE table_name = $1 AND column_name = 'id'",
+                &[&table],
+            )
+            .await
+            .expect("id default");
+        assert_eq!(id_default, "heerid_next_desc()");
+        safe_remove_workspace(&work);
+    }
+
+    /// An earlier release applied only the primary key change of a combined
+    /// migration and recorded every change. Editing the recorded snapshot so
+    /// that it describes the database makes the next compose emit the rest.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn combined_primary_key_change_from_an_earlier_release_can_be_repaired(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let table = format!("combined_authors_{n}");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let work = temp_workspace("pk-change-combined-repair");
+        let snapshot_path = reconstruct_snapshot_path(&work, &bucket);
+        let [v1, flipped, rest] = author_schemas(&bucket, &table);
+        let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
+        let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_500 + d);
+
+        compose_bucket_migration(&work, &bucket, v1.clone(), empty, "create-authors", day(0));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "create"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        let before_change = String::from_utf8(
+            djogi::migrate::serialize_snapshot(&recorded).expect("serialize snapshot"),
+        )
+        .expect("snapshot is UTF-8");
+
+        // The state an earlier release left: only the primary key changed, but
+        // the snapshot records the other changes too.
+        compose_bucket_migration(&work, &bucket, flipped, v1, "change-everything", day(1));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "change"
+        );
+        djogi::migrate::save_snapshot(&rest, &snapshot_path).expect("record every change");
+        let missing = verify_errors(&mut ctx, &bucket, &rest).await;
+        assert_eq!(
+            missing.len(),
+            3,
+            "name, nickname and the index: {missing:?}"
+        );
+
+        // The repair: the snapshot from before the migration, with the primary
+        // key kind and its default as the database has them.
+        let edited = before_change
+            .replace("\"HeerId\"", "\"HeerIdRecencyBiased\"")
+            .replace("\"heerid_next()\"", "\"heerid_next_desc()\"");
+        assert_ne!(edited, before_change, "the edit must change the snapshot");
+        safe_write_workspace_file(
+            &work,
+            "migrations/main/catalog/schema_snapshot.json",
+            &edited,
+        );
+        let repaired = load_snapshot(&snapshot_path).expect("edited snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &repaired).await;
+
+        compose_bucket_migration(&work, &bucket, rest.clone(), repaired, "the-rest", day(2));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "rest"
+        );
+        assert_verify_clean(&mut ctx, &bucket, &rest).await;
+        safe_remove_workspace(&work);
+    }
+
+    /// The same two migrations in the other order: the other changes first,
+    /// then the primary key change.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn other_changes_then_primary_key_change_apply_as_two_migrations(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let table = format!("reordered_authors_{n}");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let work = temp_workspace("pk-change-after-other-changes");
+        let snapshot_path = reconstruct_snapshot_path(&work, &bucket);
+        let [v1, _, both] = author_schemas(&bucket, &table);
+        // The last state, but with the old primary key kind and `id` default.
+        let mut others = both.clone();
+        let authors = others.models.get_mut(&table).expect("authors table");
+        authors.primary_key = v1.models[&table].primary_key.clone();
+        authors.columns[0] = v1.models[&table].columns[0].clone();
+        let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
+        let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_600 + d);
+
+        compose_bucket_migration(&work, &bucket, v1.clone(), empty, "create-authors", day(0));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "create"
+        );
+
+        compose_bucket_migration(&work, &bucket, others.clone(), v1, "the-rest", day(1));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "rest"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
+
+        compose_bucket_migration(&work, &bucket, both, others, "change-primary-key", day(2));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "flip"
+        );
+        let recorded = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert_verify_clean(&mut ctx, &bucket, &recorded).await;
+
+        let id_default = ctx
+            .raw_scalar::<String>(
+                "SELECT column_default FROM information_schema.columns \
+                 WHERE table_name = $1 AND column_name = 'id'",
+                &[&table],
+            )
+            .await
+            .expect("id default");
+        assert_eq!(id_default, "heerid_next_desc()");
+        safe_remove_workspace(&work);
+    }
+
+    /// A database made for one test, dropped when this goes out of scope, also
+    /// when the test panics.
+    struct SecondDatabase(Option<djogi::testing::TestDbCleanup>);
+
+    impl Drop for SecondDatabase {
+        fn drop(&mut self) {
+            let Some(cleanup) = self.0.take() else {
+                return;
+            };
+            // `drop` cannot await, and the test's runtime cannot be re-entered.
+            let teardown = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(djogi::testing::teardown_test_db(cleanup));
+            });
+            if teardown.join().is_err() {
+                eprintln!("could not drop the second test database");
+            }
+        }
+    }
+
+    /// The ledger status of `app`'s migration `version`, if it has a row.
+    async fn ledger_status(
+        ctx: &mut djogi::context::DjogiContext,
+        version: &str,
+        app: &str,
+    ) -> Option<LedgerStatus> {
+        djogi::migrate::select_all_ledger_rows(ctx)
+            .await
+            .expect("read ledger")
+            .into_iter()
+            .find(|row| row.version == version && row.app_label == app)
+            .map(|row| row.status)
+    }
+
+    /// `apply` compares a database with the recorded snapshot and then
+    /// replaces that file, so each further database needs it as it was before
+    /// the migration.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn a_second_database_needs_the_snapshot_from_before_the_migration(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let table = format!("second_database_authors_{n}");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let work = temp_workspace("second-database");
+        let snapshot_path = reconstruct_snapshot_path(&work, &bucket);
+        let [v1, _, _] = author_schemas(&bucket, &table);
+        let mut with_nickname = v1.clone();
+        let authors = with_nickname.models.get_mut(&table).expect("authors table");
+        authors.columns.push(text_col("nickname", true));
+        let empty = bucket_snapshot(&bucket.app, std::collections::BTreeMap::new(), vec![]);
+        let day = |d: i64| time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_700 + d);
+        let (cleanup, mut second) = djogi::testing::setup_test_db()
+            .await
+            .expect("second database");
+        let second_url = cleanup.test_url().expect("second database URL");
+        let _drop_second = SecondDatabase(Some(cleanup));
+
+        compose_bucket_migration(&work, &bucket, v1.clone(), empty, "create-authors", day(0));
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "create in the first database"
+        );
+        assert_eq!(
+            run_apply_against(&second_url, &work, FakeMode::Real).await,
+            0,
+            "create in the second database"
+        );
+
+        let before = djogi::migrate::read_workspace_file_to_string(&work, &snapshot_path)
+            .expect("recorded snapshot");
+        compose_bucket_migration(&work, &bucket, with_nickname, v1, "add-nickname", day(1));
+        let version =
+            djogi::migrate::load_pending(&djogi::migrate::pending_json_path(&work, &bucket))
+                .expect("pending file")
+                .version;
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "add in the first database"
+        );
+        let after = load_snapshot(&snapshot_path).expect("recorded snapshot");
+        assert!(
+            after.models[&table]
+                .columns
+                .iter()
+                .any(|column| column.name == "nickname"),
+            "`apply` replaced the file"
+        );
+
+        // The file now describes the first database, so the second is refused
+        // before anything runs.
+        assert_eq!(
+            run_apply_against(&second_url, &work, FakeMode::Real).await,
+            2,
+            "the file has not been put back"
+        );
+        let errors = verify_errors(&mut second, &bucket, &after).await;
+        assert!(
+            errors.len() == 1 && errors[0].starts_with("D603") && errors[0].contains("nickname"),
+            "{errors:?}"
+        );
+        assert_eq!(
+            ledger_status(&mut second, &version, &bucket.app).await,
+            None
+        );
+
+        safe_write_workspace_file(
+            &work,
+            "migrations/main/catalog/schema_snapshot.json",
+            &before,
+        );
+        assert_eq!(
+            run_apply_against(&second_url, &work, FakeMode::Real).await,
+            0,
+            "add in the second database"
+        );
+
+        for database in [&mut ctx, &mut second] {
+            assert_verify_clean(database, &bucket, &after).await;
+            assert_eq!(
+                ledger_status(database, &version, &bucket.app).await,
+                Some(LedgerStatus::Applied)
+            );
+        }
+        safe_remove_workspace(&work);
     }
 
     #[djogi::djogi_test]
@@ -7045,6 +7467,253 @@ mod tests {
             exit,
             ExitCode::from(2),
             "a cross-bucket FK cycle must exit 2 (operator-actionable refusal), not 1"
+        );
+        safe_remove_workspace(&work);
+    }
+
+    /// A primary key change composed together with other changes in the
+    /// same app is an operator-actionable refusal (exit 2) that writes no
+    /// migration, pending or bootstrap file.
+    #[test]
+    fn compose_exits_two_for_a_primary_key_change_composed_with_other_changes() {
+        use djogi::migrate::{save_snapshot, snapshot_path};
+        let work = temp_workspace("compose_flip_with_other_changes");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let ascending_id = djogi::migrate::ColumnSchema {
+            default_sql: Some("heerid_next()".to_string()),
+            ..id_col()
+        };
+        let before = bucket_snapshot(
+            "catalog",
+            std::collections::BTreeMap::from([(
+                "authors".to_string(),
+                djogi::migrate::TableSchema {
+                    primary_key: djogi::migrate::PrimaryKeySchema {
+                        columns: vec!["id".to_string()],
+                        kind: djogi::migrate::PkKindSchema::HeerId,
+                    },
+                    ..simple_table(
+                        "catalog",
+                        "authors",
+                        vec![ascending_id, text_col("name", false)],
+                    )
+                },
+            )]),
+            vec![],
+        );
+        save_snapshot(&before, &snapshot_path(&work, &bucket)).expect("write snapshot");
+        let combined = bucket_snapshot(
+            "catalog",
+            std::collections::BTreeMap::from([(
+                "authors".to_string(),
+                simple_table(
+                    "catalog",
+                    "authors",
+                    vec![
+                        id_col(),
+                        text_col("name", false),
+                        text_col("nickname", true),
+                    ],
+                ),
+            )]),
+            vec![],
+        );
+        let exit = compose_with_inputs(
+            &work,
+            "flip and more",
+            false,
+            false,
+            &std::collections::BTreeMap::from([(bucket.clone(), combined)]),
+            &[AppLifecycle {
+                label: "catalog".to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            }],
+            time::OffsetDateTime::from_unix_timestamp(1_749_513_600).unwrap(),
+            None,
+        );
+        assert_eq!(
+            exit,
+            ExitCode::from(2),
+            "the refusal is operator-actionable"
+        );
+        let written: Vec<String> =
+            djogi::migrate::read_workspace_dir(&work, djogi::migrate::bucket_dir(&work, &bucket))
+                .expect("bucket directory holds the snapshot")
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .filter(|name| name.ends_with(".sdjql") || name.ends_with(".plan.json"))
+                .collect();
+        assert!(written.is_empty(), "no migration files: {written:?}");
+        assert!(
+            !djogi::migrate::workspace_path_exists(&work, "migrations/main/_global_"),
+            "no bootstrap migration"
+        );
+        assert!(
+            !djogi::migrate::workspace_path_exists(&work, "target"),
+            "no pending artifacts"
+        );
+        safe_remove_workspace(&work);
+    }
+
+    /// The names of the files in an app's migration folder.
+    fn folder_files(
+        work: &std::path::Path,
+        bucket: &BucketKey,
+    ) -> std::collections::BTreeSet<String> {
+        djogi::migrate::read_workspace_dir(work, djogi::migrate::bucket_dir(work, bucket))
+            .expect("app folder")
+            .map(|entry| entry.expect("folder entry").file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Move every file of one app's migration folder to another's, as an
+    /// operator renaming the folder does.
+    fn rename_app_folder(work: &std::path::Path, from: &BucketKey, to: &BucketKey) {
+        let from_dir = djogi::migrate::bucket_dir(work, from);
+        let to_dir = djogi::migrate::bucket_dir(work, to);
+        for name in folder_files(work, from) {
+            let contents = djogi::migrate::read_workspace_file(work, from_dir.join(&name))
+                .expect("read a migration file");
+            safe_write_workspace_bytes(work, to_dir.join(&name), &contents);
+        }
+        djogi::migrate::remove_workspace_dir_all(work, &from_dir).expect("remove the folder");
+    }
+
+    /// `compose` moves an app's folder to the new label before anything is
+    /// applied, so undoing a pending app rename includes renaming it back.
+    #[test]
+    fn an_undone_app_rename_composes_again_once_its_folder_is_renamed_back() {
+        let work = temp_workspace("undo_pending_app_rename");
+        let old = BucketKey {
+            database: "main".into(),
+            app: "catalog_old".into(),
+        };
+        let new = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let schema = |bucket: &BucketKey, columns: &[&str]| {
+            let mut all = vec![id_col()];
+            all.extend(columns.iter().map(|name| text_col(name, true)));
+            bucket_snapshot(
+                &bucket.app,
+                std::collections::BTreeMap::from([(
+                    "authors".to_string(),
+                    simple_table(&bucket.app, "authors", all),
+                )]),
+                vec![],
+            )
+        };
+        let compose = |name: &str,
+                       bucket: &BucketKey,
+                       columns: &[&str],
+                       renamed_from: Option<&str>,
+                       allow_destructive: bool| {
+            compose_with_inputs(
+                &work,
+                name,
+                allow_destructive,
+                false,
+                &std::collections::BTreeMap::from([(bucket.clone(), schema(bucket, columns))]),
+                &[AppLifecycle {
+                    label: bucket.app.clone(),
+                    database: bucket.database.clone(),
+                    renamed_from: renamed_from.map(str::to_string),
+                    tombstone: false,
+                }],
+                time::OffsetDateTime::from_unix_timestamp(1_749_513_600).unwrap(),
+                None,
+            )
+        };
+
+        // An app with history: a first migration and the snapshot that
+        // applying it records.
+        assert_eq!(
+            compose("create", &old, &["name"], None, false),
+            ExitCode::from(0),
+            "create"
+        );
+        djogi::migrate::save_snapshot(
+            &schema(&old, &["name"]),
+            &reconstruct_snapshot_path(&work, &old),
+        )
+        .expect("record the snapshot");
+        let history = folder_files(&work, &old);
+
+        // A pending migration that renames the app and adds a column.
+        assert_eq!(
+            compose(
+                "rename",
+                &new,
+                &["name", "nickname"],
+                Some("catalog_old"),
+                false
+            ),
+            ExitCode::from(0),
+            "rename"
+        );
+        assert!(
+            !djogi::migrate::workspace_path_exists(&work, djogi::migrate::bucket_dir(&work, &old)),
+            "`compose` moved the folder to the new label"
+        );
+
+        // Undo it: its three files and the pending file.
+        let pending_path = djogi::migrate::pending_json_path(&work, &new);
+        let version = djogi::migrate::load_pending(&pending_path)
+            .expect("pending file")
+            .version;
+        let undone: Vec<String> = folder_files(&work, &new)
+            .into_iter()
+            .filter(|name| name.starts_with(&version))
+            .collect();
+        assert_eq!(undone.len(), 3, "{undone:?}");
+        for name in &undone {
+            safe_remove_workspace_file(&djogi::migrate::bucket_dir(&work, &new).join(name));
+        }
+        safe_remove_workspace_file(&pending_path);
+        assert_eq!(folder_files(&work, &new), history);
+
+        // While the folder has the new label, `compose` refuses the old one,
+        // also when it is allowed to destroy.
+        for allow_destructive in [false, true] {
+            assert_eq!(
+                compose(
+                    "add-nickname",
+                    &old,
+                    &["name", "nickname"],
+                    None,
+                    allow_destructive
+                ),
+                ExitCode::from(2),
+                "allow_destructive: {allow_destructive}"
+            );
+        }
+        assert_eq!(folder_files(&work, &new), history, "nothing is written");
+        rename_app_folder(&work, &new, &old);
+
+        // With the models back on the old label, `compose` accepts them.
+        assert_eq!(
+            compose("add-nickname", &old, &["name", "nickname"], None, false),
+            ExitCode::from(0),
+            "the old label"
+        );
+        let added = djogi::migrate::load_pending(&djogi::migrate::pending_json_path(&work, &old))
+            .expect("pending file")
+            .version;
+        let up_sql = djogi::migrate::read_workspace_file_to_string(
+            &work,
+            djogi::migrate::bucket_dir(&work, &old).join(djogi::migrate::up_filename(&added)),
+        )
+        .expect("the new migration");
+        assert!(
+            up_sql.contains("ADD COLUMN \"nickname\"") && !up_sql.contains("CREATE TABLE"),
+            "only the column is new: {up_sql}"
         );
         safe_remove_workspace(&work);
     }

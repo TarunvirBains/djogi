@@ -12,6 +12,8 @@ error[E0308]: mismatched types
 note: associated function defined here
    --> djogi/src/query/values.rs:805:12
     |
+781 | impl<Row: ValuesRow> InlineValues<Row> {
+...
 805 |     pub fn new(rows: Vec<Row>, alias: &str, columns: Row::Columns) -> Result<Self, DjogiError> {
     |            ^^^
 

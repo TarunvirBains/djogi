@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- `#[computed(sql = "...")]` refuses a parameter token such as `$1` at compile
+  time. It previously read whichever value the surrounding query bound first.
+  To use a value, combine it where the field is used, with `Expr::literal(...)`.
+  To write the text `$1`, quote it: `'$1'` (#605).
+
+### Fixed
+
+- Combining queries no longer changes text that looks like a bind placeholder.
+  In CTEs, lateral joins, set operations and `as_mvt` / `as_geobuf`, a proxy
+  default filter on the text `$10.00` could filter on `$11.00`, and computed
+  SQL naming a schema such as `tenant$1` could read `tenant$2`. Numbers above
+  4294967295 caused a panic (#605).
+- `#[derived(sql = "...")]` accepts names that contain a dollar sign, such as
+  `tenant$1.settings`, and text such as `$1` inside an escape string or a nested
+  comment. A parameter after an escape string is no longer missed (#605).
+
+## [0.1.0-alpha.20] - 2026-12-24
+
+### Fixed
+
+- `djogi migrations compose` refuses a migration that changes a model's
+  primary key kind together with another change in the same app, and lists
+  those changes (`ComposeError::UnsupportedDelta`, exit code `2`). Such a
+  migration previously applied only the primary key change while recording
+  every change as applied, so the database silently lacked the others, and a
+  drop composed this way also skipped the `--allow-destructive` check.
+  `plan_delta` refuses the same delta with `SqlEmitError::Unsupported`. Compose
+  the primary key change and the other changes as separate migrations; the
+  migrations guide explains the order to use and how to recover a migration
+  composed this way by an earlier release (#574). A model that moves to another
+  app and changes its primary key kind in the same compose is not detected yet
+  (#588).
+
+## [0.1.0-alpha.19] - 2026-12-23
+
 ### Changed
 
 - `RepairError` has two new variants. `Verify(VerifyRunError)` reports a
@@ -17,25 +54,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with code 1 for both. Code that matched `LedgerIo` for these two failures
   should match the new variants instead.
 
-### Breaking
-
-- `#[computed(sql = "...")]` refuses a parameter token such as `$1` at compile
-  time. It previously read whichever value the surrounding query bound first.
-  To use a value, combine it where the field is used, with `Expr::literal(...)`.
-  To write the text `$1`, quote it: `'$1'` (#605).
-
 ### Fixed
 
 - `djogi::testing::connect_test_db_as_non_superuser` no longer fails when
   several tests call it at the same time.
-- Combining queries no longer changes text that looks like a bind placeholder.
-  In CTEs, lateral joins, set operations and `as_mvt` / `as_geobuf`, a proxy
-  default filter on the text `$10.00` could filter on `$11.00`, and computed
-  SQL naming a schema such as `tenant$1` could read `tenant$2`. Numbers above
-  4294967295 caused a panic (#605).
-- `#[derived(sql = "...")]` accepts names that contain a dollar sign, such as
-  `tenant$1.settings`, and text such as `$1` inside an escape string or a nested
-  comment. A parameter after an escape string is no longer missed (#605).
+- `CteQuerySet::cycle(...)` returns `DjogiError::Validation` when the term
+  already has a `CYCLE` clause. The second call used to replace the first
+  without an error, so the query tracked only the second call's columns. If
+  your code calls it twice on one term, list every column in a single call
+  (#453).
 
 ## [0.1.0-alpha.18] - 2026-12-22
 
@@ -813,7 +840,9 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.18...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.20...HEAD
+[0.1.0-alpha.20]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.20
+[0.1.0-alpha.19]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.19
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18
 [0.1.0-alpha.14]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
 [0.1.0-alpha.13]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.12...v0.1.0-alpha.13

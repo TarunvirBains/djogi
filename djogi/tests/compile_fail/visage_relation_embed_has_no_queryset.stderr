@@ -1,4 +1,4 @@
-error[E0599]: `EmployeePublic` is not an iterator
+error[E0599]: no method named `filter` found for struct `EmployeePublic` in the current scope
   --> $DIR/visage_relation_embed_has_no_queryset.rs:18:29
    |
 10 | #[model(table = "vsq_rel_embed_employees", no_default)]

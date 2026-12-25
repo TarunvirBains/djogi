@@ -284,6 +284,8 @@ pub enum ComposeError {
     /// Also returned when compose refuses a delta that drops and re-adds an
     /// index under the same name while the new index builds outside a
     /// transaction; `reason` says how to split the change.
+    /// Also returned when a primary key change is composed together with any
+    /// other change in the same bucket; `reason` lists the other changes.
     UnsupportedDelta { bucket: BucketKey, reason: String },
     /// SQL emission failed (e.g. a `PkTypeFlip` reached the standard
     /// path).
@@ -341,7 +343,7 @@ pub enum ComposeError {
     /// unwind the run.
     Diff(super::diff::DiffError),
     /// Bootstrap auto-emit failed. `migrations compose` was wired to
-    /// emit a bootstrap migration before its delta-based work for any
+    /// emit a bootstrap migration, before any other file is written, for any
     /// database that doesn't already have one. The wrapped error names
     /// the failing step (composition vs. filesystem write vs.
     /// pending-JSON serialize).
@@ -480,7 +482,7 @@ pub struct ComposeRequest<'a> {
     /// Production callers leave this `false` (the default behaviour):
     /// every database referenced in `models` ∪ `apps` that doesn't
     /// already have a bootstrap migration on disk receives one before
-    /// the regular delta-based work runs.
+    /// any other file is written.
     /// Tests that exercise compose's lower-level write / rollback
     /// machinery in isolation (no real schema, just the file dance)
     /// set this to `true` to keep the per-bucket directory free of
@@ -505,7 +507,7 @@ pub struct ComposeReport {
     /// during this compose run. Auto-emit wires each database so any
     /// database whose
     /// `migrations/<db>/_global_/V00000000000000__phase_zero_bootstrap.sdjql`
-    /// is missing receives one before the delta-based work runs. Empty
+    /// is missing receives one before any other file is written. Empty
     /// when every database already had a bootstrap migration on disk.
     pub emitted_phase_zero: Vec<super::bootstrap::EmittedPhaseZero>,
     /// Buckets whose deltas were entirely consumed by cross-bucket
@@ -1399,6 +1401,42 @@ fn refuse_concurrent_same_name_index_replacement(
     Ok(())
 }
 
+/// Refuse a bucket whose delta changes a primary key together with any
+/// other change, or that the differ could not support at all.
+///
+/// A primary key change is applied as its own multi-step plan, so other
+/// changes in the same bucket would be written to the migration's SQL file
+/// and recorded as applied without ever running. The check runs on the
+/// reconciled deltas — after `RenameApp` injection, the join-table layout
+/// merge and enum reconciliation — and before any artifact, bootstrap
+/// included, is written, so a refused compose leaves the workspace
+/// untouched.
+///
+/// The segment planner owns the rule
+/// ([`super::pk_flip::refuse_flip_with_other_operations`]); this wrapper
+/// reports its refusal as [`ComposeError::UnsupportedDelta`], which the CLI
+/// maps to its operator-actionable exit code. A delta the differ classified
+/// as unsupported is refused with the differ's own reason, which says what to
+/// change first.
+fn refuse_pk_flip_with_other_changes(deltas: &[SchemaDelta]) -> Result<(), ComposeError> {
+    for delta in deltas {
+        if let Classification::Unsupported { reason } = &delta.classification {
+            return Err(ComposeError::UnsupportedDelta {
+                bucket: delta.bucket.clone(),
+                reason: reason.clone(),
+            });
+        }
+        super::pk_flip::refuse_flip_with_other_operations(delta).map_err(|error| match error {
+            super::sql::SqlEmitError::Unsupported { reason } => ComposeError::UnsupportedDelta {
+                bucket: delta.bucket.clone(),
+                reason,
+            },
+            other => ComposeError::SqlEmit(other),
+        })?;
+    }
+    Ok(())
+}
+
 // ── Public entry point ─────────────────────────────────────────────────────
 
 /// Run compose against the supplied request.
@@ -1415,8 +1453,10 @@ fn refuse_concurrent_same_name_index_replacement(
 /// `now` produce byte-identical output. Production callers pass
 /// `OffsetDateTime::now_utc()`; tests pin a fixed instant.
 /// **Bootstrap ordering.** The framework bootstrap migration is emitted
-/// after the delta is computed and checked for a same-name concurrent
-/// index replacement, so that refusal leaves the workspace untouched.
+/// after the delta is computed, checked for a same-name concurrent index
+/// replacement, reconciled across buckets, and checked for unsupported
+/// changes and for a primary key change composed together with other
+/// changes, so each of these refusals leaves the workspace untouched.
 pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
     let workspace_root =
         common::canonicalize_base(req.workspace_root).map_err(|source| ComposeError::Io {
@@ -1567,37 +1607,7 @@ pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
     // the workspace exactly as it found it.
     refuse_concurrent_same_name_index_replacement(&deltas)?;
 
-    // 3b. Bootstrap auto-emit — for any database referenced in the
-    // inputs that doesn't already have a bootstrap migration on disk,
-    // emit one. Idempotent — emits nothing when the marker file already
-    // exists. Once emitted, bootstrap is a regular committed
-    // migration that the runner / `db reset` replays in lexical
-    // version order (the all-zero `V00000000000000` prefix sorts
-    // before any operator-composed migration).
-    // Bootstrap content depends only on the projected models and the
-    // registered apps, never on the delta (framework bootstrap:
-    // HeeRanjID schema + Postgres extensions that every subsequent
-    // migration depends on), so it is emitted after the delta is known
-    // to be composable. It is NOT gated on "delta has operations" — a
-    // workspace can validly compose bootstrap even when no model
-    // changes need a regular migration. The `NothingToCompose` check
-    // below considers ONLY the regular delta path; bootstrap emissions
-    // count as compose progress on their own (the report carries them
-    // in `emitted_phase_zero`).
-    let emitted_phase_zero = if req.skip_phase_zero_auto_emit {
-        Vec::new()
-    } else {
-        super::bootstrap::ensure_phase_zero_emitted(
-            &workspace_root,
-            req.models,
-            req.apps,
-            req.now,
-            req._guard,
-        )
-        .map_err(ComposeError::PhaseZeroAutoEmit)?
-    };
-
-    // 3c. Apply operator-configured join-table cutover layout to every
+    // 3b. Apply operator-configured join-table cutover layout to every
     // PK-flip group the differ emitted. Without this step the
     // `MigrateConfig::pk_flip_join_table_option` knob would have
     // no effect — the differ defaults every group to Option A and
@@ -1634,31 +1644,13 @@ pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
 
     // 5. Filter to non-empty deltas. NoOp deltas have classification
     // `NoOp` and an empty operations vec; skip them. Renamed-only
-    // deltas DO carry operations and survive the filter.
+    // deltas DO carry operations and survive the filter. An empty result
+    // falls through: reconciliation is a no-op on it, and the
+    // bootstrap-aware empty check after reconciliation reports it.
     let mut effective: Vec<SchemaDelta> = deltas
         .into_iter()
         .filter(|d| !d.operations.is_empty() || !matches!(d.classification, Classification::NoOp))
         .collect();
-
-    if effective.is_empty() {
-        // When the regular delta path has nothing to do BUT bootstrap
-        // was emitted this run, the compose is NOT a no-op — bootstrap
-        // is real progress that the operator will apply via
-        // `migrations apply`. Surface a successful report so the CLI's
-        // friendly "composed N bootstrap migrations" line prints,
-        // instead of the `NothingToCompose` exit-zero quiet path.
-        // The reverse case — bootstrap already on disk AND no delta
-        // changes — surfaces `NothingToCompose` as before. That keeps
-        // the "all in sync" message intact.
-        if !emitted_phase_zero.is_empty() {
-            return Ok(ComposeReport {
-                composed_buckets: Vec::new(),
-                emitted_phase_zero,
-                converged_snapshot_buckets: Vec::new(),
-            });
-        }
-        return Err(ComposeError::NothingToCompose);
-    }
 
     // 5b. Hoist cross-bucket FK dependency graph so enum ownership
     // edges merge before cycle detection (REQ-396-3).
@@ -1696,6 +1688,41 @@ pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
     // 5f. Drop deltas that became empty after reconciliation.
     effective
         .retain(|d| !d.operations.is_empty() || !matches!(d.classification, Classification::NoOp));
+
+    // 5g. Refuse an unsupported delta, and a primary key change composed
+    // together with other changes in the same bucket. Runs on the
+    // reconciled deltas and before the bootstrap artifacts below are
+    // written, so a refused compose leaves the workspace untouched.
+    refuse_pk_flip_with_other_changes(&effective)?;
+
+    // 5h. Bootstrap auto-emit — for any database referenced in the
+    // inputs that doesn't already have a bootstrap migration on disk,
+    // emit one. Idempotent — emits nothing when the marker file already
+    // exists. Once emitted, bootstrap is a regular committed migration
+    // that the runner / `db reset` replays in lexical version order (the
+    // all-zero `V00000000000000` prefix sorts before any operator-composed
+    // migration).
+    // Bootstrap content depends only on the projected models and the
+    // registered apps, never on the delta (framework bootstrap: HeeRanjID
+    // schema + Postgres extensions that every subsequent migration depends
+    // on), so it is emitted once every refusal above has passed. It is NOT
+    // gated on "delta has operations" — a workspace can validly compose
+    // bootstrap even when no model changes need a regular migration. The
+    // `NothingToCompose` check below considers ONLY the regular delta path;
+    // bootstrap emissions count as compose progress on their own (the
+    // report carries them in `emitted_phase_zero`).
+    let emitted_phase_zero = if req.skip_phase_zero_auto_emit {
+        Vec::new()
+    } else {
+        super::bootstrap::ensure_phase_zero_emitted(
+            &workspace_root,
+            req.models,
+            req.apps,
+            req.now,
+            req._guard,
+        )
+        .map_err(ComposeError::PhaseZeroAutoEmit)?
+    };
 
     // Identify buckets reconciliation emptied: had ops before reconciliation,
     // absent from effective (or empty) after retain. These buckets need a
@@ -1763,22 +1790,19 @@ pub fn compose(req: ComposeRequest<'_>) -> Result<ComposeReport, ComposeError> {
         return Err(ComposeError::NothingToCompose);
     }
 
-    // 6. Classification gates — use fresh classifications from step 5e.
-    for delta in &mut effective {
-        match &delta.classification {
-            Classification::Unsupported { reason } => {
-                return Err(ComposeError::UnsupportedDelta {
-                    bucket: delta.bucket.clone(),
-                    reason: reason.clone(),
-                });
-            }
-            Classification::Destructive | Classification::Lossy if !req.allow_destructive => {
-                return Err(ComposeError::DestructiveRequiresAllowDestructive {
-                    bucket: delta.bucket.clone(),
-                    classification: delta.classification.clone(),
-                });
-            }
-            _ => {}
+    // 6. Destructive gate — uses the classifications from step 5e. Step 5g
+    // already refused every unsupported delta.
+    for delta in &effective {
+        if !req.allow_destructive
+            && matches!(
+                delta.classification,
+                Classification::Destructive | Classification::Lossy
+            )
+        {
+            return Err(ComposeError::DestructiveRequiresAllowDestructive {
+                bucket: delta.bucket.clone(),
+                classification: delta.classification.clone(),
+            });
         }
     }
 
@@ -3107,6 +3131,81 @@ mod tests {
             database: "main".into(),
             app: "".into(),
         }
+    }
+
+    fn flip_table(name: &str, kind: PkKindSchema) -> TableSchema {
+        let default = match kind {
+            PkKindSchema::HeerIdRecencyBiased => "heerid_next_desc()",
+            _ => "heerid_next()",
+        };
+        TableSchema {
+            app: None,
+            columns: vec![
+                ColumnSchema {
+                    default_sql: Some(default.to_string()),
+                    ..col("id", "BIGINT", false)
+                },
+                col("name", "TEXT", false),
+            ],
+            exclusion_constraints: Vec::new(),
+            fts: None,
+            is_through: false,
+            moved_from_app: None,
+            partition: None,
+            primary_key: PrimaryKeySchema {
+                columns: vec!["id".to_string()],
+                kind,
+            },
+            rationale: None,
+            renamed_from: None,
+            rls_enabled: false,
+            table: name.to_string(),
+            table_comment: None,
+            storage_params: None,
+            tablespace: None,
+            tenant_key: None,
+        }
+    }
+
+    fn flip_fk_col(name: &str, target: &str) -> ColumnSchema {
+        ColumnSchema {
+            foreign_key: Some(crate::migrate::schema::ForeignKeySchema {
+                deferrable: false,
+                initially_deferred: false,
+                on_delete: crate::migrate::schema::OnDeleteSchema::Restrict,
+                ref_column: "id".to_string(),
+                ref_table: target.to_string(),
+            }),
+            on_delete: Some(crate::migrate::schema::OnDeleteSchema::Restrict),
+            relation_kind: Some(crate::migrate::schema::RelationKindSchema::ForeignKey),
+            ..col(name, "BIGINT", false)
+        }
+    }
+
+    fn flip_through_table(name: &str, left: (&str, &str), right: (&str, &str)) -> TableSchema {
+        TableSchema {
+            is_through: true,
+            columns: vec![
+                ColumnSchema {
+                    default_sql: Some("heerid_next()".to_string()),
+                    ..col("id", "BIGINT", false)
+                },
+                flip_fk_col(left.0, left.1),
+                flip_fk_col(right.0, right.1),
+            ],
+            ..flip_table(name, PkKindSchema::HeerId)
+        }
+    }
+
+    fn flip_schema(
+        bucket: &BucketKey,
+        tables: Vec<TableSchema>,
+        indexes: Vec<IndexSchema>,
+    ) -> AppliedSchema {
+        let mut schema = empty_snapshot(bucket);
+        schema.models = tables.into_iter().map(|t| (t.table.clone(), t)).collect();
+        schema.indexes = indexes;
+        schema
     }
 
     #[test]
@@ -8799,6 +8898,845 @@ mod tests {
     }
 
     #[test]
+    fn primary_key_change_with_other_changes_is_refused_and_writes_nothing() {
+        let work = temp_workspace("refuse-flip-with-other-changes");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+        let apps = main_app();
+        let snapshots = BTreeMap::from([(
+            bucket.clone(),
+            flip_schema(
+                &bucket,
+                vec![
+                    flip_table("authors", PkKindSchema::HeerId),
+                    flip_table("legacy_notes", PkKindSchema::HeerId),
+                ],
+                Vec::new(),
+            ),
+        )]);
+        let mut authors = flip_table("authors", PkKindSchema::HeerIdRecencyBiased);
+        authors.columns.push(col("nickname", "TEXT", true));
+        let models = BTreeMap::from([(
+            bucket.clone(),
+            flip_schema(&bucket, vec![authors], Vec::new()),
+        )]);
+
+        for allow_destructive in [false, true] {
+            let mut request = compose_request(
+                &work,
+                &guard,
+                &models,
+                &snapshots,
+                &apps,
+                "flip-and-more",
+                false,
+            );
+            request.allow_destructive = allow_destructive;
+            let err =
+                compose(request).expect_err("a primary key change beside other changes is refused");
+            match err {
+                ComposeError::UnsupportedDelta {
+                    bucket: refused,
+                    reason,
+                } => {
+                    assert_eq!(refused, bucket);
+                    assert!(reason.contains("`authors`"), "{reason}");
+                    assert!(reason.contains("DropTable legacy_notes"), "{reason}");
+                    assert!(reason.contains("AddColumn authors.nickname"), "{reason}");
+                    assert!(!reason.contains("AlterColumn authors.id"), "{reason}");
+                    assert!(reason.contains("separate migrations"), "{reason}");
+                    assert!(!reason.contains("renamed_from"), "{reason}");
+                }
+                other => panic!("expected UnsupportedDelta, got {other}"),
+            }
+        }
+        assert!(
+            !common::workspace_path_exists(&work, "migrations"),
+            "no migration or bootstrap artifacts"
+        );
+        assert!(
+            !common::workspace_path_exists(&work, "target"),
+            "no pending artifacts"
+        );
+
+        // Control: the primary key change alone composes, bootstrap included.
+        let flip_only = BTreeMap::from([(
+            bucket.clone(),
+            flip_schema(
+                &bucket,
+                vec![
+                    flip_table("authors", PkKindSchema::HeerIdRecencyBiased),
+                    flip_table("legacy_notes", PkKindSchema::HeerId),
+                ],
+                Vec::new(),
+            ),
+        )]);
+        let report = compose(compose_request(
+            &work, &guard, &flip_only, &snapshots, &apps, "flip", false,
+        ))
+        .expect("a primary key change alone composes");
+        assert_eq!(report.composed_buckets.len(), 1);
+        assert!(matches!(
+            report.composed_buckets[0].classification,
+            Classification::PkTypeFlip {
+                co_destructive: false,
+                co_lossy: false
+            }
+        ));
+        assert_eq!(report.emitted_phase_zero.len(), 1);
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_with_each_other_operation_kind_is_refused() {
+        use crate::migrate::diff::PkFlipJoinTableOption;
+        let bucket = global_bucket();
+        let parents = |kind: PkKindSchema, cross: bool| -> Vec<TableSchema> {
+            if cross {
+                vec![
+                    flip_table("jt_books", kind.clone()),
+                    flip_table("jt_tags", kind),
+                    flip_through_table(
+                        "jt_book_tags",
+                        ("book_id", "jt_books"),
+                        ("tag_id", "jt_tags"),
+                    ),
+                ]
+            } else {
+                vec![flip_table("authors", kind)]
+            }
+        };
+        let notes = flip_table("legacy_notes", PkKindSchema::HeerId);
+        let mut nickname_notes = notes.clone();
+        nickname_notes.columns.push(col("nickname", "TEXT", true));
+        let mut nullable_notes = notes.clone();
+        nullable_notes.columns[1].nullable = true;
+        let index = plain_index(
+            "legacy_notes",
+            "legacy_notes_name_idx",
+            "name",
+            IndexTypeSchema::BTree,
+            false,
+        );
+        let concurrent = IndexSchema {
+            requires_out_of_transaction: true,
+            ..plain_index(
+                "legacy_notes",
+                "legacy_notes_name_cidx",
+                "name",
+                IndexTypeSchema::BTree,
+                false,
+            )
+        };
+        // (label the refusal must name, other tables after the change, indexes after the change)
+        let changes: Vec<(&str, Vec<TableSchema>, Vec<IndexSchema>)> = vec![
+            (
+                "AddColumn legacy_notes.nickname",
+                vec![nickname_notes],
+                Vec::new(),
+            ),
+            ("DropTable legacy_notes", Vec::new(), Vec::new()),
+            (
+                "AddIndex legacy_notes_name_idx",
+                vec![notes.clone()],
+                vec![index],
+            ),
+            (
+                "AddIndex legacy_notes_name_cidx",
+                vec![notes.clone()],
+                vec![concurrent],
+            ),
+            (
+                "AlterColumn legacy_notes.name (drop NOT NULL)",
+                vec![nullable_notes],
+                Vec::new(),
+            ),
+            (
+                "AddTable memos",
+                vec![notes.clone(), flip_table("memos", PkKindSchema::HeerId)],
+                Vec::new(),
+            ),
+        ];
+        for cross in [false, true] {
+            let flipped = if cross {
+                "`jt_books`, `jt_tags`"
+            } else {
+                "`authors`"
+            };
+            let mut before_tables = parents(PkKindSchema::HeerId, cross);
+            before_tables.push(notes.clone());
+            let snapshots = BTreeMap::from([(
+                bucket.clone(),
+                flip_schema(&bucket, before_tables, Vec::new()),
+            )]);
+            for (label, others, indexes) in &changes {
+                let mut after_tables = parents(PkKindSchema::HeerIdRecencyBiased, cross);
+                after_tables.extend(others.iter().cloned());
+                let models = BTreeMap::from([(
+                    bucket.clone(),
+                    flip_schema(&bucket, after_tables, indexes.clone()),
+                )]);
+                let work = temp_workspace("refuse-flip-with-each-kind");
+                let guard = lock_for(&work);
+                let mut request = compose_request(
+                    &work,
+                    &guard,
+                    &models,
+                    &snapshots,
+                    &[],
+                    "flip-and-more",
+                    true,
+                );
+                request.allow_destructive = true;
+                request.pk_flip_join_table_option = Some(PkFlipJoinTableOption::OptionA);
+                match compose(request).expect_err(label) {
+                    ComposeError::UnsupportedDelta { reason, .. } => {
+                        assert!(reason.contains(label), "{label}: {reason}");
+                        assert!(reason.contains(flipped), "{label}: {reason}");
+                    }
+                    other => panic!("{label}: expected UnsupportedDelta, got {other}"),
+                }
+                assert!(
+                    !common::workspace_path_exists(&work, "migrations"),
+                    "{label}"
+                );
+                drop(guard);
+                cleanup_workspace(&work);
+            }
+        }
+    }
+
+    #[test]
+    fn primary_key_change_in_a_renamed_app_is_refused_before_any_file_is_written() {
+        let work = temp_workspace("refuse-flip-in-renamed-app");
+        let guard = lock_for(&work);
+        let old_bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog_old".into(),
+        };
+        let new_bucket = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let authors = |app: &str, kind: PkKindSchema| TableSchema {
+            app: Some(app.to_string()),
+            ..flip_table("authors", kind)
+        };
+        let snapshots = BTreeMap::from([(
+            old_bucket.clone(),
+            flip_schema(
+                &old_bucket,
+                vec![authors("catalog_old", PkKindSchema::HeerId)],
+                Vec::new(),
+            ),
+        )]);
+        let models = BTreeMap::from([(
+            new_bucket.clone(),
+            flip_schema(
+                &new_bucket,
+                vec![authors("catalog", PkKindSchema::HeerIdRecencyBiased)],
+                Vec::new(),
+            ),
+        )]);
+        let apps = [AppLifecycle {
+            label: "catalog".to_string(),
+            database: "main".to_string(),
+            renamed_from: Some("catalog_old".to_string()),
+            tombstone: false,
+        }];
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &models,
+            &snapshots,
+            &apps,
+            "flip-and-rename",
+            false,
+        ))
+        .expect_err("a primary key change in a renamed app is refused");
+        match err {
+            ComposeError::UnsupportedDelta { bucket, reason } => {
+                assert_eq!(bucket, new_bucket);
+                assert!(
+                    reason.contains("RenameApp catalog_old -> catalog"),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains("MoveModelBetweenApps authors (catalog_old -> catalog)"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+        assert!(
+            !common::workspace_path_exists(&work, "migrations"),
+            "no migration, bootstrap or folder rename"
+        );
+        assert!(
+            !common::workspace_path_exists(&work, "target"),
+            "no pending artifacts"
+        );
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_after_an_applied_app_rename_needs_the_annotation_removed() {
+        let state = |app: &str, kind: PkKindSchema| {
+            let bucket = BucketKey {
+                database: "main".into(),
+                app: app.into(),
+            };
+            let authors = TableSchema {
+                app: Some(app.to_string()),
+                ..flip_table("authors", kind)
+            };
+            let schema = flip_schema(&bucket, vec![authors], Vec::new());
+            BTreeMap::from([(bucket, schema)])
+        };
+        let catalog = |renamed_from: Option<&str>| {
+            [AppLifecycle {
+                label: "catalog".to_string(),
+                database: "main".to_string(),
+                renamed_from: renamed_from.map(str::to_string),
+                tombstone: false,
+            }]
+        };
+        let models = state("catalog", PkKindSchema::HeerIdRecencyBiased);
+        let annotated = catalog(Some("catalog_old"));
+        let cleared = catalog(None);
+
+        // The rename is applied: only the new label has a snapshot.
+        let work = temp_workspace("flip-after-applied-rename");
+        let guard = lock_for(&work);
+        let renamed = state("catalog", PkKindSchema::HeerId);
+        let err = compose(compose_request(
+            &work, &guard, &models, &renamed, &annotated, "flip", true,
+        ))
+        .expect_err("the annotation repeats the rename");
+        match err {
+            ComposeError::UnsupportedDelta { reason, .. } => {
+                assert!(
+                    reason.contains("RenameApp catalog_old -> catalog"),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains("Put the primary key change first"),
+                    "{reason}"
+                );
+                assert!(reason.contains("remove `renamed_from`"), "{reason}");
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+        let report = compose(compose_request(
+            &work, &guard, &models, &renamed, &cleared, "flip", true,
+        ))
+        .expect("composes once the annotation is gone");
+        assert!(matches!(
+            report.composed_buckets[0].classification,
+            Classification::PkTypeFlip { .. }
+        ));
+        drop(guard);
+        cleanup_workspace(&work);
+
+        // The other order: the key change is applied under the old label.
+        let work = temp_workspace("rename-after-applied-flip");
+        let guard = lock_for(&work);
+        let flipped = state("catalog_old", PkKindSchema::HeerIdRecencyBiased);
+        let report = compose(compose_request(
+            &work, &guard, &models, &flipped, &annotated, "rename", true,
+        ))
+        .expect("the rename composes after the primary key change");
+        assert_eq!(report.composed_buckets.len(), 1);
+        drop(guard);
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_after_an_applied_model_move_needs_the_old_snapshot_edited() {
+        let table =
+            |app: &str, name: &str, kind: PkKindSchema, moved_from: Option<&str>| TableSchema {
+                app: Some(app.to_string()),
+                moved_from_app: moved_from.map(str::to_string),
+                ..flip_table(name, kind)
+            };
+        let state = |billing: Vec<TableSchema>, catalog: Vec<TableSchema>| {
+            let billing_bucket = BucketKey {
+                database: "main".into(),
+                app: "billing".into(),
+            };
+            let catalog_bucket = BucketKey {
+                database: "main".into(),
+                app: "catalog".into(),
+            };
+            let billing_schema = flip_schema(&billing_bucket, billing, Vec::new());
+            let catalog_schema = flip_schema(&catalog_bucket, catalog, Vec::new());
+            BTreeMap::from([
+                (billing_bucket, billing_schema),
+                (catalog_bucket, catalog_schema),
+            ])
+        };
+        let app = |label: &str| AppLifecycle {
+            label: label.to_string(),
+            database: "main".to_string(),
+            renamed_from: None,
+            tombstone: false,
+        };
+        let apps = [app("billing"), app("catalog")];
+        let invoices = || table("billing", "invoices", PkKindSchema::HeerId, None);
+        let old = PkKindSchema::HeerId;
+        let new = PkKindSchema::HeerIdRecencyBiased;
+        let moved =
+            |kind: &PkKindSchema| table("catalog", "authors", kind.clone(), Some("billing"));
+        let models = state(vec![invoices()], vec![moved(&new)]);
+
+        // The move is applied, but only the snapshot of `catalog` was
+        // written: the one of `billing` still lists the table.
+        let work = temp_workspace("flip-after-applied-move");
+        let guard = lock_for(&work);
+        let stale = state(
+            vec![invoices(), table("billing", "authors", old.clone(), None)],
+            vec![moved(&old)],
+        );
+        let err = compose(compose_request(
+            &work, &guard, &models, &stale, &apps, "flip", true,
+        ))
+        .expect_err("the annotation repeats the move");
+        match err {
+            ComposeError::UnsupportedDelta { bucket, reason } => {
+                assert_eq!(bucket.app, "catalog");
+                assert!(
+                    reason.contains("MoveModelBetweenApps authors (billing -> catalog)"),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains("Put the primary key change first"),
+                    "{reason}"
+                );
+                assert!(reason.contains("such a model must move first"), "{reason}");
+                assert!(reason.contains("PK-type flip migrations"), "{reason}");
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+
+        // Removing the annotation alone plans to drop the moved table.
+        let unannotated = state(
+            vec![invoices()],
+            vec![table("catalog", "authors", new.clone(), None)],
+        );
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &unannotated,
+            &stale,
+            &apps,
+            "flip",
+            true,
+        ))
+        .expect_err("the old snapshot still lists the table");
+        match err {
+            ComposeError::DestructiveRequiresAllowDestructive { bucket, .. } => {
+                assert_eq!(bucket.app, "billing");
+            }
+            other => panic!("expected DestructiveRequiresAllowDestructive, got {other}"),
+        }
+
+        // With the table gone from the old snapshot, the annotation is inert.
+        let edited = state(vec![invoices()], vec![moved(&old)]);
+        let report = compose(compose_request(
+            &work, &guard, &models, &edited, &apps, "flip", true,
+        ))
+        .expect("composes once the old snapshot no longer lists the table");
+        assert_eq!(report.composed_buckets.len(), 1);
+        assert!(matches!(
+            report.composed_buckets[0].classification,
+            Classification::PkTypeFlip { .. }
+        ));
+        drop(guard);
+        cleanup_workspace(&work);
+
+        // The other order: the key change is applied in the app the model leaves.
+        let work = temp_workspace("move-after-applied-flip");
+        let guard = lock_for(&work);
+        let flipped = state(
+            vec![invoices(), table("billing", "authors", new.clone(), None)],
+            Vec::new(),
+        );
+        let report = compose(compose_request(
+            &work, &guard, &models, &flipped, &apps, "move", true,
+        ))
+        .expect("the move composes after the primary key change");
+        assert_eq!(report.composed_buckets.len(), 1);
+        assert_eq!(report.composed_buckets[0].bucket.app, "catalog");
+        drop(guard);
+        cleanup_workspace(&work);
+
+        // With the table's entry carried from the old app's snapshot to the
+        // new one's, the move composes and nothing repeats it afterwards.
+        let work = temp_workspace("move-with-carried-entry");
+        let guard = lock_for(&work);
+        let carried = state(
+            vec![invoices()],
+            vec![table("billing", "authors", new.clone(), None)],
+        );
+        let report = compose(compose_request(
+            &work, &guard, &models, &carried, &apps, "move", true,
+        ))
+        .expect("the move composes from the carried entry");
+        assert_eq!(report.composed_buckets.len(), 1);
+        assert_eq!(
+            report.composed_buckets[0].classification,
+            Classification::Reversible
+        );
+        let err = compose(compose_request(
+            &work, &guard, &models, &models, &apps, "again", true,
+        ))
+        .expect_err("nothing repeats the move");
+        assert!(matches!(err, ComposeError::NothingToCompose), "{err}");
+        drop(guard);
+        cleanup_workspace(&work);
+    }
+
+    /// Compose works from the models and the recorded snapshot only, so
+    /// deleting a pending migration and its files is enough to compose its
+    /// changes again, unless it renamed the app and so moved the app's folder.
+    /// The deleted migration here stands in for a combined one: compose no
+    /// longer writes those.
+    #[test]
+    fn primary_key_change_composes_after_a_pending_migration_is_deleted() {
+        let work = temp_workspace("flip-after-deleted-pending");
+        let guard = lock_for(&work);
+        let bucket = global_bucket();
+        let apps = main_app();
+        let state = |kind: PkKindSchema, with_nickname: bool| {
+            let mut authors = flip_table("authors", kind);
+            if with_nickname {
+                authors.columns.push(col("nickname", "TEXT", true));
+            }
+            let schema = flip_schema(&bucket, vec![authors], Vec::new());
+            BTreeMap::from([(bucket.clone(), schema)])
+        };
+        let snapshots = state(PkKindSchema::HeerId, false);
+
+        let stand_in = state(PkKindSchema::HeerId, true);
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &stand_in,
+            &snapshots,
+            &apps,
+            "change-everything",
+            true,
+        ))
+        .expect("the stand-in composes");
+        let deleted = &report.composed_buckets[0];
+        for path in [
+            &deleted.up_sql_path,
+            &deleted.down_sql_path,
+            &deleted.replay_plan_path,
+            &deleted.pending_json_path,
+        ] {
+            common::remove_workspace_file(&work, path).expect("delete a pending file");
+        }
+
+        let combined = state(PkKindSchema::HeerIdRecencyBiased, true);
+        let err = compose(compose_request(
+            &work,
+            &guard,
+            &combined,
+            &snapshots,
+            &apps,
+            "change-everything",
+            true,
+        ))
+        .expect_err("the models still hold both changes");
+        assert!(
+            matches!(err, ComposeError::UnsupportedDelta { .. }),
+            "{err}"
+        );
+
+        let flip_only = state(PkKindSchema::HeerIdRecencyBiased, false);
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &flip_only,
+            &snapshots,
+            &apps,
+            "change-primary-key",
+            true,
+        ))
+        .expect("the primary key change composes alone");
+        let composed = &report.composed_buckets[0];
+        assert!(matches!(
+            composed.classification,
+            Classification::PkTypeFlip { .. }
+        ));
+        let pending = read_written_pending(&work, &report, "main", "");
+        assert_eq!(pending.version, composed.version);
+        assert_ne!(pending.version, deleted.version);
+        assert!(
+            !common::workspace_path_exists(&work, &deleted.up_sql_path),
+            "the deleted migration does not come back"
+        );
+        drop(guard);
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_in_one_bucket_composes_beside_changes_in_another() {
+        let work = temp_workspace("flip-beside-other-bucket");
+        let guard = lock_for(&work);
+        let catalog = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let billing = BucketKey {
+            database: "main".into(),
+            app: "billing".into(),
+        };
+        let table = |app: &str, name: &str, kind: PkKindSchema| TableSchema {
+            app: Some(app.to_string()),
+            ..flip_table(name, kind)
+        };
+        let mut invoices = table("billing", "invoices", PkKindSchema::HeerId);
+        invoices.columns.push(col("memo", "TEXT", true));
+        let snapshots = BTreeMap::from([
+            (
+                catalog.clone(),
+                flip_schema(
+                    &catalog,
+                    vec![table("catalog", "authors", PkKindSchema::HeerId)],
+                    Vec::new(),
+                ),
+            ),
+            (
+                billing.clone(),
+                flip_schema(
+                    &billing,
+                    vec![table("billing", "invoices", PkKindSchema::HeerId)],
+                    Vec::new(),
+                ),
+            ),
+        ]);
+        let models = BTreeMap::from([
+            (
+                catalog.clone(),
+                flip_schema(
+                    &catalog,
+                    vec![table(
+                        "catalog",
+                        "authors",
+                        PkKindSchema::HeerIdRecencyBiased,
+                    )],
+                    Vec::new(),
+                ),
+            ),
+            (
+                billing.clone(),
+                flip_schema(&billing, vec![invoices], Vec::new()),
+            ),
+        ]);
+        let apps = [
+            AppLifecycle {
+                label: "catalog".to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            },
+            AppLifecycle {
+                label: "billing".to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            },
+        ];
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &models,
+            &snapshots,
+            &apps,
+            "flip-beside",
+            true,
+        ))
+        .expect("each bucket composes on its own");
+        let classification = |bucket: &BucketKey| {
+            report
+                .composed_buckets
+                .iter()
+                .find(|composed| &composed.bucket == bucket)
+                .map(|composed| composed.classification.clone())
+                .expect("bucket composed")
+        };
+        assert!(matches!(
+            classification(&catalog),
+            Classification::PkTypeFlip {
+                co_destructive: false,
+                co_lossy: false
+            }
+        ));
+        assert_eq!(classification(&billing), Classification::Additive);
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_beside_an_enum_variant_owned_by_another_bucket_composes() {
+        let work = temp_workspace("flip-beside-shared-enum-variant");
+        let guard = lock_for(&work);
+        let billing = BucketKey {
+            database: "main".into(),
+            app: "billing".into(),
+        };
+        let catalog = BucketKey {
+            database: "main".into(),
+            app: "catalog".into(),
+        };
+        let side = |bucket: &BucketKey, variants: &[&str], tables: Vec<TableSchema>| {
+            let mut schema = snapshot_with_enum(bucket, "mood", variants);
+            schema.models = tables.into_iter().map(|t| (t.table.clone(), t)).collect();
+            schema
+        };
+        let authors = |kind: PkKindSchema| TableSchema {
+            app: Some("catalog".to_string()),
+            ..flip_table("authors", kind)
+        };
+        let invoices = || table_with_enum_col(&billing, "invoices", "mood", "mood");
+        let profiles = || table_with_enum_col(&catalog, "profiles", "mood", "mood");
+        let snapshots = BTreeMap::from([
+            (billing.clone(), side(&billing, &["calm"], vec![invoices()])),
+            (
+                catalog.clone(),
+                side(
+                    &catalog,
+                    &["calm"],
+                    vec![authors(PkKindSchema::HeerId), profiles()],
+                ),
+            ),
+        ]);
+        let models = BTreeMap::from([
+            (
+                billing.clone(),
+                side(&billing, &["calm", "glad"], vec![invoices()]),
+            ),
+            (
+                catalog.clone(),
+                side(
+                    &catalog,
+                    &["calm", "glad"],
+                    vec![authors(PkKindSchema::HeerIdRecencyBiased), profiles()],
+                ),
+            ),
+        ]);
+        let apps = [
+            AppLifecycle {
+                label: "billing".to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            },
+            AppLifecycle {
+                label: "catalog".to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            },
+        ];
+        // `billing` sorts first, so reconciliation keeps the variant there and
+        // removes it from `catalog`, whose migration is the primary key change alone.
+        let report = compose(compose_request(
+            &work,
+            &guard,
+            &models,
+            &snapshots,
+            &apps,
+            "flip-beside-enum",
+            true,
+        ))
+        .expect("the variant lands in billing; catalog's primary key change composes alone");
+        let catalog_bucket = report
+            .composed_buckets
+            .iter()
+            .find(|composed| composed.bucket == catalog)
+            .expect("catalog composed");
+        assert!(matches!(
+            catalog_bucket.classification,
+            Classification::PkTypeFlip { .. }
+        ));
+        assert!(
+            report
+                .composed_buckets
+                .iter()
+                .any(|composed| composed.bucket == billing)
+        );
+        cleanup_workspace(&work);
+    }
+
+    #[test]
+    fn primary_key_change_with_a_uniqueness_change_on_a_replaced_column_is_refused() {
+        let bucket = global_bucket();
+        let books = |unique: bool| {
+            let mut author_id = flip_fk_col("author_id", "authors");
+            author_id.unique = unique;
+            TableSchema {
+                columns: vec![
+                    ColumnSchema {
+                        default_sql: Some("heerid_next()".to_string()),
+                        ..col("id", "BIGINT", false)
+                    },
+                    author_id,
+                ],
+                ..flip_table("books", PkKindSchema::HeerId)
+            }
+        };
+        for (before_unique, label) in [
+            (false, "AlterColumn books.author_id (set UNIQUE)"),
+            (true, "AlterColumn books.author_id (drop UNIQUE)"),
+        ] {
+            let snapshots = BTreeMap::from([(
+                bucket.clone(),
+                flip_schema(
+                    &bucket,
+                    vec![
+                        flip_table("authors", PkKindSchema::HeerId),
+                        books(before_unique),
+                    ],
+                    Vec::new(),
+                ),
+            )]);
+            let models = BTreeMap::from([(
+                bucket.clone(),
+                flip_schema(
+                    &bucket,
+                    vec![
+                        flip_table("authors", PkKindSchema::HeerIdRecencyBiased),
+                        books(!before_unique),
+                    ],
+                    Vec::new(),
+                ),
+            )]);
+            let work = temp_workspace("refuse-flip-with-uniqueness-change");
+            let guard = lock_for(&work);
+            match compose(compose_request(
+                &work,
+                &guard,
+                &models,
+                &snapshots,
+                &[],
+                "flip-and-unique",
+                true,
+            ))
+            .expect_err(label)
+            {
+                ComposeError::UnsupportedDelta { reason, .. } => {
+                    assert!(reason.contains(label), "{label}: {reason}")
+                }
+                other => panic!("{label}: expected UnsupportedDelta, got {other}"),
+            }
+            drop(guard);
+            cleanup_workspace(&work);
+        }
+    }
+
+    #[test]
     fn geography_index_metadata_only_difference_is_not_a_replacement() {
         // The applied index records the older build metadata; the projected
         // one is the same physical index with the current metadata. No
@@ -8983,5 +9921,487 @@ mod tests {
         assert_eq!(staged.extension_dependency.as_deref(), Some("postgis"));
         assert!(staged.requires_out_of_transaction);
         cleanup_workspace(&work);
+    }
+
+    /// Artifacts compose writes for a primary key change composed on its
+    /// own, pinned by digest so that any change to them is deliberate.
+    mod primary_key_change_output {
+        use super::*;
+        use crate::migrate::diff::PkFlipJoinTableOption;
+        use crate::migrate::schema::{
+            ForeignKeySchema, OnDeleteSchema, PartitionSchema, RelationKindSchema,
+        };
+
+        const APP: &str = "catalog";
+
+        fn bucket() -> BucketKey {
+            BucketKey {
+                database: "main".to_string(),
+                app: APP.to_string(),
+            }
+        }
+
+        /// The framework `id` column as the projection renders it for each
+        /// primary key kind.
+        fn id_column(kind: &PkKindSchema) -> ColumnSchema {
+            let (sql_type, default_sql) = match kind {
+                PkKindSchema::HeerId => ("BIGINT", "heerid_next()"),
+                PkKindSchema::HeerIdRecencyBiased => ("BIGINT", "heerid_next_desc()"),
+                PkKindSchema::RanjId => ("UUID", "ranjid_next()"),
+                PkKindSchema::RanjIdRecencyBiased => ("UUID", "ranjid_next_desc()"),
+                other => panic!("not a flippable kind: {other:?}"),
+            };
+            ColumnSchema {
+                default_sql: Some(default_sql.to_string()),
+                ..col("id", sql_type, false)
+            }
+        }
+
+        fn fk_column(name: &str, target: &str, nullable: bool) -> ColumnSchema {
+            ColumnSchema {
+                foreign_key: Some(ForeignKeySchema {
+                    deferrable: false,
+                    initially_deferred: false,
+                    on_delete: OnDeleteSchema::Restrict,
+                    ref_column: "id".to_string(),
+                    ref_table: target.to_string(),
+                }),
+                on_delete: Some(OnDeleteSchema::Restrict),
+                relation_kind: Some(RelationKindSchema::ForeignKey),
+                ..col(name, "BIGINT", nullable)
+            }
+        }
+
+        fn table(name: &str, kind: PkKindSchema, mut extra: Vec<ColumnSchema>) -> TableSchema {
+            let mut columns = vec![id_column(&kind)];
+            columns.append(&mut extra);
+            TableSchema {
+                app: Some(APP.to_string()),
+                columns,
+                exclusion_constraints: Vec::new(),
+                fts: None,
+                is_through: false,
+                moved_from_app: None,
+                partition: None,
+                primary_key: PrimaryKeySchema {
+                    columns: vec!["id".to_string()],
+                    kind,
+                },
+                rationale: None,
+                renamed_from: None,
+                rls_enabled: false,
+                table: name.to_string(),
+                table_comment: None,
+                storage_params: None,
+                tablespace: None,
+                tenant_key: None,
+            }
+        }
+
+        fn schema(tables: Vec<TableSchema>) -> AppliedSchema {
+            AppliedSchema {
+                djogi_version: "0.1.0".to_string(),
+                enums: BTreeMap::new(),
+                format_version: SNAPSHOT_FORMAT_VERSION.to_string(),
+                generated_at: "2026-12-22T00:00:00Z".to_string(),
+                indexes: Vec::new(),
+                models: tables.into_iter().map(|t| (t.table.clone(), t)).collect(),
+                registered_apps: vec![APP.to_string()],
+            }
+        }
+
+        /// One primary-key-change-only shape: the schema before and after,
+        /// and the join-table layout the CLI would pass from `Djogi.toml`.
+        struct Shape {
+            name: &'static str,
+            before: AppliedSchema,
+            after: AppliedSchema,
+            option: PkFlipJoinTableOption,
+        }
+
+        fn shapes() -> Vec<Shape> {
+            use PkKindSchema::{HeerId, HeerIdRecencyBiased, RanjId, RanjIdRecencyBiased};
+            let authors =
+                |kind: PkKindSchema| table("authors", kind, vec![col("name", "TEXT", false)]);
+            let books = || {
+                table(
+                    "books",
+                    HeerId,
+                    vec![fk_column("author_id", "authors", false)],
+                )
+            };
+            let nodes = |kind: PkKindSchema| {
+                table("nodes", kind, vec![fk_column("parent_id", "nodes", true)])
+            };
+            let cyc_a =
+                |kind: PkKindSchema| table("cyc_a", kind, vec![fk_column("b_id", "cyc_b", true)]);
+            let cyc_b = || table("cyc_b", HeerId, vec![fk_column("a_id", "cyc_a", true)]);
+            let through = |name: &str, left: (&str, &str), right: (&str, &str)| TableSchema {
+                is_through: true,
+                ..table(
+                    name,
+                    HeerId,
+                    vec![
+                        fk_column(left.0, left.1, false),
+                        fk_column(right.0, right.1, false),
+                    ],
+                )
+            };
+            let posts = || table("posts", HeerId, vec![col("title", "TEXT", false)]);
+            let tags = |kind: PkKindSchema| table("tags", kind, vec![col("label", "TEXT", false)]);
+            let jt_parent = |name: &str, kind: PkKindSchema| table(name, kind, Vec::new());
+            let events = |kind: PkKindSchema| TableSchema {
+                partition: Some(PartitionSchema::Range {
+                    column: "ts".to_string(),
+                }),
+                ..table(
+                    "p_events",
+                    kind,
+                    vec![
+                        col("ts", "TIMESTAMPTZ", false),
+                        col("payload", "TEXT", true),
+                    ],
+                )
+            };
+            let cross = |kind: PkKindSchema| {
+                schema(vec![
+                    jt_parent("jt_books", kind.clone()),
+                    jt_parent("jt_tags", kind),
+                    through(
+                        "jt_book_tags",
+                        ("book_id", "jt_books"),
+                        ("tag_id", "jt_tags"),
+                    ),
+                ])
+            };
+            let a = PkFlipJoinTableOption::OptionA;
+            vec![
+                Shape {
+                    name: "single_heer_asc_to_desc",
+                    before: schema(vec![authors(HeerId)]),
+                    after: schema(vec![authors(HeerIdRecencyBiased)]),
+                    option: a,
+                },
+                Shape {
+                    name: "single_heer_desc_to_asc",
+                    before: schema(vec![authors(HeerIdRecencyBiased)]),
+                    after: schema(vec![authors(HeerId)]),
+                    option: a,
+                },
+                Shape {
+                    name: "single_ranj_asc_to_desc",
+                    before: schema(vec![table(
+                        "badges",
+                        RanjId,
+                        vec![col("label", "TEXT", false)],
+                    )]),
+                    after: schema(vec![table(
+                        "badges",
+                        RanjIdRecencyBiased,
+                        vec![col("label", "TEXT", false)],
+                    )]),
+                    option: a,
+                },
+                Shape {
+                    name: "parent_with_child",
+                    before: schema(vec![authors(HeerId), books()]),
+                    after: schema(vec![authors(HeerIdRecencyBiased), books()]),
+                    option: a,
+                },
+                Shape {
+                    name: "two_unrelated_parents",
+                    before: schema(vec![authors(HeerId), tags(HeerId)]),
+                    after: schema(vec![
+                        authors(HeerIdRecencyBiased),
+                        tags(HeerIdRecencyBiased),
+                    ]),
+                    option: a,
+                },
+                Shape {
+                    name: "self_reference",
+                    before: schema(vec![nodes(HeerId)]),
+                    after: schema(vec![nodes(HeerIdRecencyBiased)]),
+                    option: a,
+                },
+                Shape {
+                    name: "cycle",
+                    before: schema(vec![cyc_a(HeerId), cyc_b()]),
+                    after: schema(vec![cyc_a(HeerIdRecencyBiased), cyc_b()]),
+                    option: a,
+                },
+                Shape {
+                    name: "join_table_one_flipping_parent",
+                    before: schema(vec![
+                        posts(),
+                        tags(HeerId),
+                        through("post_tags", ("post_id", "posts"), ("tag_id", "tags")),
+                    ]),
+                    after: schema(vec![
+                        posts(),
+                        tags(HeerIdRecencyBiased),
+                        through("post_tags", ("post_id", "posts"), ("tag_id", "tags")),
+                    ]),
+                    option: a,
+                },
+                Shape {
+                    name: "cross_flipping_join_option_a",
+                    before: cross(HeerId),
+                    after: cross(HeerIdRecencyBiased),
+                    option: a,
+                },
+                Shape {
+                    name: "cross_flipping_join_option_b",
+                    before: cross(HeerId),
+                    after: cross(HeerIdRecencyBiased),
+                    option: PkFlipJoinTableOption::OptionB,
+                },
+                Shape {
+                    name: "partitioned_parent",
+                    before: schema(vec![events(HeerId)]),
+                    after: schema(vec![events(HeerIdRecencyBiased)]),
+                    option: a,
+                },
+            ]
+        }
+
+        fn digest(text: &str) -> String {
+            compute_checksum([text])
+        }
+
+        /// Compose `shape` into a fresh workspace and return
+        /// `(up.sql, down.sql, replay plan, checksum_up, checksum_down)`.
+        fn compose_shape(shape: &Shape) -> (String, String, String, String, Option<String>) {
+            let work = temp_workspace(shape.name);
+            let guard = lock_for(&work);
+            let models = BTreeMap::from([(bucket(), shape.after.clone())]);
+            let snapshots = BTreeMap::from([(bucket(), shape.before.clone())]);
+            let apps = [AppLifecycle {
+                label: APP.to_string(),
+                database: "main".to_string(),
+                renamed_from: None,
+                tombstone: false,
+            }];
+            let report = compose(ComposeRequest {
+                workspace_root: &work,
+                models: &models,
+                snapshots: &snapshots,
+                apps: &apps,
+                name: shape.name,
+                allow_destructive: false,
+                force_overwrite: false,
+                now: OffsetDateTime::UNIX_EPOCH + time::Duration::days(20_000),
+                _guard: &guard,
+                pk_flip_join_table_option: Some(shape.option),
+                skip_phase_zero_auto_emit: false,
+            })
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{}: a primary key change alone must compose: {e}",
+                    shape.name
+                )
+            });
+            assert_eq!(report.composed_buckets.len(), 1, "{}", shape.name);
+            let composed = &report.composed_buckets[0];
+            let up = common::read_workspace_file_to_string(&work, &composed.up_sql_path)
+                .expect("up.sql");
+            let down = common::read_workspace_file_to_string(&work, &composed.down_sql_path)
+                .expect("down.sql");
+            let plan = common::read_workspace_file_to_string(&work, &composed.replay_plan_path)
+                .expect("replay plan");
+            let pending = load_pending(&composed.pending_json_path).expect("pending plan");
+            drop(guard);
+            cleanup_workspace(&work);
+            (up, down, plan, pending.checksum_up, pending.checksum_down)
+        }
+
+        /// `(shape, up.sql, down.sql, replay plan, checksum_up, checksum_down)`.
+        /// The first three are `compute_checksum` digests of the file text.
+        type Pinned = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<&'static str>,
+        );
+        const EXPECTED: [Pinned; 11] = [
+            (
+                "single_heer_asc_to_desc",
+                "V1:68e1c30f276bfb620c9e5831151205b54e8306cf1427db1d3c3f04106fd6d857",
+                "V1:b1a484b8734b20359dae92bb65e96ed73acece84d7634ed31791e80e4d7f74a0",
+                "V1:05f676bc10789a8e0a97fcf1ad3b64d07cd1ca45069d53da675a63c7184b140a",
+                "V1:2cd92912f60059ec761a086cd6a26a9ba8ca0097281c87fbe954f2b160477722",
+                Some("V1:a8fb48d77615f36eddc3c0000b79cdadee9d5fe136611609f389419a65aa50dd"),
+            ),
+            (
+                "single_heer_desc_to_asc",
+                "V1:e5bb1cf4937c323a9c59e44eec1faf0d3937d0449481c1a028a5664e9f2c2d6d",
+                "V1:65adb1ea9233edc8b7492b94e5d5160d8eaf3c620bf9fa0653e9b5f3110a07c5",
+                "V1:158661d2fe8485edeca938cac18f84abc419f5b118e6609fbcd435ce0850dde7",
+                "V1:97fb26c5eaf7e9be7a0c004cd9395a1a363b616b9a9b1c2dd3e903b5bc3a1950",
+                Some("V1:a8fb48d77615f36eddc3c0000b79cdadee9d5fe136611609f389419a65aa50dd"),
+            ),
+            (
+                "single_ranj_asc_to_desc",
+                "V1:27bc075c2627d83ad52a874780cae743ee4e1bab4627207b7da7054d87c7edcc",
+                "V1:75031b2001f3661095c5c2b640728571dc6ed245740ba78dc98806db3a982120",
+                "V1:7763553aea68bb7b2a06407c53a51334455d994483eeb2088e5de19757a8b07b",
+                "V1:4a95cf7211ce3ef8ddf1951bc5903d1dea4b44afe981e32b9a7ce18c0b4f62e5",
+                Some("V1:134b907e3d52f75d1c0e8fa72dca39ab44d32cdc614254a2278ef25972daf73d"),
+            ),
+            (
+                "parent_with_child",
+                "V1:9310dbb8527ba3f1d9fb77d7cd564d586aa236c1a00c837f7285916ef7367430",
+                "V1:09e315c3dbc5a791a8856675ac6f86669118181d929649f3383471d95a6ec3a9",
+                "V1:6c2f5101987cda9bb4a29cb4f3a219177c0dddd963cfe80754d80f1564752c25",
+                "V1:f90d1fa9d28b29ade8939d546c9c93626a40cb6cc2948df88c1884428e8db37c",
+                Some("V1:5f748358202921d072b4b2498ac274127c7a74b2967b17c80fc1653e161f7332"),
+            ),
+            (
+                "two_unrelated_parents",
+                "V1:afbeb3e5ad1aa45a7b2cc6f3428d0b81908d9ec6bc6e39b908b16a445b2fdaeb",
+                "V1:00a64ed4219b6713963e280cf93226fad21821f5dd1e31e696763c43b366b4f9",
+                "V1:293cc18c0ee7bf2f0ef807e2e38925adab5a2bcafecfb4759c6e70f0197f2d44",
+                "V1:e29177755a0c71aae313dc93eb727355f87462b88ddae26494269df3820cefcc",
+                Some("V1:c39d99578ee4ec26a42b809d47a3a831d7d885808c1c6fa01f2f43f330485e69"),
+            ),
+            (
+                "self_reference",
+                "V1:3c6906d393da20e1387d37f2a1f49cadba8bcecd545d70e77bf30b50e5d21b8b",
+                "V1:a64a7e109c1183a67d8e1d82aa726a38d939f0e4b58e647523485f68b54276a5",
+                "V1:c86e402499c8115b34b58c5c3f8058ecb31027c3a05781414b77284cc6149951",
+                "V1:351a361d58444166f1a66ea56c38bc937fa8b093f2115df570c98905a303f8bc",
+                Some("V1:7b10ac52ec1483459064b83a87527767c9c4f4f89de9a44c1cced23d14f3c3de"),
+            ),
+            (
+                "cycle",
+                "V1:3549c74bac375acfc05344c577c2a2a255a10e59115d2e6463589fc4648bf8dc",
+                "V1:f96e567913a1e5bd3cfb5ce4cd7f3e5b4220b3e81eccb65947bda47367512485",
+                "V1:8777e8b34b3d76f89ed539f3e7fbed1f19789c7c59876e5c71b77c4285c8cc36",
+                "V1:82bd7216903d4e0fd9612c1f9449e4cedda2101913caa0ff354bc38836a712c8",
+                Some("V1:b4807907388258bec15b8b3a2f48988a8540c8fbbfff7fe664717874300ec4ca"),
+            ),
+            (
+                "join_table_one_flipping_parent",
+                "V1:078e3cb22dd1e6e3f71c9a363533d51749a87dff9a93aede3f9bb797d3ec9891",
+                "V1:2e856682de5b88011ebc94da64cf6672ea7ec38ae768e43351de5a48ee4fd696",
+                "V1:1e40596fa309d6461c98ac9017dbba8593fc7eac30d37218795efed59c0c4f30",
+                "V1:cb013e8f92a0295e9b161ebf341847612324e4e5e6c411bdcd2a34c87cab32e7",
+                Some("V1:196958b073d5533d4fe9fb98eaaba80edc7f10d9a729b9f03e88a64024b10bc8"),
+            ),
+            (
+                "cross_flipping_join_option_a",
+                "V1:388ff27067e2d36c6b367669f9bc4bdcc0f50572e2103ef2a3258417310bffef",
+                "V1:fdc792d31eff807018901ae1e5b38fc823e830d00fdb502742508014ed55f51b",
+                "V1:4712b05a3fa7eac7f13c3b4e1b86d386f5a27ce2a857ac8b8064c6ffbe9b7e83",
+                "V1:65f74b3206936bf88f6d760926090c48d2409c9f546a2b174c29dd2dcb72aafa",
+                Some("V1:d11e61b44f971c61fbcd066cfed2b1effe9bb0364e9c61c41f33bc407ea57199"),
+            ),
+            (
+                "cross_flipping_join_option_b",
+                "V1:5d61bbec41387ff286460b51d1ec0f03475febc6681960cb344d383709960ce1",
+                "V1:50e04bf705c2684d83c0305466adc26bd49dd1cb4bff6fcb6c5259e94472e2a1",
+                "V1:e7777fb25a24fb513df34609ca34d2cdcbf5a334e6f179a99386496ed2847f96",
+                "V1:c266c9368cc986d2266b725f53df0da8ce30eaced071dfcd0f9e8684fb16f4b1",
+                Some("V1:b9ecbc8d74d4d8b0c5a2279b531b09871d3b106a052ddbdcb752399be7fd3445"),
+            ),
+            (
+                "partitioned_parent",
+                "V1:dd6a38f8063b656d12b8dd37132bd1e2d830baf3b1f93baf24cd7d95cf3692c7",
+                "V1:03277143e37b1c4cebc586890bd072cbc8b81795de91b7bf592ecaca837c65af",
+                "V1:439172ab8e34c10639198f60ddb959f1e61868bf871973cc6403d102f3e54672",
+                "V1:a19b27b580c783c99203e95464c18f7febd9d49c6973e4d53496eadd24c1ad73",
+                Some("V1:cc37ed0c27c14c6e064ca28a73ec4d35fd7edb594273c7a2d8964496a9b5267e"),
+            ),
+        ];
+
+        /// Shapes without a pinned digest: the plan restores the action and
+        /// the deferral of a foreign key, and a one-to-one reference stays
+        /// unique through an index.
+        #[test]
+        fn primary_key_change_plan_carries_the_rules_of_a_referencing_column() {
+            let reference = |on_delete: OnDeleteSchema, deferrable: bool| {
+                let mut column = fk_column("author_id", "authors", false);
+                column.on_delete = Some(on_delete);
+                if let Some(fk) = column.foreign_key.as_mut() {
+                    fk.on_delete = on_delete;
+                    fk.deferrable = deferrable;
+                    fk.initially_deferred = deferrable;
+                }
+                column
+            };
+            let one_to_one = ColumnSchema {
+                relation_kind: Some(RelationKindSchema::OneToOne),
+                unique: true,
+                ..reference(OnDeleteSchema::Restrict, false)
+            };
+            let cases = [
+                (
+                    "cascading_child",
+                    reference(OnDeleteSchema::Cascade, false),
+                    "ALTER TABLE books ADD CONSTRAINT books_author_id_fkey \
+                     FOREIGN KEY (author_id) REFERENCES authors(id) ON DELETE CASCADE;",
+                ),
+                (
+                    "deferrable_child",
+                    reference(OnDeleteSchema::Restrict, true),
+                    "ALTER TABLE books ADD CONSTRAINT books_author_id_fkey \
+                     FOREIGN KEY (author_id) REFERENCES authors(id) ON DELETE RESTRICT \
+                     DEFERRABLE INITIALLY DEFERRED;",
+                ),
+                (
+                    "one_to_one_child",
+                    one_to_one,
+                    "CREATE UNIQUE INDEX CONCURRENTLY idx_books_author_id_desc \
+                     ON books (author_id_desc)",
+                ),
+            ];
+            for (name, author_id, expected) in cases {
+                let state = |kind: PkKindSchema| {
+                    schema(vec![
+                        table("authors", kind, vec![col("name", "TEXT", false)]),
+                        table("books", PkKindSchema::HeerId, vec![author_id.clone()]),
+                    ])
+                };
+                let shape = Shape {
+                    name,
+                    before: state(PkKindSchema::HeerId),
+                    after: state(PkKindSchema::HeerIdRecencyBiased),
+                    option: PkFlipJoinTableOption::OptionA,
+                };
+                let (_, _, plan, _, _) = compose_shape(&shape);
+                assert!(plan.contains(expected), "{name}: {plan}");
+            }
+        }
+
+        #[test]
+        fn primary_key_change_alone_composes_to_the_pinned_artifacts() {
+            let shapes = shapes();
+            assert_eq!(shapes.len(), EXPECTED.len());
+            for (shape, expected) in shapes.iter().zip(EXPECTED) {
+                assert_eq!(shape.name, expected.0);
+                let (up, down, plan, checksum_up, checksum_down) = compose_shape(shape);
+                let actual = (
+                    digest(&up),
+                    digest(&down),
+                    digest(&plan),
+                    checksum_up,
+                    checksum_down,
+                );
+                let pinned = (
+                    expected.1.to_string(),
+                    expected.2.to_string(),
+                    expected.3.to_string(),
+                    expected.4.to_string(),
+                    expected.5.map(str::to_string),
+                );
+                assert_eq!(
+                    actual, pinned,
+                    "{}: compose output changed\n--- up.sql\n{up}\n--- down.sql\n{down}\n\
+                     --- replay plan\n{plan}",
+                    shape.name
+                );
+            }
+        }
     }
 }
