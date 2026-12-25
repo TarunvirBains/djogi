@@ -1368,7 +1368,8 @@ impl ExprSpan for syn::Expr {
 ///
 /// Two spellings count as simple references, after trimming ASCII
 /// whitespace from both ends of `sql`:
-/// 1. the bare unquoted identifier byte-identical to `ident`;
+/// 1. the bare unquoted identifier, equal to `ident` ignoring ASCII case, as
+///    Postgres folds an unquoted name;
 /// 2. a simple double-quoted identifier — the trimmed literal begins and
 ///    ends with `"`, contains no embedded `"` between them, and the
 ///    unquoted body is byte-identical to `ident`.
@@ -1383,7 +1384,7 @@ impl ExprSpan for syn::Expr {
 fn sql_is_simple_reference_to(sql: &str, ident: &str) -> bool {
     let trimmed = sql.trim();
     // Spelling 1: bare unquoted ident.
-    if trimmed == ident {
+    if trimmed.eq_ignore_ascii_case(ident) {
         return true;
     }
     // Spelling 2: simple quoted ident. Must be at least `""` plus a body,
@@ -2100,6 +2101,10 @@ mod tests {
         // Simple quoted ident matches.
         assert!(sql_is_simple_reference_to("\"metadata\"", "metadata"));
         assert!(sql_is_simple_reference_to("  \"metadata\"  ", "metadata"));
+        // An unquoted name folds its ASCII case, a quoted one keeps it.
+        assert!(sql_is_simple_reference_to("METADATA", "metadata"));
+        assert!(sql_is_simple_reference_to(" MetaData ", "metadata"));
+        assert!(!sql_is_simple_reference_to("\"METADATA\"", "metadata"));
         // Wrong column name does not match.
         assert!(!sql_is_simple_reference_to("metadata", "other_col"));
         assert!(!sql_is_simple_reference_to("\"metadata\"", "other_col"));

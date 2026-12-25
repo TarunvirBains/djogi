@@ -499,7 +499,8 @@ parse-time rule fires when **both** conditions hold for a single
 1. The derived entry's `sql` string literal, after trimming ASCII
    whitespace, is a simple reference to **any** existing model storage
    field on the same host. Two spellings are simple references:
-   unquoted bare identifier (`metadata`) and simple double-quoted
+   unquoted bare identifier (`metadata`, compared ignoring ASCII case
+   because Postgres folds an unquoted name) and simple double-quoted
    identifier (`"metadata"`). The quoted form is accepted only when
    the trimmed literal begins and ends with `"`, contains no embedded
    double quote or SQL-escaped quote, and the unquoted body is
@@ -595,7 +596,7 @@ user-guide content is deferred to **djogi#226-container** and is not
 part of the current documented-safe set.
 
 **Mechanically rejected — simple-column passthrough spellings.** The
-fixture corpus pins four E_DJG_VDF_017 shapes:
+fixture corpus pins five E_DJG_VDF_017 shapes:
 
 | `name` / `ty` shape | `sql` value (Rust literal) | Fixture |
 |---|---|---|
@@ -603,6 +604,7 @@ fixture corpus pins four E_DJG_VDF_017 shapes:
 | `name = metadata_public_view`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs` |
 | `name = metadata`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "\"metadata\""` | `phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs` |
 | `name = metadata`, `ty = PublicMeta` where `type PublicMeta = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs` |
+| `name = metadata`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "METADATA"` | `jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs` |
 
 **Adopter-owned compound — not mechanically rejected; runtime parity
 gate is the binding catch.** Worked examples of compound shapes that
@@ -821,11 +823,12 @@ item 3 for the failure-mode breakdown), and direct adopters to the
 integration test corpus for the runtime decode / parity gate. The fixture corpus MUST include the compile-pass parity
 assertion (in-memory construction of both paths plus synthetic
 `extra`-populated drift), the type-alias canonical-builder compile-pass
-fixture, AND the four E_DJG_VDF_017 compile-fail
+fixture, AND the five E_DJG_VDF_017 compile-fail
 fixtures (`phase85_jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs`,
 `phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs`,
-`phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs`, and
-`phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`);
+`phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs`,
+`phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`, and
+`jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs`);
 the integration test corpus carries the DB-fetch parity assertions
 across the basic, nested, and compound-passthrough shapes.
 
@@ -985,7 +988,7 @@ table:
 
 | Code | Condition | Span |
 |---|---|---|
-| `E_DJG_VDF_017` | JSONB simple-column passthrough from a same-host `Jsonb` storage column: the trimmed `sql` literal is either byte-identical to the `ident` of a same-host model storage column (`metadata`) or a simple quoted spelling of that ident (`"metadata"`), and that matched column's declared Rust type, after stripping transparent `Option<_>` and `Tracked<_>` wrappers, matches `Jsonb<...>` (so `Tracked<Jsonb<T>>`, `Option<Jsonb<T>>`, `Option<Tracked<Jsonb<T>>>`, and `Tracked<Option<Jsonb<T>>>` storage columns are all covered). The derived `name` and derived `ty` alias spelling are **not** escape hatches — the guard fires for same-name, cross-name, quoted, and unresolved type-alias passthrough shapes. Rejected at parse time because a projected `Jsonb<NarrowSchema>` would deserialize admin-only keys into `extra` regardless of the visage field alias, then `Jsonb<T>::Serialize` would merge `data + extra` on the wire. Derived-side type aliases remain allowed with real narrowing SQL such as `jsonb_build_object(...)`; the guard is about the storage-column passthrough, not about Rust type spelling by itself. | `sql = "..."` literal |
+| `E_DJG_VDF_017` | JSONB simple-column passthrough from a same-host `Jsonb` storage column: the trimmed `sql` literal is either the unquoted name of a same-host model storage column (`metadata`, or `METADATA`: an unquoted name matches ignoring ASCII case) or a simple quoted spelling of that ident (`"metadata"`), and that matched column's declared Rust type, after stripping transparent `Option<_>` and `Tracked<_>` wrappers, matches `Jsonb<...>` (so `Tracked<Jsonb<T>>`, `Option<Jsonb<T>>`, `Option<Tracked<Jsonb<T>>>`, and `Tracked<Option<Jsonb<T>>>` storage columns are all covered). The derived `name` and derived `ty` alias spelling are **not** escape hatches — the guard fires for same-name, cross-name, quoted, and unresolved type-alias passthrough shapes. Rejected at parse time because a projected `Jsonb<NarrowSchema>` would deserialize admin-only keys into `extra` regardless of the visage field alias, then `Jsonb<T>::Serialize` would merge `data + extra` on the wire. Derived-side type aliases remain allowed with real narrowing SQL such as `jsonb_build_object(...)`; the guard is about the storage-column passthrough, not about Rust type spelling by itself. | `sql = "..."` literal |
 
 The diagnostic shape mirrors the existing E_DJG_VDF_* family: a
 span-precise `syn::Error` at the offending `sql` literal,
@@ -993,7 +996,7 @@ including the matched source model column name (recovered by the
 trimmed-and-optionally-unquoted `sql` literal lookup, independent
 of the derived `name`), the derived `ty`, and a "replace with
 `jsonb_build_object(...)`" remediation pointer to
-[§Canonical pattern](#canonical-pattern). Four lihaaf
+[§Canonical pattern](#canonical-pattern). Five lihaaf
 compile-fail fixtures pin the `.stderr` snapshots — one for the
 same-name bare-ident alias shape
 (`phase85_jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs`),
@@ -1003,8 +1006,10 @@ one for the lowercase-quoted-ident shape covering both
 same-name and cross-name aliases through the single normalised
 match
 (`phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs`),
-and one for the derived-side type-alias passthrough shape
-(`phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`).
+one for the derived-side type-alias passthrough shape
+(`phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`),
+and one for a differently cased unquoted name
+(`jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs`).
 
 ---
 
@@ -1039,7 +1044,7 @@ The array-container and map-container compile-pass fixtures require the Shape V
 ### Compile-fail fixtures
 
 Five fixtures re-assert existing E_DJG_VDF_* error coverage on
-JSONB-shaped declarations; four new fixtures pin the new
+JSONB-shaped declarations; five new fixtures pin the new
 [E_DJG_VDF_017](#error-taxonomy-extension) JSONB simple-column
 passthrough guard across the bare-ident same-name alias, the
 bare-ident cross-name alias, and the lowercase-quoted-ident
@@ -1057,6 +1062,7 @@ derived-side type-alias passthrough shape.
 | `phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs` | `#[derived(name = metadata_public_view, ty = Jsonb<ProfileMetaPublic>, scopes = [admin], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. The derived `name` differs from the source column ident, but E_DJG_VDF_017 still fires because the storage-column passthrough and source `Jsonb<_>` type are what matter. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
 | `phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs` | `#[derived(name = metadata, ty = Jsonb<ProfileMetaPublic>, scopes = [public], sql = "\"metadata\"", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. The trimmed `sql` literal is a simple quoted identifier whose unquoted body is byte-identical to the storage column ident, so E_DJG_VDF_017 rejects it the same way it rejects `sql = "metadata"`. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
 | `phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs` | `type PublicMeta = Jsonb<ProfileMetaPublic>; #[derived(name = metadata, ty = PublicMeta, scopes = [public], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. E_DJG_VDF_017 rejects the same-host JSONB passthrough even though the projected `ty` token string is `PublicMeta`; derived-side aliases are not escape hatches from the storage-column passthrough guard. The paired compile-pass fixture `phase85_jsonb_per_audience_007_type_alias_canonical_narrowing.rs` confirms the same alias is accepted with canonical `jsonb_build_object(...)` narrowing. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough / unresolved alias — new in this spec) |
+| `jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs` | `sql = "METADATA"` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. Postgres folds the unquoted name to the storage column, so E_DJG_VDF_017 rejects it the same way it rejects `sql = "metadata"`. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough) |
 
 The lihaaf fixture corpus is the SOLE compile-time gate; trybuild was
 removed in Phase 8.5 per the [`Spatial cfg flag in djogi-macros (Phase 7.5)`](./decisions.md)
@@ -1645,8 +1651,8 @@ the work breakdown is:
    the existing E_DJG_VDF_001 through E_DJG_VDF_016 checks). The
    check is the two-condition match defined in
    [§Error taxonomy extension](#error-taxonomy-extension): the trimmed
-   `sql` literal is either the byte-identical ident of some same-host
-   model storage column or a simple quoted identifier whose unquoted
+   `sql` literal is either the unquoted name of some same-host model
+   storage column, compared ignoring ASCII case, or a simple quoted identifier whose unquoted
    body is byte-identical to that ident, and the matched column's
    declared Rust type is `Jsonb<...>`. The derived `name` field and
    unresolved `ty` aliases are not consulted as escape hatches. The
@@ -1663,12 +1669,12 @@ the work breakdown is:
    fixtures (array and map shapes via `jsonb_agg` / `jsonb_object_agg`)
    are deferred to djogi#226-container pending Shape V parser support
    (see [§Aggregate token discipline for container subqueries](#aggregate-token-discipline-for-container-subqueries)).
-4. **Compile-fail fixtures.** Add the nine fixtures listed in
+4. **Compile-fail fixtures.** Add the ten fixtures listed in
    [§Compile-fail fixtures](#compile-fail-fixtures). Five re-assert
    existing E_DJG_VDF_* error coverage on the specific JSONB-shaped
-   declarations; four pin the new E_DJG_VDF_017 `.stderr` snapshots
-   (same-name, cross-name, quoted-identifier, and unresolved
-   type-alias shapes of the simple-column passthrough).
+   declarations; five pin the new E_DJG_VDF_017 `.stderr` snapshots
+   (same-name, cross-name, quoted-identifier, unresolved type-alias
+   and differently cased shapes of the simple-column passthrough).
 5. **Integration tests.** Add the ten tests listed in
    [§Integration tests](#integration-tests). They run against a real
    Postgres instance via `#[djogi::djogi_test(sync_models = [Profile])]`

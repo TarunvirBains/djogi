@@ -713,6 +713,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not classified and stay the author's responsibility; see "SQL written in
   attributes" in the encrypted-at-rest guide (#514).
 
+- The check that a `#[derived]` entry does not pass a whole `Jsonb` column
+  through (`E_DJG_VDF_017`) now matches an unquoted name ignoring case, as
+  PostgreSQL does: `sql = "METADATA"` read the column `metadata` and slipped
+  past it.
+
 - Proxy `default_filter` and `default_order` references must name a column
   the proxy declares, spelled exactly as declared. Both are lowered to SQL at
   expansion without being compiled, so a typo or an undeclared column
