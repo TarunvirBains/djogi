@@ -1707,6 +1707,22 @@ mod tests {
         }
     }
 
+    /// The whole attribute check, not only the token scan, accepts such names.
+    #[test]
+    fn accepts_dollar_digits_in_a_derived_schema_name() {
+        let s = parse_struct(quote! {
+            #[derived(
+                name = x,
+                ty = i32,
+                scopes = [public],
+                sql = "(SELECT s.rank FROM tenant$1.settings s)",
+                rust = "1",
+            )]
+            struct M { f: i32 }
+        });
+        assert_eq!(parse_derived_attrs(&s).expect("ok").len(), 1);
+    }
+
     #[test]
     fn rejects_dollar_placeholder_token() {
         let msg = first_attr_err(quote! {
