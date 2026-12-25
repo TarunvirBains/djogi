@@ -204,6 +204,16 @@ pub(super) fn is_comment_only_sql(sql: &str) -> bool {
 /// This is used by rollback/reset callers that reconstruct execution from
 /// committed SQL files and must fail closed before opening a transaction when
 /// they encounter shapes such as `CREATE INDEX CONCURRENTLY`.
+///
+/// Besides concurrent index builds and drops, the maintenance and
+/// administrative statements PostgreSQL refuses inside a transaction block are
+/// recognised: `VACUUM`, the `REPACK` and `CLUSTER` forms that need their own
+/// transaction, `REINDEX` of a schema, database or system or with
+/// `CONCURRENTLY`, `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY`,
+/// creating or dropping a database or tablespace, `ALTER SYSTEM` and
+/// `DISCARD ALL`. The scan reads statement text only, so it cannot tell that a
+/// table or index named by `REPACK`, `CLUSTER` or `REINDEX` is partitioned,
+/// which the server also refuses inside a transaction block.
 pub fn find_non_transactional_statement_shape(sql: &str) -> Option<&'static str> {
     find_non_transactional_statement_shape_in_sql(sql)
         .or_else(|| find_non_transactional_placeholder_shape(sql))
@@ -295,7 +305,161 @@ fn classify_non_transactional_statement_shape(sql: &str) -> Option<&'static str>
     if token_eq(first, "DO") && contains_ascii_case_insensitive(sql, "COMMIT") {
         return Some("DO block with COMMIT");
     }
-    None
+    if token_eq(first, "VACUUM") {
+        return Some("VACUUM");
+    }
+    if token_eq(first, "REPACK") {
+        return classify_repack(bytes);
+    }
+    if token_eq(first, "CLUSTER") {
+        return classify_cluster(bytes);
+    }
+    if token_eq(first, "REINDEX") {
+        return classify_reindex(bytes);
+    }
+    let second = second?;
+    if token_eq(first, "ALTER") && token_eq(second, "TABLE") && detaches_concurrently(bytes) {
+        return Some("ALTER TABLE DETACH PARTITION CONCURRENTLY");
+    }
+    [
+        ("CREATE", "DATABASE", "CREATE DATABASE"),
+        ("DROP", "DATABASE", "DROP DATABASE"),
+        ("CREATE", "TABLESPACE", "CREATE TABLESPACE"),
+        ("DROP", "TABLESPACE", "DROP TABLESPACE"),
+        ("ALTER", "SYSTEM", "ALTER SYSTEM"),
+        ("DISCARD", "ALL", "DISCARD ALL"),
+    ]
+    .into_iter()
+    .find_map(|(verb, object, label)| {
+        (token_eq(first, verb) && token_eq(second, object)).then_some(label)
+    })
+}
+
+/// `REPACK` runs in a transaction block only when it names one table and asks
+/// for neither `ANALYZE` nor `CONCURRENTLY`. A named partitioned table is also
+/// refused by the server, but the statement text cannot show that a table is
+/// partitioned.
+fn classify_repack(bytes: &[u8]) -> Option<&'static str> {
+    let mut idx = "REPACK".len() + leading_offset(bytes);
+    let options = parse_option_list(bytes, &mut idx);
+    if option_enabled(&options, "CONCURRENTLY") {
+        return Some("REPACK (CONCURRENTLY)");
+    }
+    if option_enabled(&options, "ANALYZE") || option_enabled(&options, "ANALYSE") {
+        return Some("REPACK (ANALYZE)");
+    }
+    skip_leading_ws_and_comments(bytes, &mut idx);
+    let no_table = idx >= bytes.len()
+        || next_leading_keyword(bytes, &mut idx).is_some_and(|tok| token_eq(tok, "USING"));
+    no_table.then_some("REPACK of the whole database")
+}
+
+/// `CLUSTER` without a table name processes every table and needs to run on its
+/// own.
+fn classify_cluster(bytes: &[u8]) -> Option<&'static str> {
+    let mut idx = "CLUSTER".len() + leading_offset(bytes);
+    parse_option_list(bytes, &mut idx);
+    let mut after_verbose = idx;
+    if next_leading_keyword(bytes, &mut after_verbose).is_some_and(|tok| token_eq(tok, "VERBOSE")) {
+        idx = after_verbose;
+    }
+    skip_leading_ws_and_comments(bytes, &mut idx);
+    (idx >= bytes.len()).then_some("CLUSTER of the whole database")
+}
+
+fn classify_reindex(bytes: &[u8]) -> Option<&'static str> {
+    let mut idx = "REINDEX".len() + leading_offset(bytes);
+    let options = parse_option_list(bytes, &mut idx);
+    let kind = next_leading_keyword(bytes, &mut idx)?;
+    if option_enabled(&options, "CONCURRENTLY")
+        || next_leading_keyword(bytes, &mut idx).is_some_and(|tok| token_eq(tok, "CONCURRENTLY"))
+    {
+        return Some("REINDEX CONCURRENTLY");
+    }
+    [
+        ("SCHEMA", "REINDEX SCHEMA"),
+        ("DATABASE", "REINDEX DATABASE"),
+        ("SYSTEM", "REINDEX SYSTEM"),
+    ]
+    .into_iter()
+    .find_map(|(object, label)| token_eq(kind, object).then_some(label))
+}
+
+/// Byte offset of the statement's first token.
+fn leading_offset(bytes: &[u8]) -> usize {
+    let mut idx = 0;
+    skip_leading_ws_and_comments(bytes, &mut idx);
+    idx
+}
+
+/// Read a parenthesised utility-statement option list at `idx`, if there is
+/// one, leaving `idx` after it. Each entry is the option name and whether it is
+/// switched on (`false`, `off` and `0` switch an option off).
+fn parse_option_list<'a>(bytes: &'a [u8], idx: &mut usize) -> Vec<(&'a [u8], bool)> {
+    let mut options = Vec::new();
+    skip_leading_ws_and_comments(bytes, idx);
+    if bytes.get(*idx) != Some(&b'(') {
+        return options;
+    }
+    *idx += 1;
+    while let Some(name) = next_leading_keyword(bytes, idx) {
+        skip_leading_ws_and_comments(bytes, idx);
+        let start = *idx;
+        while *idx < bytes.len()
+            && !bytes[*idx].is_ascii_whitespace()
+            && !matches!(bytes[*idx], b',' | b')' | b'/' | b'-')
+        {
+            *idx += 1;
+        }
+        let value = &bytes[start..*idx];
+        let value = value
+            .strip_prefix(b"'")
+            .and_then(|rest| rest.strip_suffix(b"'"))
+            .unwrap_or(value);
+        let off = token_eq(value, "false") || token_eq(value, "off") || value == b"0";
+        options.push((name, !off));
+        skip_leading_ws_and_comments(bytes, idx);
+        match bytes.get(*idx) {
+            Some(b',') => *idx += 1,
+            Some(b')') => {
+                *idx += 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+    options
+}
+
+fn option_enabled(options: &[(&[u8], bool)], name: &str) -> bool {
+    options
+        .iter()
+        .any(|&(option, enabled)| enabled && token_eq(option, name))
+}
+
+/// Whether an `ALTER TABLE` statement is `DETACH PARTITION ... CONCURRENTLY`.
+/// Only words outside comments, strings and quoted identifiers count.
+fn detaches_concurrently(bytes: &[u8]) -> bool {
+    let mut idx = 0;
+    let mut previous: &[u8] = b"";
+    let mut last: &[u8] = b"";
+    let mut detaches = false;
+    while idx < bytes.len() {
+        skip_leading_ws_and_comments(bytes, &mut idx);
+        if let Some(word) = next_leading_keyword(bytes, &mut idx) {
+            detaches |= token_eq(previous, "DETACH") && token_eq(word, "PARTITION");
+            previous = word;
+            last = word;
+            continue;
+        }
+        match bytes.get(idx) {
+            Some(b'\'') => idx = skip_single_quoted(bytes, idx + 1),
+            Some(b'"') => idx = skip_double_quoted(bytes, idx + 1),
+            Some(b'$') => idx = skip_dollar_quoted(bytes, idx).unwrap_or(idx + 1),
+            _ => idx += 1,
+        }
+    }
+    detaches && token_eq(last, "CONCURRENTLY")
 }
 
 fn find_non_transactional_placeholder_shape(sql: &str) -> Option<&'static str> {
@@ -531,6 +695,104 @@ impl From<StoredSegmentKind> for SegmentKind {
             StoredSegmentKind::Transactional => SegmentKind::Transactional,
             StoredSegmentKind::NonTransactional => SegmentKind::NonTransactional,
             StoredSegmentKind::MetadataOnly => SegmentKind::MetadataOnly,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_non_transactional_statement_shape as shape;
+
+    #[test]
+    fn statements_postgres_refuses_in_a_transaction_block_are_named() {
+        let cases = [
+            ("VACUUM", "VACUUM"),
+            ("vacuum widgets", "VACUUM"),
+            ("VACUUM(FULL) widgets", "VACUUM"),
+            ("VACUUM ANALYZE widgets", "VACUUM"),
+            ("REPACK", "REPACK of the whole database"),
+            ("repack (verbose)", "REPACK of the whole database"),
+            ("REPACK USING INDEX", "REPACK of the whole database"),
+            (
+                "REPACK (VERBOSE) USING INDEX",
+                "REPACK of the whole database",
+            ),
+            ("REPACK (ANALYZE) widgets", "REPACK (ANALYZE)"),
+            ("REPACK (ANALYSE true) widgets", "REPACK (ANALYZE)"),
+            (
+                "REPACK (VERBOSE, ANALYZE on) widgets (id)",
+                "REPACK (ANALYZE)",
+            ),
+            ("REPACK (CONCURRENTLY) widgets", "REPACK (CONCURRENTLY)"),
+            (
+                "REPACK (/* note */ concurrently 1) widgets",
+                "REPACK (CONCURRENTLY)",
+            ),
+            ("CLUSTER", "CLUSTER of the whole database"),
+            ("CLUSTER VERBOSE", "CLUSTER of the whole database"),
+            ("CLUSTER (VERBOSE)", "CLUSTER of the whole database"),
+            ("REINDEX TABLE CONCURRENTLY widgets", "REINDEX CONCURRENTLY"),
+            (
+                "REINDEX (VERBOSE) INDEX CONCURRENTLY idx",
+                "REINDEX CONCURRENTLY",
+            ),
+            (
+                "REINDEX (CONCURRENTLY) TABLE widgets",
+                "REINDEX CONCURRENTLY",
+            ),
+            ("REINDEX SCHEMA public", "REINDEX SCHEMA"),
+            ("REINDEX DATABASE", "REINDEX DATABASE"),
+            ("REINDEX (VERBOSE) SYSTEM", "REINDEX SYSTEM"),
+            (
+                "ALTER TABLE \"p\" DETACH PARTITION p1 CONCURRENTLY",
+                "ALTER TABLE DETACH PARTITION CONCURRENTLY",
+            ),
+            (
+                "ALTER TABLE IF EXISTS ONLY public.p DETACH PARTITION public.p1 /* x */ CONCURRENTLY",
+                "ALTER TABLE DETACH PARTITION CONCURRENTLY",
+            ),
+            ("CREATE DATABASE other", "CREATE DATABASE"),
+            ("DROP DATABASE IF EXISTS other", "DROP DATABASE"),
+            ("CREATE TABLESPACE s LOCATION '/x'", "CREATE TABLESPACE"),
+            ("DROP TABLESPACE s", "DROP TABLESPACE"),
+            ("ALTER SYSTEM SET work_mem = '8MB'", "ALTER SYSTEM"),
+            ("DISCARD ALL", "DISCARD ALL"),
+        ];
+        for (statement, expected) in cases {
+            assert_eq!(shape(statement), Some(expected), "{statement}");
+            let later = format!("SELECT 1;\n-- note\n{statement};\nSELECT 2;");
+            assert_eq!(shape(&later), Some(expected), "{later}");
+        }
+    }
+
+    #[test]
+    fn statements_postgres_accepts_in_a_transaction_block_pass() {
+        let cases = [
+            "ANALYZE widgets",
+            "REPACK widgets",
+            "REPACK public.widgets USING INDEX idx",
+            "REPACK \"widgets\"",
+            "REPACK (VERBOSE) widgets",
+            "REPACK (ANALYZE false) widgets",
+            "REPACK (ANALYZE off) widgets",
+            "REPACK (ANALYZE 0) widgets",
+            "REPACK (CONCURRENTLY 'off') widgets",
+            "CLUSTER widgets USING idx",
+            "CLUSTER VERBOSE widgets",
+            "CLUSTER (VERBOSE) \"widgets\"",
+            "REINDEX TABLE widgets",
+            "REINDEX (CONCURRENTLY false) TABLE widgets",
+            "REINDEX (VERBOSE) INDEX idx",
+            "ALTER TABLE p DETACH PARTITION p1",
+            "ALTER TABLE p DETACH PARTITION p1 FINALIZE",
+            "ALTER TABLE widgets SET TABLESPACE fast",
+            "ALTER TABLE widgets ADD COLUMN note text DEFAULT 'DETACH PARTITION x CONCURRENTLY'",
+            "DISCARD PLANS",
+            "CREATE TABLE vacuum_log (id int)",
+            "SELECT 'VACUUM; REPACK'",
+        ];
+        for statement in cases {
+            assert_eq!(shape(statement), None, "{statement}");
         }
     }
 }
