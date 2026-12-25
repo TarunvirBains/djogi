@@ -2112,9 +2112,11 @@ fn outdated_entry_refusal(
     if !dest_records_move {
         let mut reason = format!(
             "table `{table}` moves from `{src_file}`, but `{dest_file}` lists it too and \
-             describes it differently. `{dest_file}` is out of date: it was not updated when \
-             the table last changed. Replace {entries} in `{dest_file}` with those in \
-             `{src_file}`, delete them from `{src_file}`, and compose again."
+             describes it differently. `{dest_file}` is normally out of date: it was not \
+             updated when the table last changed. A rebuilt or hand-edited current entry can \
+             also lack the record of the move, so first compare both with the database: keep \
+             {entries} that match it in `{dest_file}`, delete them from `{src_file}`, and \
+             compose again."
         );
         if let Some(change) = identity_change(from) {
             reason.push_str(" Compose will then refuse another change as well: ");
@@ -6022,9 +6024,10 @@ mod tests {
             let delta = moved_back_delta(&leftover, current, target);
             let reason = unsupported_reason(&delta).unwrap_or_else(|| panic!("{case}: {delta:?}"));
             for part in [
-                "`migrations/main/billing/schema_snapshot.json` is out of date",
-                "Replace",
-                "with those in `migrations/main/payments/schema_snapshot.json`",
+                "`migrations/main/billing/schema_snapshot.json` is normally out of date",
+                "compare both with the database",
+                "keep the entries of `vault`",
+                "that match it in `migrations/main/billing/schema_snapshot.json`",
                 "delete them from `migrations/main/payments/schema_snapshot.json`",
             ] {
                 assert!(
@@ -6065,7 +6068,7 @@ mod tests {
         });
         let delta = moved_back_delta(&leftover, &current, &current);
         let reason = unsupported_reason(&delta).expect("the index differs");
-        assert!(reason.contains("is out of date"), "{reason}");
+        assert!(reason.contains("is normally out of date"), "{reason}");
     }
 
     /// When each entry records the other app as its origin, neither is known

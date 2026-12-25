@@ -9317,8 +9317,9 @@ mod tests {
             ComposeError::UnsupportedDelta { bucket, reason } => {
                 assert_eq!(bucket.app, "billing");
                 assert!(
-                    reason
-                        .contains("`migrations/main/billing/schema_snapshot.json` is out of date"),
+                    reason.contains(
+                        "`migrations/main/billing/schema_snapshot.json` is normally out of date"
+                    ),
                     "{reason}"
                 );
             }
