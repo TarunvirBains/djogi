@@ -696,9 +696,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected. Index-key and exclusion diagnostics now point at the offending
   column or element. `default = "NULL"` on a nullable encrypted field and an
   encrypted covering `include` column of an index are accepted, since
-  neither compares stored values. Raw SQL fragments (index expressions and
-  predicates, exclusion expressions, `#[computed]` / `#[derived]` SQL) remain
-  outside the checks (#514).
+  neither compares stored values (#514).
+
+- **Security: attribute SQL that only names an encrypted column is a compile
+  error.** A `#[derived]` entry with `sql = "token"` put the ciphertext of an
+  encrypted column into a serializable visage, and its `rust` expression the
+  plaintext, without the presentation codec `expose(...)` requires; a
+  `#[computed]` field with the same SQL compared the ciphertext in a query.
+  Both are refused, as are a `generated` column, a `type_change_using`
+  expression, an index `expr` and an exclusion element that only name such a
+  column. The check reads the columns of the table's storage owner, so a
+  proxy cannot name a column it does not declare either. It matches names as
+  PostgreSQL does and looks through qualifiers, comments, parentheses, casts
+  and whole-row references. An expression that computes a value
+  (`encode(token, 'hex')`), a `where` predicate and the `rust` expression are
+  not classified and stay the author's responsibility; see "SQL written in
+  attributes" in the encrypted-at-rest guide (#514).
 
 - Proxy `default_filter` and `default_order` references must name a column
   the proxy declares, spelled exactly as declared. Both are lowered to SQL at

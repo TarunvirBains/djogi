@@ -1,0 +1,93 @@
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = bare)]`, `token`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:11:65
+   |
+11 | #[derived(name = bare, ty = "Vec<u8>", scopes = [public], sql = "token", rust = "Vec::new()")]
+   |                                                                 ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = upper)]`, `TOKEN`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:12:66
+   |
+12 | #[derived(name = upper, ty = "Vec<u8>", scopes = [public], sql = "TOKEN", rust = "Vec::new()")]
+   |                                                                  ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = quoted)]`, `"token"`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:13:67
+   |
+13 | #[derived(name = quoted, ty = "Vec<u8>", scopes = [public], sql = "\"token\"", rust = "Vec::new()")]
+   |                                                                   ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = qualified)]`, `Derived_Reads_Vaults . token`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:14:70
+   |
+14 | #[derived(name = qualified, ty = "Vec<u8>", scopes = [public], sql = "Derived_Reads_Vaults . token", rust = "Vec::new()")]
+   |                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = schema_qualified)]`, `public.derived_reads_vaults.token`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:15:77
+   |
+15 | #[derived(name = schema_qualified, ty = "Vec<u8>", scopes = [public], sql = "public.derived_reads_vaults.token", rust = "Vec::new()")]
+   |                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = parenthesized)]`, `((token))`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:16:74
+   |
+16 | #[derived(name = parenthesized, ty = "Vec<u8>", scopes = [public], sql = "((token))", rust = "Vec::new()")]
+   |                                                                          ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = commented)]`, `/* the /* raw */ value */ token`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:17:70
+   |
+17 | #[derived(name = commented, ty = "Vec<u8>", scopes = [public], sql = "/* the /* raw */ value */ token", rust = "Vec::new()")]
+   |                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = converted)]`, `token::text`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:18:69
+   |
+18 | #[derived(name = converted, ty = "String", scopes = [public], sql = "token::text", rust = "String::new()")]
+   |                                                                     ^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = cast_call)]`, `CAST(token AS character varying(80)) COLLATE "C"`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:19:69
+   |
+19 | ...opes = [public], sql = "CAST(token AS character varying(80)) COLLATE \"C\"", rust = "String::new()")]
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = type_call)]`, `text(token)`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:20:69
+   |
+20 | #[derived(name = type_call, ty = "String", scopes = [public], sql = "text(token)", rust = "String::new()")]
+   |                                                                     ^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = row_member)]`, `(derived_reads_vaults).token`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:21:71
+   |
+21 | #[derived(name = row_member, ty = "Vec<u8>", scopes = [public], sql = "(derived_reads_vaults).token", rust = "Vec::new()")]
+   |                                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = row_function)]`, `token(derived_reads_vaults)`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:22:73
+   |
+22 | #[derived(name = row_function, ty = "Vec<u8>", scopes = [public], sql = "token(derived_reads_vaults)", rust = "Vec::new()")]
+   |                                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = whole_row)]`, `derived_reads_vaults::text`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:23:69
+   |
+23 | #[derived(name = whole_row, ty = "String", scopes = [public], sql = "derived_reads_vaults::text", rust = "String::new()")]
+   |                                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = subselect)]`, `(SELECT token)`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/derived_sql_references_encrypted_column.rs:24:70
+   |
+24 | #[derived(name = subselect, ty = "Vec<u8>", scopes = [public], sql = "(SELECT token)", rust = "Vec::new()")]
+   |                                                                      ^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[derived(name = unicode_escaped)]`, `U&"\0074oken"`, holds a Unicode-escaped identifier (`U&"..."`), and the table stores a column encrypted at rest. Escaped names are not decoded here, so the SQL could name that column unnoticed; write the identifier without escapes
+  --> $DIR/derived_sql_references_encrypted_column.rs:25:76
+   |
+25 | #[derived(name = unicode_escaped, ty = "Vec<u8>", scopes = [public], sql = "U&\"\\0074oken\"", rust = "Vec::new()")]
+   |                                                                            ^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error: aborting due to 15 previous errors
+
+For more information about this error, try `rustc --explain E0080`.

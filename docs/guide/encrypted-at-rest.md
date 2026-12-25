@@ -199,7 +199,9 @@ alias, a visage's derived projection, a grouped statement's `geohash` or
 encrypted input column has the same name; a qualified name, a filter,
 `HAVING`, a grouping set and the ordering inside a window resolve among the
 input columns only. A derived projection's SQL is your own, which this
-validation does not read, as with raw SQL.
+validation does not read, as with raw SQL; the compile-time check on
+[SQL written in attributes](#sql-written-in-attributes) covers its simplest
+form.
 A reference that cannot be classified is refused rather than trusted:
 
 - a string that is not a column name as PostgreSQL reads one — an
@@ -513,12 +515,44 @@ outbox payload `#[model(events)]` generates never includes encrypted
 fields; see the
 [outbox guide](./outbox.md#the-generated-payload-omits-encrypted-at-rest-fields).
 
-Raw SQL fragments are outside these checks: index expressions and `where`
-predicates, exclusion operands that are expressions rather than a single
-column, exclusion `where` clauses, and `#[computed]` / `#[derived]` SQL are not
-parsed, so the compile-time checks prove nothing about them. Keeping encrypted
-columns out of them is the author's responsibility, as with any raw SQL. A
-proxy's `default_filter` is SQL text too, lowered when the proxy expands and
+#### SQL written in attributes
+
+No codec runs on what the SQL in an attribute reads. An expression that only
+names an encrypted column would therefore return its ciphertext — in a visage's
+`#[derived]` entry, in a public, serializable type — so it is a compile error in
+each attribute that takes an SQL expression: `#[derived(sql = ...)]`,
+`#[computed(sql = ...)]`, `#[field(generated = ...)]`,
+`#[field(type_change_using = ...)]`, an index `expr`, and an `exclusion`
+element. The check reads the columns of the table's storage owner, so a proxy
+cannot name a column it does not declare either.
+
+"Only names" covers what PostgreSQL still resolves to the stored value: `token`
+in any case, `"token"` exactly, a table, schema or catalog qualifier, comments,
+parentheses, casts (`token::text`, `CAST(token AS text)`, `text(token)`),
+`COLLATE`, a `COALESCE`, `GREATEST` or `LEAST` of that one argument,
+`(SELECT token)`, and the row that holds the column (`(vaults).token`,
+`token(vaults)`, or `vaults` as a whole). An identifier with Unicode escapes
+(`U&"..."`) is not decoded; on a table that stores an encrypted column it is
+refused anywhere in such an expression.
+
+Everything beyond that is **not checked**, and keeping the stored value out of
+it is your responsibility, as with any raw SQL:
+
+- an expression that computes something: `octet_length(token)` and
+  `token IS NOT NULL` compile, as they should, but so do `encode(token, 'hex')`,
+  `token || ''`, `to_json(vaults)` and `(SELECT token FROM vaults LIMIT 1)`,
+  which return the ciphertext;
+- the `rust` expression of a `#[derived]` entry, which sees the decrypted
+  model: `model.token.clone()` puts the plaintext into the visage without a
+  presentation codec, whatever the `sql` beside it says;
+- `where` predicates of indexes and exclusion constraints, and `check`
+  expressions of other fields.
+
+To show an encrypted field in a visage, expose the field itself with a
+presentation codec for the scope (see
+[Visages present encrypted fields explicitly](#visages-present-encrypted-fields-explicitly)).
+
+A proxy's `default_filter` is SQL text too, lowered when the proxy expands and
 not read by operand validation: it names only the proxy's own columns,
 checked at expansion, but where a CTE takes the name of the proxy's table,
 those names resolve to the CTE's columns (#599).

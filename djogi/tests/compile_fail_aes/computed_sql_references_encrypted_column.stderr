@@ -1,0 +1,27 @@
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[computed]` field `bare`, `token`, only names stored data that is encrypted at rest (the column, or a whole row holding it): a query would read or compare the stored ciphertext as a plain value. Use the field's own handle, which offers the operations an encrypted column supports
+  --> $DIR/computed_sql_references_encrypted_column.rs:18:22
+   |
+18 |     #[computed(sql = "token")]
+   |                      ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[computed]` field `folded`, `Token`, only names stored data that is encrypted at rest (the column, or a whole row holding it): a query would read or compare the stored ciphertext as a plain value. Use the field's own handle, which offers the operations an encrypted column supports
+  --> $DIR/computed_sql_references_encrypted_column.rs:20:22
+   |
+20 |     #[computed(sql = "Token")]
+   |                      ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[computed]` field `quoted`, `"token"`, only names stored data that is encrypted at rest (the column, or a whole row holding it): a query would read or compare the stored ciphertext as a plain value. Use the field's own handle, which offers the operations an encrypted column supports
+  --> $DIR/computed_sql_references_encrypted_column.rs:22:22
+   |
+22 |     #[computed(sql = "\"token\"")]
+   |                      ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `#[computed]` field `cast`, `(computed_reads_vaults.token)::text`, only names stored data that is encrypted at rest (the column, or a whole row holding it): a query would read or compare the stored ciphertext as a plain value. Use the field's own handle, which offers the operations an encrypted column supports
+  --> $DIR/computed_sql_references_encrypted_column.rs:24:22
+   |
+24 |     #[computed(sql = "(computed_reads_vaults.token)::text")]
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error: aborting due to 4 previous errors
+
+For more information about this error, try `rustc --explain E0080`.

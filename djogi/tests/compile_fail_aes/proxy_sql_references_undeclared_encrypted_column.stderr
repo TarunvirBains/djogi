@@ -1,0 +1,15 @@
+error[E0080]: evaluation panicked: model `ChainedLabels`: the SQL of `#[derived(name = leaked)]`, `TOKEN`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the visage would carry the stored ciphertext, and its `rust` expression the decrypted value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/proxy_sql_references_undeclared_encrypted_column.rs:28:67
+   |
+28 | #[derived(name = leaked, ty = "Vec<u8>", scopes = [public], sql = "TOKEN", rust = "Vec::new()")]
+   |                                                                   ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `ChainedLabels`: the SQL of `#[computed]` field `raw_token`, `"token"`, only names stored data that is encrypted at rest (the column, or a whole row holding it): a query would read or compare the stored ciphertext as a plain value. Use the field's own handle, which offers the operations an encrypted column supports
+  --> $DIR/proxy_sql_references_undeclared_encrypted_column.rs:31:22
+   |
+31 |     #[computed(sql = "\"token\"")]
+   |                      ^^^^^^^^^^^ evaluation of `_` failed here
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0080`.

@@ -995,12 +995,13 @@ fn model_attr_key(model_attr_tokens: &proc_macro2::TokenStream, key: &str) -> Op
 /// case-insensitively, so `TOKEN` names the column `token`; a double-quoted
 /// exclusion operand (`"token"`) matches its exact spelling.
 ///
-/// Raw SQL fragments — index expressions and `where` predicates, exclusion
-/// operands that are expressions rather than a single column, exclusion
-/// `where` clauses, and `#[computed]` / `#[derived]` SQL — are outside this
-/// check: they are not parsed, so this validator proves nothing about them.
-/// Keeping encrypted columns out of them is the author's responsibility, as
-/// with every raw SQL escape.
+/// SQL expressions — an index expression, an exclusion operand that is more
+/// than a name, a generated column's or a type change's expression, and
+/// `#[computed]` / `#[derived]` SQL — are checked by
+/// [`super::sql_reference`], which refuses one that only names an encrypted
+/// column. Any other expression, and every `where` predicate, `check` or
+/// Rust expression, is not classified: keeping encrypted columns out of
+/// them is the author's responsibility, as with every raw SQL escape.
 ///
 /// `struct_item` must still hold only the user-declared fields (call before
 /// framework-field injection) so it aligns positionally with `field_attrs`.
@@ -1293,7 +1294,7 @@ enum ExclusionOperand<'a> {
     Unquoted(&'a str),
     /// A double-quoted identifier — resolved by its exact spelling.
     Quoted(String),
-    /// Anything else: a raw SQL expression this validator does not parse.
+    /// Anything else: SQL that [`super::sql_reference`] checks.
     Expression,
 }
 

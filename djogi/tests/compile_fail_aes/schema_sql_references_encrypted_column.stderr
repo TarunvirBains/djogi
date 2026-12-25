@@ -1,0 +1,27 @@
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `generated` on field `copied`, `TOKEN`, only names stored data that is encrypted at rest (the column, or a whole row holding it): Postgres would copy the stored ciphertext into this column, which no codec decrypts
+  --> $DIR/schema_sql_references_encrypted_column.rs:25:25
+   |
+25 |     #[field(generated = "TOKEN")]
+   |                         ^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of `type_change_using` on field `converted`, `token::text`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the migration would copy the stored ciphertext into this column, which no codec decrypts
+  --> $DIR/schema_sql_references_encrypted_column.rs:27:13
+   |
+27 |     #[field(type_change_using = "token::text")]
+   |             ^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of an `indexes(...)` expression, `(token)`, only names stored data that is encrypted at rest (the column, or a whole row holding it): no query can compare, order or search the ciphertext, so the index could never serve one
+  --> $DIR/schema_sql_references_encrypted_column.rs:10:13
+   |
+10 |     indexes(index(expr = "(token)")),
+   |             ^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Vault`: the SQL of an element of `exclusion(name = "schema_reads_vaults_excl")`, `(schema_reads_vaults.token)`, only names stored data that is encrypted at rest (the column, or a whole row holding it): the constraint's operators would compare ciphertext
+  --> $DIR/schema_sql_references_encrypted_column.rs:14:21
+   |
+14 |         elements = ["(schema_reads_vaults.token) WITH ="]
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error: aborting due to 4 previous errors
+
+For more information about this error, try `rustc --explain E0080`.

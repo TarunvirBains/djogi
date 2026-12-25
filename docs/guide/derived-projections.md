@@ -264,6 +264,19 @@ knowledge surface when the derived visage queryset is executed.
 Parity drift between the two paths surfaces from the generated
 `assert_derived_parity` helper.
 
+## Fields encrypted at rest
+
+A derived entry bypasses both codecs of a field
+[encrypted at rest](./encrypted-at-rest.md#sql-written-in-attributes): its
+`sql` reads the stored ciphertext, and its `rust` expression reads the
+decrypted model. An `sql` that only names such a column, in any spelling
+PostgreSQL resolves to it, is a compile error (`E_DJG_VDF_018`), also on a
+proxy that does not declare the column. Nothing else is checked: neither an
+expression that computes from the column (`encode(token, 'hex')` compiles) nor
+the `rust` expression (`model.token.clone()` compiles and puts the plaintext
+into the visage). To show the field to an audience, expose the field itself
+with a presentation codec for the scope.
+
 ## Per-audience JSONB schemas
 
 A common use of derived fields is projecting a narrower `Jsonb<T>` shape

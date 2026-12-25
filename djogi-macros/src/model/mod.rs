@@ -27,6 +27,7 @@ pub mod proxy;
 pub mod relations;
 pub mod schema_const;
 pub mod sql_bind;
+mod sql_reference;
 pub mod storage;
 pub mod stubs;
 pub mod visage_ctx;
@@ -277,6 +278,19 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
             matches!(model_attrs.pk, attrs::PkStrategy::None),
         )?;
     }
+
+    // SQL in these attributes runs without the field codec, so an expression
+    // that only names a column encrypted at rest would return its
+    // ciphertext. The assertions read the storage owner's columns, which a
+    // proxy's own declaration need not list. Built while the `#[field(...)]`
+    // attributes, which the diagnostics point at, are still on the struct.
+    let sql_reference_checks = sql_reference::expand_checks(
+        &struct_item,
+        &model_attrs,
+        &field_attrs,
+        &derived_attrs,
+        &computed_attrs,
+    );
 
     // Strip the struct-level `#[derived(...)]` attributes from the
     // re-emitted struct. rustc does not recognise `derived` as a
@@ -576,6 +590,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     Ok(quote::quote! {
         #expanded
         #storage_model
+        #sql_reference_checks
         #redacting_debug
         #serialization_check
         #hooks_impl

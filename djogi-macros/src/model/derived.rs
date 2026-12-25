@@ -55,12 +55,8 @@ pub struct DerivedAttr {
     /// Span of the SQL string literal — used to anchor SQL-validation
     /// diagnostics (statement separator, leading DDL, `$N` reservation,
     /// aggregate-keyword detection) at the offending source text.
-    /// Captured at parse time for the Tier-2 predicate-rendering
-    /// path to anchor cross-attribute SQL-side diagnostics; the
-    /// current Tier-1 emission renders the SQL fragment into
-    /// `PROJECTION_LIST` directly without re-walking the captured
-    /// span.
-    #[allow(dead_code)]
+    /// The check that `sql` does not only name an encrypted column
+    /// (`super::sql_reference`) anchors here too.
     pub sql_span: Span,
     /// Rust expression as written in the attribute (verbatim).
     /// Spliced into the `From<&Model>` / `TryFrom<&Model>` init block
@@ -1022,7 +1018,7 @@ fn walk_unquoted_tokens(sql: &str) -> impl Iterator<Item = SqlTok> + '_ {
 /// Skip a single-quoted string starting at `bytes[start]` (the opening
 /// `'`). Returns the index past the closing quote. Honours Postgres's
 /// `''` embedded-quote escape.
-fn skip_single_quoted(bytes: &[u8], start: usize) -> usize {
+pub(super) fn skip_single_quoted(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     while i < bytes.len() {
         if bytes[i] == b'\'' {
@@ -1042,7 +1038,7 @@ fn skip_single_quoted(bytes: &[u8], start: usize) -> usize {
 /// Returns `(tag_len_including_dollars, body_start)` on success — the
 /// tag byte span is `bytes[start..start + tag_len_including_dollars]`.
 /// Returns `None` if the opener does not match (e.g. `$1`, lone `$`).
-fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+pub(super) fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     // Bare `$$` opener — minimum two-byte tag.
     if start + 1 < bytes.len() && bytes[start + 1] == b'$' {
         return Some((2, start + 2));
@@ -1066,7 +1062,7 @@ fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 /// just after the opening `$tag$`; `tag_bytes` is the full
 /// `$tag$` opener (including both `$` characters). Returns the index
 /// past the closing tag.
-fn skip_dollar_body(bytes: &[u8], body_start: usize, tag_bytes: &[u8]) -> usize {
+pub(super) fn skip_dollar_body(bytes: &[u8], body_start: usize, tag_bytes: &[u8]) -> usize {
     let mut i = body_start;
     while i + tag_bytes.len() <= bytes.len() {
         if &bytes[i..i + tag_bytes.len()] == tag_bytes {

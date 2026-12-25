@@ -268,6 +268,81 @@ pub const fn any_encrypted(columns: &[StorageColumn]) -> bool {
     false
 }
 
+/// What attribute SQL that only names stored data names, as `#[model]`
+/// parsed it. Names are spelled as PostgreSQL resolves them: an unquoted
+/// identifier folded to lowercase, a quoted one unescaped, both cut to
+/// PostgreSQL's length limit.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageReference {
+    /// An unqualified name: a column, or the table's whole row when no
+    /// column has the name.
+    Name(&'static str),
+    /// A column named through a qualifier.
+    Column(&'static str),
+    /// Every column of a row (`vaults.*`).
+    WholeRow,
+    /// `(row).member` or `member(row)`: a column of `row`, or a cast when
+    /// `row` is itself a column.
+    Member {
+        /// The name before the dot, or the function's argument.
+        row: &'static str,
+        /// The name after the dot, or the function's name.
+        member: &'static str,
+    },
+    /// The SQL holds a Unicode-escaped identifier, which was not decoded.
+    UnicodeEscaped,
+}
+
+/// Whether `reference` returns the stored bytes of an encrypted column of
+/// `table`, usable in `const` evaluation. `columns` are the storage owner's
+/// ([`StorageModel::TABLE_COLUMNS`]).
+///
+/// The qualifier of a [`StorageReference::Column`] is not compared: the SQL
+/// runs under whatever alias a statement gives the table, so any qualified
+/// name of an encrypted column counts. [`StorageReference::UnicodeEscaped`]
+/// counts whenever the table holds an encrypted column.
+#[doc(hidden)]
+pub const fn reads_encrypted(
+    table: &str,
+    columns: &[StorageColumn],
+    reference: StorageReference,
+) -> bool {
+    match reference {
+        StorageReference::Name(name) => match find_column(columns, name) {
+            Some(column) => column.codec.is_some(),
+            // PostgreSQL folds the table's unquoted name in generated SQL.
+            None => table.eq_ignore_ascii_case(name) && any_encrypted(columns),
+        },
+        StorageReference::Column(name) => is_encrypted(columns, name),
+        StorageReference::WholeRow | StorageReference::UnicodeEscaped => any_encrypted(columns),
+        StorageReference::Member { row, member } => match find_column(columns, row) {
+            // A member that is not a cast is a function computing a value.
+            Some(column) => column.codec.is_some() && is_conversion(member),
+            None => is_encrypted(columns, member),
+        },
+    }
+}
+
+/// Whether `columns` holds an encrypted column named `name`.
+const fn is_encrypted(columns: &[StorageColumn], name: &str) -> bool {
+    match find_column(columns, name) {
+        Some(column) => column.codec.is_some(),
+        None => false,
+    }
+}
+
+/// Types whose name PostgreSQL accepts as a function or a member of a
+/// `BYTEA` value, returning the bytes or their text: `text(token)` and
+/// `(token).text`.
+const fn is_conversion(member: &str) -> bool {
+    str_eq(member, "bpchar")
+        || str_eq(member, "bytea")
+        || str_eq(member, "name")
+        || str_eq(member, "text")
+        || str_eq(member, "varchar")
+}
+
 /// A registry-wide storage identity conflict found by
 /// [`validate_storage_registry`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -569,6 +644,60 @@ mod tests {
             proxy_for,
             ..model_descriptor(type_name, table, PkType::HeerId, fields)
         }
+    }
+
+    #[test]
+    fn reads_encrypted_resolves_names_against_the_tables_columns() {
+        use StorageReference as R;
+        const COLUMNS: &[StorageColumn] = &[
+            StorageColumn::new("id", None, false),
+            StorageColumn::new("label", None, false),
+            StorageColumn::new("name", Some("aes256_gcm_v1"), false),
+            StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+        ];
+        const PLAIN: &[StorageColumn] = &[StorageColumn::new("label", None, false)];
+        let member = |row, member| R::Member { row, member };
+        for (reference, expected) in [
+            (R::Name("token"), true),
+            (R::Column("token"), true),
+            (R::Name("label"), false),
+            (R::Column("label"), false),
+            // A quoted name keeps its case, and no column is spelled so.
+            (R::Name("TOKEN"), false),
+            // The whole row, named by its table.
+            (R::Name("vaults"), true),
+            (R::Column("vaults"), false),
+            (R::Name("other"), false),
+            (R::WholeRow, true),
+            (R::UnicodeEscaped, true),
+            // A member of a row, under the table's name or an alias.
+            (member("vaults", "token"), true),
+            (member("v", "token"), true),
+            (member("vaults", "label"), false),
+            // A cast of a column, or a function computing from it.
+            (member("token", "text"), true),
+            (member("token", "octet_length"), false),
+            (member("label", "text"), false),
+            // `name` is both a string type and an encrypted column here.
+            (member("vaults", "name"), true),
+            (member("label", "name"), false),
+        ] {
+            assert_eq!(
+                reads_encrypted("Vaults", COLUMNS, reference),
+                expected,
+                "{reference:?}"
+            );
+            assert!(
+                !reads_encrypted("Vaults", PLAIN, reference),
+                "{reference:?} on a table without encrypted columns"
+            );
+        }
+        // A column that shares the table's name is the column.
+        const SAME_NAME: &[StorageColumn] = &[
+            StorageColumn::new("vaults", None, false),
+            StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+        ];
+        assert!(!reads_encrypted("vaults", SAME_NAME, R::Name("vaults")));
     }
 
     #[test]

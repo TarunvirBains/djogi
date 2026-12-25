@@ -46,6 +46,9 @@ use syn::{Expr, Lit, Meta, MetaNameValue, Token, punctuated::Punctuated};
 pub struct ComputedAttr {
     /// SQL expression source as written in the attribute.
     pub sql: String,
+    /// Span of the SQL string literal, for diagnostics about the
+    /// expression.
+    pub sql_span: proc_macro2::Span,
     /// Rust return type of the computed getter — sourced from the
     /// `syn::Field::ty` of the field carrying the annotation. The emitter
     /// threads it into the typed `Expr<T>::__raw_sql_fragment(...)`
@@ -107,7 +110,8 @@ pub fn parse_computed_attrs(
                 ));
             }
             found = Some(ComputedAttr {
-                sql: parsed,
+                sql: parsed.value(),
+                sql_span: parsed.span(),
                 return_type: field.ty.clone(),
             });
         }
@@ -133,8 +137,8 @@ pub fn parse_computed_attrs(
 fn parse_computed_args(
     args: &Punctuated<Meta, Token![,]>,
     attr_for_span: &syn::Attribute,
-) -> syn::Result<String> {
-    let mut sql: Option<String> = None;
+) -> syn::Result<syn::LitStr> {
+    let mut sql: Option<syn::LitStr> = None;
     for meta in args {
         match meta {
             // `sql = "..."` — required key.
@@ -150,8 +154,7 @@ fn parse_computed_args(
                          e.g. `#[computed(sql = \"base_price * 2\")]`",
                     ));
                 };
-                let value = lit_str.value();
-                if value.trim().is_empty() {
+                if lit_str.value().trim().is_empty() {
                     return Err(syn::Error::new_spanned(
                         lit_str,
                         "`sql = \"\"` is empty — either provide a non-empty \
@@ -159,7 +162,7 @@ fn parse_computed_args(
                          attribute",
                     ));
                 }
-                if super::derived::contains_unquoted_dollar_digit(&value) {
+                if super::derived::contains_unquoted_dollar_digit(&lit_str.value()) {
                     return Err(syn::Error::new_spanned(
                         lit_str,
                         "computed `sql` contains a `$N` parameter token — a computed \
@@ -175,7 +178,7 @@ fn parse_computed_args(
                         "duplicate `sql = \"...\"` key in #[computed(...)]",
                     ));
                 }
-                sql = Some(value);
+                sql = Some(lit_str.clone());
             }
             // `stored` — flag form, always rejected with "not yet supported" message.
             Meta::Path(path) if path.is_ident("stored") => {

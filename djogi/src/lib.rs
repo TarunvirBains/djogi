@@ -173,8 +173,10 @@ pub mod __private {
     /// const helpers a proxy's expansion uses to check mapping parity with
     /// its parent, and a visage's to refuse embedding an encrypted model.
     pub use crate::storage_identity::{
-        StorageColumn, StorageModel, TableStorage, any_encrypted as storage_any_encrypted,
-        codec_eq as storage_codec_eq, find_column as storage_find_column, str_eq as storage_str_eq,
+        StorageColumn, StorageModel, StorageReference, TableStorage,
+        any_encrypted as storage_any_encrypted, codec_eq as storage_codec_eq,
+        find_column as storage_find_column, reads_encrypted as storage_reads_encrypted,
+        str_eq as storage_str_eq,
     };
 
     pub mod pg {
