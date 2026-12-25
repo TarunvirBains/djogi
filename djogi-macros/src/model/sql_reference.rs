@@ -647,7 +647,7 @@ fn emit_check(model: &syn::Ident, site: &Site, reference: &SqlReference) -> Toke
                 <#model as ::djogi::__private::StorageModel>::TABLE_COLUMNS,
                 ::djogi::__private::StorageReference::#reference,
             ) {
-                ::core::panic!(#message);
+                ::core::panic!("{}", #message);
             }
         };
     }
