@@ -723,9 +723,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column. The check reads the columns of the table's storage owner, so a
   proxy cannot name a column it does not declare either. It matches names as
   PostgreSQL does and looks through qualifiers, comments, parentheses, casts
-  and whole-row references. An expression that computes a value
-  (`encode(token, 'hex')`), a `where` predicate and the `rust` expression are
-  not classified and stay the author's responsibility; see "SQL written in
+  and whole-row references. Any other expression (`encode(token, 'hex')`,
+  `coalesce(token, <fallback>)`), a `where` predicate and the `rust` expression
+  are not classified and stay the author's responsibility; see "SQL written in
   attributes" in the encrypted-at-rest guide (#514).
 
 - The check that a `#[derived]` entry does not pass a whole `Jsonb` column

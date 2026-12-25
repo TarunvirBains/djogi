@@ -23,10 +23,11 @@
 //! `LEAST` of one argument, a bare `(SELECT token)`, and the row forms
 //! `(vaults).token`, `token(vaults)` and `vaults` itself.
 //!
-//! Any other expression — a function call, an operator, a subquery with a
-//! `FROM` clause — computes a value this module cannot classify. [`parse`]
-//! returns `None` for it, and what it reads stays its author's
-//! responsibility.
+//! [`parse`] returns `None` for any other expression. That does not mean the
+//! expression computes a new value: `SELECT ALL`, `VALUES`, an aliased
+//! subselect, a `COALESCE` with a fallback, `CASE` and a cast to
+//! `character_data`, among others, can return the stored bytes unchanged.
+//! What such SQL reads stays its author's responsibility.
 //!
 //! The scanner works on bytes and tokens; it uses no regex engine and no SQL
 //! parser.
@@ -447,8 +448,9 @@ fn member_of(row: ParsedReference, member: String) -> Option<ParsedReference> {
     Some(ParsedReference { reference, cast })
 }
 
-/// What `sql` names, when naming stored data is all it does; `None` for any
-/// other expression. See the module documentation for the forms recognised.
+/// What `sql` names, for the forms the module documentation recognises as only
+/// naming stored data; `None` for any other expression, including ones that
+/// still return the stored value.
 ///
 /// An expression with a Unicode-escaped identifier anywhere in it is
 /// [`SqlReference::UnicodeEscaped`], whatever its shape.

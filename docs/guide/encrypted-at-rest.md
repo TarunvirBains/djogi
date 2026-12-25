@@ -540,8 +540,8 @@ it is your responsibility, as with any raw SQL:
 
 - an expression that computes something: `octet_length(token)` and
   `token IS NOT NULL` compile, as they should, but so do `encode(token, 'hex')`,
-  `token || ''`, `to_json(vaults)` and `(SELECT token FROM vaults LIMIT 1)`,
-  which return the ciphertext;
+  `token || ''`, `to_json(vaults)`, `coalesce(token, <fallback>)` and
+  `(SELECT token FROM vaults LIMIT 1)`, which return the ciphertext;
 - the `rust` expression of a `#[derived]` entry, which sees the decrypted
   model: `model.token.clone()` puts the plaintext into the visage without a
   presentation codec, whatever the `sql` beside it says;
