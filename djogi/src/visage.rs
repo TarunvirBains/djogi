@@ -60,10 +60,8 @@ use std::convert::Infallible;
 /// - [`PROJECTION_LIST`](Self::PROJECTION_LIST) — pre-rendered
 ///   comma-joined SELECT-list string. Column entries render
 ///   verbatim; derived entries render as `(<sql>) AS <alias>`, with a
-///   line break before the closing parenthesis so that the SQL may end
-///   in a `--` comment.
-///   `VisageQuerySet` splices this directly into the SELECT slot at
-///   query time.
+///   line break before `)` so that the SQL may end in a `--` comment.
+///   `VisageQuerySet` splices this into the SELECT slot at query time.
 /// # Consignment walkthrough — #231
 /// The motivating scenario from the spec: a `Consignment` model
 /// with three storage columns (`inbound_site`, `outbound_site`,
