@@ -6,7 +6,7 @@ This guide walks through setting up a Djogi project from scratch, defining
 your first model, creating the table, and performing CRUD operations — from
 a blank directory to a passing integration test.
 
-Djogi targets PostgreSQL 18 and later, exclusively. The framework fields
+Djogi targets PostgreSQL 19 and later, exclusively. The framework fields
 (`id`, `created_at`, `updated_at`) are injected by the proc macro — you
 define only the fields you own.
 
@@ -22,7 +22,7 @@ covers connection pooling, transactions, and the raw-SQL escape hatch.
 ### Prerequisites
 
 - Rust toolchain (stable, 1.95 or later)
-- PostgreSQL 18 running locally or via Docker
+- PostgreSQL 19 or later running locally or via Docker
 
 ### Docker Compose quickstart
 
@@ -30,7 +30,7 @@ covers connection pooling, transactions, and the raw-SQL escape hatch.
 # docker-compose.yml
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     ports:
       # Bind to loopback explicitly. The unqualified `"5432:5432"` shorthand
       # listens on `0.0.0.0` and would expose the dev DB to anything that can
@@ -43,7 +43,9 @@ services:
       POSTGRES_PASSWORD: djogi
       POSTGRES_DB: myapp
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # The image keeps the cluster in a version-specific directory under
+      # this path, so mount the volume here and not on a `data` subdirectory.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U djogi"]
       interval: 2s
@@ -58,6 +60,29 @@ volumes:
 docker compose up -d
 export DATABASE_URL="postgres://djogi:djogi@localhost/myapp"
 ```
+
+### Upgrading a PostgreSQL 18 database
+
+A volume that holds a PostgreSQL 18 cluster cannot be reused by the 19 image,
+which does not start on it. For a fresh database, give the service a new named
+volume. To keep the data, migrate it with a dump and restore or with
+`pg_upgrade`.
+
+`pg_upgrade` refuses a cluster that has `btree_gist` indexes on `inet` or `cidr`
+columns, because PostgreSQL 19 indexes those types with its own operator class.
+A Djogi schema holds such indexes when `btree_gist` is installed (Djogi installs
+it for an `exclusion(...)` constraint that uses a comparison operator such as
+`=`) and an `inet` or `cidr` column is in such a constraint or has
+`#[field(index = "gist")]`. `pg_upgrade --check` stops and writes the names of
+the affected indexes to a report file. Choose one of these:
+
+- Dump the database with `pg_dump` and restore it into PostgreSQL 19. The
+  restored indexes use the built-in operator class; there is nothing to change.
+- Before `pg_upgrade`, drop the listed exclusion constraints
+  (`ALTER TABLE ... DROP CONSTRAINT`) and indexes (`DROP INDEX`) on 18. After
+  the upgrade, create them again on 19 with the same definitions. Nothing
+  enforces a dropped constraint until it is back, so stop writes to those tables
+  for that window.
 
 ### Cargo.toml
 
