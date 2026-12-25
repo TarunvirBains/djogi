@@ -694,7 +694,7 @@ mod tests {
             .expect("wrapper declares one field")
     }
 
-    fn secret_binding() -> FieldCodecBinding {
+    fn codec_binding() -> FieldCodecBinding {
         FieldCodecBinding {
             codec_id: "aes256_gcm_v1".to_owned(),
             field: "token".to_owned(),
@@ -783,7 +783,7 @@ mod tests {
         // The identity's column half is the SQL column name: the
         // raw-identifier prefix is stripped, matching what every decode path
         // supplies.
-        assert_eq!(binding, secret_binding());
+        assert_eq!(binding, codec_binding());
     }
 
     #[test]
@@ -809,7 +809,7 @@ mod tests {
             WrapperShape::Bare,
             quote! { value.token },
             3,
-            Some(&secret_binding()),
+            Some(&codec_binding()),
         );
         let pre = compact(&pre);
         let entry = compact(&entry);
@@ -835,7 +835,7 @@ mod tests {
             WrapperShape::Nullable,
             quote! { value.token },
             0,
-            Some(&secret_binding()),
+            Some(&codec_binding()),
         );
         let pre = compact(&pre);
 
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn encode_borrows_through_each_tracked_shape() {
-        let binding = secret_binding();
+        let binding = codec_binding();
         let tracked = compact(&binding.encode_expr(WrapperShape::Tracked, &quote! { row.token }));
         assert!(
             tracked.contains(&format!(
@@ -898,7 +898,7 @@ mod tests {
             WrapperShape::Bare,
             quote! { value.token },
             0,
-            Some(&secret_binding()),
+            Some(&codec_binding()),
         );
         let pre = compact(&pre);
         assert!(pre.contains(ENCODE_CALL), "{pre}");
@@ -964,7 +964,7 @@ mod tests {
             WrapperShape::Bare,
             quote! { row.token },
             true,
-            Some(&secret_binding()),
+            Some(&codec_binding()),
         ));
         assert!(non_null.starts_with("__acc.push_bind("), "{non_null}");
         assert!(
@@ -978,7 +978,7 @@ mod tests {
             WrapperShape::NullableTracked,
             quote! { row.token },
             true,
-            Some(&secret_binding()),
+            Some(&codec_binding()),
         ));
         assert!(
             nullable.contains("::core::option::Option::as_ref(&row.token)"),
@@ -1018,7 +1018,7 @@ mod tests {
 
     #[test]
     fn decode_rebuilds_the_declared_wrapper_order() {
-        let binding = secret_binding();
+        let binding = codec_binding();
         let tracked_nullable = compact(&decode_field_tokens(
             &BindKind::Direct,
             WrapperShape::TrackedNullable,
