@@ -494,3 +494,49 @@ async fn set_op_invalid_arm_rejects_before_tenant_set(mut ctx: djogi::DjogiConte
 
     tx.commit().await.expect("commit transaction");
 }
+
+#[model(table = "set_op_price_codes")]
+#[derive(Debug, Clone)]
+pub struct PriceCode {
+    pub code: String,
+    pub units: i64,
+}
+
+#[model(
+    table = "set_op_price_codes",
+    proxy_for = PriceCode,
+    default_filter = |f| f.code.eq("$1"),
+)]
+#[derive(Debug, Clone)]
+pub struct DollarPriceCode {
+    pub code: String,
+    pub units: i64,
+}
+
+#[djogi::djogi_test(sync_models = [PriceCode])]
+async fn set_op_default_filter_literal_is_sent_unchanged(mut ctx: djogi::DjogiContext) {
+    for (code, units) in [("$1", 1_i64), ("$2", 2), ("$1", 20)] {
+        PriceCode::create(
+            &mut ctx,
+            PriceCode {
+                code: code.to_string(),
+                units,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create price code");
+    }
+
+    let left = DollarPriceCode::objects().filter(|f| f.units().gte(10_i64));
+    let right = DollarPriceCode::objects().filter(|f| f.units().lt(10_i64));
+    let rows = left.union(right).fetch_all(&mut ctx).await.unwrap();
+
+    let mut units: Vec<i64> = rows.iter().map(|row| row.units).collect();
+    units.sort();
+    assert_eq!(
+        units,
+        vec![1, 20],
+        "both arms must filter on the text `$1`, not on `$2`"
+    );
+}

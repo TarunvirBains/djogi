@@ -696,8 +696,7 @@ fn validate_sql_surface(sql: &str, span: Span) -> syn::Result<()> {
             "derived `sql` contains a `$N` placeholder token — `$1`, `$2`, ... \
              tokens are reserved for future cross-model references and \
              cannot appear in derived expressions in v0.1.0 (E_DJG_VDF_008). \
-             If a literal `$N` must appear in the output, route it through \
-             `chr(36) || '<digit>'` until proper escaping lands.",
+             To write the text `$1`, quote it as a string literal: `'$1'`",
         ));
     }
 
@@ -724,7 +723,7 @@ fn validate_sql_surface(sql: &str, span: Span) -> syn::Result<()> {
 }
 
 /// Walk `sql` byte-by-byte and return `true` if `target` appears
-/// outside single-quoted strings and dollar-quoted string bodies.
+/// outside strings, dollar-quoted bodies, comments and unquoted names.
 /// Single-quote handling honours Postgres's `''` (two adjacent
 /// quotes) embedded-quote escape. Dollar-quoted bodies use the
 /// matching tag the opener declared (`$$` or `$tag$`).
@@ -732,7 +731,11 @@ fn contains_unquoted_byte(sql: &str, target: u8) -> bool {
     walk_unquoted_tokens(sql).any(|tok| matches!(tok, SqlTok::Byte(b) if b == target))
 }
 
-fn contains_unquoted_dollar_digit(sql: &str) -> bool {
+/// Return `true` if `sql` contains a parameter token: a dollar sign followed
+/// by a digit, outside strings, comments and names.
+/// Only used to refuse attribute SQL at compile time. Placeholders in a query
+/// are never located this way.
+pub(super) fn contains_unquoted_dollar_digit(sql: &str) -> bool {
     let bytes = sql.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -741,41 +744,141 @@ fn contains_unquoted_dollar_digit(sql: &str) -> bool {
             i = skip_single_quoted(bytes, i);
             continue;
         }
-        // Skip dollar-quoted body. The dollar-quote tag opener has the
-        // shape `$<optional-tag>$` where `<optional-tag>` is an
-        // optional identifier-shape sequence followed by another `$`.
-        // If the opener parses cleanly, the body runs until the
-        // matching closing tag. Anything else (e.g. `$1`) falls
-        // through to the placeholder detector below.
+        // Skip a double-quoted name. A doubled quote inside it reads as two
+        // names side by side, which skips the same bytes.
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            i = (i + 1).min(bytes.len());
+            continue;
+        }
+        if let Some(past) = skip_name_or_escape_string(bytes, i) {
+            i = past;
+            continue;
+        }
         if bytes[i] == b'$' {
+            // A dollar-quote tag cannot start with a digit, so this is a
+            // parameter.
+            if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+                return true;
+            }
+            // Skip a dollar-quoted body, up to its matching closing tag.
             if let Some((tag_len, body_start)) = parse_dollar_open(bytes, i) {
                 i = skip_dollar_body(bytes, body_start, &bytes[i..i + tag_len]);
                 continue;
             }
-            // Detect `$N` — `$` followed by one or more ASCII digits.
-            if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-                return true;
-            }
         }
-        // Skip `--`-style line comment.
-        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+        if bytes[i..].starts_with(b"--") {
+            i = skip_line_comment(bytes, i);
             continue;
         }
-        // Skip `/* ... */`-style block comment.
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        // Skip a block comment. PostgreSQL nests them.
+        if bytes[i..].starts_with(b"/*") {
+            let mut depth = 1_usize;
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
-            i = (i + 2).min(bytes.len());
             continue;
         }
         i += 1;
     }
     false
+}
+
+/// Return the index past the unquoted name or keyword that starts at `start`,
+/// or `None` if none starts there. A name begins with a letter, underscore or
+/// non-ASCII character and may then also contain digits and dollar signs, so
+/// the dollar signs in `a$b$` do not open a dollar-quoted string.
+fn name_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let first = *bytes.get(start)?;
+    if !(first.is_ascii_alphabetic() || first == b'_' || !first.is_ascii()) {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric()
+            || matches!(bytes[i], b'_' | b'$')
+            || !bytes[i].is_ascii())
+    {
+        i += 1;
+    }
+    Some(i)
+}
+
+/// Return the index past the `E'...'` escape string that starts at `start`,
+/// or `None` if none starts there.
+fn escape_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    matches!(bytes.get(start..start + 2)?, b"E'" | b"e'")
+        .then(|| skip_escape_string(bytes, start + 1))
+}
+
+/// Skip the escape string or unquoted name that starts at `start`.
+fn skip_name_or_escape_string(bytes: &[u8], start: usize) -> Option<usize> {
+    escape_string_end(bytes, start).or_else(|| name_end(bytes, start))
+}
+
+/// Skip a `--` comment. PostgreSQL ends one at a line feed or a carriage
+/// return. Returns the index of that byte, or the length of `bytes`.
+fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+        i += 1;
+    }
+    i
+}
+
+/// Skip an `E'...'` escape string. `start` is the index of its opening quote.
+/// Returns the index past the last closing quote, counting any literals that
+/// continue the string on later lines, which keep its escape rules. A
+/// backslash protects the byte after it, and a doubled quote is an embedded
+/// quote.
+fn skip_escape_string(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\'' if bytes.get(i + 1) == Some(&b'\'') => i += 2,
+            b'\'' => match continuation_quote(bytes, i + 1) {
+                Some(quote) => i = quote + 1,
+                None => return i + 1,
+            },
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Return the opening quote of the literal that continues a string whose
+/// closing quote is just before `start`. PostgreSQL joins two literals that
+/// are separated only by whitespace and `--` comments holding at least one
+/// line break.
+fn continuation_quote(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let mut line_break = false;
+    loop {
+        match bytes.get(i)? {
+            b'\n' | b'\r' => {
+                line_break = true;
+                i += 1;
+            }
+            // Space, tab, vertical tab and form feed.
+            b' ' | b'\t' | 0x0b | 0x0c => i += 1,
+            b'-' if bytes.get(i + 1) == Some(&b'-') => i = skip_line_comment(bytes, i),
+            b'\'' if line_break => return Some(i),
+            _ => return None,
+        }
+    }
 }
 
 fn leading_keyword(sql: &str) -> Option<String> {
@@ -787,10 +890,8 @@ fn leading_keyword(sql: &str) -> Option<String> {
             i += 1;
         }
         // Skip `--`-style line comment.
-        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+        if bytes[i..].starts_with(b"--") {
+            i = skip_line_comment(bytes, i);
             continue;
         }
         // Skip `/* ... */`-style block comment.
@@ -804,18 +905,9 @@ fn leading_keyword(sql: &str) -> Option<String> {
         }
         break;
     }
-    if i >= bytes.len() {
-        return None;
-    }
-    // Read a maximal run of ASCII letter / digit / underscore.
-    let start = i;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-        i += 1;
-    }
-    if i == start {
-        return None;
-    }
-    Some(sql[start..i].to_ascii_lowercase())
+    // Read the whole name, so that `delete$x` is not read as `delete`.
+    let end = name_end(bytes, i)?;
+    Some(sql[i..end].to_ascii_lowercase())
 }
 
 fn aggregate_or_over_hit(sql: &str) -> Option<String> {
@@ -834,10 +926,8 @@ fn aggregate_or_over_hit(sql: &str) -> Option<String> {
             continue;
         }
         // Skip line / block comments.
-        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+        if bytes[i..].starts_with(b"--") {
+            i = skip_line_comment(bytes, i);
             continue;
         }
         if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
@@ -848,18 +938,15 @@ fn aggregate_or_over_hit(sql: &str) -> Option<String> {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        // Read identifier-shape tokens. We require the previous byte
-        // (if any) to NOT be alphanumeric/underscore so an embedded
-        // `count` inside a longer identifier (`countdown`) does not
-        // false-positive.
-        let is_word_start = bytes[i].is_ascii_alphabetic() || bytes[i] == b'_';
-        let prev_is_word = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-        if is_word_start && !prev_is_word {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let word: String = sql[start..i].to_ascii_lowercase();
+        if let Some(past) = escape_string_end(bytes, i) {
+            i = past;
+            continue;
+        }
+        // Compare whole names, so neither `countdown` nor `x$count` reads as
+        // `count`.
+        if let Some(end) = name_end(bytes, i) {
+            let word: String = sql[i..end].to_ascii_lowercase();
+            i = end;
             // Aggregate detection: word + zero-or-more whitespace + `(`.
             let mut peek = i;
             while peek < bytes.len() && bytes[peek].is_ascii_whitespace() {
@@ -888,7 +975,7 @@ enum SqlTok {
 }
 
 /// Iterate over the bytes of `sql` outside single-quoted / dollar-
-/// quoted contexts and outside line / block comments.
+/// quoted contexts, line / block comments and unquoted names.
 /// Returns the byte at each non-quoted position. Used for the
 /// statement-separator check above; callers that need richer token
 /// shape should hand-roll their own walker (see
@@ -908,10 +995,12 @@ fn walk_unquoted_tokens(sql: &str) -> impl Iterator<Item = SqlTok> + '_ {
                 i = skip_dollar_body(bytes, body_start, &bytes[i..i + tag_len]);
                 continue;
             }
-            if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
+            if let Some(past) = skip_name_or_escape_string(bytes, i) {
+                i = past;
+                continue;
+            }
+            if bytes[i..].starts_with(b"--") {
+                i = skip_line_comment(bytes, i);
                 continue;
             }
             if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
@@ -958,11 +1047,13 @@ fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     if start + 1 < bytes.len() && bytes[start + 1] == b'$' {
         return Some((2, start + 2));
     }
-    // `$tag$` opener — tag is identifier-shape (letters / digits /
-    // underscore), terminated by another `$`. Empty tag is the bare
-    // form handled above.
+    // `$tag$` opener — tag is identifier-shape (letters, including non-ASCII
+    // ones, digits and underscore), terminated by another `$`. Empty tag is
+    // the bare form handled above.
     let mut i = start + 1;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || !bytes[i].is_ascii())
+    {
         i += 1;
     }
     if i > start + 1 && i < bytes.len() && bytes[i] == b'$' {
@@ -1547,6 +1638,165 @@ mod tests {
             struct M { f: i32 }
         });
         assert!(msg.contains("E_DJG_VDF_007"), "got: {msg}");
+    }
+
+    #[test]
+    fn dollar_digit_scan_accepts_text_and_names() {
+        for sql in [
+            "tenant$1.settings",
+            "\"tenant$1\".settings",
+            "score::tenant$1.points",
+            "_$1",
+            "é$1",
+            "'$1'",
+            "'it''s $1'",
+            "$tag$ $1 $tag$",
+            "$$ $1 $$",
+            "-- $1\nscore",
+            "/* $1 */ score",
+            "payload #>> '{$1}'",
+            "E'it\\'s $1'",
+            "e'a''b\\' $1'",
+            "/* a /* b */ $1 */ score",
+        ] {
+            assert!(!contains_unquoted_dollar_digit(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn dollar_digit_scan_finds_parameter_tokens() {
+        for sql in [
+            "$1",
+            "score+$12",
+            "($1)",
+            "1$1",
+            "$1$1",
+            "'a' || $1",
+            "\"tenant$1\".rank + $2",
+            "tenant$1.rank + $2",
+            "E'\\'' || $1",
+            "/* a /* b */ c */ $1",
+        ] {
+            assert!(contains_unquoted_dollar_digit(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn dollar_digit_scan_finds_a_parameter_after_a_continued_escape_string() {
+        assert!(contains_unquoted_dollar_digit("E'a'\n'\\'' || $1"));
+    }
+
+    #[test]
+    fn dollar_digit_scan_ends_a_line_comment_at_a_carriage_return() {
+        assert!(contains_unquoted_dollar_digit("'a' -- c\r || $1"));
+    }
+
+    #[test]
+    fn dollar_digit_scan_reads_a_continued_escape_string_as_text() {
+        for sql in [
+            "E'a'\n'b\\' $1'",
+            "E'a'\r'b\\' $1'",
+            "E'a' -- n\n'b\\' $1'",
+            "E'a' -- n\r'b\\' $1'",
+            "E'a'\t\n -- x\n  'b\\' $1'",
+            "E'a'\n'b'\n'c\\' $1'",
+        ] {
+            assert!(!contains_unquoted_dollar_digit(sql), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn dollar_digit_scan_accepts_a_non_ascii_dollar_quote_tag() {
+        for sql in ["$é$ $1 $é$", "$é1$ $1 $é1$"] {
+            assert!(!contains_unquoted_dollar_digit(sql), "{sql}");
+        }
+    }
+
+    /// The whole attribute check, not only the token scan, accepts such names.
+    #[test]
+    fn accepts_dollar_digits_in_a_derived_schema_name() {
+        let s = parse_struct(quote! {
+            #[derived(
+                name = x,
+                ty = i32,
+                scopes = [public],
+                sql = "(SELECT s.rank FROM tenant$1.settings s)",
+                rust = "1",
+            )]
+            struct M { f: i32 }
+        });
+        assert_eq!(parse_derived_attrs(&s).expect("ok").len(), 1);
+    }
+
+    #[test]
+    fn separator_scan_finds_a_separator_after_a_name_with_dollar_signs() {
+        for sql in [
+            "a$é$ ; x",
+            "a$b$ ; x",
+            "_$$ ; x",
+            "é$b$ ; x",
+            "a$b$E';' ; x",
+        ] {
+            assert!(contains_unquoted_byte(sql, b';'), "{sql}");
+        }
+    }
+
+    #[test]
+    fn separator_scan_reads_an_escape_string_as_text() {
+        assert!(contains_unquoted_byte("E'\\'' ; x", b';'));
+        assert!(!contains_unquoted_byte("E'\\' ; x'", b';'));
+    }
+
+    #[test]
+    fn separator_scan_ends_a_line_comment_at_a_carriage_return() {
+        assert!(contains_unquoted_byte("1 -- c\r; x", b';'));
+    }
+
+    #[test]
+    fn leading_keyword_ends_a_line_comment_at_a_carriage_return() {
+        assert_eq!(
+            leading_keyword("-- c\rDELETE FROM x").as_deref(),
+            Some("delete")
+        );
+    }
+
+    #[test]
+    fn leading_keyword_reads_a_whole_name() {
+        for (sql, name) in [("delete$x + 1", "delete$x"), ("seté + 1", "seté")] {
+            assert_eq!(leading_keyword(sql).as_deref(), Some(name), "{sql}");
+        }
+    }
+
+    #[test]
+    fn aggregate_scan_finds_a_call_after_a_name_with_dollar_signs() {
+        for sql in ["a$é$ + count(*)", "a$b$ + count(*)", "E'\\'' || count(*)"] {
+            assert_eq!(
+                aggregate_or_over_hit(sql).as_deref(),
+                Some("COUNT"),
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn aggregate_scan_reads_a_whole_name() {
+        for sql in [
+            "x$count(y)",
+            "count$x(y)",
+            "écount(y)",
+            "a$over + 1",
+            "E'\\' count('",
+        ] {
+            assert_eq!(aggregate_or_over_hit(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn aggregate_scan_ends_a_line_comment_at_a_carriage_return() {
+        assert_eq!(
+            aggregate_or_over_hit("1 + -- c\rcount(*)").as_deref(),
+            Some("COUNT")
+        );
     }
 
     #[test]

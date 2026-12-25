@@ -293,11 +293,12 @@ pub(crate) fn emit_expr(
         // operator-precedence stability under further composition with
         // arithmetic / comparison / aggregate nodes. The fragment is a
         // `&'static str` baked at macro expansion time; no bind values
-        // are threaded through the accumulator.
+        // are threaded through the accumulator. The line break keeps a `--`
+        // comment at the end of the fragment from swallowing the parenthesis.
         ExprNode::RawSql(s) => {
             acc.push_sql("(");
             acc.push_sql(s);
-            acc.push_sql(")");
+            acc.push_sql("\n)");
         }
         ExprNode::Literal(v) => {
             // `push_filter_value` consumes the value, so clone it — the
@@ -1927,7 +1928,8 @@ mod tests {
     /// `Expr::<f64>::__raw_sql_fragment("base_price * (1.0 + tax_rate)")`
     /// emits the fragment verbatim, wrapped in outer parens so any
     /// further composition (`.eq(...)`, arithmetic, aggregate) preserves
-    /// operator precedence.
+    /// operator precedence. The closing paren starts a new line, so a `--`
+    /// comment at the end of the fragment cannot swallow it.
     #[test]
     fn raw_sql_fragment_emits_verbatim_with_outer_parens() {
         let expr: Expr<f64> = Expr::__raw_sql_fragment("base_price * (1.0 + tax_rate)");
@@ -1935,7 +1937,7 @@ mod tests {
         emit_expr(&mut acc, &expr.node, SqlEmitContext::root())
             .expect("expression should lower to SQL");
         let sql = acc.sql();
-        assert_eq!(sql.trim(), "(base_price * (1.0 + tax_rate))");
+        assert_eq!(sql.trim(), "(base_price * (1.0 + tax_rate)\n)");
     }
 
     /// `__raw_sql_fragment(...).gte(literal(100))` composes through the
@@ -1951,7 +1953,7 @@ mod tests {
             .expect("expression should lower to SQL");
         let sql = acc.sql();
         assert!(
-            sql.contains("(base_price * (1.0 + tax_rate)) >= $1"),
+            sql.contains("(base_price * (1.0 + tax_rate)\n) >= $1"),
             "got: {sql}",
         );
     }

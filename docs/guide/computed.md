@@ -72,10 +72,12 @@ Vehicle::objects()
 ```
 
 The emitted SQL splices the user-authored fragment in outer parens at every
-emission site for operator-precedence stability:
+emission site for operator-precedence stability. The closing paren starts a new
+line, so a fragment may end in a `--` comment:
 
 ```sql
-SELECT * FROM vehicles WHERE (base_price * (1.0 + tax_rate)) >= $1
+SELECT * FROM vehicles WHERE (base_price * (1.0 + tax_rate)
+) >= $1
 ```
 
 **Ordering and annotation by a computed expression are deferred to a
@@ -94,6 +96,22 @@ A future cluster (T6's `Q<T>` algebra refactor in 8γ, or the
 follow-up surface task tracked alongside the `{Model}Computed` ZST)
 will widen `OrderExpr` and `AnnotationSlot` to admit arbitrary
 `Expr<T>` so the two terminals close the loop without an escape hatch.
+
+### Dollar signs in the expression
+
+A computed expression has no parameters of its own, so a parameter token such
+as `$1` is a compile error. To use a value, combine it where the field is used,
+with `Expr::literal(...)`. Everywhere else a dollar sign is ordinary text and
+reaches PostgreSQL exactly as written, including when the query is part of a
+CTE, a lateral join or a set operation:
+
+```rust
+#[computed(sql = "code || '$1'")] // text
+pub label: String,
+
+#[computed(sql = "(SELECT s.rank FROM tenant$1.settings s)")] // schema name
+pub tenant_rank: i64,
+```
 
 ### Rust-side evaluation path
 

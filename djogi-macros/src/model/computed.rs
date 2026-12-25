@@ -31,10 +31,9 @@
 //! Per `feedback_no_regex_in_djogi` — every parser path uses byte-
 //! level checks against `syn`-parsed tokens; the SQL fragment is
 //! captured verbatim as a `String` and emitted into the descriptor
-//! as a `&'static str` literal at expand time. The token-level
-//! validation pass walks the SQL string byte-by-byte to confirm
-//! every `\w+`-shape token resolves to a declared field, again
-//! without regex.
+//! as a `&'static str` literal at expand time. A byte walk refuses
+//! parameter tokens such as `$1`; column names are not checked, so a
+//! misspelled one surfaces as a PostgreSQL error at query time.
 
 use syn::{Expr, Lit, Meta, MetaNameValue, Token, punctuated::Punctuated};
 
@@ -61,6 +60,8 @@ pub struct ComputedAttr {
 /// Errors surface span-precise diagnostics on:
 /// - The `stored` keyword (rejected with a deferral message).
 /// - Empty `sql = ""` (silent-no-op surface; rejected at parse time).
+/// - A parameter token such as `$1` in the SQL, outside strings, comments
+///   and names.
 /// - Unknown keys inside `#[computed(...)]` (e.g. `index = ...`).
 /// - The bare `#[computed]` form (without the required `sql = "..."`).
 /// - A field with both `#[computed(...)]` and `#[field(...)]`
@@ -156,6 +157,16 @@ fn parse_computed_args(
                         "`sql = \"\"` is empty — either provide a non-empty \
                          SQL expression or remove the `#[computed(...)]` \
                          attribute",
+                    ));
+                }
+                if super::derived::contains_unquoted_dollar_digit(&value) {
+                    return Err(syn::Error::new_spanned(
+                        lit_str,
+                        "computed `sql` contains a `$N` parameter token — a computed \
+                         expression has no parameters of its own, so `$1` would read a \
+                         value bound by the surrounding query. To use a value, combine it \
+                         where the field is used, with `Expr::literal(...)`. To write the \
+                         text `$1`, quote it as a string literal: `'$1'`",
                     ));
                 }
                 if sql.is_some() {
@@ -448,6 +459,34 @@ mod tests {
         });
         let err = parse_computed_attrs(&s).expect_err("empty sql rejected");
         assert!(err.to_string().contains("empty"));
+    }
+
+    /// A computed expression has no parameters of its own.
+    #[test]
+    fn rejects_parameter_token_in_computed_sql() {
+        let s = parse_struct(quote! {
+            struct Vehicle {
+                #[computed(sql = "base_price * $1")]
+                pub scaled_price: f64,
+            }
+        });
+        let err = parse_computed_attrs(&s).expect_err("parameter token rejected");
+        assert!(err.to_string().contains("parameter token"));
+    }
+
+    /// Dollar signs in names and strings are ordinary SQL text.
+    #[test]
+    fn accepts_dollar_digits_in_computed_names_and_text() {
+        let s = parse_struct(quote! {
+            struct Vehicle {
+                #[computed(sql = "(SELECT s.rank FROM tenant$1.settings s)")]
+                pub tenant_rank: i64,
+                #[computed(sql = "code || '$1'")]
+                pub label: String,
+            }
+        });
+        let parsed = parse_computed_attrs(&s).expect("ok");
+        assert_eq!(parsed.len(), 2);
     }
 
     /// Bare `#[computed]` without the `sql = "..."` payload rejected.

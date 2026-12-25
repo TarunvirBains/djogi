@@ -57,18 +57,12 @@ pub(crate) enum ExprNode {
     /// not re-validate; the seal is on the constructor.
     Field { column: &'static str },
 
-    /// Raw SQL fragment — 2 carve-out for the
-    /// `#[computed(sql = "...")]` field surface.
+    /// Raw SQL fragment for the `#[computed(sql = "...")]` field surface.
     /// The fragment is a `&'static str` baked at macro expansion time
-    /// from the user-authored SQL expression. The macro does NOT parse
-    /// the fragment (per the lens, plan §7 #6 resolved 2026-05-03
-    /// shipping a tiny in-house SQL parser introduces a
-    /// Rust-vs-Postgres parse-divergence surface that is hard to test
-    /// exhaustively); it does run a token-level validation pass
-    /// confirming that every `\w+`-shaped token resolves to a declared
-    /// struct field on the model and that operators come from an
-    /// explicit allowlist. Anything outside the allowlist surfaces as
-    /// a span-precise compile error.
+    /// from the user-authored SQL expression. The macro does not parse
+    /// it: it refuses empty text and parameter tokens such as `$1`, and
+    /// checks neither column names nor operators. A misspelled column
+    /// surfaces as a PostgreSQL error at query time.
     /// Emitter wraps the fragment in outer parens at every emission
     /// site for operator-precedence stability under further
     /// composition (the same pattern as

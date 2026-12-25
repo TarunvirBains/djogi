@@ -32,6 +32,7 @@
 //! `#[djogi_test(sync_models = [...])]` and goes through the typed
 //! surface (`Model::create`, `VisageQuerySet`); no `raw_*` escapes.
 
+use djogi::expr::Expr;
 use djogi::prelude::*;
 use djogi::testing::{DerivedParityError, assert_derived_parity_fetched};
 
@@ -389,4 +390,69 @@ fn djogi_visage_model_assoc_recovers_source_table() {
     accepts::<ConsignmentPublic>();
     accepts::<ConsignmentAdmin>();
     accepts::<ConsignmentExport>();
+}
+
+/// Attribute SQL that ends in a `--` comment. The expression is wrapped in
+/// parentheses in the query, and the comment must not take the closing one
+/// with it.
+#[model(table = "visage_derived_projection_parcels")]
+#[derive(Model, Debug, Clone)]
+#[derived(
+    name   = label,
+    ty     = String,
+    scopes = [public],
+    sql    = "code -- shown as stored",
+    rust   = "model.code.clone()",
+)]
+pub struct Parcel {
+    #[field(expose(public))]
+    pub code: String,
+    pub weight: i64,
+    #[computed(sql = "weight * 2 -- doubled")]
+    pub doubled_weight: i64,
+}
+
+async fn create_parcel(ctx: &mut DjogiContext) -> Parcel {
+    Parcel::create(
+        ctx,
+        Parcel {
+            code: "P-1".to_string(),
+            weight: 21,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create parcel")
+}
+
+#[djogi::djogi_test(sync_models = [Parcel])]
+async fn derived_sql_may_end_in_a_line_comment(mut ctx: DjogiContext) {
+    let parcel = create_parcel(&mut ctx).await;
+
+    let fetched = ParcelPublic::filter(|f| f.id().eq(parcel.id))
+        .fetch_one(&mut ctx)
+        .await
+        .expect("fetch a derived expression that ends in a comment");
+
+    assert_eq!(fetched.label, "P-1");
+}
+
+#[djogi::djogi_test(sync_models = [Parcel])]
+async fn computed_sql_may_end_in_a_line_comment(mut ctx: DjogiContext) {
+    let parcel = create_parcel(&mut ctx).await;
+
+    let found = Parcel::objects()
+        .filter_expr(|_| {
+            Parcel::computed()
+                .doubled_weight()
+                .eq(Expr::literal(42_i64))
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("filter on a computed expression that ends in a comment");
+
+    assert_eq!(
+        found.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![parcel.id]
+    );
 }

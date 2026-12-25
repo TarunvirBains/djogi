@@ -1114,6 +1114,29 @@ pub(crate) fn projection_entries(ctx: &VisageEmitContext<'_>) -> Vec<(String, bo
     out
 }
 
+/// Render the SELECT list for `entries`, as returned by
+/// [`projection_entries`]. Column entries pass through verbatim; derived
+/// entries render as `(<sql>) AS <alias>`, with a line break before the
+/// closing parenthesis so that a `--` comment at the end of the SQL cannot
+/// swallow it.
+pub(crate) fn render_projection_list(entries: &[(String, bool, String)]) -> String {
+    let mut projection_list = String::new();
+    for (i, (name, is_derived, payload)) in entries.iter().enumerate() {
+        if i > 0 {
+            projection_list.push_str(", ");
+        }
+        if *is_derived {
+            projection_list.push('(');
+            projection_list.push_str(payload);
+            projection_list.push_str("\n) AS ");
+            projection_list.push_str(name);
+        } else {
+            projection_list.push_str(name);
+        }
+    }
+    projection_list
+}
+
 /// Emit the per-visage `DjogiVisage` trait impl, when the projection
 /// has a flat (non-relation-embed) shape. Relation-embed visages skip
 /// the impl — their SELECT path is unsupported, so the trait constants
@@ -1160,23 +1183,7 @@ fn emit_djogi_visage_impl(
         })
         .collect();
 
-    // `PROJECTION_LIST` — rendered comma-joined SELECT-list string.
-    // Column entries pass through verbatim; derived entries render as
-    // `(<sql>) AS <alias>`.
-    let mut projection_list = String::new();
-    for (i, (name, is_derived, payload)) in entries.iter().enumerate() {
-        if i > 0 {
-            projection_list.push_str(", ");
-        }
-        if *is_derived {
-            projection_list.push('(');
-            projection_list.push_str(payload);
-            projection_list.push_str(") AS ");
-            projection_list.push_str(name);
-        } else {
-            projection_list.push_str(name);
-        }
-    }
+    let projection_list = render_projection_list(&entries);
 
     let source = ctx.source;
     quote! {

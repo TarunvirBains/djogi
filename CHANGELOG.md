@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.21] - 2026-12-25
+
+### Breaking
+
+- `#[computed(sql = "...")]` refuses a parameter token such as `$1` at compile
+  time. It previously read whichever value the surrounding query bound first.
+  To use a value, combine it where the field is used, with `Expr::literal(...)`.
+  To write the text `$1`, quote it: `'$1'` (#605).
+
+### Fixed
+
+- Combining queries no longer changes text that looks like a bind placeholder.
+  In CTEs, lateral joins, set operations and `as_mvt` / `as_geobuf`, a proxy
+  default filter on the text `$10.00` could filter on `$11.00`, and computed
+  SQL naming a schema such as `tenant$1` could read `tenant$2`. Numbers above
+  4294967295 caused a panic (#605).
+- `#[derived(sql = "...")]` accepts names that contain a dollar sign, such as
+  `tenant$1.settings`, and text such as `$1` inside an escape string or a nested
+  comment. A parameter after an escape string is no longer missed (#605).
+- The `#[derived]` checks for `;`, leading keywords, aggregates and windows no
+  longer lose text after a name such as `a$b$`, or after a `--` comment ended by
+  a carriage return. The `;` and aggregate checks also read escape strings.
+- `#[computed]` and `#[derived]` SQL may end in a `--` comment. The comment
+  used to swallow the closing parenthesis, so the query failed with a syntax
+  error. The closing parenthesis now starts a new line, which shows in the SQL
+  text of queries that use these expressions (#605).
+
 ## [0.1.0-alpha.20] - 2026-12-24
 
 ### Fixed
@@ -822,7 +849,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.20...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.21...HEAD
+[0.1.0-alpha.21]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.21
 [0.1.0-alpha.20]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.20
 [0.1.0-alpha.19]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.19
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18

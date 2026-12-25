@@ -1,0 +1,7 @@
+error: computed `sql` contains a `$N` parameter token — a computed expression has no parameters of its own, so `$1` would read a value bound by the surrounding query. To use a value, combine it where the field is used, with `Expr::literal(...)`. To write the text `$1`, quote it as a string literal: `'$1'`
+  --> $DIR/computed_sql_parameter_token.rs:12:22
+   |
+12 |     #[computed(sql = "base_price * $1")]
+   |                      ^^^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error

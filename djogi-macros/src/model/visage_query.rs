@@ -33,7 +33,7 @@
 use crate::model::attrs::{FieldAttrs, PkStrategy};
 use crate::model::protected::PerScopeCodecEntry;
 use crate::model::visage_ctx::{ScopeMembership, VisageEmitContext, classify_field_for_scope};
-use crate::model::visages::projection_entries;
+use crate::model::visages::{projection_entries, render_projection_list};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Ident;
@@ -108,24 +108,10 @@ pub fn expand(ctx: &VisageEmitContext<'_>) -> TokenStream {
     // column name at position `i`, so the alias is what to emit.
     let columns: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
 
-    // PROJECTION_LIST — the full comma-joined SELECT-list string with
-    // derived entries rendered as `(<sql>) AS <alias>`. This becomes
-    // the queryset's `projection_list: &'static str`, spliced into
+    // PROJECTION_LIST — the full comma-joined SELECT-list string. This
+    // becomes the queryset's `projection_list: &'static str`, spliced into
     // the SELECT slot at query time without a runtime walk.
-    let mut projection_list = String::new();
-    for (i, (name, is_derived, payload)) in entries.iter().enumerate() {
-        if i > 0 {
-            projection_list.push_str(", ");
-        }
-        if *is_derived {
-            projection_list.push('(');
-            projection_list.push_str(payload);
-            projection_list.push_str(") AS ");
-            projection_list.push_str(name);
-        } else {
-            projection_list.push_str(name);
-        }
-    }
+    let projection_list = render_projection_list(&entries);
 
     let columns_lit: Vec<TokenStream> = columns.iter().map(|c| quote! { #c }).collect();
     let projection_list_lit = &projection_list;
