@@ -1484,10 +1484,17 @@ pub fn diff_bucket_maps(
                 // change, `renamed_from` resolved, reaches this delta, and
                 // an encrypted column whose identity a rename (of the column
                 // or of the owning model) would change is refused.
-                if let (Some(from), Some(to)) = (
-                    before.get(src_bucket).and_then(|s| s.models.get(model)),
-                    after.get(dest_bucket).and_then(|s| s.models.get(model)),
-                ) {
+                // Where the destination's snapshot already lists the table,
+                // the move was applied before, `diff_schemas` above diffed
+                // that current copy, and the source's copy is stale:
+                // diffing it too would compose applied changes again and
+                // new ones twice.
+                if !b.models.contains_key(model)
+                    && let (Some(from), Some(to)) = (
+                        before.get(src_bucket).and_then(|s| s.models.get(model)),
+                        after.get(dest_bucket).and_then(|s| s.models.get(model)),
+                    )
+                {
                     diff_moved_table(from, to, &mut delta.operations);
                 }
             }
@@ -5807,6 +5814,83 @@ mod tests {
             delta.operations
         );
         assert!(unsupported_reason(&delta).is_none());
+    }
+
+    /// A copy of `schema` whose `vault` table has one more nullable column.
+    fn with_added_column(
+        schema: &crate::migrate::schema::AppliedSchema,
+        name: &str,
+    ) -> crate::migrate::schema::AppliedSchema {
+        let mut schema = schema.clone();
+        let table = schema.models.get_mut("vault").unwrap();
+        let mut column = table.columns[0].clone();
+        column.name = name.to_string();
+        column.default_sql = None;
+        column.sql_type = "TEXT".to_string();
+        column.nullable = true;
+        table.columns.push(column);
+        schema
+    }
+
+    /// Applying a move updates only the snapshot of the app the model joined,
+    /// so both snapshots list the table until the old one is edited. The
+    /// copy in the new app is the current one: a later change is composed
+    /// once, and the change applied with the move is not composed again.
+    #[test]
+    fn an_applied_move_is_diffed_against_the_new_apps_snapshot_only() {
+        let identity = Some(("Secret", "token"));
+        let stale = with_identity(build_codec_table("BYTEA", Some("aes256_gcm_v1")), identity);
+        let current = with_added_column(&stale, "note");
+        let (mut before, after) =
+            moved_maps(stale.clone(), with_added_column(&current, "nickname"));
+        let payments = after.keys().next().unwrap().clone();
+        before.insert(payments.clone(), current.clone());
+
+        let added = |after: &BTreeMap<BucketKey, crate::migrate::schema::AppliedSchema>| {
+            diff_bucket_maps(&before, after)
+                .expect("differ")
+                .into_iter()
+                .find(|delta| delta.bucket == payments)
+                .expect("destination delta")
+                .operations
+                .into_iter()
+                .filter_map(|op| match op {
+                    SchemaOperation::AddColumn { column, .. } => Some(column.name),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(added(&after), ["nickname"]);
+        let (_, unchanged) = moved_maps(stale, current);
+        assert!(
+            added(&unchanged).is_empty(),
+            "nothing changed since the move"
+        );
+    }
+
+    /// A primary key change made together with the move reaches the new app's
+    /// delta, where the check that a primary key change composes alone sees it.
+    #[test]
+    fn a_moved_tables_primary_key_change_reaches_the_delta() {
+        let before = build_codec_table("BYTEA", None);
+        let mut after = before.clone();
+        let table = after.models.get_mut("vault").unwrap();
+        assert_eq!(table.primary_key.kind, PkKindSchema::HeerId);
+        table.primary_key.kind = PkKindSchema::HeerIdRecencyBiased;
+        let delta = moved_delta(before, after);
+        assert!(
+            matches!(delta.classification, Classification::PkTypeFlip { .. }),
+            "{:?}",
+            delta.classification
+        );
+        let refusal = crate::migrate::pk_flip::refuse_flip_with_other_operations(&delta)
+            .expect_err("the move is another operation");
+        assert!(
+            refusal
+                .to_string()
+                .contains("MoveModelBetweenApps vault (billing -> payments)"),
+            "{refusal}"
+        );
     }
 
     #[test]
