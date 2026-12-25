@@ -544,10 +544,10 @@ jobs:
         # `outbox` and `notify`, so encrypted events models run with the
         # outbox worker and the notification hook compiled in. Pool startup
         # validates the codec key ring before any test body runs, so the step
-        # supplies a fixed test-only ring entry; it is not a production secret.
-        env:
-          DJOGI_FIELD_CODEC_KEY_0: "0000000000000000000000000000000000000000000000000000000000000001"
+        # sets a fixed test-only ring entry: the number one as 64 hex digits.
         run: |
+          DJOGI_FIELD_CODEC_KEY_0="$(printf '%064x' 1)"
+          export DJOGI_FIELD_CODEC_KEY_0
           cargo test -p djogi --features aes-codec,testing,outbox,notify --lib field_codec
           cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_roundtrip
           cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_transfers

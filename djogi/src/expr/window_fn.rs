@@ -1247,26 +1247,10 @@ mod qualify_alias_tests {
         }
     }
 
-    /// `l_` and 61 bytes: what PostgreSQL keeps of `l_` and a 62-byte
-    /// column name.
-    const TRUNCATED_L: &str = concat!(
-        "l_",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    );
-    const TRUNCATED_L_UPPER: &str = concat!(
-        "L_",
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    );
-    const TRUNCATED_R: &str = concat!(
-        "r_",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    );
-    /// 63 bytes that differ from the truncated `l_` alias in the last one.
-    const NEAR_MISS_L: &str = concat!(
-        "l_",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "b"
-    );
+    /// `prefix` and `fill` as one alias.
+    fn long_alias(prefix: &str, fill: &str) -> &'static str {
+        format!("{prefix}{fill}").leak()
+    }
 
     /// A pair side renders a 62-byte column as a 64-byte alias, which
     /// PostgreSQL truncates to 63 bytes; a qualify alias equal to the
@@ -1275,7 +1259,13 @@ mod qualify_alias_tests {
     fn a_qualify_alias_matching_a_truncated_pair_column_is_refused() {
         let column = "a".repeat(62);
         let columns = [column.as_str()];
-        for alias in [TRUNCATED_L, TRUNCATED_L_UPPER] {
+        // PostgreSQL keeps the prefix and 61 bytes of the column name.
+        let truncated_l = long_alias("l_", &"a".repeat(61));
+        let truncated_l_upper = long_alias("L_", &"A".repeat(61));
+        let truncated_r = long_alias("r_", &"a".repeat(61));
+        // 63 bytes that differ from the truncated `l_` alias in the last one.
+        let near_miss_l = long_alias("l_", &("a".repeat(60) + "b"));
+        for alias in [truncated_l, truncated_l_upper] {
             assert!(
                 rank_lte(alias)
                     .check_alias_names_no_column("l_", &columns)
@@ -1284,17 +1274,17 @@ mod qualify_alias_tests {
             );
         }
         assert!(
-            rank_lte(TRUNCATED_R)
+            rank_lte(truncated_r)
                 .check_alias_names_no_column("r_", &columns)
                 .is_err()
         );
         assert!(
-            rank_lte(TRUNCATED_R)
+            rank_lte(truncated_r)
                 .check_alias_names_no_column("l_", &columns)
                 .is_ok()
         );
         assert!(
-            rank_lte(NEAR_MISS_L)
+            rank_lte(near_miss_l)
                 .check_alias_names_no_column("l_", &columns)
                 .is_ok()
         );

@@ -665,8 +665,10 @@ mod ring_isolation_tests {
     use super::*;
     use std::ffi::OsStr;
 
-    const KEY_0: &str = "0000000000000000000000000000000000000000000000000000000000000001";
-    const KEY_1: &str = "0000000000000000000000000000000000000000000000000000000000000002";
+    /// The test key of value `n`, as the 64 hex digits a ring entry holds.
+    fn key(n: u8) -> String {
+        format!("{n:064x}")
+    }
 
     /// Names the scenario a child process runs.
     const SCENARIO_ENV: &str = "DJOGI_RING_ISOLATION_SCENARIO";
@@ -817,17 +819,17 @@ mod ring_isolation_tests {
 
     #[test]
     fn ring_loading_one_key_active_index_zero() {
-        run_isolated("one_key", &[(0, KEY_0)], &[]);
+        run_isolated("one_key", &[(0, &key(1))], &[]);
     }
 
     #[test]
     fn ring_loading_two_keys_active_index_one_and_entries_do_not_interfere() {
-        run_isolated("two_keys", &[(0, KEY_0), (1, KEY_1)], &[]);
+        run_isolated("two_keys", &[(0, &key(1)), (1, &key(2))], &[]);
     }
 
     #[test]
     fn key_rotation_keeps_old_values_decryptable_across_restarts() {
-        let before = run_isolated("rotation_encode", &[(0, KEY_0)], &[]);
+        let before = run_isolated("rotation_encode", &[(0, &key(1))], &[]);
         // libtest may print the test's name on the same line first.
         let blob = before
             .lines()
@@ -836,14 +838,14 @@ mod ring_isolation_tests {
             .expect("the child printed its blob");
         run_isolated(
             "rotation_decode",
-            &[(0, KEY_0), (1, KEY_1)],
+            &[(0, &key(1)), (1, &key(2))],
             &[(BLOB_ENV, blob.as_ref())],
         );
     }
 
     #[test]
     fn the_cached_ring_ignores_later_environment_changes() {
-        run_isolated("immutability", &[(0, KEY_0)], &[]);
+        run_isolated("immutability", &[(0, &key(1))], &[]);
     }
 
     #[test]
@@ -853,7 +855,7 @@ mod ring_isolation_tests {
 
     #[test]
     fn ring_gap_is_reported_at_the_missing_index() {
-        run_isolated("gap", &[(0, KEY_0), (2, KEY_1)], &[]);
+        run_isolated("gap", &[(0, &key(1)), (2, &key(2))], &[]);
     }
 
     #[test]
@@ -870,7 +872,7 @@ mod ring_isolation_tests {
         use std::os::unix::ffi::OsStrExt as _;
         run_isolated(
             "not_unicode",
-            &[(0, KEY_0)],
+            &[(0, &key(1))],
             &[(
                 "DJOGI_FIELD_CODEC_KEY_1",
                 OsStr::from_bytes(b"canary-\xff-key"),
@@ -880,7 +882,7 @@ mod ring_isolation_tests {
 
     #[test]
     fn missing_base_key_is_a_gap_at_index_zero() {
-        run_isolated("base_missing", &[(1, KEY_1)], &[]);
+        run_isolated("base_missing", &[(1, &key(2))], &[]);
     }
 
     /// An authenticated ciphertext whose plaintext is not UTF-8 fails to
@@ -889,28 +891,25 @@ mod ring_isolation_tests {
     #[test]
     fn authenticated_invalid_utf8_reports_no_plaintext() {
         use std::error::Error as _;
-        test_with_codec_ring(
-            &["000000000000000000000000000000000000000000000000000000000000000a"],
-            || {
-                let mut plaintext = b"canary-plaintext-".to_vec();
-                plaintext.push(0xff);
-                let stored = encrypt_bytes("Vault", "token", &plaintext).expect("encrypt");
-                let err = <Aes256GcmV1 as FieldCodec>::decode("Vault", "token", &stored)
-                    .expect_err("invalid UTF-8 must not decode");
-                let mut text = format!("{err} {err:?}");
-                let mut source = err.source();
-                while let Some(inner) = source {
-                    text.push_str(&format!(" {inner} {inner:?}"));
-                    source = inner.source();
-                }
-                assert!(!text.contains("canary"), "the error carries the plaintext");
-                // 'c' = 0x63 = 99, as a byte list would print it.
-                assert!(
-                    !text.contains("99"),
-                    "the error carries the plaintext's bytes"
-                );
-                assert!(matches!(err, CodecError::InvalidUtf8 { valid_up_to: 17 }));
-            },
-        );
+        test_with_codec_ring(&[&key(10)], || {
+            let mut plaintext = b"canary-plaintext-".to_vec();
+            plaintext.push(0xff);
+            let stored = encrypt_bytes("Vault", "token", &plaintext).expect("encrypt");
+            let err = <Aes256GcmV1 as FieldCodec>::decode("Vault", "token", &stored)
+                .expect_err("invalid UTF-8 must not decode");
+            let mut text = format!("{err} {err:?}");
+            let mut source = err.source();
+            while let Some(inner) = source {
+                text.push_str(&format!(" {inner} {inner:?}"));
+                source = inner.source();
+            }
+            assert!(!text.contains("canary"), "the error carries the plaintext");
+            // 'c' = 0x63 = 99, as a byte list would print it.
+            assert!(
+                !text.contains("99"),
+                "the error carries the plaintext's bytes"
+            );
+            assert!(matches!(err, CodecError::InvalidUtf8 { valid_up_to: 17 }));
+        });
     }
 }

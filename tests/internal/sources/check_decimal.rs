@@ -168,7 +168,7 @@ async fn decimal_check_rejects_scale_above_28(mut ctx: djogi::DjogiContext) {
 
 #[djogi::djogi_test(sync_models = [DecimalRow])]
 async fn decimal_check_rejects_coefficient_above_2pow96(mut ctx: djogi::DjogiContext) {
-    // Raw NUMERIC literal with 30 integer digits — coefficient is
+    // Raw NUMERIC literal with 30 integer digits, `1e29` — coefficient is
     // 100_000_000_000_000_000_000_000_000_000 (10^29), which exceeds
     // 2^96 - 1 = 79_228_162_514_264_337_593_543_950_335 (29 digits).
     // rust_decimal cannot construct this value (mantissa overflow);
@@ -178,7 +178,7 @@ async fn decimal_check_rejects_coefficient_above_2pow96(mut ctx: djogi::DjogiCon
     let err = ctx
         .raw_execute(
             "INSERT INTO decimal_rows (amount, label) \
-             VALUES (NUMERIC '100000000000000000000000000000', 'oob-mag')",
+             VALUES (NUMERIC '1e29', 'oob-mag')",
             &[],
         )
         .await
