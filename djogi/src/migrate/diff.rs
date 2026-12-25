@@ -2087,13 +2087,14 @@ fn outdated_entry_refusal(
         return None;
     }
 
-    let identity_change = target.columns.iter().find_map(|after| {
-        let before = from.columns.iter().find(|c| c.name == after.name)?;
-        // An entry written before identities were recorded contradicts
-        // nothing; the destination's own entry decides.
-        before.codec_identity.as_ref()?;
-        encrypted_identity_refusal(table, before, after)
-    });
+    // An entry written before identities were recorded contradicts nothing.
+    let identity_change = |entry: &TableSchema| {
+        target.columns.iter().find_map(|after| {
+            let before = entry.columns.iter().find(|c| c.name == after.name)?;
+            before.codec_identity.as_ref()?;
+            encrypted_identity_refusal(table, before, after)
+        })
+    };
     let arrived_from =
         |entry: &TableSchema, app: &str| entry.moved_from_app.as_deref() == Some(app);
     let dest_records_move = arrived_from(current, &src_bucket.app);
@@ -2108,36 +2109,36 @@ fn outdated_entry_refusal(
     let entries = format!(
         "the entries of `{table}`, its `{table}_outbox` table if it has one, and their indexes"
     );
-    let mut reason = if !dest_records_move {
-        format!(
+    if !dest_records_move {
+        let mut reason = format!(
             "table `{table}` moves from `{src_file}`, but `{dest_file}` lists it too and \
              describes it differently. `{dest_file}` is out of date: it was not updated when \
              the table last changed. Replace {entries} in `{dest_file}` with those in \
              `{src_file}`, delete them from `{src_file}`, and compose again."
-        )
-    } else if source_records_move {
-        format!(
+        );
+        if let Some(change) = identity_change(from) {
+            reason.push_str(" Compose will then refuse another change as well: ");
+            reason.push_str(&change);
+        }
+        return Some(reason);
+    }
+    if source_records_move {
+        return Some(format!(
             "table `{table}` is listed in both `{src_file}` and `{dest_file}`, which describe \
              it differently, and each records that it came from the other app, so neither is \
              known to be current. Compare both with the database: keep {entries} that match \
              it in `{dest_file}`, delete them from `{src_file}`, and compose again."
-        )
-    } else if identity_change.is_some() {
-        format!(
-            "table `{table}` was already moved to `{dest_file}`, but `{src_file}` still lists \
-             it, with another identity for an encrypted column. `{src_file}` is out of date. \
-             Delete {entries} from it, and compose again."
-        )
-    } else {
-        return None;
-    };
-    if let Some(change) = identity_change {
-        reason.push_str(" The entry in `");
-        reason.push_str(&src_file);
-        reason.push_str("` would also refuse this change by itself: ");
-        reason.push_str(&change);
+        ));
     }
-    Some(reason)
+    // Where the destination's own entry has the same objection, the model
+    // changed after the move and the diff already refuses that.
+    let change = identity_change(from).filter(|_| identity_change(current).is_none())?;
+    Some(format!(
+        "table `{table}` was already moved to `{dest_file}`, but `{src_file}` still lists it, \
+         with another identity for an encrypted column. `{src_file}` is out of date. Check \
+         that the stored values decrypt with the model as it is now, delete {entries} from \
+         `{src_file}`, and compose again. Compared with that file, {change}"
+    ))
 }
 
 /// What a snapshot's entry for a table says about the table itself: the entry
@@ -6115,11 +6116,34 @@ mod tests {
         let reason = unsupported_reason(&refused).expect("the identities disagree");
         for part in [
             "`migrations/main/billing/schema_snapshot.json` is out of date",
-            "Delete",
+            "delete the entries of `vault`",
             "(`Secret`, `token`) to (`Vault`, `token`)",
         ] {
             assert!(reason.contains(part), "missing {part:?} in {reason}");
         }
+
+        // Renaming the model afterwards is refused for what it is. The two
+        // entries agree on the identity, so the leftover one is not blamed.
+        let (mut before, applied) = moved_maps(
+            with_identity(table(), Some(("Secret", "token"))),
+            with_added_column(&with_identity(table(), Some(("Secret", "token"))), "note"),
+        );
+        before.extend(applied);
+        let (_, renamed) = moved_maps(
+            table(),
+            with_added_column(&with_identity(table(), Some(("Vault", "token"))), "note"),
+        );
+        let model_renamed = diff_bucket_maps(&before, &renamed)
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket.app == "payments")
+            .expect("destination delta");
+        let reason = unsupported_reason(&model_renamed).expect("the identity changes");
+        assert!(!reason.contains("out of date"), "{reason}");
+        assert!(
+            reason.contains("(`Secret`, `token`) to (`Vault`, `token`)"),
+            "{reason}"
+        );
 
         // A file written before identities were recorded contradicts nothing.
         let unrecorded = delta(table());
