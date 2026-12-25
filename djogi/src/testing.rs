@@ -1013,7 +1013,7 @@ pub async fn cleanup_orphaned_test_databases(admin_url: &str) -> Result<Vec<Stri
             Err(e) => {
                 eprintln!(
                     "[djogi_test] WARNING: failed to drop orphaned test database \
-                     \"{datname}\": {e}"
+                     {datname:?}: {e}"
                 );
             }
         }
