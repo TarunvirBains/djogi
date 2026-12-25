@@ -9258,6 +9258,90 @@ mod tests {
         cleanup_workspace(&work);
     }
 
+    /// A model moved from `billing` to `catalog` and back: `billing` still
+    /// lists the table as it was before the first move. Compose refuses, and
+    /// composes once the entries are edited as the refusal says.
+    #[test]
+    fn moving_a_model_back_needs_the_outdated_snapshot_edited() {
+        let bucket = |app: &str| BucketKey {
+            database: "main".into(),
+            app: app.into(),
+        };
+        let table =
+            |app: &str, name: &str, comment: Option<&str>, moved_from: Option<&str>| TableSchema {
+                app: Some(app.to_string()),
+                moved_from_app: moved_from.map(str::to_string),
+                table_comment: comment.map(str::to_string),
+                ..flip_table(name, PkKindSchema::HeerId)
+            };
+        let state = |billing: Vec<TableSchema>, catalog: Vec<TableSchema>| {
+            BTreeMap::from([
+                (
+                    bucket("billing"),
+                    flip_schema(&bucket("billing"), billing, Vec::new()),
+                ),
+                (
+                    bucket("catalog"),
+                    flip_schema(&bucket("catalog"), catalog, Vec::new()),
+                ),
+            ])
+        };
+        let app = |label: &str| AppLifecycle {
+            label: label.to_string(),
+            database: "main".to_string(),
+            renamed_from: None,
+            tombstone: false,
+        };
+        let apps = [app("billing"), app("catalog")];
+        let shelves = || table("catalog", "shelves", None, None);
+        let comment = Some("set after the first move");
+        let models = state(
+            vec![table("billing", "authors", comment, Some("catalog"))],
+            vec![shelves()],
+        );
+        let outdated = state(
+            vec![table("billing", "authors", None, None)],
+            vec![
+                shelves(),
+                table("catalog", "authors", comment, Some("billing")),
+            ],
+        );
+
+        let work = temp_workspace("move-back-outdated");
+        let guard = lock_for(&work);
+        let err = compose(compose_request(
+            &work, &guard, &models, &outdated, &apps, "back", true,
+        ))
+        .expect_err("the destination's entry is outdated");
+        match err {
+            ComposeError::UnsupportedDelta { bucket, reason } => {
+                assert_eq!(bucket.app, "billing");
+                assert!(
+                    reason
+                        .contains("`migrations/main/billing/schema_snapshot.json` is out of date"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected UnsupportedDelta, got {other}"),
+        }
+
+        // As advised: the current entry replaces the outdated one and leaves
+        // the other file. The table itself does not change.
+        let edited = state(
+            vec![table("billing", "authors", comment, Some("billing"))],
+            vec![shelves()],
+        );
+        let report = compose(compose_request(
+            &work, &guard, &models, &edited, &apps, "back", true,
+        ));
+        assert!(
+            matches!(report, Err(ComposeError::NothingToCompose)),
+            "no change is left to compose"
+        );
+        drop(guard);
+        cleanup_workspace(&work);
+    }
+
     #[test]
     fn primary_key_change_after_an_applied_model_move_needs_the_old_snapshot_edited() {
         let table =

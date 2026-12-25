@@ -681,6 +681,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   omitted from plaintext columns, so their serialized form is unchanged
   (#514).
 
+- A model moved to another app and back was diffed against the entry the
+  first move left behind in the old app's snapshot: compose added an applied
+  column again, lost a column's drop, and could miss that the stored values
+  of an encrypted column use another identity. Compose now refuses when both
+  snapshots list the table, describe it differently and the entry of the app
+  it joins does not record the move, and names the outdated file and the
+  entries to replace or delete. It also refuses while the entry of the app
+  the model left records another identity for an encrypted column (#514,
+  #652).
+
 - Test support: `djogi::testing::stored_ciphertext_for_test` reads the stored
   bytes of an encrypted column without decoding them, so tests can
   authenticate ciphertext under the expected identity without declaring a

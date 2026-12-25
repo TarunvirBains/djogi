@@ -1485,17 +1485,26 @@ pub fn diff_bucket_maps(
                 // an encrypted column whose identity a rename (of the column
                 // or of the owning model) would change is refused.
                 // Where the destination's snapshot already lists the table,
-                // the move was applied before, `diff_schemas` above diffed
-                // that current copy, and the source's copy is stale:
-                // diffing it too would compose applied changes again and
-                // new ones twice.
-                if !b.models.contains_key(model)
-                    && let (Some(from), Some(to)) = (
-                        before.get(src_bucket).and_then(|s| s.models.get(model)),
-                        after.get(dest_bucket).and_then(|s| s.models.get(model)),
-                    )
+                // `diff_schemas` above diffed that entry. It is the current
+                // one when it records this move, and the source's is then
+                // left over: diffing it too would compose applied changes
+                // again and new ones twice. Any other pair of entries that
+                // disagree is refused, because the one that was diffed may
+                // be out of date.
+                if let (Some(source), Some(to)) = (
+                    before.get(src_bucket),
+                    after.get(dest_bucket).and_then(|s| s.models.get(model)),
+                ) && let Some(from) = source.models.get(model)
                 {
-                    diff_moved_table(from, to, &mut delta.operations);
+                    if !b.models.contains_key(model) {
+                        diff_moved_table(from, to, &mut delta.operations);
+                    } else if let Some(reason) =
+                        outdated_entry_refusal((src_bucket, source), (dest_bucket, b), to)
+                    {
+                        delta
+                            .operations
+                            .insert(0, SchemaOperation::Unsupported { reason });
+                    }
                 }
             }
         }
@@ -2049,6 +2058,111 @@ fn diff_moved_table(before: &TableSchema, after: &TableSchema, ops: &mut Vec<Sch
     diff_pk_in_table(before, after, &column_renames, ops);
     diff_exclusion_constraints_in_table(before, after, ops);
     diff_table_metadata_in_table(before, after, ops);
+}
+
+/// The refusal for a moved table that the snapshots of both apps list when
+/// diffing the destination's entry may be wrong; `None` when it is safe.
+///
+/// Applying a move updates only the snapshot of the app the model joined, so
+/// the other app's file goes on listing the table (#652). After a move and a
+/// move back, the entry left over is the destination's own, and a diff
+/// against it composes applied changes again, loses drops, and can miss that
+/// the stored values of an encrypted column use another identity.
+///
+/// Entries that describe the same table are interchangeable. Otherwise the
+/// destination's entry is trusted only when it records that the table came
+/// from `source` while `source`'s does not claim the reverse. Even then the
+/// source's entry must not record another identity for an encrypted column
+/// than `target` uses, since a wrong identity cannot be repaired from the
+/// data.
+fn outdated_entry_refusal(
+    (src_bucket, source): (&BucketKey, &AppliedSchema),
+    (dest_bucket, dest): (&BucketKey, &AppliedSchema),
+    target: &TableSchema,
+) -> Option<String> {
+    let table = target.table.as_str();
+    let from = source.models.get(table)?;
+    let current = dest.models.get(table)?;
+    if entry_state(source, from) == entry_state(dest, current) {
+        return None;
+    }
+
+    let identity_change = target.columns.iter().find_map(|after| {
+        let before = from.columns.iter().find(|c| c.name == after.name)?;
+        // An entry written before identities were recorded contradicts
+        // nothing; the destination's own entry decides.
+        before.codec_identity.as_ref()?;
+        encrypted_identity_refusal(table, before, after)
+    });
+    let arrived_from =
+        |entry: &TableSchema, app: &str| entry.moved_from_app.as_deref() == Some(app);
+    let dest_records_move = arrived_from(current, &src_bucket.app);
+    let source_records_move = arrived_from(from, &dest_bucket.app);
+
+    let snapshot = |bucket: &BucketKey| {
+        super::target::snapshot_path(std::path::Path::new(""), bucket)
+            .display()
+            .to_string()
+    };
+    let (src_file, dest_file) = (snapshot(src_bucket), snapshot(dest_bucket));
+    let entries = format!(
+        "the entries of `{table}`, its `{table}_outbox` table if it has one, and their indexes"
+    );
+    let mut reason = if !dest_records_move {
+        format!(
+            "table `{table}` moves from `{src_file}`, but `{dest_file}` lists it too and \
+             describes it differently. `{dest_file}` is out of date: it was not updated when \
+             the table last changed. Replace {entries} in `{dest_file}` with those in \
+             `{src_file}`, delete them from `{src_file}`, and compose again."
+        )
+    } else if source_records_move {
+        format!(
+            "table `{table}` is listed in both `{src_file}` and `{dest_file}`, which describe \
+             it differently, and each records that it came from the other app, so neither is \
+             known to be current. Compare both with the database: keep {entries} that match \
+             it in `{dest_file}`, delete them from `{src_file}`, and compose again."
+        )
+    } else if identity_change.is_some() {
+        format!(
+            "table `{table}` was already moved to `{dest_file}`, but `{src_file}` still lists \
+             it, with another identity for an encrypted column. `{src_file}` is out of date. \
+             Delete {entries} from it, and compose again."
+        )
+    } else {
+        return None;
+    };
+    if let Some(change) = identity_change {
+        reason.push_str(" The entry in `");
+        reason.push_str(&src_file);
+        reason.push_str("` would also refuse this change by itself: ");
+        reason.push_str(&change);
+    }
+    Some(reason)
+}
+
+/// What a snapshot's entry for a table says about the table itself: the entry
+/// without its app, its move and rename annotations and its rationale, and
+/// the table's indexes in a fixed order.
+fn entry_state<'a>(
+    schema: &'a AppliedSchema,
+    entry: &TableSchema,
+) -> (TableSchema, Vec<&'a IndexSchema>) {
+    let mut table = entry.clone();
+    table.app = None;
+    table.moved_from_app = None;
+    table.renamed_from = None;
+    table.rationale = None;
+    for column in &mut table.columns {
+        column.renamed_from = None;
+        column.rationale = None;
+    }
+    let mut indexes: Vec<&IndexSchema> = schema
+        .indexes
+        .iter()
+        .filter(|index| index.table == entry.table)
+        .collect();
+    indexes.sort_by(|a, b| a.name.cmp(&b.name));
+    (table, indexes)
 }
 
 /// Detect changes to table-level DDL metadata between two snapshots of
@@ -5866,6 +5980,150 @@ mod tests {
             added(&unchanged).is_empty(),
             "nothing changed since the move"
         );
+    }
+
+    /// The deltas of moving `vault` back from `payments` to `billing`, whose
+    /// snapshot still holds `leftover` from before the first move while
+    /// `payments` holds `current`.
+    fn moved_back_delta(
+        leftover: &crate::migrate::schema::AppliedSchema,
+        current: &crate::migrate::schema::AppliedSchema,
+        target: &crate::migrate::schema::AppliedSchema,
+    ) -> SchemaDelta {
+        // The first move, applied: the new app's entry records its origin.
+        let (mut before, applied) = moved_maps(leftover.clone(), current.clone());
+        let billing = before.keys().next().unwrap().clone();
+        before.extend(applied);
+        let mut target = target.clone();
+        target.models.get_mut("vault").unwrap().moved_from_app = Some("payments".to_string());
+        diff_bucket_maps(&before, &BTreeMap::from([(billing.clone(), target)]))
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket == billing)
+            .expect("destination delta")
+    }
+
+    /// A model moved to another app and back finds its old entry in the
+    /// destination's snapshot. That entry is out of date, so diffing against
+    /// it would add an applied column again, lose a column's drop, or miss
+    /// that the stored values use another identity.
+    #[test]
+    fn moving_a_model_back_onto_an_outdated_entry_is_refused() {
+        let table = || build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        let leftover = with_identity(table(), Some(("Secret", "token")));
+        let with_note = with_added_column(&leftover, "note");
+        let re_encrypted = with_identity(table(), Some(("Vault", "token")));
+        for (case, current, target) in [
+            ("applied column", &with_note, &with_note),
+            ("dropped column", &with_note, &leftover),
+            ("other identity", &re_encrypted, &leftover),
+        ] {
+            let delta = moved_back_delta(&leftover, current, target);
+            let reason = unsupported_reason(&delta).unwrap_or_else(|| panic!("{case}: {delta:?}"));
+            for part in [
+                "`migrations/main/billing/schema_snapshot.json` is out of date",
+                "Replace",
+                "with those in `migrations/main/payments/schema_snapshot.json`",
+                "delete them from `migrations/main/payments/schema_snapshot.json`",
+            ] {
+                assert!(
+                    reason.contains(part),
+                    "{case}: missing {part:?} in {reason}"
+                );
+            }
+        }
+        let delta = moved_back_delta(&leftover, &re_encrypted, &leftover);
+        let reason = unsupported_reason(&delta).unwrap();
+        assert!(
+            reason.contains("(`Vault`, `token`) to (`Secret`, `token`)"),
+            "the identity change is named too: {reason}"
+        );
+
+        // Nothing changed since the first move: the entries describe the
+        // same table, so the old one is safe to diff against.
+        let delta = moved_back_delta(&leftover, &leftover, &with_note);
+        assert!(unsupported_reason(&delta).is_none(), "{delta:?}");
+    }
+
+    /// An index is part of what the two snapshots must agree on.
+    #[test]
+    fn moving_a_model_back_compares_the_tables_indexes() {
+        let leftover = build_codec_table("BYTEA", None);
+        let mut current = leftover.clone();
+        current.indexes.push(crate::migrate::schema::IndexSchema {
+            extension_dependency: None,
+            include: Vec::new(),
+            index_type: crate::migrate::schema::IndexTypeSchema::BTree,
+            kind: crate::migrate::schema::IndexKindSchema::NonUnique,
+            name: "vault_token_idx".to_string(),
+            nulls_not_distinct: false,
+            predicate: None,
+            requires_out_of_transaction: false,
+            table: "vault".to_string(),
+            target: crate::migrate::schema::IndexTargetSchema::Columns(Vec::new()),
+        });
+        let delta = moved_back_delta(&leftover, &current, &current);
+        let reason = unsupported_reason(&delta).expect("the index differs");
+        assert!(reason.contains("is out of date"), "{reason}");
+    }
+
+    /// When each entry records the other app as its origin, neither is known
+    /// to be current: the refusal names both files.
+    #[test]
+    fn entries_that_each_name_the_other_app_are_refused() {
+        let first = build_codec_table("BYTEA", None);
+        let second = with_added_column(&first, "note");
+        let (mut before, after) = moved_maps(first, second.clone());
+        for schema in before.values_mut() {
+            schema.models.get_mut("vault").unwrap().moved_from_app = Some("payments".to_string());
+        }
+        before.extend(after.clone());
+        let delta = diff_bucket_maps(&before, &after)
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket.app == "payments")
+            .expect("destination delta");
+        let reason = unsupported_reason(&delta).expect("neither entry is known to be current");
+        for part in [
+            "`migrations/main/billing/schema_snapshot.json`",
+            "`migrations/main/payments/schema_snapshot.json`",
+            "Compare both with the database",
+        ] {
+            assert!(reason.contains(part), "missing {part:?} in {reason}");
+        }
+    }
+
+    /// After an applied move the new app's entry is current, and the old
+    /// app's file may still list the table. It is not diffed, but where it
+    /// records another identity for an encrypted column the move is refused
+    /// until the entry is gone: one of the two files is wrong about which
+    /// identity the stored values use.
+    #[test]
+    fn a_leftover_entry_with_another_identity_is_refused() {
+        let table = || build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        let current = with_identity(table(), Some(("Vault", "token")));
+        let delta = |leftover| {
+            let (mut before, after) = moved_maps(leftover, current.clone());
+            before.extend(after.clone());
+            diff_bucket_maps(&before, &after)
+                .expect("differ")
+                .into_iter()
+                .find(|delta| delta.bucket.app == "payments")
+                .expect("destination delta")
+        };
+        let refused = delta(with_identity(table(), Some(("Secret", "token"))));
+        let reason = unsupported_reason(&refused).expect("the identities disagree");
+        for part in [
+            "`migrations/main/billing/schema_snapshot.json` is out of date",
+            "Delete",
+            "(`Secret`, `token`) to (`Vault`, `token`)",
+        ] {
+            assert!(reason.contains(part), "missing {part:?} in {reason}");
+        }
+
+        // A file written before identities were recorded contradicts nothing.
+        let unrecorded = delta(table());
+        assert!(unsupported_reason(&unrecorded).is_none(), "{unrecorded:?}");
     }
 
     /// A primary key change made together with the move reaches the new app's
