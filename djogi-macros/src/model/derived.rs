@@ -783,11 +783,8 @@ pub(super) fn contains_unquoted_dollar_digit(sql: &str) -> bool {
                 continue;
             }
         }
-        // Skip `--`-style line comment.
-        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
+        if bytes[i..].starts_with(b"--") {
+            i = skip_line_comment(bytes, i);
             continue;
         }
         // Skip a block comment. PostgreSQL nests them.
@@ -812,20 +809,57 @@ pub(super) fn contains_unquoted_dollar_digit(sql: &str) -> bool {
     false
 }
 
+/// Skip a `--` comment. PostgreSQL ends one at a line feed or a carriage
+/// return. Returns the index of that byte, or the length of `bytes`.
+fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+        i += 1;
+    }
+    i
+}
+
 /// Skip an `E'...'` escape string. `start` is the index of its opening quote.
-/// Returns the index past the closing quote. A backslash protects the byte
-/// after it, and a doubled quote is an embedded quote.
+/// Returns the index past the last closing quote, counting any literals that
+/// continue the string on later lines, which keep its escape rules. A
+/// backslash protects the byte after it, and a doubled quote is an embedded
+/// quote.
 fn skip_escape_string(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     while i < bytes.len() {
         match bytes[i] {
             b'\\' => i += 2,
             b'\'' if bytes.get(i + 1) == Some(&b'\'') => i += 2,
-            b'\'' => return i + 1,
+            b'\'' => match continuation_quote(bytes, i + 1) {
+                Some(quote) => i = quote + 1,
+                None => return i + 1,
+            },
             _ => i += 1,
         }
     }
     bytes.len()
+}
+
+/// Return the opening quote of the literal that continues a string whose
+/// closing quote is just before `start`. PostgreSQL joins two literals that
+/// are separated only by whitespace and `--` comments holding at least one
+/// line break.
+fn continuation_quote(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let mut line_break = false;
+    loop {
+        match bytes.get(i)? {
+            b'\n' | b'\r' => {
+                line_break = true;
+                i += 1;
+            }
+            // Space, tab, vertical tab and form feed.
+            b' ' | b'\t' | 0x0b | 0x0c => i += 1,
+            b'-' if bytes.get(i + 1) == Some(&b'-') => i = skip_line_comment(bytes, i),
+            b'\'' if line_break => return Some(i),
+            _ => return None,
+        }
+    }
 }
 
 fn leading_keyword(sql: &str) -> Option<String> {
@@ -1008,11 +1042,13 @@ fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     if start + 1 < bytes.len() && bytes[start + 1] == b'$' {
         return Some((2, start + 2));
     }
-    // `$tag$` opener — tag is identifier-shape (letters / digits /
-    // underscore), terminated by another `$`. Empty tag is the bare
-    // form handled above.
+    // `$tag$` opener — tag is identifier-shape (letters, including non-ASCII
+    // ones, digits and underscore), terminated by another `$`. Empty tag is
+    // the bare form handled above.
     let mut i = start + 1;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || !bytes[i].is_ascii())
+    {
         i += 1;
     }
     if i > start + 1 && i < bytes.len() && bytes[i] == b'$' {
@@ -1637,6 +1673,37 @@ mod tests {
             "/* a /* b */ c */ $1",
         ] {
             assert!(contains_unquoted_dollar_digit(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn dollar_digit_scan_finds_a_parameter_after_a_continued_escape_string() {
+        assert!(contains_unquoted_dollar_digit("E'a'\n'\\'' || $1"));
+    }
+
+    #[test]
+    fn dollar_digit_scan_ends_a_line_comment_at_a_carriage_return() {
+        assert!(contains_unquoted_dollar_digit("'a' -- c\r || $1"));
+    }
+
+    #[test]
+    fn dollar_digit_scan_reads_a_continued_escape_string_as_text() {
+        for sql in [
+            "E'a'\n'b\\' $1'",
+            "E'a'\r'b\\' $1'",
+            "E'a' -- n\n'b\\' $1'",
+            "E'a' -- n\r'b\\' $1'",
+            "E'a'\t\n -- x\n  'b\\' $1'",
+            "E'a'\n'b'\n'c\\' $1'",
+        ] {
+            assert!(!contains_unquoted_dollar_digit(sql), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn dollar_digit_scan_accepts_a_non_ascii_dollar_quote_tag() {
+        for sql in ["$é$ $1 $é$", "$é1$ $1 $é1$"] {
+            assert!(!contains_unquoted_dollar_digit(sql), "{sql}");
         }
     }
 
