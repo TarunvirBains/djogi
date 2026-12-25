@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.23] - 2026-12-25
+
+### Changed
+
+- **Breaking — PostgreSQL 19 is now required. PostgreSQL 18 and earlier are
+  unsupported.** Commands that ask the server for its version refuse a server
+  older than 19. `migrations status`, `apply`, `attune`, `verify`, `rollback`,
+  `repair` and `baseline`, `db reset` and `db seed` exit with code 2. The
+  top-level `verify` and `analyze` and the database-backed `live` subcommands
+  (`show`, `run`, `resume`, `finalize`, `abandon`, `daemon`) report the refusal
+  as an ordinary error and exit with code 1; the help text of `verify` and
+  `analyze` no longer promises exit code 2, and the help text of
+  `migrations apply` (and its `migrate apply` alias), `rollback` and `repair`
+  now states the requirement. Commands that never ask the server for its version
+  (`migrations compose`, `schema`, `docs`, `live plan`, `db cleanup-test-dbs`)
+  are unaffected, and the `db cleanup-test-dbs` help no longer lists a version
+  check among its gate refusals. CI and `docker-compose.yml` use
+  `postgis/postgis:19-3.7`; PostGIS moves from 3.6 to 3.7, and the image is
+  published for amd64 only. The Compose service keeps its cluster in the
+  `djogi_pgdata` volume, which holds a PostgreSQL 18 cluster after the previous
+  image, and the PostgreSQL 19 image does not start on a volume that holds a
+  cluster of an older major version: use a new named volume for a fresh cluster,
+  or migrate the old data with a supported major-upgrade procedure
+  (`docker compose down -v` deletes the Compose volumes and everything in them,
+  so use it only to reset a throwaway database) (#522).
+- **Upgrading an existing PostgreSQL 18 database: `pg_upgrade` refuses
+  `btree_gist` indexes on `inet` and `cidr` columns.** A Djogi schema holds such
+  indexes when the database has `btree_gist` installed (Djogi installs it for an
+  `exclusion(...)` constraint that uses a comparison operator) and an `inet` or
+  `cidr` column is in such a constraint or has `#[field(index = "gist")]`.
+  `pg_upgrade --check` stops and lists them. Either dump and restore, which
+  rebuilds the indexes with the built-in operator class, or drop the listed
+  constraints and indexes on 18, run `pg_upgrade`, and create them again with
+  the same definitions on 19. The getting-started guide has the details (#522).
+- The compile error for `#[field(stored = ...)]` no longer attributes the
+  `STORED`-only rule to PostgreSQL. PostgreSQL 18 added `VIRTUAL` generated
+  columns; Djogi emits only `STORED` ones.
+
+### Fixed
+
+- `djogi::migrate::find_non_transactional_statement_shape` recognises more
+  statements that PostgreSQL refuses inside a transaction block: `VACUUM`,
+  `REPACK` of the whole database or with `ANALYZE` or `CONCURRENTLY`, `CLUSTER`
+  of the whole database, `REINDEX` of a schema, database or system or with
+  `CONCURRENTLY`, `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY`, creating
+  or dropping a database or tablespace, `ALTER SYSTEM` and `DISCARD ALL`.
+  Rollback and reset now refuse hand-written SQL holding one of them before they
+  open a transaction. A partitioned table named by `REPACK`, `CLUSTER` or
+  `REINDEX` cannot be recognised from the statement text (#522).
+
 ## [0.1.0-alpha.22] - 2026-12-25
 
 ### Added
@@ -846,27 +896,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original error is now reachable through `Error::source()`. The CLI exits
   with code 1 for both. Code that matched `LedgerIo` for these two failures
   should match the new variants instead.
-- **Breaking — PostgreSQL 19 is now required. PostgreSQL 18 and earlier are
-  unsupported.** Commands that ask the server for its version refuse a server
-  older than 19. `migrations status`, `apply`, `attune`, `verify`, `rollback`,
-  `repair` and `baseline`, `db reset` and `db seed` exit with code 2. The
-  top-level `verify` and `analyze` and the database-backed `live` subcommands
-  (`show`, `run`, `resume`, `finalize`, `abandon`, `daemon`) report the refusal
-  as an ordinary error and exit with code 1; the help text of `verify` and
-  `analyze` no longer promises exit code 2, and the help text of
-  `migrations apply` (and its `migrate apply` alias), `rollback` and `repair`
-  now states the requirement. Commands that never ask the server for its version
-  (`migrations compose`, `schema`, `docs`, `live plan`, `db cleanup-test-dbs`)
-  are unaffected, and the `db cleanup-test-dbs` help no longer lists a version
-  check among its gate refusals. CI and `docker-compose.yml` use
-  `postgis/postgis:19-3.7`; PostGIS moves from 3.6 to 3.7, and the image is
-  published for amd64 only. The Compose service keeps its cluster in the
-  `djogi_pgdata` volume, which holds a PostgreSQL 18 cluster after the previous
-  image, and the PostgreSQL 19 image does not start on a volume that holds a
-  cluster of an older major version: use a new named volume for a fresh cluster,
-  or migrate the old data with a supported major-upgrade procedure
-  (`docker compose down -v` deletes the Compose volumes and everything in them,
-  so use it only to reset a throwaway database) (#522).
 
 ### Fixed
 
