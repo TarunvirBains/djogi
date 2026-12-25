@@ -632,7 +632,8 @@ When `aes-codec` is enabled and any model in the binary references the codec,
 failure it returns `DjogiError::FieldCodecStartup`, aggregating every codec key
 problem so you can fix them all at once. Each error names the exact variable —
 for example a gap at index 1 names `DJOGI_FIELD_CODEC_KEY_1`, and a malformed
-entry names the specific index. A binary with no encrypted fields starts without
+entry names the specific index. A variable that is set to a value that is not
+valid Unicode counts as malformed, never as absent. A binary with no encrypted fields starts without
 any key, because validation is driven by which models are actually linked in.
 
 After a successful startup the validated ring is cached for the process lifetime

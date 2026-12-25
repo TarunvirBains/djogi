@@ -691,6 +691,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the model left records another identity for an encrypted column (#514,
   #652).
 
+- A `DJOGI_FIELD_CODEC_KEY_*` variable that is set but is not valid Unicode is
+  now reported as a malformed key at startup. It was treated as absent, so a
+  broken highest key left new values encrypted under the next lower one
+  (#514).
+
 - Test support: `djogi::testing::stored_ciphertext_for_test` reads the stored
   bytes of an encrypted column without decoding them, so tests can
   authenticate ciphertext under the expected identity without declaring a

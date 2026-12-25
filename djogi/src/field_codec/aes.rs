@@ -108,7 +108,8 @@ pub(crate) static TEST_CODEC_ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex:
 /// - [`CodecError::MissingKey`] with [`MissingKeyKind::Gap`] when a lower index
 ///   is absent while a higher one is present (names the missing index).
 /// - [`CodecError::MissingKey`] with [`MissingKeyKind::Malformed`] when an entry
-///   is not 64 lowercase hex characters / does not decode to 32 bytes.
+///   is not 64 lowercase hex characters / does not decode to 32 bytes, or is
+///   not valid Unicode.
 #[doc(hidden)]
 pub fn load_ring() -> Result<(), CodecError> {
     // Fast path: already cached from startup or a prior call.
@@ -120,48 +121,47 @@ pub fn load_ring() -> Result<(), CodecError> {
     let mut ring: Vec<[u8; 32]> = Vec::new();
     for index in 0u8..=31 {
         let name = format!("DJOGI_FIELD_CODEC_KEY_{index}");
-        match std::env::var(&name) {
-            Ok(raw) => {
-                if ring.len() != index as usize {
-                    // A lower index is missing — gap in the ring. The missing
-                    // index is the next position we expected to fill
-                    // (`ring.len()`), not the present index we are looking at.
-                    return Err(CodecError::MissingKey {
-                        index: ring.len() as u8,
-                        kind: MissingKeyKind::Gap,
-                    });
-                }
-                // Reject any non-lowercase-hex or non-32-byte entry, naming this
-                // index. Lowercase is enforced explicitly (uppercase `A`–`F` is
-                // rejected) to match the DJOGI_PRESENTATION_HMAC_KEY validator:
-                // 64 lowercase hex characters, i.e. ASCII digits or `a`–`f`.
-                // `hex::decode` alone would silently accept uppercase, so the
-                // lowercase-only invariant is checked at the byte level first.
-                // This is a byte-level predicate, not a regex (per the project's
-                // no-regex rule).
-                let is_lower_hex = raw.len() == 64
+        let raw = match std::env::var(&name) {
+            Ok(raw) => Some(raw),
+            // Set, but not valid Unicode: a broken key, never an absent one.
+            // Skipping it would encrypt new values under the next lower key.
+            Err(std::env::VarError::NotUnicode(_)) => None,
+            // Absent is fine unless a higher index turns out to be present
+            // (caught by the gap check below on the next present entry).
+            Err(std::env::VarError::NotPresent) => continue,
+        };
+        if ring.len() != index as usize {
+            // A lower index is missing — gap in the ring. The missing index is
+            // the next position we expected to fill (`ring.len()`), not the
+            // present index we are looking at.
+            return Err(CodecError::MissingKey {
+                index: ring.len() as u8,
+                kind: MissingKeyKind::Gap,
+            });
+        }
+        // Reject any non-lowercase-hex or non-32-byte entry, naming this
+        // index. Lowercase is enforced explicitly (uppercase `A`–`F` is
+        // rejected) to match the DJOGI_PRESENTATION_HMAC_KEY validator: 64
+        // lowercase hex characters, i.e. ASCII digits or `a`–`f`.
+        // `hex::decode` alone would silently accept uppercase, so the
+        // lowercase-only invariant is checked at the byte level first.
+        let entry = raw
+            .filter(|raw| {
+                raw.len() == 64
                     && raw
                         .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-                if !is_lower_hex {
-                    return Err(CodecError::MissingKey {
-                        index,
-                        kind: MissingKeyKind::Malformed,
-                    });
-                }
-                let bytes = hex::decode(&raw).map_err(|_| CodecError::MissingKey {
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .and_then(|raw| hex::decode(raw).ok())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
+        match entry {
+            Some(entry) => ring.push(entry),
+            None => {
+                return Err(CodecError::MissingKey {
                     index,
                     kind: MissingKeyKind::Malformed,
-                })?;
-                let arr: [u8; 32] = bytes.try_into().map_err(|_| CodecError::MissingKey {
-                    index,
-                    kind: MissingKeyKind::Malformed,
-                })?;
-                ring.push(arr);
+                });
             }
-            // Absent is fine unless a higher index turns out to be present
-            // (caught by the gap check above on the next present entry).
-            Err(_) => continue,
         }
     }
     if ring.is_empty() {
@@ -663,6 +663,7 @@ mod tests {
 #[cfg(all(test, feature = "aes-codec"))]
 mod ring_isolation_tests {
     use super::*;
+    use std::ffi::OsStr;
 
     const KEY_0: &str = "0000000000000000000000000000000000000000000000000000000000000001";
     const KEY_1: &str = "0000000000000000000000000000000000000000000000000000000000000002";
@@ -677,7 +678,7 @@ mod ring_isolation_tests {
     /// Run `scenario` in a fresh process of this test binary with exactly
     /// the ring entries `keys` (plus `extra` variables), require it to
     /// pass, and return its standard output.
-    fn run_isolated(scenario: &str, keys: &[(u8, &str)], extra: &[(&str, &str)]) -> String {
+    fn run_isolated(scenario: &str, keys: &[(u8, &str)], extra: &[(&str, &OsStr)]) -> String {
         let exe = std::env::current_exe().expect("the test binary's path");
         let mut command = std::process::Command::new(exe);
         command.args([
@@ -791,6 +792,17 @@ mod ring_isolation_tests {
                 }
                 other => panic!("expected a malformed entry at index 0, got {other:?}"),
             },
+            "not_unicode" => match load_ring().unwrap_err() {
+                err @ CodecError::MissingKey {
+                    index: 1,
+                    kind: MissingKeyKind::Malformed,
+                } => {
+                    let text = format!("{err} {err:?}");
+                    assert!(!text.contains("canary"), "the error echoes the key value");
+                    assert!(text.contains("DJOGI_FIELD_CODEC_KEY_1"), "{text}");
+                }
+                other => panic!("expected a malformed entry at index 1, got {other:?}"),
+            },
             "base_missing" => match load_ring().unwrap_err() {
                 err @ CodecError::MissingKey {
                     index: 0,
@@ -825,7 +837,7 @@ mod ring_isolation_tests {
         run_isolated(
             "rotation_decode",
             &[(0, KEY_0), (1, KEY_1)],
-            &[(BLOB_ENV, blob)],
+            &[(BLOB_ENV, blob.as_ref())],
         );
     }
 
@@ -847,6 +859,23 @@ mod ring_isolation_tests {
     #[test]
     fn malformed_entry_is_reported_without_its_value() {
         run_isolated("malformed", &[(0, "not-64-lowercase-hex")], &[]);
+    }
+
+    /// A key that is set but is not valid Unicode is a broken key, not an
+    /// absent one: skipping it would start the process on the next lower
+    /// key and encrypt new values under a key the operator meant to retire.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_that_is_not_unicode_is_malformed() {
+        use std::os::unix::ffi::OsStrExt as _;
+        run_isolated(
+            "not_unicode",
+            &[(0, KEY_0)],
+            &[(
+                "DJOGI_FIELD_CODEC_KEY_1",
+                OsStr::from_bytes(b"canary-\xff-key"),
+            )],
+        );
     }
 
     #[test]

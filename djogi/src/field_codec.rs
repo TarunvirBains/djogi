@@ -99,7 +99,8 @@ mod error_types {
         /// A lower index is absent while a higher index is present (ring gap).
         Gap,
         /// The variable is set but is not 64 lowercase hex characters, or does
-        /// not decode to exactly 32 bytes.
+        /// not decode to exactly 32 bytes. A value that is not valid Unicode
+        /// counts as set.
         Malformed,
     }
 
