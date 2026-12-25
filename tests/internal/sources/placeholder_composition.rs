@@ -72,7 +72,7 @@ fn cte_keeps_dollar_digits_in_a_schema_name() {
         .expect("sql");
 
     assert!(sql.contains("score >= $1"), "{sql}");
-    assert!(sql.contains("FROM tenant$1.settings s)) >= $2"), "{sql}");
+    assert!(sql.contains("FROM tenant$1.settings s)\n) >= $2"), "{sql}");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn cte_accepts_a_schema_name_with_a_large_number() {
         .__sql_for_test()
         .expect("sql");
 
-    assert!(sql.contains("FROM tenant$9999999999.settings s)) >= $2"), "{sql}");
+    assert!(sql.contains("FROM tenant$9999999999.settings s)\n) >= $2"), "{sql}");
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn lateral_keeps_dollar_digits_in_the_inner_query() {
     let sql = outer.join_lateral(inner).__sql_for_test().expect("sql");
 
     assert!(sql.contains("score >= $1"), "{sql}");
-    assert!(sql.contains("FROM tenant$1.settings s)) >= $2"), "{sql}");
+    assert!(sql.contains("FROM tenant$1.settings s)\n) >= $2"), "{sql}");
 }
 
 #[test]
@@ -179,6 +179,6 @@ fn visage_set_op_keeps_dollar_digits_in_derived_sql() {
         .expect("sql");
     let (_, right_sql) = sql.split_once(") UNION (").expect("two arms");
 
-    assert!(right_sql.contains("(code || '$1') AS label"), "{sql}");
+    assert!(right_sql.contains("(code || '$1'\n) AS label"), "{sql}");
     assert!(right_sql.contains("score < $2"), "{sql}");
 }

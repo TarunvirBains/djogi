@@ -59,7 +59,9 @@ use std::convert::Infallible;
 ///   queryset hot path uses `PROJECTION_LIST` instead.
 /// - [`PROJECTION_LIST`](Self::PROJECTION_LIST) — pre-rendered
 ///   comma-joined SELECT-list string. Column entries render
-///   verbatim; derived entries render as `(<sql>) AS <alias>`.
+///   verbatim; derived entries render as `(<sql>) AS <alias>`, with a
+///   line break before the closing parenthesis so that the SQL may end
+///   in a `--` comment.
 ///   `VisageQuerySet` splices this directly into the SELECT slot at
 ///   query time.
 /// # Consignment walkthrough — #231

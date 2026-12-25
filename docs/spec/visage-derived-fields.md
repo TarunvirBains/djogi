@@ -698,7 +698,8 @@ constructed during macro expansion). The rendering rules are:
 - For each **column entry**: push the bare column identifier.
 - For each **derived entry**: push `(<sql>) AS <alias>` — outer
   parentheses around the adopter's SQL, then `AS <alias>` where
-  `<alias>` is the entry's `name`.
+  `<alias>` is the entry's `name`. A line break precedes the closing
+  parenthesis (see [Outer parentheses](#outer-parentheses)).
 
 Entries are joined with `", "` to produce the final
 `PROJECTION_LIST` string. This rendering happens **at macro
@@ -781,6 +782,10 @@ is unconditional — the adopter may not have parenthesised, and even
 parenthesised expressions tolerate a redundant outer pair. This
 prevents precedence interactions with the surrounding comma-separated
 list.
+
+The closing parenthesis starts a new line, so a `--` comment at the end
+of the `sql` string ends there and does not swallow the rest of the
+query.
 
 ### Alias collision
 

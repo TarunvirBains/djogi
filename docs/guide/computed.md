@@ -72,10 +72,12 @@ Vehicle::objects()
 ```
 
 The emitted SQL splices the user-authored fragment in outer parens at every
-emission site for operator-precedence stability:
+emission site for operator-precedence stability. The closing paren starts a new
+line, so a fragment may end in a `--` comment:
 
 ```sql
-SELECT * FROM vehicles WHERE (base_price * (1.0 + tax_rate)) >= $1
+SELECT * FROM vehicles WHERE (base_price * (1.0 + tax_rate)
+) >= $1
 ```
 
 **Ordering and annotation by a computed expression are deferred to a
