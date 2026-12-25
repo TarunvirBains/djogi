@@ -567,9 +567,9 @@ fn try_expand(
             };
             // PR 7 — `#[field(generated = "<expr>")]`. The
             // expression is emitted verbatim; `stored: true` is hard-
-            // coded because Pg18 supports only stored generated columns
-            // (the descriptor's `stored` flag is reserved for future
-            // Pg19+ VIRTUAL support, but the macro syntax does not
+            // coded because Djogi emits only stored generated columns
+            // (the descriptor's `stored` flag is reserved for VIRTUAL
+            // support, but the macro syntax does not
             // accept an explicit `stored = ...` today — see
             // `FieldAttrs::parse`).
             let generated_tokens = match &fa.generated {

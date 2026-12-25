@@ -340,7 +340,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
         ctx: &'ctx mut DjogiContext,
     ) -> impl Future<Output = Result<Self, DjogiError>> + Send + 'ctx;
 
-    // ── — PG18 OLD/NEW RETURNING ─────────────────────────
+    // ── PG18 OLD/NEW RETURNING ───────────────────────────
 
     /// Update this row and return a before/after snapshot pair.
     /// Uses PostgreSQL 18 `RETURNING WITH (OLD AS __djogi_old, NEW AS __djogi_new)`

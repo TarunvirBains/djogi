@@ -1943,13 +1943,13 @@ pub struct FieldAttrs {
     pub protected: Option<crate::model::protected::ProtectedSpec>,
 
     /// `#[field(generated = "<sql expr>")]` — PR 7.
-    /// Marks this column as a Postgres generated column. Pg18 only
-    /// supports `STORED`, so the descriptor's
+    /// Marks this column as a Postgres generated column. Djogi emits only
+    /// `STORED` ones, so the descriptor's
     /// [`GeneratedColumnSpec::stored`](djogi::descriptor::GeneratedColumnSpec::stored)
     /// flag is hard-coded to `true` at lowering time. Any explicit
     /// `stored = ...` in the attribute syntax is rejected by
-    /// [`FieldAttrs::parse`] — one less knob to maintain until Pg19+
-    /// `VIRTUAL` support lands.
+    /// [`FieldAttrs::parse`] — one less knob to maintain until Djogi
+    /// supports `VIRTUAL` columns (PostgreSQL 18 and later).
     /// Set via raw attribute walking in [`FieldAttrs::parse`] (not via
     /// darling) so the parser can reject `stored = ...` co-occurring on
     /// the same field with a span-precise diagnostic. Empty-string
@@ -2660,16 +2660,16 @@ impl FieldAttrs {
              `#[model(indexes(unique(fields = [{field_name_for_redirect}], nulls_not_distinct = true)))]`."
         );
         // PR 7 — `stored = ...` is rejected as a field-level
-        // attribute. Pg18 only supports STORED generated columns, so
+        // attribute. Djogi emits only STORED generated columns, so
         // the macro hard-codes `stored: true` at lowering time; an
         // explicit `stored = ...` would imply user-controlled choice
-        // between STORED and VIRTUAL, which Pg18 does not offer. The
+        // between STORED and VIRTUAL, which Djogi does not offer. The
         // redirect prevents the generic "unknown field attribute"
         // diagnostic and instead points users at the implicit-STORED
         // rule.
         let stored_redirect = format!(
             "`#[field(stored = ...)]` on `{field_name_for_redirect}`: `stored` is implicit \
-             on `#[field(generated = \"...\")]` (Pg18 supports only STORED generated columns). \
+             on `#[field(generated = \"...\")]` (Djogi emits only `STORED` generated columns). \
              Drop the explicit `stored = ...` — the macro emits `STORED` automatically."
         );
         let field_level_redirects: &[(&str, &str)] = &[

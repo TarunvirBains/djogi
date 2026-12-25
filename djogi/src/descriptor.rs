@@ -238,9 +238,9 @@ pub enum FieldSqlType {
     /// # Future siblings
     /// This variant is the shared substrate for two future DB-level
     /// no-overlap lanes; neither is shipped by #215:
-    /// * **** — `btree_gist` EXCLUDE constraint grammar
+    /// * `btree_gist` EXCLUDE constraint grammar
     ///   (`#[model(exclude(...))]`) and `CREATE EXTENSION btree_gist`.
-    /// * **** — PostgreSQL 18 temporal-constraint DDL
+    /// * PostgreSQL 18 temporal-constraint DDL
     ///   (`WITHOUT OVERLAPS`, `PERIOD` foreign keys, `NOT ENFORCED`,
     ///   named `NOT NULL`).
     ///   Both lanes consume range columns as input but neither alters
@@ -2717,9 +2717,9 @@ impl Default for ProtectedFieldMetadata {
 /// TABLE, or an existing table with zero rows) emits the column
 /// inline.
 /// # Pg version note
-/// Pg18 only supports `STORED`. `VIRTUAL` columns land in Pg19+;
-/// `stored: false` is reserved for that future variant and currently
-/// rejected by the macro at parse time.
+/// Djogi emits only `STORED` generated columns. PostgreSQL 18 added
+/// `VIRTUAL` ones; `stored: false` is reserved for Djogi support of them
+/// and is currently rejected by the macro at parse time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GeneratedColumnSpec {
     /// SQL expression used to compute the column value. Emitted
@@ -2728,9 +2728,9 @@ pub struct GeneratedColumnSpec {
     /// expressions are both supported — the descriptor does not
     /// validate or rewrite the SQL.
     pub expression: &'static str,
-    /// `true` emits `STORED`. Pg18 supports only stored generated
-    /// columns; `false` is reserved for the future Pg19+ `VIRTUAL`
-    /// variant and is rejected by the macro today.
+    /// `true` emits `STORED`. Djogi emits only stored generated
+    /// columns; `false` is reserved for `VIRTUAL` columns (PostgreSQL
+    /// 18 and later) and is rejected by the macro today.
     pub stored: bool,
 }
 

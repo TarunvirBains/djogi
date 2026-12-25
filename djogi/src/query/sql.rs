@@ -2701,7 +2701,7 @@ pub(crate) fn build_merge<S: Model + FromPgRow, T: Model>(
     Ok(acc)
 }
 
-// ── — PG18 OLD/NEW RETURNING helpers ──────────────────
+// ── PG18 OLD/NEW RETURNING helpers ────────────────────
 
 /// Append the `RETURNING WITH (OLD AS __djogi_old, NEW AS __djogi_new)`
 /// clause and the fully-aliased column projection for both sides to `acc`.
@@ -5088,7 +5088,7 @@ mod tests {
         );
     }
 
-    // ── — PG18 OLD/NEW RETURNING builder unit tests ────────────────
+    // ── PG18 OLD/NEW RETURNING builder unit tests ────────────────
 
     fn build_update_returning_pairs<T: Model + FromPgRow + crate::pg::decode::FromJoinedPgRow>(
         qs: &QuerySet<T>,

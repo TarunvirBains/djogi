@@ -328,11 +328,11 @@ pub enum RangeBound<T> {
 /// # Future siblings - DB-level no-overlap
 /// `Range<T>` is also the substrate for two future DB-level no-overlap
 /// surfaces tracked separately:
-/// * **** — `btree_gist` EXCLUDE constraint grammar
+/// * `btree_gist` EXCLUDE constraint grammar
 ///   (`#[model(exclude(...))]`) and `CREATE EXTENSION btree_gist`.
 ///   The general-purpose no-overlap mechanism that works on every
 ///   supported Postgres version.
-/// * **** — PostgreSQL 18 temporal-constraint DDL
+/// * PostgreSQL 18 temporal-constraint DDL
 ///   (`WITHOUT OVERLAPS`, `PERIOD` foreign keys, `NOT ENFORCED`,
 ///   named `NOT NULL`). The modern SQL-standard no-overlap mechanism
 ///   on PG18+.

@@ -627,8 +627,8 @@ pub enum RelationKindSchema {
 
 /// `GENERATED ALWAYS AS (<expr>) STORED` declaration on a column.
 /// Mirrors [`crate::descriptor::GeneratedColumnSpec`] in owned form.
-/// Pg18 only supports `STORED`; `stored = false` is reserved for the
-/// future Pg19+ `VIRTUAL` variant and is rejected by the macro today.
+/// Djogi emits only `STORED`; `stored = false` is reserved for `VIRTUAL`
+/// columns (PostgreSQL 18 and later) and is rejected by the macro today.
 /// `GENERATED ... AS IDENTITY` flavor — identity-column declaration.
 /// `ByDefault` means INSERTs that supply an explicit `id` are honored
 /// (Postgres' typical lookup-table pattern). `Always` means INSERTs
@@ -663,7 +663,7 @@ pub struct GeneratedColumnSchema {
     /// verbatim inside `GENERATED ALWAYS AS (<expression>) STORED`.
     pub expression: String,
     /// `true` emits `STORED`. The macro currently rejects `false`
-    /// the field exists so future Pg19+ `VIRTUAL` columns round-trip
+    /// the field exists so `VIRTUAL` columns can later round-trip
     /// cleanly without a snapshot-format bump.
     pub stored: bool,
 }
