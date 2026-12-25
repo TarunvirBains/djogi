@@ -668,8 +668,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table that kept its bucket, so a move combined with a rename of an
   encrypted column or of its owning model is refused, and the moved
   table's other column changes reach the migration instead of being
-  skipped while the snapshot recorded them. A table rename alone is still
-  allowed.
+  skipped while the snapshot recorded them. A primary key change of the
+  moved model reaches it too, and is refused beside the move like any other
+  change composed with a primary key change (#588). A table rename alone is
+  still allowed.
   Live-migration classification sees the same refusal (`OfflineOnly`).
   A snapshot written by an earlier release holds no identity and must adopt
   it explicitly before the next compose (see "Snapshots without recorded

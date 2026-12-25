@@ -417,7 +417,7 @@ If the move is already applied, delete the table, its `<table>_outbox` table if 
 
 If `DJOGI_SNAPSHOT_SIGNING_KEY` is set, `djogi verify` (the signature check, not `djogi migrations verify`) compares each `schema_snapshot.json` with the signature that `apply` last recorded for its app. A file that you edited by hand, here or in the repair steps below, no longer matches the signature recorded for its app: `djogi verify` reports `MISMATCH` and exits with code `1` until `apply` records a new signature for that app. A migration that runs no SQL, such as a move, records none (#670). A new app has no signature yet, so its file is skipped with a warning.
 
-Never move a model to another app and change it in the same compose, its primary key included. If the file of the old app still lists the table, compose sees only the move: it writes no primary key change, does not refuse, and records the new kind as if it had been applied (#588).
+Compose a move to another app and a primary key change of the same model as separate migrations: compose refuses the two together. A change to the model's columns is composed with the move. Releases before `0.1.0-alpha.22` composed only the move when the file of the old app still listed the table, and recorded every other change to it, a new primary key kind included, as if it had been applied (#588). A database that applied such a migration lacks those changes: repair it as described below.
 
 A primary key change in one app composes beside changes in other apps; each app's migration is checked on its own.
 
