@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `#[derived(sql = "...")]` accepts names that contain a dollar sign, such as
   `tenant$1.settings`, and text such as `$1` inside an escape string or a nested
   comment. A parameter after an escape string is no longer missed (#605).
+- The `#[derived]` checks for `;`, leading keywords, aggregates and windows no
+  longer lose text after a name such as `a$b$`, or after a `--` comment ended by
+  a carriage return. The `;` and aggregate checks also read escape strings.
 - `#[computed]` and `#[derived]` SQL may end in a `--` comment. The comment
   used to swallow the closing parenthesis, so the query failed with a syntax
   error. The closing parenthesis now starts a new line, which shows in the SQL
