@@ -805,7 +805,7 @@ mod tests {
             "token || ''",
             "-token",
             "encode(token, 'hex')",
-            "md5(octet_length(token)::text)",
+            "upper(octet_length(token)::text)",
             "coalesce(token, other)",
             "count(*)",
             "now()",
