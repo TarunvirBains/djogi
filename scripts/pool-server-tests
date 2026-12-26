@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Run the pool tests that need a PostgreSQL server of their own: they use up its
+# connection slots and restart it. Needs Docker. Extra arguments go to the test
+# binary.
+set -euo pipefail
+
+container="djogi-pool-tests-$$"
+trap 'docker rm --force --volumes "${container}" >/dev/null 2>&1 || true' EXIT
+
+# A fixed host port, because Docker gives a restarted container a new one
+# otherwise.
+port="${DJOGI_POOL_TEST_PORT:-55432}"
+docker run --detach --name "${container}" \
+  --publish "127.0.0.1:${port}:5432" \
+  --env POSTGRES_USER=djogi --env POSTGRES_HOST_AUTH_METHOD=trust \
+  --env POSTGRES_DB=djogi_test \
+  postgis/postgis:19-3.7 \
+  -c max_connections=12 -c superuser_reserved_connections=2 -c reserved_connections=1 \
+  >/dev/null
+
+# The image starts a temporary server on its socket first, so ask over TCP.
+for _ in $(seq 60); do
+  if docker exec "${container}" pg_isready --quiet --host 127.0.0.1 --username djogi; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+if [[ -z "${ready:-}" ]]; then
+  echo "pool-server-tests: the server did not start" >&2
+  docker logs "${container}" >&2
+  exit 1
+fi
+
+DJOGI_POOL_TEST_SERVER_URL="postgres://djogi@127.0.0.1:${port}/djogi_test" \
+DJOGI_POOL_TEST_CONTAINER="${container}" \
+  cargo test --package djogi --features testing --test pool_server_live -- "$@"

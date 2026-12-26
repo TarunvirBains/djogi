@@ -1451,3 +1451,11 @@ name = "outbox_relay"
 path = "../tests/integration/outbox_relay.rs"
 required-features = ["outbox", "testing"]
 harness = true
+
+# Run by scripts/pool-server-tests, which gives it a server of its own.
+[[test]]
+name = "pool_server_live"
+path = "../tests/internal/pool_server_live.rs"
+required-features = ["testing"]
+test = false
+harness = true

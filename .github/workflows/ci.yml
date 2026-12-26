@@ -127,7 +127,10 @@ jobs:
         run: cargo xtask check-secrets
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --features spatial,outbox,notify,testing,hmac-codec -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --features spatial,outbox,notify,testing,hmac-codec -- -D warnings
+          # Not part of --all-targets: it needs a server of its own to run.
+          cargo clippy -p djogi --features testing --test pool_server_live -- -D warnings
 
       # cargo-deny only runs when dependencies actually change. The license
       # / advisory check is deterministic given the lockfile, so re-running
@@ -555,6 +558,12 @@ jobs:
           cargo test -p djogi --features aes-codec,testing,outbox,notify --lib field_codec
           cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_roundtrip
           cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_transfers
+
+      - name: Pool tests on a server of their own
+        # They use up the server's connection slots and restart it, so they
+        # cannot share the job's service container.
+        if: ${{ !env.ACT }}
+        run: scripts/pool-server-tests
 
   adopter-cli-tests-1:
     name: Adopter CLI Tests (Part 1)
