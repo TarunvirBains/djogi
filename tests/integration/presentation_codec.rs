@@ -212,8 +212,9 @@ pub struct UserWithQueryableIdentityCodec {
 /// binary-wide key requirement does not conflict with those tests.
 ///
 /// The constant `"aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"` is
-/// the conventional test key used throughout this file and in
-/// `djogi::testing::install_presentation_hmac_key_for_testing`.
+/// the conventional value to export, and the one CI sets. The test that installs
+/// a key itself, with `djogi::testing::install_presentation_hmac_key_for_testing`,
+/// uses the number one as 64 hex digits.
 #[model(table = "gh227_hmac_users")]
 #[derive(Debug, Clone)]
 #[cfg(feature = "hmac-codec")]
@@ -740,9 +741,7 @@ async fn test_key_installed_before_pool_connect() {
     // std::env::set_var/remove_var (not just key-local serialization).
     #[allow(unsafe_code)]
     unsafe {
-        djogi::testing::install_presentation_hmac_key_for_testing(
-            "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
-        );
+        djogi::testing::install_presentation_hmac_key_for_testing(&format!("{:064x}", 1));
     }
 
     let (cleanup, mut ctx) = djogi::testing::setup_test_db()
