@@ -132,6 +132,11 @@ impl<T: Model> JoinedRow<T> {
             .and_then(|b| b.downcast_ref::<Target>())
     }
 
+    /// The related rows, for a generated visage conversion.
+    pub(crate) fn relations(&self) -> &RelatedMap {
+        &self.relations
+    }
+
     /// Crate-private constructor used by
     /// [`apply_select_related`](crate::relation::select_related::apply_select_related).
     /// Not part of the public API — rows originate from the terminal

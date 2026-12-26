@@ -200,6 +200,11 @@ impl<T: Model> PrefetchedRow<T> {
             .and_then(|b| b.downcast_ref::<Target>())
     }
 
+    /// The related rows, for a generated visage conversion.
+    pub(crate) fn relations(&self) -> &RelatedMap {
+        &self.relations
+    }
+
     /// Crate-private constructor used by [`apply_prefetches`]. Not part
     /// of the public API — rows originate from the terminal method,
     /// never from user code.

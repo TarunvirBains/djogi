@@ -126,6 +126,7 @@ pub use crate::cache::SassiBootHook;
 /// importing `tokio_postgres` / `postgres_types` directly.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::relation::related::{NoRelatedRows, RelatedRow, RelatedRows};
     pub use futures;
     pub use inventory;
     pub use postgres_types;

@@ -35,6 +35,7 @@ pub mod one_to_one;
 pub mod path;
 pub mod prefetch;
 pub mod registry;
+pub(crate) mod related;
 pub mod select_related;
 
 pub use foreign_key::{ForeignKey, ForeignKeyResolved};
