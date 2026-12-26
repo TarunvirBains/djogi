@@ -147,7 +147,7 @@ Djogi writes events to the model's `<parent_table>_outbox` table. Configure `OUT
 
 ### `tenant_key = "field_name"` — Phase 5 (RLS)
 
-Enables Row Level Security (RLS) isolation for multi-tenant models. The named field becomes the tenant discriminator. Djogi does not generate the RLS policy SQL; you write and apply it yourself (see the [Tenancy guide](../guide/tenancy.md)).
+Enables Row Level Security (RLS) isolation for multi-tenant models. The named field becomes the tenant discriminator. Djogi does not apply an RLS policy; you apply it yourself. The macro writes a copy of the statements to `target/djogi_rls/<table>_rls.sql`, which nothing reads (see the [Tenancy guide](../guide/tenancy.md)).
 
 ```rust
 #[model(table = "invoices", tenant_key = "org_id")]

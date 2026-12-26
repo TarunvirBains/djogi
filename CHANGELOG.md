@@ -58,7 +58,8 @@ The other breaking changes, each described below:
   refuses modifiers it cannot apply.
 - **Behaviour to check.** An attached auth context's tenant replaces one set by
   hand, `none()` returns no rows everywhere, relations to a proxy model apply
-  its `default_filter`, and `djogi db seed` runs in the database your
+  its `default_filter`, `many_to_many!` accessors no longer return soft-deleted
+  targets, and `djogi db seed` runs in the database your
   configured URL names instead of one called `main`.
 
 ### Changed
@@ -263,10 +264,13 @@ The other breaking changes, each described below:
   (#634).
 - **Relations that point at a proxy model apply its `default_filter`.**
   `prefetch` and `select_related` returned rows the filter leaves out; they now
-  return `None` for them. The accessors of `many_to_many!` returned such rows
-  and soft-deleted ones, and failed with `NotFound` for a target hidden by a
-  row policy; they now skip all three. `get`, `refresh_from_db` and
-  `ForeignKey::fetch` still read by primary key alone.
+  return `None` for them. `get`, `refresh_from_db` and `ForeignKey::fetch` still
+  read by primary key alone.
+- **Breaking: the `many_to_many!` accessors skip targets that the model's
+  default filters leave out, or that a row policy hides.** This applies to every
+  target model, not only proxies. They used to return soft-deleted rows and rows
+  outside a proxy's `default_filter`, and failed with `NotFound` for a target
+  hidden by a row policy.
 - Visages returned the stored value of fields declared with a redaction policy
   but no presentation codec. If you exposed such a field in an earlier release,
   treat the value as disclosed to whoever could read that visage (#679).
