@@ -75,7 +75,8 @@ PostgreSQL 18 and `pg_upgrade` refuses a cluster that has them. A Djogi schema
 holds them when `btree_gist` is installed (Djogi installs it for an
 `exclusion(...)` constraint that uses a comparison operator such as `=`) and an
 `inet` or `cidr` column is in such a constraint or has
-`#[field(index = "gist")]`. This query lists them:
+`#[field(index = "gist")]`. This query lists them; run it in every database
+of the cluster:
 
 ```sql
 SELECT DISTINCT i.indrelid::regclass AS "table", i.indexrelid::regclass AS "index",
@@ -102,12 +103,16 @@ class that PostgreSQL 19 uses by default for both types:
 
 ```sql
 -- A plain index. CONCURRENTLY keeps the table writable; run each statement
--- outside a transaction block.
+-- outside a transaction block. Drop the old index only after the new one
+-- has been built; if the build fails, drop the invalid new index and retry.
+-- PostgreSQL refuses CONCURRENTLY on a partitioned table: leave it out there.
 CREATE INDEX CONCURRENTLY hosts_ip_new ON hosts USING gist (ip inet_ops);
 DROP INDEX CONCURRENTLY hosts_ip_idx;
 ALTER INDEX hosts_ip_new RENAME TO hosts_ip_idx;
 
 -- An exclusion constraint. This locks the table until it commits.
+-- Keep every other clause of your constraint, such as WHERE or DEFERRABLE;
+-- pg_get_constraintdef(oid) on its pg_constraint row prints the definition.
 BEGIN;
 ALTER TABLE leases DROP CONSTRAINT leases_one_host;
 ALTER TABLE leases ADD CONSTRAINT leases_one_host
