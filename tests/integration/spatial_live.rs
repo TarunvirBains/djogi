@@ -172,21 +172,10 @@ fn lines_by_first_vertex(multi: &MultiLineString) -> Vec<LineString> {
     lines
 }
 
-/// Whether `err` or an error in its `source()` chain is the
-/// `postgres_types::WasNull` that a non-`Option` decode of SQL NULL reports.
-fn error_chain_has_was_null(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut next = Some(err);
-    while let Some(current) = next {
-        if current.is::<postgres_types::WasNull>() {
-            return true;
-        }
-        next = current.source();
-    }
-    false
-}
-
 /// Asserts that the terminal failed only while decoding SQL NULL: the
-/// statement ran (no SQLSTATE) and the cause is `postgres_types::WasNull`.
+/// statement ran (no SQLSTATE) and the driver error is classed as an
+/// unexpected NULL. `DbError` exposes no error source, so the class is read
+/// from its `Display` text.
 fn assert_null_decode_failure<T: std::fmt::Debug>(result: Result<T, DjogiError>) {
     match result {
         Err(DjogiError::Db(db)) => {
@@ -197,8 +186,9 @@ fn assert_null_decode_failure<T: std::fmt::Debug>(result: Result<T, DjogiError>)
                 db.message()
             );
             assert!(
-                error_chain_has_was_null(&db),
-                "expected postgres_types::WasNull in the error chain; got {db:?}"
+                db.to_string().ends_with(": unexpected NULL"),
+                "expected an unexpected-NULL decode error; got: {}",
+                db.message()
             );
         }
         other => panic!("expected DjogiError::Db for a NULL aggregate, got {other:?}"),
@@ -220,18 +210,12 @@ fn assert_rejected_with<T: std::fmt::Debug>(result: Result<T, DjogiError>, sqlst
     }
 }
 
-/// Whether `err` or an error in its `source()` chain is the
-/// `djogi::geo::GeoError` that the geography decoders report for a value
-/// whose geometry type differs from the declared output type.
-fn error_chain_has_geo_decode_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    let mut next = Some(err);
-    while let Some(current) = next {
-        if current.is::<djogi::geo::GeoError>() {
-            return true;
-        }
-        next = current.source();
-    }
-    false
+/// Whether `db` is the failure the geography decoders report for a value
+/// whose geometry type differs from the declared output type:
+/// `GeoError::MalformedEwkb`. `DbError` exposes no error source, so the
+/// cause is read from `message()`, which carries the decoder's text.
+fn is_geo_decode_error(db: &djogi::DbError) -> bool {
+    db.code().is_none() && db.message().contains(": malformed EWKB: ")
 }
 
 /// Asserts that PostgreSQL accepted and ran the statement. The result must be
@@ -243,8 +227,7 @@ fn error_chain_has_geo_decode_error(err: &(dyn std::error::Error + 'static)) -> 
 fn assert_server_ran<T: std::fmt::Debug>(label: &str, result: Result<T, DjogiError>) {
     match result {
         Ok(_) => {}
-        Err(DjogiError::Db(db)) if db.code().is_none() && error_chain_has_geo_decode_error(&db) => {
-        }
+        Err(DjogiError::Db(db)) if is_geo_decode_error(&db) => {}
         Err(other) => panic!(
             "{label}: expected PostgreSQL to run the statement (Ok, or a geography decode error); got {other:?}"
         ),
@@ -568,7 +551,7 @@ async fn line_agg_with_filter_in_ungrouped_annotate_gives_every_row_the_collecti
 /// A group whose rows are all excluded by `.filter(...)` reaches `ST_Collect`
 /// with no input, and PostGIS returns SQL NULL for it. `MultiLineString` does
 /// not decode NULL, so `fetch_all` fails with a client-side `DjogiError::Db`
-/// caused by `postgres_types::WasNull`.
+/// classed as an unexpected NULL.
 #[djogi::djogi_test(extensions = ["postgis"], sync_models = [RouteTrack])]
 async fn line_agg_group_with_no_input_rows_fails_to_decode_null(mut ctx: djogi::DjogiContext) {
     create_track(&mut ctx, 1, 1, line(&[(0.0, 0.0), (1.0, 1.0)])).await;
