@@ -237,8 +237,9 @@ visage_scopes(support = Support)  // on User → generates UserSupport
 ### Infallibility
 
 A custom scope visage is infallible (`From<&Model>`) when no field in that scope uses
-`try_presentation_codec`. If any field in the scope uses `try_presentation_codec`, the
-generated visage implements `TryFrom<&Model>` instead.
+`try_presentation_codec` and it nests no related visage. If any field in the scope uses
+`try_presentation_codec`, the generated visage implements `TryFrom<&Model>` instead; a
+visage that nests a relation has the fallible conversions listed above.
 
 ### Framework Fields
 

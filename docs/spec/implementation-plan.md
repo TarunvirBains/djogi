@@ -220,7 +220,7 @@ Every workstream should review new public API against the idiomatic-Rust guardra
 - [ ] `ForeignKey<T>` field type → `BIGINT REFERENCES table(id)`
 - [ ] `#[field(on_delete = "cascade|restrict|set_null|set_default|protect|do_nothing")]`
 - [ ] `.fetch(pool)` → single query to load related object
-- [ ] `.resolved()` → `Option<&T>` after prefetch (panics with helpful message if not prefetched)
+- [ ] `PrefetchedRow::get` → `Option<&T>` after prefetch (the `ForeignKey<T>` itself holds only the key)
 - [ ] Support `Option<ForeignKey<T>>` for nullable FKs
 
 ### 3b: Prefetch (separate queries)
@@ -233,7 +233,7 @@ Every workstream should review new public API against the idiomatic-Rust guardra
 
 - [ ] `.select_related(|f| f.owner)` on QuerySet → `LEFT JOIN` in single query
 - [ ] Support chaining: `.select_related(|f| (f.owner, f.fuel_type))`
-- [ ] Populated relations accessible via `.resolved()` after fetch
+- [ ] Populated relations accessible via `JoinedRow::get` after fetch
 
 ### 3d: Many-to-Many (explicit through models)
 

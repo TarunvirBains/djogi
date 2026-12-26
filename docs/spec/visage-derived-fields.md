@@ -20,8 +20,8 @@ else.
 
 A visage is not a "narrowed model" with optional add-ons grafted on
 afterwards. A visage **is** a projection — a deterministic mapping from
-model state (and optionally resolved relation state) to an
-audience-shaped output. Every visage equals one projection; the
+model state (and, for a nesting visage, the related rows fetched with
+it) to an audience-shaped output. Every visage equals one projection; the
 projection equals the visage.
 
 Under this framing, a visage's projection is a list of *entries*. Each
@@ -787,23 +787,20 @@ existing read-only surface for free.
 
 ### `From<&Model>` and `TryFrom<&Model>` emission
 
-The macro emits exactly one of two conversion impls per visage. The
-decision composes with the existing scalar-vs-relation-form rule in
-`djogi-macros/src/model/visages.rs`:
+The conversions a visage gets depend on whether it nests a related
+visage, and otherwise on fallibility. This composes with the
+scalar-vs-relation-form rule in `djogi-macros/src/model/visages.rs`:
 
-| Visage shape | Derived fallibility | Emitted impl |
+| Visage shape | Derived fallibility | Emitted impls |
 |---|---|---|
-| Scalar-only, no derived | n/a | `impl From<&Model>` (existing) |
-| Scalar-only, all-infallible derived | infallible | `impl From<&Model>` |
-| Scalar-only, any fallible derived | fallible | `impl TryFrom<&Model, Error = VisageError>` |
-| Relation-nesting (any `expose(scope -> Peer)`), no derived | n/a | `impl TryFrom<&Model, Error = VisageError>` (existing) |
-| Relation-nesting, any derived (fallible or not) | irrelevant | `impl TryFrom<&Model, Error = VisageError>` |
+| Scalar-only, no derived | n/a | `From<&Model>` |
+| Scalar-only, all-infallible derived | infallible | `From<&Model>` |
+| Scalar-only, any fallible derived | fallible | `TryFrom<&Model, Error = VisageError>` |
+| Relation-nesting (any `expose(scope -> Peer)`), no derived | n/a | `TryFrom` from `&PrefetchedRow<Model>`, `&JoinedRow<Model>` and `&Model`, `Error = VisageError` |
+| Relation-nesting with a derived entry in the same scope | n/a | refused at compile time (`E_DJG_VDF_010`) |
 
-In other words, `TryFrom` wins if either:
-
-- the visage embeds a peer visage via `#[field(expose(scope -> Peer))]`
-  (existing rule), or
-- at least one derived entry is fallible (new rule).
+So a scalar-only visage gets `TryFrom` when a derived entry is fallible
+(or a presentation codec is), and a nesting visage always does.
 
 A scalar-only visage with all-infallible derived entries continues
 to enjoy `impl From<&Model>` — the new feature does not regress the
@@ -1639,10 +1636,10 @@ coexist on the same model without conflict.
 
 ### Foreign-key and one-to-one relation traversal
 
-A derived entry's `rust` expression may reference resolved relations
-on `model` (see [Relation references](#relation-references)). The
-SQL expression may reference the relation's columns via a subquery
-or join; the framework does not parse the SQL to validate this and
+A derived entry's `rust` expression cannot read a related row: it
+sees `model: &Model`, which holds only the relation's key (see
+[Relation references](#relation-references)). The SQL expression may
+reference the relation's columns via a subquery or join; the framework does not parse the SQL to validate this and
 relies on Postgres to surface any reference errors at query time.
 
 Relation-form *visage embedding* (a peer visage projected inline)

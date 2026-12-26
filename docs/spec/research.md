@@ -56,8 +56,8 @@
 - `prefetch()`: collect PKs from first result, fire one `IN (...)` per relation, stitch back
 
 ### ForeignKey Resolved Access
-- `ForeignKey<T>` internal layout: `id: i64` + `resolved: Option<Box<T>>`
-- Helpful panic message if `.resolved()` called without prior `.prefetch()`
+- `ForeignKey<T>` holds only the target's key
+- Eager loaders return related rows beside the model: `PrefetchedRow::get` and `JoinedRow::get`
 
 ### ManyToMany Trait
 - Blanket impl generating named methods from `RELATION` const
