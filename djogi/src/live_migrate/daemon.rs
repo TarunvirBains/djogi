@@ -261,11 +261,16 @@ WHERE target_database = $1 AND app_label = $2 AND plan_id = $3";
 /// [`DaemonError::Shutdown`] when SIGTERM / SIGINT is received and
 /// returns the typed error for any unrecoverable failure (e.g. the
 /// triple-gate refusal happens here, before the loop starts).
+///
+/// A context backed by a pool of one connection is refused too: the daemon
+/// pins one connection for its claim on a plan and runs the backfill on
+/// another, so with one it would wait for itself.
 /// Per-plan failures inside the loop are logged via `tracing::warn!`
 /// and the loop continues — a single misbehaving plan does not halt
 /// the daemon's other work.
 pub async fn run_daemon(ctx: &mut DjogiContext, config: DaemonConfig) -> Result<(), DaemonError> {
     enforce_environment_gates(&config)?;
+    require_two_connections(ctx)?;
 
     tracing::info!(
         host = %config.host,
@@ -368,6 +373,17 @@ fn production_env_set() -> bool {
     match std::env::var("DJOGI_ENV") {
         Ok(v) => v.eq_ignore_ascii_case("production"),
         Err(_) => false,
+    }
+}
+
+/// Driving a plan pins one connection for the claim and runs the backfill on
+/// another.
+fn require_two_connections(ctx: &DjogiContext) -> Result<(), DaemonError> {
+    match ctx.share_pool().map(|pool| pool.status().max_size) {
+        Some(size) if size < 2 => Err(DaemonError::Database(DjogiError::Validation(format!(
+            "the live-migrate daemon needs a pool of at least 2 connections; this one has {size}"
+        )))),
+        _ => Ok(()),
     }
 }
 

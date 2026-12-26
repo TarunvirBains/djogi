@@ -184,18 +184,29 @@ fn unusable_values_are_refused_where_they_are_set() {
 #[tokio::test]
 #[serial]
 async fn the_builder_refuses_unusable_values_without_connecting() {
-    let refused = |wait, headroom, size: usize| async move {
-        let builder = DjogiPool::builder(NO_SERVER, wait, headroom).max_size(size);
+    let refused = |wait, headroom, size: usize, min| async move {
+        let builder = DjogiPool::builder(NO_SERVER, wait, headroom)
+            .max_size(size)
+            .require_min_size(min);
         message(builder.build().await)
     };
-    assert!(refused(Duration::ZERO, 2, 5).await.contains("above zero"));
-    assert!(refused(Duration::MAX, 2, 5).await.contains("wait timeout"));
+    assert!(
+        refused(Duration::ZERO, 2, 5, 1)
+            .await
+            .contains("above zero")
+    );
+    assert!(
+        refused(Duration::MAX, 2, 5, 1)
+            .await
+            .contains("wait timeout")
+    );
     for headroom in [0, 1] {
-        let message = refused(WAIT, headroom, 5).await;
+        let message = refused(WAIT, headroom, 5, 1).await;
         assert!(message.contains("keep at least 2"), "{message}");
     }
-    assert!(refused(WAIT, 2, 0).await.contains(">= 1"));
-    assert!(refused(WAIT, 2, 262_144).await.contains("262143"));
+    assert!(refused(WAIT, 2, 0, 1).await.contains(">= 1"));
+    assert!(refused(WAIT, 2, 262_144, 1).await.contains("262143"));
+    assert!(refused(WAIT, 2, 1, 2).await.contains("needs at least 2"));
 }
 
 #[tokio::test]

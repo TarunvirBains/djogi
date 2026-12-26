@@ -20,7 +20,7 @@
 //! | `OUTBOX_POLL_MS` | `500` | Milliseconds between poll iterations |
 //! | `DJOGI_DATABASE_WAIT_TIMEOUT_MS` | required | Longest wait for a connection, and at startup for an unavailable server |
 //! | `DJOGI_DATABASE_CONNECTION_HEADROOM` | required | Connections to leave free for everything but the relay, at least 2 |
-//! | `DJOGI_DATABASE_MAX_CONNECTIONS` | `5` | Pool size |
+//! | `DJOGI_DATABASE_MAX_CONNECTIONS` | `5` | Pool size, at least 2: a batch holds one connection while the publisher uses another |
 //! | `DJOGI_DATABASE_ON_OVERSIZE` | `error` | `error`, `warn` or `clamp`: what to do when the pool does not fit the database's limits |
 //! # Payload provenance
 //! The relay never publishes a row whose `payload_version` predates the
@@ -87,8 +87,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Connect.
     // -------------------------------------------------------------------------
 
+    // The atomic scope holds one connection while the publisher uses another.
     let pool = PoolSettings::from_env()?
         .builder(&database_url)
+        .require_min_size(2)
         .build()
         .await?;
     // The relay collects no `tracing` events.

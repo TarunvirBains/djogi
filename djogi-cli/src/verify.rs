@@ -232,7 +232,7 @@ pub async fn run(workspace: Option<PathBuf>) -> Result<ExitCode, VerifyError> {
     // snapshot's per-bucket query.
     let settings = PoolSettings::from_env_or_config(&config.database)
         .map_err(|e| VerifyError::Config(e.to_string()))?;
-    let pool = match crate::pool::open(&audit_url, settings).await {
+    let pool = match crate::pool::open(&audit_url, settings, 1).await {
         Ok(p) => p,
         Err(e) => {
             return Err(VerifyError::AuditPoolUnreachable {

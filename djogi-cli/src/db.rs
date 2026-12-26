@@ -207,7 +207,7 @@ async fn run_reset(
             return 1;
         }
     };
-    let preflight_pool = match crate::pool::open(preflight_url, pool_settings).await {
+    let preflight_pool = match crate::pool::open(preflight_url, pool_settings, 1).await {
         Ok(p) => p,
         Err(e) => {
             eprintln!("djogi db reset: support boundary: connect to maintenance DB: {e}");
@@ -465,7 +465,7 @@ async fn run_seed(
             return 1;
         }
     };
-    let pool = match crate::pool::open(&routed_url, settings).await {
+    let pool = match crate::pool::open(&routed_url, settings, 1).await {
         Ok(p) => p,
         Err(e) => {
             eprintln!("djogi db seed: connect: {e}");

@@ -3,9 +3,18 @@
 use djogi::DjogiError;
 use djogi::pg::pool::{DjogiPool, PoolSettings};
 
-/// Open a pool for `url` with the configured settings.
-pub(crate) async fn open(url: &str, settings: PoolSettings) -> Result<DjogiPool, DjogiError> {
-    let pool = settings.builder(url).build().await?;
+/// Open a pool of at least `min_size` connections for `url` with the
+/// configured settings.
+pub(crate) async fn open(
+    url: &str,
+    settings: PoolSettings,
+    min_size: usize,
+) -> Result<DjogiPool, DjogiError> {
+    let pool = settings
+        .builder(url)
+        .require_min_size(min_size)
+        .build()
+        .await?;
     print_limit_warning(&pool);
     Ok(pool)
 }

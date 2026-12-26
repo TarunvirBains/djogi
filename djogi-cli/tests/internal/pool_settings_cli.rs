@@ -134,3 +134,15 @@ fn the_configured_size_and_policy_reach_a_command() {
         assert!(!message.contains("Lower max_size"), "{message}");
     }
 }
+
+#[test]
+fn the_live_daemon_refuses_a_configured_pool_of_one() {
+    let workspace = Workspace::new(
+        "pool_settings_daemon",
+        "wait_timeout_ms = 200\nconnection_headroom = 5\nmax_connections = 1\n",
+    );
+    let output = workspace.djogi(&["live", "daemon"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("needs at least 2"), "{stderr}");
+}

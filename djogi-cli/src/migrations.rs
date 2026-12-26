@@ -1056,7 +1056,7 @@ async fn connect_and_check(url: &str, config: &djogi::config::DatabaseConfig) ->
         Ok(settings) => settings,
         Err(e) => return ContextOutcome::RuntimeError(e.to_string()),
     };
-    let pool = match crate::pool::open(url, settings).await {
+    let pool = match crate::pool::open(url, settings, 1).await {
         Ok(p) => p,
         Err(e) => return ContextOutcome::RuntimeError(e.to_string()),
     };

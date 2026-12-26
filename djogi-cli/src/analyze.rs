@@ -591,7 +591,7 @@ pub async fn run(
     let url = config.database.url.clone();
     let settings = PoolSettings::from_env_or_config(&config.database)
         .map_err(|e| AnalyzeError::Config(e.to_string()))?;
-    let pool = crate::pool::open(&url, settings)
+    let pool = crate::pool::open(&url, settings, 1)
         .await
         .map_err(|e| AnalyzeError::Pool {
             url: "<redacted>".into(),

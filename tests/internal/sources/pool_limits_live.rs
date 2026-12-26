@@ -202,6 +202,8 @@ async fn clamp_uses_the_room_left_and_refuses_below_the_minimum() {
     with_role(10, |url, _| async move {
         let clamp = |size| pool(&url, size).on_oversize(OnOversize::Clamp);
         let _first = pool(&url, 5).build().await.expect("5 of 8");
+        let message = refused(clamp(9).require_min_size(4)).await;
+        assert!(message.contains("needs at least 4"), "{message}");
         let second = clamp(9).build().await.expect("clamped");
         assert_eq!(second.status().max_size, 3);
         let warning = second.limit_warning().expect("not silent");

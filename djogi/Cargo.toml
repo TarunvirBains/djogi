@@ -1445,3 +1445,9 @@ harness = true
 name = "config_load"
 path = "../tests/integration/config_load.rs"
 harness = true
+
+[[test]]
+name = "outbox_relay"
+path = "../tests/integration/outbox_relay.rs"
+required-features = ["outbox", "testing"]
+harness = true

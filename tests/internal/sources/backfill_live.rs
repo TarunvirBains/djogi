@@ -319,6 +319,23 @@ async fn pool_of(name: &str, size: usize) -> djogi::pg::pool::DjogiPool {
 }
 
 #[djogi::djogi_test]
+async fn daemon_refuses_a_pool_of_one(mut ctx: DjogiContext) {
+    let name: String = ctx
+        .raw_scalar("SELECT current_database()::text", &[])
+        .await
+        .expect("database name");
+    let mut small = DjogiContext::from_pool(pool_of(&name, 1).await);
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        djogi::live_migrate::run_daemon(&mut small, daemon_config(std::env::temp_dir())),
+    )
+    .await
+    .expect("refused before the loop")
+    .expect_err("refused");
+    assert!(error.to_string().contains("at least 2 connections"), "{error}");
+}
+
+#[djogi::djogi_test]
 async fn daemon_resumes_a_backfill_with_a_pool_of_two(mut ctx: DjogiContext) {
     use djogi::live_migrate::plan::{LivePlan, PlanHeader, Step, StepKind, StepParameters};
 

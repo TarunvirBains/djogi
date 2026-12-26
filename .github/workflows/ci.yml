@@ -508,7 +508,7 @@ jobs:
       - name: Outbox worker gate
         # The worker primitives compile only with `outbox`, and the target
         # seeds legacy outbox rows through `djogi::testing`.
-        run: cargo test -p djogi --features outbox,testing --test outbox_worker_gate
+        run: cargo test -p djogi --features outbox,testing --test outbox_worker_gate --test outbox_relay
 
       - name: Notify feature gate
         # `subscribe::<M>` and the publisher hook in `emit_event` only compile

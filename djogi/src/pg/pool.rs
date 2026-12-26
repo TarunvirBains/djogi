@@ -540,6 +540,7 @@ impl Drop for WithClientGuard {
 pub struct DjogiPoolBuilder {
     url: String,
     max_size: usize,
+    min_size: usize,
     wait_timeout: Duration,
     connection_headroom: u32,
     on_oversize: OnOversize,
@@ -553,6 +554,7 @@ impl DjogiPoolBuilder {
         Self {
             url,
             max_size: DEFAULT_MAX_SIZE,
+            min_size: 1,
             wait_timeout,
             connection_headroom,
             on_oversize: OnOversize::default(),
@@ -583,6 +585,15 @@ impl DjogiPoolBuilder {
     /// ```
     pub fn max_size(mut self, value: usize) -> Self {
         self.max_size = value;
+        self
+    }
+
+    /// Refuse to build a pool of fewer than `value` connections.
+    ///
+    /// Use it for work that asks for a connection while it holds another: with
+    /// too small a pool that work waits for itself. Default: 1.
+    pub fn require_min_size(mut self, value: usize) -> Self {
+        self.min_size = value;
         self
     }
 
@@ -721,6 +732,14 @@ impl DjogiPoolBuilder {
                 self.max_size
             )));
         }
+        if self.max_size < self.min_size {
+            return Err(DjogiError::Validation(format!(
+                "pool max_size {} is too small: this pool needs at least {}. Raise max_size \
+                 (DJOGI_DATABASE_MAX_CONNECTIONS, [database].max_connections or \
+                 DjogiPoolBuilder::max_size)",
+                self.max_size, self.min_size
+            )));
+        }
         if !is_usable_wait_timeout(self.wait_timeout) {
             return Err(DjogiError::Validation(format!(
                 "pool wait timeout {:?} is not usable: pass a duration above zero that can be \
@@ -758,7 +777,7 @@ impl DjogiPoolBuilder {
                 &pg_config,
                 PoolRequest {
                     max_size: self.max_size,
-                    min_size: 1,
+                    min_size: self.min_size,
                     headroom: self.connection_headroom,
                     on_oversize: self.on_oversize,
                     wait_timeout,
