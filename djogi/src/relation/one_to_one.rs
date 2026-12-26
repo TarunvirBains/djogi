@@ -81,9 +81,9 @@ impl<T: Model> OneToOneField<T> {
         self.0.key()
     }
 
-    /// Always `None` on the unresolved wrapper — mirrors
-    /// [`ForeignKey::resolved`]. Use prefetch / select_related to get
-    /// a [`OneToOneFieldResolved<T>`] that can carry a cached child.
+    /// Always `None`: mirrors [`ForeignKey::resolved`]. To read the related
+    /// row, call `fetch`, or load it with `.prefetch(...)` or
+    /// `.select_related(...)` and ask the returned row with `get`.
     #[inline]
     pub fn resolved(&self) -> Option<&T> {
         self.0.resolved()
@@ -228,12 +228,11 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Post-fetch / post-prefetch resolved wrapper — mirrors `ForeignKeyResolved`.
+// Resolved wrapper — mirrors `ForeignKeyResolved`.
 // ---------------------------------------------------------------------------
 
-/// Post-eager-load variant of [`OneToOneField<T>`].
-/// Produced by `prefetch()` / `select_related()`, never constructed by
-/// user code. The `Option<Box<T>>` lives inside the wrapped
+/// Variant of [`OneToOneField<T>`] that can carry a cached child.
+/// No djogi loader produces one, and user code cannot construct it. The `Option<Box<T>>` lives inside the wrapped
 /// [`ForeignKeyResolved<T>`]; `expect_resolved` forwards through with
 /// the same "strict mode" semantics.
 /// `Clone` and `Debug` are hand-rolled rather than derived so the bounds

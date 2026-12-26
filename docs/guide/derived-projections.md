@@ -229,10 +229,11 @@ For the model-side computed-property surface and its limitations, see
 
 The `sql` expression is opaque SQL, so it may refer to joined data only
 if you write the SQL needed for that value. The `rust` expression sees
-`model: &Model`. A fetched model does not carry its related rows:
-`.prefetch()` and `.select_related()` return them beside the model and leave
-`.resolved()` empty (djogi#680). An expression that needs a relation should
-return `VisageError::UnresolvedRelation` when it is absent.
+`model: &Model`, and a model holds only the keys of its relations: the related
+rows that `.prefetch()` and `.select_related()` load are not on it. To put
+related rows in a response, use a nesting visage
+(`expose(scope -> PeerVisage)`) in another scope; see
+[Visages](./visages.md#converting-a-model-to-a-visage).
 
 Declaring derived fields inside relation-form exposure grammar is not
 part of this tier. A derived field whose `scopes = [...]` overlaps a

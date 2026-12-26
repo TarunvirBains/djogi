@@ -334,10 +334,10 @@ let post = comment.post_id.fetch(&mut ctx).await?;
 let comments = Comment::objects()
     .prefetch(CommentRelated::post())
     .prefetch(CommentRelated::author())
-    .fetch_all(&mut ctx).await?;
+    .fetch_all_prefetched(&mut ctx).await?;
 
-// After prefetch, resolved() is free — no additional query
-let post = comments[0].post_id.resolved();  // -> Option<&Post>
+// After prefetch, get() is free — no additional query
+let post = comments[0].get(CommentRelated::post());  // Option<&Post>
 ```
 
 For a `ForeignKey<T>` field named `post_id`, the generated column is `post_id BIGINT NOT NULL REFERENCES posts(id)`. The suffix `_id` is convention — the column stores only the referenced ID.

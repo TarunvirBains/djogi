@@ -524,63 +524,42 @@ compile-time check exists for this gap.
 
 ### Relation references
 
-The `rust` expression may reference resolved relations on `model`
-via the existing relation-resolution surface. Note that this section
-assumes a different example model in which the relation field is an
-actual `ForeignKey<Site>` (the [motivating scenario](#motivating-scenario)
-above keeps `inbound_site` / `outbound_site` as scalar `Site` values
-to focus on the simplest case; the example below shows the relation
-case explicitly):
+The `rust` expression sees only `model: &Model`. A `ForeignKey<T>`
+holds the related row's key and never the row itself, so an expression
+cannot read a related row: `.prefetch(...)` and `.select_related(...)`
+return related rows beside the model, in `PrefetchedRow` and
+`JoinedRow`. To put related rows in a response, use a nesting visage
+(`expose(scope -> PeerVisage)`) in another scope; a derived entry and
+a relation-form exposure cannot share a scope (`E_DJG_VDF_010`).
+
+The key of a relation is on the model, so an expression can use it:
 
 ```rust
-// Hypothetical alternative shape with FK-typed relation fields.
 #[derive(Model, Debug, Clone)]
-#[model(table = "consignments")]
+#[model(table = "consignments", no_default)]
 #[derived(
-    name   = shipper_country,
+    name   = shipper_key,
     ty     = String,
     scopes = [admin],
-    sql    = "(SELECT country FROM sites WHERE id = consignments.outbound_site_id)",
+    sql    = "outbound_site::text",
     rust   = "Ok::<_, ::djogi::VisageError>(
-                model.outbound_site
-                     .resolved()
-                     .ok_or(::djogi::VisageError::UnresolvedRelation {
-                         model:  \"Consignment\",
-                         field:  \"outbound_site\",
-                         scope:  \"admin\",
-                     })?
-                     .country
-                     .clone()
+                model.outbound_site.key().to_string()
               )",
 )]
 pub struct Consignment {
-    #[field(expose(admin))]
     pub outbound_site: ForeignKey<Site>,
     // ...
 }
 ```
 
-`ForeignKey<T>::resolved()` returns `Option<&T>` (per
-`djogi/src/relation/foreign_key.rs:149`), so the adopter explicitly
-threads the `Option` through `.ok_or(...)?` to surface
-`VisageError::UnresolvedRelation` when the relation is not
-resolved. A fetched model never has it resolved: `.prefetch(...)` and
-`.select_related(...)` return the related rows beside the model (djogi#680). The tail
-`Ok::<_, ::djogi::VisageError>(...)` is **Shape 5** (bare `Ok(...)`
-at the outermost tail) under the [fallibility detection](#fallibility-detection-syntactic-tail-not-type)
-rules — the surrounding `TryFrom<&Consignment>` impl is emitted with
-an outer `?` after the splice block, and the inner `.ok_or(...)?`
-propagates through the outer block's `Result`. `VisageError:
-From<VisageError>` is reflexively held, so the `?` desugaring
-type-checks.
+The tail `Ok::<_, ::djogi::VisageError>(...)` is **Shape 5** (bare
+`Ok(...)` at the outermost tail) under the
+[fallibility detection](#fallibility-detection-syntactic-tail-not-type)
+rules — the surrounding `TryFrom<&Consignment>` impl is emitted with an
+outer `?` after the splice block.
 
-The SQL path independently handles the join via the adopter's
-expression and is not subject to the same Rust-side
-relation-resolution restriction.
-
-Relation references in `rust` are *not* validated at macro time
-against the model's known relation set; a missing relation surfaces
-as a Rust compile error at `model.<rel>.resolved()`.
+The SQL expression is the adopter's own and may join related tables
+itself; the two expressions must still produce the same value.
 
 ---
 
