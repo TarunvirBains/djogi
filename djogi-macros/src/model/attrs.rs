@@ -2451,6 +2451,13 @@ impl FromMeta for ExposeSpec {
 }
 
 impl FieldAttrs {
+    /// Whether the field declares a redaction policy other than `none`.
+    pub(crate) fn is_redacted(&self) -> bool {
+        self.protected
+            .as_ref()
+            .is_some_and(|spec| spec.redaction != crate::model::protected::RedactionLit::None)
+    }
+
     /// Parse `#[field(...)]` from a struct field.
     /// Returns an all-default instance if no `#[field]` attr is present
     /// (darling's `#[darling(default)]` container attr handles the no-attr

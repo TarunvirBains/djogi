@@ -1,0 +1,9 @@
+error[E0080]: evaluation panicked: proxy model `ActiveOwner` declares column `email` without a redaction policy, but its parent `Owner` declares one; repeat `redaction` on the proxy's field. To reveal the value in one scope, use the `Identity` presentation codec there
+  --> $DIR/visage_redacted_proxy_without_policy.rs:16:9
+   |
+16 |     pub email: String,
+   |         ^^^^^ evaluation of `_` failed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0080`.

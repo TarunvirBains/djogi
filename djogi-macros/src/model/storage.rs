@@ -60,6 +60,9 @@ pub struct StorageField {
     pub bind: BindKind,
     /// Explicit plain / encrypted classification.
     pub storage: StorageClass,
+    /// Whether the field declares a redaction policy. Framework columns
+    /// never do.
+    pub redacted: bool,
 }
 
 impl StorageField {
@@ -166,6 +169,7 @@ impl StorageFields {
                     shape: WrapperShape::Bare,
                     bind: BindKind::Direct,
                     storage: StorageClass::Plain,
+                    redacted: false,
                 });
                 continue;
             }
@@ -197,6 +201,7 @@ impl StorageFields {
                 shape,
                 bind: BindKind::for_value(&value_ty),
                 storage,
+                redacted: fa.is_redacted(),
             });
         }
         if let Some(errors) = errors {
@@ -261,6 +266,11 @@ impl StorageFields {
             let nullable = f.shape.is_nullable();
             quote! { ::djogi::__private::StorageColumn::new(#column, #codec, #nullable) }
         });
+        let redacted_columns = self
+            .fields
+            .iter()
+            .filter(|f| f.redacted)
+            .map(|f| f.column.as_str());
         // The model's own type name, as its descriptor records it.
         let own = name.to_string();
         let owner = match &model_attrs.proxy_for {
@@ -345,6 +355,7 @@ impl StorageFields {
                 ];
                 #table_columns
                 const STORAGE_EVENTS: bool = #events;
+                const REDACTED_COLUMNS: &'static [&'static str] = &[#(#redacted_columns),*];
                 type CacheClassification = #cache_classification;
                 type EventClassification = #event_classification;
             }
@@ -402,6 +413,22 @@ impl StorageFields {
                 if nullable { "nullable" } else { "non-nullable" },
                 if nullable { "non-nullable" } else { "nullable" },
             );
+            if !f.redacted {
+                let redaction_msg = format!(
+                    "proxy model `{proxy}` declares column `{column}` without a redaction \
+                     policy, but its parent `{parent}` declares one; repeat `redaction` on the \
+                     proxy's field. To reveal the value in one scope, use the `Identity` \
+                     presentation codec there"
+                );
+                checks.push(quote_spanned! {f.ident.span()=>
+                    if ::djogi::__private::storage_contains(
+                        <#parent as ::djogi::__private::StorageModel>::REDACTED_COLUMNS,
+                        #column,
+                    ) {
+                        ::core::panic!(#redaction_msg);
+                    }
+                });
+            }
             checks.push(quote_spanned! {f.ident.span()=>
                 match ::djogi::__private::storage_find_column(
                     <#parent as ::djogi::__private::StorageModel>::STORAGE_COLUMNS,
@@ -597,6 +624,38 @@ mod tests {
                 "constSTORAGE_EVENTS:bool=<Orderas::djogi::__private::StorageModel>::STORAGE_EVENTS;"
             ),
             "a proxy inherits the owner's policy: {emitted}"
+        );
+    }
+
+    #[test]
+    fn a_redaction_policy_is_recorded_on_the_storage_model() {
+        let (fields, item, attrs) = build_with_item(
+            quote! { table = "contacts" },
+            quote! {
+                pub struct Contact {
+                    #[field(protected(
+                        sensitivity = "pii",
+                        rationale = "contact address",
+                        redaction = "mask"
+                    ))]
+                    pub email: String,
+                    pub label: String,
+                }
+            },
+        );
+        let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+        assert!(
+            emitted.contains("constREDACTED_COLUMNS:&'static[&'staticstr]=&[\"email\"];"),
+            "{emitted}"
+        );
+        let (fields, item, attrs) = build_with_item(
+            quote! { table = "notes" },
+            quote! { pub struct Note { pub label: String } },
+        );
+        let emitted = compact(&fields.expect("build").emit_storage_model(&item, &attrs));
+        assert!(
+            emitted.contains("constREDACTED_COLUMNS:&'static[&'staticstr]=&[];"),
+            "{emitted}"
         );
     }
 

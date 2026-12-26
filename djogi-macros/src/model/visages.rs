@@ -865,12 +865,27 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                         relation_info.target_name,
                         relation_info.target_name,
                     );
+                    // The same clone would carry a redacted column's stored
+                    // value, past any codec the peer's own visages apply.
+                    let redacted_msg = format!(
+                        "visage field `{fname_str}` embeds the full `{0}` model, which declares a \
+                         redaction policy; embedding it would copy the stored value into this \
+                         visage. Embed one of `{0}`'s visages instead (for example \
+                         `expose({scope} -> {0}Public)`), which presents redacted fields \
+                         explicitly",
+                        relation_info.target_name,
+                    );
                     full_peer_checks.push(quote_spanned! {fname.span()=>
                         const _: () = {
                             if ::djogi::__private::storage_any_encrypted(
                                 <#peer_path as ::djogi::__private::StorageModel>::STORAGE_COLUMNS,
                             ) {
                                 ::core::panic!(#msg);
+                            }
+                            if !<#peer_path as ::djogi::__private::StorageModel>::REDACTED_COLUMNS
+                                .is_empty()
+                            {
+                                ::core::panic!(#redacted_msg);
                             }
                         };
                     });
