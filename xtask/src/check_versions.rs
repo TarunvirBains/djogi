@@ -571,8 +571,8 @@ mod tests {
 
     #[test]
     fn write_rewrites_every_readme_and_then_passes() {
-        let root =
-            std::env::temp_dir().join(format!("djogi-check-versions-{}", std::process::id()));
+        let fixture = tempfile::tempdir().expect("create fixture root");
+        let root = fixture.path().to_path_buf();
         let write = |path: &str, text: &str| {
             let path = root.join(path);
             std::fs::create_dir_all(path.parent().expect("fixture has a parent"))
@@ -580,7 +580,6 @@ mod tests {
             djogi::migrate::write_workspace_file(&root, path, text.as_bytes())
                 .expect("write fixture");
         };
-        std::fs::create_dir_all(&root).expect("create fixture root");
         write("Cargo.toml", "[workspace.package]\nversion = \"0.2.0\"\n");
         write(
             "README.md",
@@ -614,6 +613,5 @@ mod tests {
             read("djogi-cli/README.md"),
             "djogi = \"0.2.0-rc.1\"\ndjogi-cli = \"0.2.0-rc.1\"\n"
         );
-        std::fs::remove_dir_all(&root).expect("remove fixture root");
     }
 }
