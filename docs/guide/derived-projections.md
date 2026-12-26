@@ -161,7 +161,7 @@ Use `Option<T>` in `ty` when the SQL expression may return `NULL`:
 ```rust
 #[derived(
     name = nickname_or_label,
-    ty = Option<String>,
+    ty = "Option<String>",
     scopes = [public],
     sql = "NULLIF(nickname, '')",
     rust = "model.nickname.clone().filter(|s| !s.is_empty())",

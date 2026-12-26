@@ -148,9 +148,10 @@ For now, every adopter-visible rationale comes from
 
 - CRUD writes apply the codec on persistence.
 - Row loading applies the codec on decode.
-- Generated visages, admin defaults, audit-log diff renderers, and
-  export bundles all read from the same `ProtectedFieldMetadata`
-  source of truth.
+- `ProtectedFieldMetadata` is the intended source of truth for visages,
+  admin defaults, audit-log diff renderers and export bundles. Presently
+  no consumer applies `redaction`: an exposed field is projected in
+  plaintext unless it names a presentation codec.
 
 ---
 
@@ -199,7 +200,7 @@ database representation.
 Examples of supported codec categories:
 
 - encrypted-at-rest columns
-- tokenized fields
+- tokenized fields (not available; `aes256_gcm_v1` is the only codec)
 - custom serialized payloads
 - format-preserving wrappers
 

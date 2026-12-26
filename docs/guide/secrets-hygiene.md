@@ -182,7 +182,8 @@ short-circuits the URL scanner. The current list is:
 - `user:password`
 - `user:pass`
 
-These pairs are only allowed in URLs (e.g. `postgres://djogi:djogi@localhost`).
+These pairs are only allowed in URLs whose host is local (e.g.
+`postgres://djogi:djogi@localhost`).
 A bare `POSTGRES_PASSWORD: djogi` line is still flagged by the
 env-assignment scanner and requires an explicit marker — this is
 intentional, because the YAML / shell shape can travel into production

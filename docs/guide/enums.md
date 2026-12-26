@@ -40,9 +40,10 @@ use djogi::prelude::*;
 use djogi::DjogiEnum;
 
 // Default rename: Active => "active", InReview => "in_review", Retired => "retired".
-#[derive(DjogiEnum, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(DjogiEnum, Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[djogi_enum(name = "post_status")]
 pub enum PostStatus {
+    #[default]
     Active,
     InReview,
     Retired,

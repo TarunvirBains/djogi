@@ -76,6 +76,7 @@ let saved = Account::create(&mut ctx, Account {
     email: "user@example.test".into(),
     api_token: "tok_live_abc123".into(),
     recovery_code: Some("R-7788".into()),
+    ..Default::default()
 }).await?;
 
 // Read back — the plaintext is decrypted for you.

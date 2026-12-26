@@ -69,7 +69,7 @@ Predicates are passed through as raw SQL strings. Djogi does not parse, lint, or
 
 Rationale:
 
-- Writing a reliable SQL parser inside the macro is a very large engineering project; the benefit is at most "the error surfaces seconds earlier" because `djogi migrations compose` runs a dry-apply check.
+- Writing a reliable SQL parser inside the macro is a very large engineering project; the benefit is at most that the error surfaces before the migration is applied.
 - A DSL — "only these operators, only these functions" — would lag Postgres and permanently limit what users can express.
 - The no-regex rule (`docs/spec/decisions.md`) rules out pattern-matching shortcuts.
 
@@ -178,9 +178,9 @@ When a migration adds an index *without* `concurrently = true` to a table whose 
 Configure in `Djogi.toml`:
 
 ```toml
-[migrations.advisory]
-concurrent_index_warning_page_threshold = 10000   # pages (8 KiB each); default tunable
-strict_mode = false                               # true = ERROR instead of WARN
+[migrate]
+concurrent_warn_relpages = 128      # pages (8 KiB each)
+strict_concurrent_warnings = false  # true = ERROR instead of WARN
 ```
 
 The warning is a rescue only. It fires on the table's current size, not its projected production size; a table that is small in CI and large in production will pass CI silently. Declare intent correctly at the source.
@@ -216,7 +216,7 @@ amplification.
 | Audit timeline, seeded integration tests, time-range exports | explicit ascending `HeerId` / `RanjId` + reverse secondary index on the occasional descending query |
 | Mixed read patterns (forward and reverse equally hot) | default PK + secondary index — avoid the migration cost below |
 
-**Migration has a point of no return.** Flipping a table from ascending to descending (or back) is supported by Phase 7's `SchemaDelta::Classification::PkTypeFlip` path, but it rewrites every row, cascades to every FK that references the PK, and must run as a coordinated cutover — every child table with a `ForeignKey<Parent>` to the migrating PK migrates in the same Phase 7 migration, not a later follow-up. There is no per-row backfill window. Plan the flip for a maintenance slot and own the choice up front; the default is more often the right answer than first-time adopters expect.
+**Migration has a point of no return.** Flipping a table from ascending to descending (or back) is supported by Phase 7's `Classification::PkTypeFlip` path, but it rewrites every row, cascades to every FK that references the PK, and must run as a coordinated cutover — every child table with a `ForeignKey<Parent>` to the migrating PK migrates in the same Phase 7 migration, not a later follow-up. There is no per-row backfill window. Plan the flip for a maintenance slot and own the choice up front; the default is more often the right answer than first-time adopters expect.
 
 ---
 
@@ -245,7 +245,7 @@ Both the descriptor runtime (`djogi::descriptor::index_name`) and the macro emit
 
 Columns whose names collide with Rust keywords (`r#yield`, `r#async`, `r#move`, …) are declared on the struct with the `r#` prefix and referenced in `fields = [...]` with the same prefix. The macro normalises via `syn::ext::IdentExt::unraw` before matching against declared columns, so `fields = [r#yield]` matches `pub r#yield: String`.
 
-This is a Rust-side concern only. The column name stored in the descriptor and emitted in DDL is `yield` (Postgres reserves a different set of keywords than Rust; the two lists overlap but are not identical). If a column name collides with a Postgres reserved word, quote it at the table level by picking a different column name — Djogi does not emit `"quoted"` identifiers in generated DDL.
+This is a Rust-side concern only. The column name stored in the descriptor and emitted in DDL is `yield` (Postgres reserves a different set of keywords than Rust; the two lists overlap but are not identical). If a column name collides with a Postgres reserved word, the generated DDL quotes identifiers.
 
 ---
 

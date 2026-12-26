@@ -7,7 +7,7 @@ Djogi provides first-class support for data governance through the `#[field(prot
 Data governance metadata serves several purposes in Djogi:
 1. **Discovery:** Makes PII and sensitive data discoverable via `ModelDescriptor`.
 2. **Audit Trail:** Requires a rationale for collecting sensitive data, aiding in GDPR and compliance audits.
-3. **Redaction:** Enforces automatic redaction in public-facing [Visages](./visages.md).
+3. **Redaction intent:** Records how a value should be redacted. Nothing applies it automatically (see [Redaction Policies](#redaction-policies)).
 4. **Encryption:** Triggers transparent [Encryption at Rest](./encrypted-at-rest.md) for secrets.
 5. **Retention:** Labels data for downstream retention and deletion policies.
 
@@ -71,12 +71,13 @@ Djogi enforces several rules at compile time to ensure your governance metadata 
 
 ## Redaction Policies
 
-When a field is projected into a [Visage](./visages.md), the `redaction` policy determines how the value is handled if no specific `per_scope` codec is provided:
+The `redaction` value is **metadata only**. It is validated and recorded in
+the `ModelDescriptor`, and no part of Djogi applies it: a field that is exposed
+on a [Visage](./visages.md) with `redaction = "mask"`, `"drop"` or `"hash_id"`
+is projected in **plaintext**. To hide or transform a value, do not expose the
+field, or give each exposing scope a `per_scope` presentation codec.
 
-- `"none"`: The value is projected as-is (plaintext).
-- `"mask"`: The value is replaced with a standard mask (e.g., `[REDACTED]`).
-- `"drop"`: The field is omitted or set to `None`/empty in the visage.
-- `"hash_id"`: The ID is hashed (useful for obfuscating database IDs in public URLs).
+The accepted values are `"none"`, `"mask"`, `"drop"` and `"hash_id"`.
 
 ## Presentation Codecs
 

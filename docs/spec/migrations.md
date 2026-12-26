@@ -275,7 +275,8 @@ The migration differ works from descriptors and snapshots, not by replaying the 
 The public differ surface is:
 
 ```rust
-enum SchemaDelta {
+// Outline of the operation set, not the exact declaration.
+enum SchemaOperation {
     CreateTable { table: TableDef },
     DropTable { name: String },
     RenameTable { old_name: String, new_name: String },
@@ -989,7 +990,7 @@ Out-of-order policy:
 
 - local/dev: allowed by default, but always recorded and warned
 - CI/prod: rejected by default
-- override: explicit `--allow-out-of-order`
+- override: none on the command line (library callers can pass `OutOfOrderPolicy::AllowExplicit`)
 - ledger always records `out_of_order_flag = true` when applicable
 
 Out-of-order state is never silent.

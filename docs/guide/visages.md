@@ -83,18 +83,17 @@ let public: UserPublic = UserPublic::from(&user);
 axum::Json(public) // send to a public API consumer
 ```
 
-Relation-nesting visages (at least one `expose(scope = "Peer")`
-on a relation field) get a fallible `impl TryFrom<&Model>`:
+Relation-nesting visages (at least one `expose(scope -> Peer)`
+on a relation field) get a fallible `impl TryFrom<&Model>`, which returns
+`VisageError::UnresolvedRelation { model, field, scope }` when the relation
+field carries no loaded row.
 
-```rust
-let vehicle: Vehicle = vehicle_qs.prefetch(|r| r.owner()).fetch_one(&mut ctx).await?;
-let public: VehiclePublic = VehiclePublic::try_from(&vehicle)?;
-```
-
-If the relation wasn't prefetched / selected, `try_from` returns
-`VisageError::UnresolvedRelation { model, field, scope }`. The
-fix: call `.prefetch()` or `.select_related()` on the queryset before
-projecting.
+**Converting a fetched model is not available for these visages.** A
+`ForeignKey<T>` field never carries a loaded row, and `.prefetch()` and
+`.select_related()` return the related rows beside the model without filling
+the field, so `try_from` on a fetched model returns `UnresolvedRelation`.
+Fetch the related row and build the response from the scalar visages of both
+models.
 
 ## Scalar form vs relation form
 
@@ -245,23 +244,9 @@ pub enum VisageError {
 ```
 
 The variant fires when a relation field's `.resolved()` returns
-`None` — i.e. the caller didn't prefetch / select_related the
-relation. The `#[non_exhaustive]` attribute means you must write `_ =>
-...` when matching: later phases may add variants.
-
-Handler-level recovery pattern:
-
-```rust
-async fn get_vehicle(id: HeerIdRecencyBiased, mut ctx: DjogiContext) -> Result<Json<VehiclePublic>, AppError> {
-    let vehicle = Vehicle::filter()
-        .id_eq(id)
-        .prefetch(|r| r.owner())   // <-- the fix site
-        .fetch_one(&mut ctx)
-        .await?;
-    let public = VehiclePublic::try_from(&vehicle)?;
-    Ok(Json(public))
-}
-```
+`None`, which is always the case for a `ForeignKey<T>` field. The
+`#[non_exhaustive]` attribute means you must write `_ => ...` when matching:
+later releases may add variants.
 
 ## Shared-contract crate pattern
 
@@ -288,7 +273,7 @@ SELECTs that project only the visage's exposed columns:
 ```rust
 use djogi::prelude::*;
 
-let public_users: Vec<UserPublic> = UserPublic::filter(|u| u.display_name.eq("Ada".to_string()))
+let public_users: Vec<UserPublic> = UserPublic::filter(|u| u.display_name().eq("Ada".to_string()))
     .fetch_all(&mut ctx)
     .await?;
 
@@ -371,8 +356,8 @@ fields. Referencing a non-exposed field is a compile error, not a
 runtime omission:
 
 ```rust
-UserPublic::filter(|u| u.email.eq(...))     // ERROR — `email` not exposed on UserPublic
-UserPublic::filter(|u| u.display_name.eq(...))  // OK
+UserPublic::filter(|u| u.email().eq(...))     // ERROR — `email` not exposed on UserPublic
+UserPublic::filter(|u| u.display_name().eq(...))  // OK
 ```
 
 **FK / O2O traversal stays on the visage boundary.** Forward
@@ -403,8 +388,8 @@ predicate surface.
 **Reverse-FK and M2M boundaries hold at the SQL level too.** From
 a peer visage, the reverse accessor returns a SELECT-narrowed
 `VisageQuerySet<ChildVisage>`. Chain `.filter(...)` /
-`.order_by(...)` / `.limit(n)` / `.count(ctx)` / `.exists(ctx)` /
-`.stream(ctx)` and the queryset pushes everything down to Postgres:
+`.order_by(...)` / `.limit(n)` / `.count(ctx)` / `.exists(ctx)`
+and the queryset pushes everything down to Postgres:
 
 ```rust
 let address_public: AddressPublic = /* ... */;
@@ -469,9 +454,11 @@ and current Tier 1 limits.
 
 ## Protected fields and redaction
 
-Visages are the primary enforcement point for data governance. When a field is projected into a visage, Djogi applies the `redaction` policy or the `per_scope` codec declared in `#[field(protected(...))]`.
+Visages control which fields leave the model and how they are presented.
+A visage applies the `per_scope` codec declared in `#[field(protected(...))]`.
+It does **not** apply the `redaction` value, which is metadata only.
 
-- **Automatic Redaction:** If a field has `redaction = "mask"`, it will appear masked in any visage that exposes it, unless a specific `per_scope` codec overrides this behavior.
+- **Redaction is not automatic:** an exposed field with `redaction = "mask"` and no `per_scope` codec appears in plaintext.
 - **Presentation Codecs:** Use `per_scope` within `protected(...)` to apply different transforms (e.g., hash in `Public`, plaintext in `Admin`).
 - **Fields encrypted at rest** (`protected(codec = "...")`) must name a presentation codec for every scope that exposes them — a masking codec, or `Identity` to reveal the plaintext deliberately; exposing one without a codec is a compile error. A queried visage reads the stored ciphertext, decodes it under the model's storage identity and presents it once, so it matches the in-memory `TryFrom<&Model>` conversion. The field's `{Visage}Fields` accessor returns the restricted `EncryptedField` handle (null tests only) whatever the codec, and the visage's `Debug` output prints the field as `<redacted>`.
 
@@ -508,11 +495,6 @@ error goes away.
 
 The following remain non-goals for the visage layer:
 
-- **`VisageQuerySet<V>` subquery embedding** — `VisageQuerySet<V>`
-  cannot be used as a sub-expression inside another query (e.g. as
-  the right-hand side of `IN` / `EXISTS` predicates authored at the
-  call site). The macro-emitted reverse-FK / M2M paths build their
-  own subquery predicates internally.
 - **Nested `expose(scope -> Peer { ... })` brace traversal** — the
   parser rejects this grammar with an actionable compile error.
 - **Field renaming inside `expose(...)`** — rename at the serde level

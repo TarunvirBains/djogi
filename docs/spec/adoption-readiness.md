@@ -41,9 +41,9 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Protected-data metadata + field codecs | 7.5 | `#[field(sensitive, codec)]` |
 | Live-migration planning/classification substrate | 7.5 | Expand/contract classification and backfill planning substrate; operator execution is deferred |
 | Online-safe staged live migrations | Not available | `djogi live` cannot produce or run a plan; use `djogi migrations compose` and `apply` |
-| Lifecycle hooks + computed properties + composition | 8 | `#[abstract_model]` + `SoftDeletable` / `Auditable` |
-| Partition-aware QuerySet | 8 | `#[model(partition_by)]` |
-| Shell + analyzer + djqry | 9 | Rhai REPL (planned; `djogi shell` is not available in this release) + static query analyzer + `djqry` SQL override registry |
+| Lifecycle hooks + computed properties + composition | 8 | `soft_deletable` / `auditable` model attributes (`#[abstract_model]` is not available) |
+| Partition-aware QuerySet | 8 | Not available (`#[model(partition_by)]` is not accepted) |
+| Shell + analyzer + djqry | 9 | Rhai REPL (planned; `djogi shell` is not available in this release) + static query analyzer; the `djqry` SQL override registry is not available |
 | Lifecycle governance + data purge / anonymize / archive | 9.5 | `djogi plan` → `show` → `apply` |
 | Maahi (admin console) | 10 | Visage-RBAC, Dioxus full-stack, multi-tenancy, M2M with bulk threshold |
 | CRUD log + observability + optional Redis cache | 11 | Three-DB architecture + `#[model(cache_ttl)]` |

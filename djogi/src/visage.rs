@@ -438,9 +438,9 @@ pub mod projection {
 #[derive(Debug, thiserror::Error)]
 pub enum VisageError {
     /// A relation field was projected before the relation was loaded.
-    /// Fix: call `.prefetch(|r| r.<field>())` (or `.select_related(...)` for
-    /// SQL-JOIN eager loading) on the queryset before invoking
-    /// `TryFrom::try_from(&model)`.
+    /// Converting a fetched model is not available for relation-nesting
+    /// visages: `.prefetch(...)` and `.select_related(...)` return the
+    /// related rows beside the model and do not fill its relation field.
     #[error(
         "visage of {model}.{field} for scope `{scope}` failed: \
          relation is not resolved (call .prefetch() before projecting)"

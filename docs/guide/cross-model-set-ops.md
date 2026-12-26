@@ -27,10 +27,10 @@ include audit events, unified feeds, or any scenario where multiple entity
 tables project into one output shape:
 
 ```rust
-// Different models — LoginEvent and ContentEdit, decoded as Activity
+// Different models — LoginEvent and ContentEdit, decoded as LoginEvent
 let logins = LoginEvent::objects().filter(|f| f.created_at().gt(last_hour()));
 let edits  = ContentEdit::objects().filter(|f| f.created_at().gt(last_hour()));
-let activities: Vec<Activity> = union_as::<Activity, _, _>(logins, edits)
+let activities: Vec<LoginEvent> = union_as::<LoginEvent, _, _>(logins, edits)
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -44,8 +44,8 @@ FromPgRow`. This is the Rust type that Postgres rows will be decoded into. It
 is specified as a turbofish on the free constructor:
 
 ```rust
-union_as::<Activity, _, _>(logins, edits)
-//        ^^^^^^^^  decode target R
+union_as::<LoginEvent, _, _>(logins, edits)
+//        ^^^^^^^^^^  decode target R
 ```
 
 Rust needs `R` because the two arms may have different `Model` types, so the
@@ -74,9 +74,9 @@ cache bindings. These are validated at SQL-build time and return
 `DjogiError::SetOpArmInvalid` when present:
 
 ```rust
-// REJECTED at terminal execution — arm carries a prefetch registration
-let bad = union_as::<Activity, _, _>(
-    LoginEvent::objects().prefetch(|f| f.user()),
+// REJECTED at terminal execution — arm carries a row lock
+let bad = union_as::<LoginEvent, _, _>(
+    LoginEvent::objects().select_for_update(),
     ContentEdit::objects(),
 ).fetch_all(&mut ctx).await;
 // Err(DjogiError::SetOpArmInvalid { side: "left", reason: "...", .. })
@@ -96,7 +96,7 @@ After the set operator combines the two arms, you can apply ordering, limiting,
 and pagination to the **combined result**:
 
 ```rust
-union_as::<Activity, _, _>(logins, edits)
+union_as::<LoginEvent, _, _>(logins, edits)
     .order_by("created_at", OuterOrder::Desc)  // sort combined result
     .limit(50)                                  // cap at 50 rows
     .offset(10)                                 // skip first 10
@@ -152,7 +152,6 @@ use djogi::prelude::*;
 pub struct LoginEvent {
     pub user_id: HeerId,
     pub event_type: String,
-    pub created_at: DateTime,
 }
 
 #[model(table = "content_edits")]
@@ -160,15 +159,6 @@ pub struct LoginEvent {
 pub struct ContentEdit {
     pub user_id: HeerId,
     pub event_type: String,
-    pub created_at: DateTime,
-}
-
-/// Shared decode target — both tables expose compatible columns.
-#[derive(Debug, Clone, FromPgRow)]
-pub struct Activity {
-    pub user_id: HeerId,
-    pub event_type: String,
-    pub created_at: DateTime,
 }
 
 // Build the feed
@@ -177,7 +167,8 @@ let logins = LoginEvent::objects()
 let edits  = ContentEdit::objects()
     .filter(|f| f.created_at().gt(one_hour_ago()));
 
-let feed: Vec<Activity> = union_as::<Activity, _, _>(logins, edits)
+// Both tables have the same columns, so either model can decode the rows.
+let feed: Vec<LoginEvent> = union_as::<LoginEvent, _, _>(logins, edits)
     .order_by("created_at", OuterOrder::Desc)
     .limit(100)
     .fetch_all(&mut ctx)
@@ -257,12 +248,8 @@ projection becomes the arm shape:
 
 ```rust
 // Two different backend models, same public visage projection
-let users = User::visage_public()
-    .objects()
-    .filter(|f| f.created_at().gt(thirty_days_ago()));
-let vendors = Vendor::visage_public()
-    .objects()
-    .filter(|f| f.created_at().gt(thirty_days_ago()));
+let users = UserPublic::filter(|u| u.created_at().gt(thirty_days_ago()));
+let vendors = VendorPublic::filter(|v| v.created_at().gt(thirty_days_ago()));
 
 // Union into UserPublic rows — both visages project the same columns
 let all: Vec<UserPublic> = union_as::<UserPublic, _, _>(users, vendors)

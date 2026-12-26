@@ -27,7 +27,6 @@
 //!
 //! let hits = Book::objects()
 //!     .filter(|b| b.search().matches(TsQuery::new("planet & earth")))
-//!     .order_by(|b| b.search().rank(TsQuery::new("planet & earth")).desc())
 //!     .fetch_all(&mut ctx).await?;
 //! ```
 //! # Note on dictionary embedding
@@ -105,8 +104,8 @@ impl<M: Model> FtsFieldRef<M> {
 
     /// Build an `Expr<f32>` that emits
     /// `ts_rank(<column>, to_tsquery('<dictionary>', $n))`.
-    /// Use it in `.order_by(|b| b.search().rank(q).desc())` to sort by
-    /// relevance. Higher scores mean higher relevance.
+    /// Higher scores mean higher relevance. Ordering a queryset by this
+    /// expression is not available: `order_by` does not accept an `Expr`.
     /// Returns `Expr<f32>` — Postgres's `ts_rank` function returns a
     /// `float4` (which maps to Rust `f32`).
     pub fn rank(self, query: TsQuery) -> Expr<f32> {

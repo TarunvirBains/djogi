@@ -450,10 +450,8 @@ To bind a `Jsonb<T>` value as a parameter in a raw query, the simplest path is
 to pass `&jsonb` directly — `Jsonb<T>` implements `ToSql` against `JSONB` and
 round-trips the merged (typed + unknown) payload without extra code. If you
 only need the typed portion, `serde_json::to_value(&jsonb.data)` is public
-because `data` is a public field; the unknown-field map lives in a
-crate-private `extra` field and is not accessible from user code. Use
-`Jsonb<T>`'s `ToSql` or a fresh struct you control rather than reaching for
-`extra` directly.
+because `data` is a public field. The unknown-field map is readable through
+`jsonb.extra()`.
 
 ---
 

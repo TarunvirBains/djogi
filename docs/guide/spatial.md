@@ -71,8 +71,8 @@ djogi = { version = "...", features = ["spatial"] }
   If your application role does not have `CREATE EXTENSION` privileges, a
  database administrator must install it. When the migration that introduces a
    spatial index is applied (via `djogi migrations apply` or the library entry
-   point `djogi::migrate::apply_plan`), the runner reads the `extension_dependency` metadata on the
-  index and surfaces a clear error if PostGIS is absent.
+   point `djogi::migrate::apply_plan`), PostgreSQL itself
+  rejects the index DDL if PostGIS is absent.
 
 ---
 
@@ -223,10 +223,8 @@ closure:
 
 ```rust
 let results = Place::objects()
-    .filter(|p| {
-        p.location().within_km(center, 10.0)
-            .and_with(p.name().contains("airport"))
-    })
+    .filter(|p| p.location().within_km(center, 10.0))
+    .filter(|p| p.name().contains("airport"))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -579,7 +577,7 @@ surface:
 use djogi::prelude::*;
 
 let tile: Vec<u8> = Store::objects()
-    .filter(|s| s.name().icontains("airport".to_string()))
+    .filter(|s| s.name().icontains("airport"))
     .as_mvt_with_options(
         MvtOptions::new("stores")
             .with_geom_name("location")
@@ -1007,9 +1005,9 @@ typed-surface gap (see [Raw SQL escape hatches](../spec/raw-sql-escape-hatches.m
 ```rust
 use djogi::prelude::*;
 
-// Declare a custom column type in the descriptor:
-// #[field(sql_type = "GEOMETRY(Polygon, 32618)")]
-// pub boundary: SomeCustomType,
+// Query a column the typed surface does not cover:
+// A column such as `boundary GEOMETRY(Polygon, 32618)` has no typed
+// field declaration; `#[field(...)]` cannot set a column type.
 
 #[djogi::deliberately_bypass_convention_with_raw_sql]
 // JUSTIFICATION (djogi#234): typed spatial surface is locked to GEOGRAPHY(Point, 4326);
@@ -1071,8 +1069,8 @@ The spatial GiST index emitted by `#[model(...)]` sets:
 
 - `requires_out_of_transaction = true` — the runner places this index into a
   `CREATE INDEX CONCURRENTLY` step that runs outside any transaction.
-- `extension_dependency = Some("postgis")` — the runner verifies the
-  extension is installed before emitting the index DDL.
+- `extension_dependency = Some("postgis")` — recorded so that
+  the bootstrap migration can install the extension. The runner does not check it.
 
 These fields live on `IndexSpec` in `ModelDescriptor::indexes`. The
 `MigrationShape` contract helper (used in tests) validates that the descriptor

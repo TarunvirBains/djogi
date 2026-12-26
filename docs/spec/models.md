@@ -188,7 +188,6 @@ The public API does NOT require user-defined field types to implement `Default`.
 - `<Name>Fields` / `<Name>Filter` — typed field accessors and programmatic filter builder
 - `ModelDescriptor` via `inventory::submit!` — for app registration and migration differ
 - `<Name>::create_with_id(...)` — HeerId models only; pre-allocates the ID before INSERT (used in form pre-generation and bulk workflows)
-- `impl djogi::label::Label for <Name>` — visibility-aware row label, consumed by FK dropdowns, list-view default columns, audit-log entry rendering, and shell `pp()` defaults. The trait method takes a `VisibleFields` parameter; the emitted impl never returns values from fields outside that set. Resolution order: `#[model(label_fn = "...")]` > `#[field(label)]` > first non-id `String`-like field > ID-only fallback. Concurrent `label_fn` and `#[field(label)]` is a compile error. Phase 10 / Maahi consumes the trait but the trait itself lives in `djogi` so non-admin surfaces use it without depending on the admin crate. See [Maahi field-visibility](./maahi/field-visibility.md) for usage detail.
 
 ### 4.4 Field Types
 
@@ -275,15 +274,9 @@ The full grammar — including the per-column record form, the unique-constraint
 
 ---
 
-## 7. Dirty Tracking (Feature Flag: `dirty-tracking`)
+## 7. Dirty Tracking
 
-When enabled, fetched models track which fields changed. `save()` issues `UPDATE` only for dirty fields.
-
-```rust
-let mut car = Vehicle::get(&mut ctx, id).await?;
-car.gas_fill = 80;
-// Emits: UPDATE vehicles SET gas_fill = $1, updated_at = $2 WHERE id = $3
-car.save(&mut ctx).await?;
-```
-
-The macro injects a hidden `__dirty: DirtyTracker` field. Off by default — opt in globally via `Djogi.toml` or per-model with `#[model(dirty_tracking)]`.
+Automatic dirty tracking is not available: there is no `dirty-tracking`
+feature or `dirty_tracking` model attribute, and `save()` writes every plain
+field. A field declared `Tracked<T>` is written only when it has changed (see
+the [tracked fields guide](../guide/tracked-fields.md)).

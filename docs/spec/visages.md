@@ -55,10 +55,12 @@ visage through a relation field:
 // Scalar-only visage — infallible.
 impl From<&User> for UserPublic
 
-// Relation-nesting visage (at least one `expose(scope = "Peer")`
+// Relation-nesting visage (at least one `expose(scope -> Peer)`
 // entry on a `ForeignKey<T>` / `OneToOneField<T>` field). Returns
 // `VisageError::UnresolvedRelation { model, field, scope }` when
-// the relation wasn't prefetched / selected before the conversion.
+// the relation field carries no loaded row. Presently that is always
+// so for a fetched model: prefetch and select_related return the
+// related rows beside the model.
 impl TryFrom<&Vehicle> for VehiclePublic {
     type Error = djogi::VisageError;
     // ...
@@ -177,12 +179,13 @@ a relation field:
 - Scalar-only visage (no `expose(scope = "Peer")` entries) —
   `impl From<&Model> for Visage`. Infallible; straight-line
   construction.
-- Relation-nesting visage (at least one `expose(scope = "Peer")`
+- Relation-nesting visage (at least one `expose(scope -> Peer)`
   on a `ForeignKey<T>` / `OneToOneField<T>` field) —
   `impl TryFrom<&Model> for Visage` with
   `type Error = djogi::VisageError`. Returns
   `VisageError::UnresolvedRelation { model, field, scope }` when
-  the relation wasn't prefetched / selected before the conversion.
+  the relation field carries no loaded row, which is presently
+  always so for a fetched model.
 
 Scalar-only visages also satisfy `TryFrom<&Model>` via the stdlib
 blanket `impl<T, U> TryFrom<U> for T where U: Into<T>` with

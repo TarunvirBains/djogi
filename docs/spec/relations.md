@@ -51,7 +51,7 @@ pub struct Group {
     pub name: String,
 }
 
-#[model(table = "person_groups", through)]
+#[model(table = "person_groups", through, no_default)]
 pub struct PersonGroup {
     pub person_id: ForeignKey<Person>,
     pub group_id: ForeignKey<Group>,
@@ -61,34 +61,36 @@ pub struct PersonGroup {
 ```
 Declaring the relationship — both directions are explicit:
 ```rust
-impl ManyToMany<Group> for Person {
-    type Through = PersonGroup;
-    const RELATION: &'static str = "groups";    // generates person.groups()
-}
+djogi::many_to_many!(
+    Person, Group,
+    through = PersonGroup,
+    this_fk = person_id,
+    that_fk = group_id,
+    relation = "groups"    // generates person.groups()
+);
 
-impl ManyToMany<Person> for Group {
-    type Through = PersonGroup;
-    const RELATION: &'static str = "members";   // generates group.members()
-}
+djogi::many_to_many!(
+    Group, Person,
+    through = PersonGroup,
+    this_fk = group_id,
+    that_fk = person_id,
+    relation = "members"   // generates group.members()
+);
 ```
-Explicit naming via `RELATION` is intentional — auto-pluralization is error-prone and the developer's domain language is more expressive (`members` vs `persons`).
-Generated convenience methods:
+Explicit naming via `relation` is intentional — auto-pluralization is error-prone and the developer's domain language is more expressive (`members` vs `persons`).
+Each invocation emits the named accessor and an `impl ManyToMany` with
+`add_related` and `remove_related`:
 ```rust
-// Person side
 let groups = person.groups(&mut ctx).await?;
-person.add_to_group(&mut ctx, &group, PersonGroup {
-    role: "admin".into(), ..Default::default()
-}).await?;
-person.remove_from_group(&mut ctx, &group).await?;
+person.add_related(&mut ctx, &group, membership).await?;   // membership: PersonGroup
+person.remove_related(&mut ctx, &group).await?;
 
-// Group side
 let members = group.members(&mut ctx).await?;
-group.add_to_member(&mut ctx, &person, PersonGroup { ... }).await?;
-group.remove_from_member(&mut ctx, &person).await?;
 
 // Through model is a full Model — directly queryable
 let admins = PersonGroup::objects()
-    .filter(|f| f.role.eq("admin"))
+    .filter(|f| f.role().eq("admin".to_string()))
     .fetch_all(&mut ctx).await?;
 ```
+
 ---

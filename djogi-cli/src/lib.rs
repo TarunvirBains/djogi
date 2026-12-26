@@ -271,7 +271,7 @@ pub enum DbCommand {
         /// then `CREATE DATABASE` round-trip. Defaults to `postgres`,
         /// the conventional administrative DB present on every
         /// cluster. Override only if the cluster has a different
-        /// administrative DB (e.g. AWS RDS uses `rdsadmin`).
+        /// administrative DB.
         #[arg(long, default_value = "postgres")]
         maintenance_database: String,
         /// Workspace root override.
@@ -338,8 +338,7 @@ pub enum DbCommand {
         yes: bool,
         /// Maintenance database to connect to. Defaults to `postgres`,
         /// the conventional administrative DB on every cluster.
-        /// Override only when the cluster uses a different admin DB
-        /// (e.g. AWS RDS uses `rdsadmin`).
+        /// Override only when the cluster uses a different admin DB.
         #[arg(long, default_value = "postgres")]
         maintenance_database: String,
         /// Allow cleanup against a non-localhost cluster. Off by
@@ -358,8 +357,8 @@ pub enum DbCommand {
 pub enum MigrateCommand {
     /// Alias for `djogi migrations apply`. See
     /// `djogi migrations apply --help` for full documentation.
-    /// Record pending migrations as applied in the ledger, optionally
-    /// without executing their SQL (`--fake`).
+    /// Apply pending migrations, or with `--fake` record them as applied
+    /// without executing their SQL.
     /// See `djogi migrations apply --help` for crash-recovery behavior,
     /// including already-faked reruns and snapshot rebuilds.
     /// Requires PostgreSQL 19 or later — exits with code 2 if the

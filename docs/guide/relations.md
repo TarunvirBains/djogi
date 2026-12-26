@@ -26,9 +26,8 @@ see the relations roadmap (`docs/roadmap/relations.md`, TBD).
 | `reverse_one_to_one!(Parent, name -> Child by fk)` | Reverse of a `OneToOneField` | per-relation trait method `parent.name(&mut ctx) -> Option<Child>` |
 | `many_to_many!(Source, Target, through = …, …)` | M2M via an explicit junction model | trait impl + `source.relation(&mut ctx) -> Vec<Target>` |
 
-Every relation type has a matching entry in `ModelDescriptor::relations` so
-migration tooling (and the planned admin console and shell) can enumerate them
-without parsing the struct.
+The reverse and many-to-many macros also record each relation in an internal
+registry that migration tooling reads.
 
 ### Upgrading an existing one-to-one relation
 
@@ -168,7 +167,7 @@ let rows: Vec<JoinedRow<Vehicle>> = Vehicle::objects()
 
 **Single-hop** prefetch / select_related is supported. Chained multi-hop
 (`.prefetch(VehicleRelated::owner().then(OwnerRelated::address()))`)
-is on the roadmap — see [relations roadmap][relations-roadmap].
+is not available.
 
 `.prefetch(...)` and `.select_related(...)` registrations are rejected by all
 bulk mutation terminals (`delete`, `update(...).execute(...)`, `delete_returning`,
@@ -176,7 +175,6 @@ bulk mutation terminals (`delete`, `update(...).execute(...)`, `delete_returning
 and join projection are read-only operations. Use filter / exclude conditions to
 select the rows a mutation should affect.
 
-[relations-roadmap]: ../roadmap/relations.md
 
 ---
 
@@ -399,8 +397,12 @@ let junction = person.add_related(
     &mut ctx,
     &group,
     PersonGroup {
+        id: <HeerIdRecencyBiased as PrimaryKey>::sentinel(),
+        created_at: DateTime::now_utc(),
+        updated_at: DateTime::now_utc(),
+        person_id: ForeignKey::new(person.id), // overwritten by add_related
+        group_id: ForeignKey::new(group.id),   // overwritten by add_related
         role: "admin".into(),
-        ..Default::default()
     },
 ).await?;
 // INSERT INTO person_groups (person_id, group_id, role, ...)
@@ -505,21 +507,9 @@ on a harmless overlap; only disagreements on `kind`, `target`, or
 
 ## Descriptor Integration
 
-Every relation registers a descriptor entry alongside the model
-descriptor. Iterate them with:
-
-```rust
-for desc in inventory::iter::<djogi::ModelDescriptor> {
-    for rel in desc.relations {
-        println!("{}.{} -> {} ({:?})", desc.type_name, rel.name, rel.target, rel.kind);
-    }
-}
-```
-
-`RelationKind` has variants `FK`, `O2O`, `ReverseFK`, `ReverseO2O`,
-`M2M` — the migration differ uses this to render the relation graph without
-parsing struct sources, and the planned admin console and shell will do the
-same.
+The reverse and many-to-many macros record each relation in an internal
+registry, with a kind of `FK`, `O2O` or `M2M`. `ModelDescriptor` has no
+`relations` field.
 
 ---
 

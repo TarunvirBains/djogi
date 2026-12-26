@@ -40,10 +40,8 @@ function can execute:
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 ```
 
-Djogi's migration runner installs `pg_trgm` automatically — see
-[Generated migration DDL](#generated-migration-ddl) below for the two-file
-split (Phase 0 bootstrap migration for the extension; per-app migration for
-the index). If your application role does not have `CREATE EXTENSION`
+Djogi does **not** install `pg_trgm` for a declared index: run the statement
+above yourself. If your application role does not have `CREATE EXTENSION`
 privileges, a database administrator must install `pg_trgm` out of band.
 
 ---
@@ -198,37 +196,18 @@ They do **not** accelerate the function-form predicate
 function call. djogi's `trgm_similar_to` compiles to `%` precisely so this
 index acceleration is realized.
 
-Use `IndexSpec` in your model's `#[model(indexes = [...])]` attribute:
+Declare the index in `#[model(indexes(...))]`:
 
 ```rust
 use djogi::prelude::*;
-use djogi::descriptor::{
-    IndexColumnSpec, IndexKind, IndexNullsOrder, IndexOrder,
-    IndexSpec, IndexTarget, IndexType,
-};
 
 #[model(
     app = "profiles",
     table = "user_profile",
-    indexes = [
+    indexes(
         // GIN index — accelerates the `%` operator emitted by trgm_similar_to.
-        IndexSpec {
-            name: "user_profile_bio_trgm_gin_idx",
-            target: IndexTarget::Columns(&[IndexColumnSpec {
-                name: "bio",
-                opclass: Some("gin_trgm_ops"),
-                order: IndexOrder::Asc,
-                nulls: IndexNullsOrder::Default,
-            }]),
-            kind: IndexKind::NonUnique,
-            index_type: IndexType::Gin,
-            predicate: None,
-            include: &[],
-            nulls_not_distinct: false,
-            requires_out_of_transaction: false,
-            extension_dependency: Some("pg_trgm"),
-        },
-    ]
+        index(fields = [(col = bio, opclass = "gin_trgm_ops")], using = "gin")
+    )
 )]
 pub struct UserProfile {
     pub name: String,
@@ -236,71 +215,19 @@ pub struct UserProfile {
 }
 ```
 
-The `extension_dependency: Some("pg_trgm")` field tells Djogi's migration
-runner that this index requires `pg_trgm`; the runner ensures
-`CREATE EXTENSION IF NOT EXISTS "pg_trgm"` lands in the Phase 0 bootstrap
-migration for this database before any `CREATE INDEX` that depends on it
-runs.
-
-### GiST variant
-
-Replace `IndexType::Gin` / `"gin_trgm_ops"` with `IndexType::Gist` /
-`"gist_trgm_ops"` for the GiST form:
-
-```rust
-IndexSpec {
-    name: "user_profile_name_trgm_gist_idx",
-    target: IndexTarget::Columns(&[IndexColumnSpec {
-        name: "name",
-        opclass: Some("gist_trgm_ops"),
-        order: IndexOrder::Asc,
-        nulls: IndexNullsOrder::Default,
-    }]),
-    kind: IndexKind::NonUnique,
-    index_type: IndexType::Gist,
-    predicate: None,
-    include: &[],
-    nulls_not_distinct: false,
-    requires_out_of_transaction: false,
-    extension_dependency: Some("pg_trgm"),
-}
-```
+For the GiST form use `opclass = "gist_trgm_ops"` with `using = "gist"`.
+An index declared this way records no extension dependency, so install
+`pg_trgm` before applying the migration.
 
 ### Generated migration DDL
 
-A trgm-using app produces **two** distinct migration files on the first
-compose:
+The per-app migration introduces the index with quoted identifiers:
 
-1. **`migrations/<database>/V00000000000000__phase_zero_bootstrap.sdjql`** — the Phase 0 bootstrap
-   migration. Djogi auto-emits this file (and re-emits when the descriptor's
-   extension dependencies change) so adopters never hand-author the
-   extension install. It contains the HeeRanjID schema plus every
-   `CREATE EXTENSION` derived from `extension_dependency` across the
-   descriptor inventory:
-
-   ```sql
-   -- Postgres extensions required by descriptor inventory (idempotent).
-   CREATE EXTENSION IF NOT EXISTS "pg_trgm";
-   ```
-
-   See `djogi/src/migrate/bootstrap.rs` for the composition logic and
-   `migrations/<database>/V00000000000000__phase_zero_bootstrap.sdjql` in your repo for the
-   committed file.
-
-2. **`migrations/<database>/V<ts>__slug.sdjql`** — the per-app migration
-   that introduces the trgm index. The emitter renders index DDL with
-   lowercase method name and quoted identifiers (compatible with the
-   uppercase / unquoted form Postgres accepts; the quoting is structural
-   belt-and-braces against future spec changes):
-
-   ```sql
-   CREATE INDEX "user_profile_bio_trgm_gin_idx"
-       ON "user_profile"
-       USING gin ("bio" gin_trgm_ops);
-   ```
-
-Both files apply transactionally per migration; the Phase 0 bootstrap runs
-first, then the per-app migration that references the extension.
+```sql
+CREATE INDEX "<index name>"
+    ON "user_profile"
+    USING gin ("bio" gin_trgm_ops);
+```
 
 ---
 
