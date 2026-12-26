@@ -174,6 +174,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DjogiConfig` and `PoolSettings` are exported from the crate root.
 - `DjogiPoolBuilder::require_min_size` refuses a pool that is smaller than the
   caller needs.
+- `VisageError::RelatedRowMissing`: a required related row was requested but is
+  hidden or does not exist (#680).
 
 ### Fixed
 
@@ -194,6 +196,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code and counts as transient, so the retry helpers with backoff retry it.
 - `distinct()` and `distinct_on(...)` apply to annotated querysets, `as_mvt`
   and `as_geobuf`. The duplicate rows were returned (#603).
+- A visage that nests a related visage can be built from fetched rows. Convert
+  the `PrefetchedRow` or `JoinedRow` that `fetch_all_prefetched` or
+  `fetch_all_joined` returns, after loading every relation the visage nests.
+  Every conversion of a set relation used to fail with `UnresolvedRelation`
+  (#680).
 
 ### Security
 
