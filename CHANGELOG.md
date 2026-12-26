@@ -112,6 +112,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the region queryset.** Its filters, `limit`, `offset`, `distinct`, row lock
   and `none()` were ignored, and every region took part in the join. Rows that
   only a left-out region covers now land in the `None` bucket (#635).
+- **Breaking: `distinct`, `limit`, `offset` and row locks now pick the rows
+  that aggregates, groups, pairs, `in_bulk` and subqueries read.** They were
+  ignored, so `.limit(2).aggregate(...)` folded the whole table and
+  `Subquery::new(qs.order_by(...).limit(1), ...)` failed when more than one
+  row matched. The statement now reads a derived table that applies them; a
+  queryset without them renders the same SQL as before. `count()` and
+  `exists()` still ignore `limit` and `offset`, and now say so (#603).
 - **Breaking: a second `having(...)` on a grouped query and a second
   `filter(...)` on an aggregate expression add a condition**, joined by
   `AND`. The last call silently replaced the earlier ones, so
@@ -146,6 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll with a parameter type error that was only logged.
 - A connection refused because a limit is reached (SQLSTATE 53300) keeps its
   code and counts as transient, so the retry helpers with backoff retry it.
+- `distinct()` and `distinct_on(...)` apply to annotated querysets, `as_mvt`
+  and `as_geobuf`. The duplicate rows were returned (#603).
 
 ### Security
 

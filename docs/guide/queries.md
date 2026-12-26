@@ -214,6 +214,49 @@ Both forms override any prior `.distinct` / `.distinct_on`.
 (`SELECT COUNT(*) FROM (SELECT DISTINCT ON ...)`) so the count reflects
 the deduplicated row set, not the raw one.
 
+### With annotations, aggregates and groups
+
+`.annotate(...)` computes its values over every row the filter accepts.
+Duplicates are removed next, and `limit` / `offset` page what is left:
+
+```rust
+// One row per status: the largest order, plus the total of all orders.
+let rows: Vec<(Order, i64)> = Order::objects()
+    .distinct_on(|f| f.status())
+    .order_by(|f| vec![f.status().asc(), f.amount().desc()])
+    .annotate(|f| f.amount().sum())
+    .fetch_all(&mut ctx)
+    .await?;
+// SELECT DISTINCT ON (status) t.id, ..., (SUM(amount) OVER ())::BIGINT AS __djogi_agg_0
+// FROM orders AS t ORDER BY status ASC, amount DESC
+```
+
+`.qualify(...)` filters that page by a window annotation. Every `.qualify`
+condition must hold, as with `.filter`.
+
+`.aggregate(...)`, `.group_by(...)`, pair queries, `.in_bulk(...)` and
+subqueries read only the rows the queryset returns. `distinct`, `limit`,
+`offset` and row locks apply first, in a derived table:
+
+```rust
+// The sum of the two largest orders.
+let top_two: i64 = Order::objects()
+    .order_by(|f| f.amount().desc())
+    .limit(2)
+    .aggregate(|f| f.amount().sum())
+    .fetch_one(&mut ctx)
+    .await?;
+// SELECT (SUM(amount))::BIGINT
+// FROM (SELECT * FROM orders ORDER BY amount DESC LIMIT $1) AS orders
+```
+
+`.count()` and `.exists()` ignore `limit`, `offset`, `order_by` and row
+locks: they answer for every match, not for one page.
+
+`prefetch`, `select_related` and `cache` decide what is loaded beside a
+row. They have no effect on a query that returns something else, such as an
+aggregate, or on `.annotate(...)` and pair queries.
+
 ---
 
 ## Row-level locking
@@ -1168,6 +1211,11 @@ Surface notes:
   `PairClosureAnnotation` trait. The aggregate output lands under the
   framework-reserved `__djogi_agg_0` alias and decodes to the
   `(_, _, T)` slot of the `Vec<((L, R), T)>` terminal.
+- **`distinct`, `limit`, `offset` and row locks** set on a side's queryset
+  pick that side's rows before the pairs are formed. A `.limit(...)` after
+  `.self_pairs()` limits the pairs. `self_pairs()` copies the queryset to
+  both sides and each side runs its own copy, so give a limited queryset an
+  `order_by` that decides every tie.
 - **`.include_equal_pk()`** opts in to the `l.id = r.id` self-pair —
   useful for diagonal kinship lookups; the default `WHERE l.id <> r.id`
   drops them.

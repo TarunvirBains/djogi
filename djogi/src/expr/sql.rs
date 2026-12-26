@@ -1586,7 +1586,8 @@ fn op_emits_outer_cast(op: &AggOp) -> bool {
 }
 
 /// Emit a [`SubqueryNode`] body — `SELECT <col or 1> FROM <table>
-/// [WHERE <condition>]`.
+/// [WHERE <condition>]`, where a queryset that picks its rows by more than
+/// its filter is a derived table in place of `<table>`.
 /// Shared by both [`ExprNode::Exists`] and [`ExprNode::Subquery`] — they
 /// differ only in (a) whether the node carries a `select_column` and
 /// (b) whether the outer arm wraps the result in `EXISTS (..)` / `(..)`.
@@ -1628,6 +1629,10 @@ fn emit_subquery(
         }
     }
     acc.push_sql(" FROM ");
+    if let Some(rows) = &node.row_source {
+        // The derived table holds the filter as well.
+        return rows.emit(acc, ctx.subquery_body());
+    }
     // Table name is always `<T as Model>::table_name()` from the typed
     // surface — macro-baked, never user input.
     acc.push_sql(node.table);

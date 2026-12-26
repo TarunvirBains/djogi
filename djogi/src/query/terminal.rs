@@ -258,7 +258,7 @@ where
     /// - Two or more rows -> [`DjogiError::MultipleObjects`] (via `LIMIT 2`;
     ///   `count_seen = 2`).
     ///   User-supplied `limit` on the queryset is ignored — this terminal
-    ///   owns the row-count probe.
+    ///   owns the row-count probe. An `offset` applies.
     pub fn fetch_one<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -510,6 +510,8 @@ where
     /// is the terminal you reach for when you want "any row that matches"
     /// rather than "the unique row that matches". Pair it with
     /// [`QuerySet::order_by`] for a deterministic choice.
+    /// This terminal sets the limit itself, so a `limit` on the queryset is
+    /// ignored; an `offset` applies.
     pub fn first<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -653,6 +655,11 @@ where
     /// include it. When the condition is vacuous the SQL is the bare
     /// `WHERE id IN (...)` shape; otherwise it is
     /// `WHERE (<condition>) AND id IN (...)`.
+    /// The queryset's other modifiers apply before the PK probe: with
+    /// `distinct`, `limit` or `offset`, an id outside the rows the queryset
+    /// returns is left out of the map. A row lock on its own locks only the
+    /// requested rows. `prefetch`, `select_related` and `cache` have no
+    /// effect.
     /// # Why on `QuerySet`, not `Model`
     /// The queryset receiver lets callers stack filters before the PK probe:
     /// ```rust,ignore
@@ -727,6 +734,11 @@ where
 
 impl<T: Model> QuerySet<T> {
     /// `SELECT COUNT(*) FROM <table> [WHERE ...]`.
+    /// Counts every match: `distinct` and `distinct_on` apply, while
+    /// `limit`, `offset`, `order_by` and row locks are ignored. To count
+    /// only the rows of one page, use
+    /// `.aggregate(|f| f.id().count_star()).fetch_one(ctx)`, which reads the
+    /// rows the queryset returns.
     /// Returns `i64` to match Postgres' `BIGINT` result of `COUNT(*)` and to
     /// leave headroom for tables that grow past `i32::MAX` rows. User code
     /// that needs a `usize` converts at the call site.
@@ -754,6 +766,8 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// `SELECT EXISTS(SELECT 1 FROM <table> [WHERE ...] LIMIT 1)`.
+    /// Tests the filter only: `limit`, `offset`, `order_by` and row locks
+    /// are ignored, and `distinct` cannot change the answer.
     /// The `LIMIT 1` is inside the EXISTS subquery (see
     /// [`crate::query::sql::build_exists`]) so Postgres stops scanning at
     /// the first match — meaningful for large tables where even a count

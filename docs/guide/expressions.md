@@ -103,6 +103,22 @@ the reference with the outer table name so an identically named inner
 column cannot silently change the comparison. These forms require distinct
 tables with the outer table visible under its original name.
 
+A subquery reads exactly the rows its queryset returns, so `order_by` with
+`limit(1)` picks one value:
+
+```rust
+// Orders that match the largest amount.
+Order::objects()
+    .filter_expr(|f| {
+        let top = Order::objects().order_by(|o| o.amount().desc()).limit(1);
+        f.amount().as_expr().eq(Subquery::new(top, f.amount()).as_expr())
+    })
+    .fetch_all(&mut ctx).await?;
+```
+
+`distinct`, `offset` and row locks apply in the same way, in `Subquery` and
+in `Exists`.
+
 Visage querysets reuse the same substrate. `IN` and `NOT IN` project one
 explicit exposed column. `in_visage` / `not_in_visage` are available on scalar
 columns only, not on `ForeignKey<T>` or `OneToOneField<T>` columns, so in the

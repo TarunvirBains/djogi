@@ -66,15 +66,18 @@ for (org_id, total) in totals {
 > **Emitted SQL:**
 > ```sql
 > SELECT org_id, SUM(amount) AS __djogi_agg_0
-> FROM orders AS t
+> FROM orders
 > GROUP BY org_id
 > ```
 
 Single-column keys decode to a bare scalar (`i64` in the example), not a
 one-tuple. The emitter pushes the column name unqualified in the SELECT
 and GROUP BY lists because there is no ambiguity under a single-table
-query; the `FROM <table> AS t` alias is retained for WHERE / ORDER BY
-fragments that the substrate inherits from `QuerySet<T>`.
+query, and the table keeps its own name.
+
+The queryset's own `distinct`, `limit` and `offset` choose which rows are
+grouped; `.limit` and `.offset` after `.annotate(...)` page the groups. See
+[Distinct](./queries.md#distinct).
 
 ### Ordering and pagination
 
@@ -124,7 +127,7 @@ let big_orgs: Vec<(i64, i64)> = Order::objects()
 > **Emitted SQL:**
 > ```sql
 > SELECT org_id, SUM(amount) AS __djogi_agg_0
-> FROM orders AS t
+> FROM orders
 > GROUP BY org_id
 > HAVING org_id >= $1
 > ```
@@ -154,7 +157,7 @@ let by_org_region: Vec<((i64, String), i64)> = Order::objects()
 > **Emitted SQL:**
 > ```sql
 > SELECT org_id, region_code, SUM(amount) AS __djogi_agg_0
-> FROM orders AS t
+> FROM orders
 > GROUP BY org_id, region_code
 > ```
 
@@ -239,7 +242,7 @@ let stats: Vec<(i64, (i64, i64, i64))> = Order::objects()
 >        COUNT(*)     AS __djogi_agg_0,
 >        SUM(amount)  AS __djogi_agg_1,
 >        MAX(amount)  AS __djogi_agg_2
-> FROM orders AS t
+> FROM orders
 > GROUP BY org_id
 > ```
 

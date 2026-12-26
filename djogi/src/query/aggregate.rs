@@ -22,12 +22,15 @@
 //! The terminal signatures byte-for-byte — no call site that
 //! reaches `.fetch_all(ctx)` is forced to learn a new return type. The
 //! cost is one tiny wrapper struct; the benefit is clean additivity.
-//! # Clause set
-//! `SELECT <agg>, FROM <table> [WHERE ...]` — no `ORDER BY`, no
-//! `LIMIT`, no `OFFSET`, no `GROUP BY`. Ungrouped aggregates always
-//! collapse to exactly one result row regardless of cardinality, so
-//! those clauses would be meaningless / syntax errors. Grouped
-//! aggregates go through `annotate(...)` and `group_by(...)` instead.
+//! # Which rows are aggregated
+//! The rows the queryset returns. `distinct`, `distinct_on`, `limit`,
+//! `offset` and row locks apply first, in a derived table:
+//! ```sql
+//! SELECT <agg_expr> FROM (SELECT * FROM <table> ORDER BY ... LIMIT $1) AS <table>
+//! ```
+//! An ordering without a limit has no effect, and neither have `prefetch`,
+//! `select_related` and `cache`. Grouped aggregates go through
+//! `annotate(...)` and `group_by(...)` instead.
 //!
 //! # Empty querysets
 //!

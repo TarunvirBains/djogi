@@ -1325,10 +1325,15 @@ impl<T: Model> QuerySet<T> {
     /// [`AnnotatedQuerySet::fetch_all`], which returns
     /// `Vec<(T, Decoded)>` where `Decoded` is the scalar (arity 1)
     /// or a Rust tuple (arity 2..=4).
-    /// Per plan Q5, wider annotations (arity 3+) are
-    /// discouraged in guide docs — shape into a local struct
-    /// post-hoc for readability. There is no lint; wider annotations
-    /// compile and run, they just scale poorly as the tuple widens.
+    /// For three or four annotations, collect the tuple into a local
+    /// struct; it reads better than a wide tuple.
+    /// # Order of the queryset's modifiers
+    /// Annotations are computed over every row the filter accepts.
+    /// `distinct` and `distinct_on` then remove duplicates, `limit` and
+    /// `offset` page what is left, and
+    /// [`qualify`](AnnotatedQuerySet::qualify) filters that page.
+    /// PostgreSQL rejects a row lock beside an annotation. `prefetch`,
+    /// `select_related` and `cache` have no effect here.
     /// ```ignore
     /// use djogi::prelude::*;
     ///
@@ -1445,6 +1450,72 @@ mod tests {
             ),
             "got: {sql}"
         );
+    }
+
+    #[test]
+    fn annotate_keeps_distinct_on() {
+        let status: FieldRef<Acc, String> = FieldRef::new("status");
+        let balance: FieldRef<Acc, i64> = FieldRef::new("balance");
+        let qs: QuerySet<Acc> = QuerySet::new()
+            .distinct_on(|_| status)
+            .order_by(|_| status.asc());
+        let agg = balance.sum();
+        let acc = build_annotated_select_for_fetch(&qs, &agg, |a, acc| a.push_columns(acc), &[])
+            .expect("annotate select");
+        assert_eq!(
+            acc.sql(),
+            "SELECT DISTINCT ON (status) t.id, \
+             (SUM(balance) OVER ())::BIGINT AS __djogi_agg_0 \
+             FROM accs AS t ORDER BY status ASC"
+        );
+    }
+
+    #[test]
+    fn annotate_keeps_plain_distinct_inside_qualify() {
+        use crate::expr::PercentRankWindow;
+        let qs: QuerySet<Acc> = QuerySet::new().distinct();
+        let ranked = PercentRankWindow::new().alias("pct");
+        let acc = build_annotated_select_for_fetch(&qs, &ranked, |_, _| {}, &[ranked.lt(0.75)])
+            .expect("annotate select");
+        assert!(
+            acc.sql().starts_with(
+                "SELECT * FROM (SELECT DISTINCT t.id FROM accs AS t) AS __djogi_q WHERE "
+            ),
+            "got: {}",
+            acc.sql()
+        );
+    }
+
+    #[test]
+    fn aggregate_reads_distinct_rows() {
+        use crate::query::sql::build_aggregate_select;
+        let status: FieldRef<Acc, String> = FieldRef::new("status");
+        let balance: FieldRef<Acc, i64> = FieldRef::new("balance");
+        let qs: QuerySet<Acc> = QuerySet::new()
+            .distinct_on(|_| status)
+            .order_by(|_| status.asc());
+        let agg = balance.sum();
+        let acc = build_aggregate_select(&qs, &agg.node).expect("aggregate select");
+        assert_eq!(
+            acc.sql(),
+            "SELECT (SUM(balance))::BIGINT FROM \
+             (SELECT DISTINCT ON (status) * FROM accs ORDER BY status ASC) AS accs"
+        );
+    }
+
+    #[test]
+    fn aggregate_reads_limited_rows_under_a_lock() {
+        use crate::query::sql::build_aggregate_select;
+        let balance: FieldRef<Acc, i64> = FieldRef::new("balance");
+        let qs: QuerySet<Acc> = QuerySet::new().limit(3).offset(1).select_for_update();
+        let agg = balance.sum();
+        let acc = build_aggregate_select(&qs, &agg.node).expect("aggregate select");
+        assert_eq!(
+            acc.sql(),
+            "SELECT (SUM(balance))::BIGINT FROM \
+             (SELECT * FROM accs LIMIT $1 OFFSET $2 FOR UPDATE) AS accs"
+        );
+        assert_eq!(acc.bind_count(), 2);
     }
 
     /// Two `qualify` calls keep the rows both conditions accept.

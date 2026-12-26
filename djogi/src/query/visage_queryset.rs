@@ -201,6 +201,7 @@ impl VisageExists {
                 storage: <V::Model as crate::model::Model>::__djogi_table_storage(),
                 select_column: None,
                 where_clause: crate::expr::subquery::__q_to_subquery_opt::<V::Model>(qs.condition),
+                row_source: None,
             },
         })
     }
@@ -225,6 +226,7 @@ impl<V: DjogiVisage, U> VisageSubquery<V, U> {
             storage: <V::Model as crate::model::Model>::__djogi_table_storage(),
             select_column: Some(self.select_column),
             where_clause: crate::expr::subquery::__q_to_subquery_opt::<V::Model>(self.condition),
+            row_source: None,
         }
     }
 }
@@ -546,6 +548,9 @@ where
     /// Execute the query and require **exactly one** matching row.
     /// - Zero rows → [`DjogiError::NotFound`].
     /// - Two or more rows → [`DjogiError::MultipleObjects`].
+    ///
+    /// A `limit` on the queryset is ignored, as for
+    /// [`QuerySet::fetch_one`](crate::query::QuerySet::fetch_one).
     pub fn fetch_one<'ctx>(
         mut self,
         ctx: &'ctx mut DjogiContext,
@@ -578,7 +583,8 @@ where
     }
 
     /// Execute the query and return the first matching row, or `None` if
-    /// no rows match.
+    /// no rows match. A `limit` on the queryset is ignored; an `offset`
+    /// applies.
     pub fn first<'ctx>(
         mut self,
         ctx: &'ctx mut DjogiContext,
@@ -604,7 +610,9 @@ where
 // ── Aggregate terminals (no V: FromPgRow bound) ────────────────────────────
 
 impl<V: DjogiVisage> VisageQuerySet<V> {
-    /// Return the count of rows matching the queryset's predicate.
+    /// Return the count of rows matching the queryset's predicate. `limit`
+    /// and `offset` are ignored, as for
+    /// [`QuerySet::count`](crate::query::QuerySet::count).
     pub fn count<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -625,6 +633,7 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
     }
 
     /// Return `true` if at least one row matches the queryset's predicate.
+    /// `limit` and `offset` are ignored.
     pub fn exists<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,

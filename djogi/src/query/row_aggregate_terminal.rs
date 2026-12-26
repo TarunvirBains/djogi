@@ -766,6 +766,23 @@ mod tests {
     }
 
     #[test]
+    fn as_mvt_keeps_distinct() {
+        let mut aqs = empty_aqs();
+        aqs.qs = QuerySet::new().distinct();
+        let terminal = aqs.as_mvt("layer");
+        let acc = build_row_aggregate_select(&terminal.qs, &terminal.agg)
+            .expect("SQL build must succeed");
+        assert!(
+            acc.sql().contains(
+                "FROM (SELECT DISTINCT t.id, t.geom::geometry AS geom, t.name \
+                 FROM tile_features AS t)"
+            ),
+            "got: {}",
+            acc.sql()
+        );
+    }
+
+    #[test]
     fn as_geobuf_emits_expected_sql() {
         let terminal = empty_aqs().as_geobuf("the_geom");
         let acc = build_row_aggregate_select(&terminal.qs, &terminal.agg)

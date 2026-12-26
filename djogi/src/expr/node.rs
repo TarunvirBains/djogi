@@ -881,7 +881,86 @@ pub(crate) struct SubqueryNode {
     /// as a type-erased emitter handle. `None` when the typed queryset
     /// carries no filters; the emitter skips the `WHERE` clause on that
     /// branch.
+    /// `None` as well with a [`Self::row_source`], which holds the filter.
     pub(crate) where_clause: Option<ErasedSubqueryPredicate>,
+    /// The rows of a queryset that picks them by more than its filter
+    /// (`distinct`, `limit`, `offset` or a row lock): the emitter reads them
+    /// as a derived table named `table`. `None` reads the table itself.
+    pub(crate) row_source: Option<ErasedRowSource>,
+}
+
+/// Type-erased handle to the queryset behind [`SubqueryNode::row_source`],
+/// erased for the same reason as [`ErasedSubqueryPredicate`].
+#[derive(Clone)]
+pub(crate) struct ErasedRowSource(std::sync::Arc<dyn RowSource>);
+
+/// What the emitter and the operand check need of a queryset read as a
+/// derived table.
+trait RowSource: Send + Sync + 'static {
+    /// Push `(SELECT ... FROM <table> ...) AS <table>`.
+    fn emit(
+        &self,
+        acc: &mut crate::pg::accumulator::SqlAccumulator,
+        ctx: crate::query::portable::SqlEmitContext,
+    ) -> Result<(), crate::query::portable::PortablePredicateError>;
+    /// Format the queryset for `Debug` without requiring `T: Debug`.
+    fn fmt_debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result;
+    /// Validate the filter, ordering and distinct keys in `scope`, the
+    /// subquery's own scope nested in the enclosing query's.
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError>;
+}
+
+impl<T: crate::model::Model> RowSource for crate::query::QuerySet<T> {
+    fn emit(
+        &self,
+        acc: &mut crate::pg::accumulator::SqlAccumulator,
+        ctx: crate::query::portable::SqlEmitContext,
+    ) -> Result<(), crate::query::portable::PortablePredicateError> {
+        crate::query::sql::render_rows_as(acc, self, T::table_name(), ctx)
+    }
+
+    fn fmt_debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(scope, self)
+    }
+}
+
+impl ErasedRowSource {
+    pub(crate) fn new<T: crate::model::Model>(qs: crate::query::QuerySet<T>) -> Self {
+        Self(std::sync::Arc::new(qs))
+    }
+
+    /// Validate the queryset's column operands in `scope`.
+    pub(crate) fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError> {
+        self.0.check_operands(scope)
+    }
+
+    /// Push the queryset's rows as a derived table.
+    pub(crate) fn emit(
+        &self,
+        acc: &mut crate::pg::accumulator::SqlAccumulator,
+        ctx: crate::query::portable::SqlEmitContext,
+    ) -> Result<(), crate::query::portable::PortablePredicateError> {
+        self.0.emit(acc, ctx)
+    }
+}
+
+impl std::fmt::Debug for ErasedRowSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt_debug(f)
+    }
 }
 
 /// Type-erased subquery predicate handle. Wraps an
@@ -1508,6 +1587,7 @@ mod tests {
             storage: crate::storage_identity::TableStorage::new("Author", "authors", &[]),
             select_column: Some("id"),
             where_clause: None,
+            row_source: None,
         };
         let node = ExprNode::InSubquery {
             lhs: Box::new(ExprNode::Field {
@@ -1528,6 +1608,7 @@ mod tests {
             storage: crate::storage_identity::TableStorage::new("Author", "authors", &[]),
             select_column: Some("follower_count"),
             where_clause: None,
+            row_source: None,
         };
         let node = ExprNode::QuantifiedSubquery {
             lhs: Box::new(ExprNode::Field { column: "score" }),

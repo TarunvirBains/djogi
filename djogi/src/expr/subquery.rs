@@ -65,7 +65,7 @@
 //!   behind a join alias. See `docs/roadmap/future-work.md` §4.7.
 
 use crate::expr::Expr;
-use crate::expr::node::{ErasedSubqueryPredicate, ExprNode, SubqueryNode};
+use crate::expr::node::{ErasedRowSource, ErasedSubqueryPredicate, ExprNode, SubqueryNode};
 use crate::model::Model;
 // `Subquery::new` no longer demands a `FieldRef<T, V>`
 // it accepts any `IntoSqlField<T, V>` so post-flip root accessors
@@ -75,6 +75,19 @@ use crate::model::Model;
 use crate::query::queryset::QuerySet;
 use std::any::TypeId;
 use std::marker::PhantomData;
+
+/// The two parts of a [`SubqueryNode`] that say which rows `qs` returns:
+/// its filter over the model's table, or, when the queryset picks its rows
+/// by more than the filter, the whole queryset.
+fn rows_of<T: Model>(
+    qs: QuerySet<T>,
+) -> (Option<ErasedSubqueryPredicate>, Option<ErasedRowSource>) {
+    if qs.picks_rows() {
+        (None, Some(ErasedRowSource::new(qs)))
+    } else {
+        (__q_to_subquery_opt::<T>(qs.condition), None)
+    }
+}
 
 // ── Subquery<T, V> ────────────────────────────────────────────────────
 // Scalar subquery — (SELECT <col> FROM T::table_name() WHERE ...).
@@ -114,29 +127,32 @@ impl<T: Model, V> Subquery<T, V> {
     /// scalar the subquery returns. `T` on both arguments is the same
     /// model, so the compiler rejects a column ref taken from a
     /// different model's `Fields` handle.
-    /// # How the `WHERE` clause flows
-    /// `qs.condition` is cloned verbatim into the
-    /// [`SubqueryNode::where_clause`] slot — every lookup op the
-    /// caller composed via `filter` / `filter_expr` is preserved. The
-    /// clone is structural (the condition tree is shallow `Vec` / `Box`
-    /// / enum variants); typical correlated-subquery call sites build
-    /// the queryset fresh, so there is nothing to share-ownership with.
-    /// `Condition::True` (the "no filter" identity) is stored as
-    /// `Some(True)` and the emitter renders it as `WHERE TRUE`. This
-    /// matches the existing `push_where` shim's behaviour — a vacuous
-    /// predicate is rare in correlated subqueries, so the emission
-    /// overhead is not worth a special case here.
-    /// # What this ignores about `qs`
-    /// A queryset carries ordering, limit/offset, distinct mode, and
-    /// prefetch / select_related registrations. The subquery emitter
-    /// consumes only the table name and condition tree; ordering and
-    /// pagination are ignored because Postgres' scalar-subquery context
-    /// does not use them (a scalar subquery must return a single value;
-    /// `ORDER BY ... LIMIT 1` would be the usual way to force that but
-    /// is out of scope for Task 5). Callers who need a deterministic
-    /// scalar from a multi-row source should use `ctx.raw_scalar`
-    /// until extends this surface.
-    /// PR3: accepts both legacy `FieldRef<T, V>` and the post-flip root
+    /// # Which rows it reads
+    /// The rows `qs` returns: its filter, `distinct`, `distinct_on`,
+    /// `order_by` with `limit` and `offset`, and row locks all apply before
+    /// the column is read. PostgreSQL fails the statement when a scalar
+    /// subquery returns more than one row, so order the queryset and take
+    /// one:
+    /// ```ignore
+    /// use djogi::cache::Cacheable; // provides `Payment::fields()`
+    ///
+    /// // The amount of the account's latest payment; `account_id` has the
+    /// // type of `Account`'s primary key.
+    /// let latest = Subquery::new(
+    ///     Payment::objects()
+    ///         .filter_expr(|p| {
+    ///             p.account_id()
+    ///                 .as_expr()
+    ///                 .eq(AccountOuterRef::id().as_qualified_expr())
+    ///         })
+    ///         .order_by(|p| p.paid_at().desc())
+    ///         .limit(1),
+    ///     Payment::fields().amount(),
+    /// );
+    /// ```
+    /// `prefetch`, `select_related` and `cache` change what a queryset loads
+    /// beside its rows, so they have no effect here.
+    /// The column accepts both `FieldRef<T, V>` and the root
     /// accessor return type `DjogiField<T, V>` through the sealed
     /// [`IntoSqlField`](crate::query::field::IntoSqlField) bridge.
     /// Subquery `SELECT <col>` is a SQL-only emission boundary — the
@@ -145,19 +161,14 @@ impl<T: Model, V> Subquery<T, V> {
     where
         S: crate::query::field::IntoSqlField<T, V>,
     {
+        let (where_clause, row_source) = rows_of(qs);
         Subquery {
             node: SubqueryNode {
                 table: T::table_name(),
                 storage: T::__djogi_table_storage(),
                 select_column: Some(column.into_sql_field().column()),
-                // Store the queryset's `Q<T>` behind an
-                // erased emitter handle so portable root-field predicates
-                // emit through `query::sql::emit_q` without round-tripping
-                // through `q_to_condition`. Vacuous-truth queries (no
-                // filters chained) collapse to `None` so the emitter
-                // skips the `WHERE` clause entirely — same logical
-                // shape Subquery emission produced before the rewrite.
-                where_clause: __q_to_subquery_opt::<T>(qs.condition),
+                where_clause,
+                row_source,
             },
             _phantom: PhantomData,
         }
@@ -215,29 +226,18 @@ impl Exists {
     /// Routing through `select_column = None` at the node level keeps
     /// the rendering decision ("`1` vs a column") inside the emitter,
     /// not the typed builder.
-    /// # What this ignores about `qs`
-    /// Mirrors the [`Subquery::new`] rule: only the table name and
-    /// condition tree flow into the emitted SQL. Ordering, limit/offset,
-    /// distinct mode, prefetch, and select_related registrations on the
-    /// inner queryset are silently dropped. For EXISTS this is almost
-    /// never a functional problem — the predicate is satisfied by the
-    /// existence of any matching row, so `ORDER BY` and `LIMIT` are
-    /// vestigial — but it is worth knowing that `Exists::new(qs.limit(1))`
-    /// does not constrain the planner's row search at all. Callers who
-    /// need row-bounded EXISTS semantics should use `ctx.raw_execute`
-    /// until widens this surface.
+    /// # Which rows it tests
+    /// The rows `qs` returns, as for [`Subquery::new`]: with `offset(5)` the
+    /// predicate holds only when more than five rows match the filter.
     pub fn new<T: Model>(qs: QuerySet<T>) -> Self {
+        let (where_clause, row_source) = rows_of(qs);
         Exists {
             node: SubqueryNode {
                 table: T::table_name(),
                 storage: T::__djogi_table_storage(),
                 select_column: None,
-                // Store the queryset's `Q<T>` behind
-                // an erased emitter handle. EXISTS still emits `SELECT
-                // 1` from the inner subquery; only the WHERE body
-                // changes shape vs the pre-flip `Option<Condition>`
-                // storage.
-                where_clause: __q_to_subquery_opt::<T>(qs.condition),
+                where_clause,
+                row_source,
             },
         }
     }
@@ -621,6 +621,37 @@ mod tests {
         {
             async { unreachable!() }
         }
+    }
+
+    #[test]
+    fn exists_reads_offset_rows() {
+        let qs: QuerySet<Entry> = QuerySet::new().offset(10);
+        let expr = Exists::new(qs).as_expr();
+        let mut qb = SqlAccumulator::new("");
+        emit_expr(&mut qb, &expr.node, SqlEmitContext::joined("l")).expect("expression emission");
+        assert_eq!(
+            qb.sql().trim(),
+            "EXISTS (SELECT 1 FROM (SELECT * FROM entries OFFSET $1) AS entries)"
+        );
+    }
+
+    #[test]
+    fn scalar_subquery_reads_first_ordered_row() {
+        use crate::query::field::FieldRef;
+        let memo: FieldRef<Entry, String> = FieldRef::new("memo");
+        let id_col: FieldRef<Entry, i64> = FieldRef::new("id");
+        let qs: QuerySet<Entry> = QuerySet::new()
+            .filter(|_| memo.eq("opening".to_string()))
+            .order_by(|_| id_col.desc())
+            .limit(1);
+        let expr = Subquery::new(qs, id_col).as_expr();
+        let mut qb = SqlAccumulator::new("");
+        emit_expr(&mut qb, &expr.node, SqlEmitContext::root()).expect("expression emission");
+        assert_eq!(
+            qb.sql().trim(),
+            "(SELECT id FROM (SELECT * FROM entries WHERE memo = $1 \
+             ORDER BY id DESC LIMIT $2) AS entries)"
+        );
     }
 
     #[test]

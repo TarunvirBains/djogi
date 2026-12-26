@@ -1105,10 +1105,15 @@ impl<T: Model> QuerySet<T> {
     /// `distinct`, `distinct_on`, `limit`, `offset` or a row lock, its rows
     /// are what a `SELECT` with those clauses returns.
     pub(crate) fn picks_rows(&self) -> bool {
+        self.narrows_rows() || self.lock != crate::query::lock::LockMode::None
+    }
+
+    /// Whether `distinct`, `distinct_on`, `limit` or `offset` leaves out rows
+    /// the filter accepts. A row lock on its own does not.
+    pub(crate) fn narrows_rows(&self) -> bool {
         self.limit.is_some()
             || self.offset.is_some()
             || !matches!(self.distinct, DistinctMode::None)
-            || self.lock != crate::query::lock::LockMode::None
     }
 
     /// Reject SELECT-only read-tail modifiers on mutating terminals.
@@ -1287,6 +1292,8 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Switch to `SELECT DISTINCT ...`. Overrides any prior `distinct_on`.
+    /// Annotations, aggregates, groups, pairs and subqueries apply it as
+    /// [`distinct_on`](Self::distinct_on) describes.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn distinct(mut self) -> Self {
         self.distinct = DistinctMode::Plain;
@@ -1298,6 +1305,9 @@ impl<T: Model> QuerySet<T> {
     /// `FieldRef`s; column order matters because Postgres uses the first row
     /// per `(cols...)` tuple according to the query's `ORDER BY`.
     /// Overrides any prior `distinct`/`distinct_on`.
+    /// `annotate` computes its values over every row the filter accepts,
+    /// before duplicates are removed. `aggregate`, `group_by`, pairs,
+    /// `in_bulk` and subqueries read only the rows that remain.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn distinct_on<F, R>(mut self, f: F) -> Self
     where

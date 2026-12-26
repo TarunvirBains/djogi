@@ -88,10 +88,9 @@ pub(crate) enum LockMode {
 impl LockMode {
     /// Append the row-lock tail to the query builder, or no-op for
     /// [`LockMode::None`].
-    /// Crate-private because only [`crate::query::sql::build_select`]
-    /// and the joined-select variant emit row locks — terminals
-    /// (`count`, `exists`, aggregates) never carry a lock because they
-    /// don't return rows the caller can hold open against.
+    /// Crate-private: only the SQL builders emit row locks. A statement
+    /// that folds, groups or pairs the rows, or reads them in a subquery,
+    /// locks them inside a derived table. `count` and `exists` never lock.
     pub(crate) fn push_tail(self, acc: &mut crate::pg::accumulator::SqlAccumulator) {
         match self {
             LockMode::None => {}
