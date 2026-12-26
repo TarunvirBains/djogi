@@ -198,6 +198,7 @@ figment = { workspace = true, features = ["test"] }
 rust_decimal_macros.workspace = true
 tracing-test = "0.2"
 serial_test = { workspace = true }
+tempfile = "3.27"
 # Captures the driver's `log` output in the driver-diagnostics test.
 log = "0.4"
 

@@ -349,7 +349,8 @@ async fn daemon_resumes_a_backfill_with_a_pool_of_two(mut ctx: DjogiContext) {
         .raw_scalar("SELECT current_database()::text", &[])
         .await
         .expect("database name");
-    let workspace = std::env::temp_dir().join(format!("daemon_{name}"));
+    let directory = tempfile::tempdir().expect("workspace");
+    let workspace = directory.path().to_path_buf();
     let root = djogi::migrate::migrations_root(&workspace);
     std::fs::create_dir_all(&root).expect("workspace");
     let plan = LivePlan {
@@ -389,7 +390,6 @@ async fn daemon_resumes_a_backfill_with_a_pool_of_two(mut ctx: DjogiContext) {
             false
         } => filled,
     };
-    let _ = std::fs::remove_dir_all(&workspace);
     let row = state::fetch_row_by_id(&mut ctx, plan_id, "main", "")
         .await
         .expect("fetch plan row")

@@ -1,8 +1,8 @@
 // Pool behaviour when a whole server is full or restarts.
 //
 // These tests take every connection slot of the server and restart it, so they
-// need one of their own: `scripts/pool-server-tests` starts it and sets the two
-// variables below. The target is not part of a plain `cargo test`.
+// need one of their own: `scripts/pool-server-tests` starts it and sets the URL
+// variable below. The target is not part of a plain `cargo test`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -14,6 +14,8 @@ use tokio::task::JoinSet;
 use tokio_postgres::{Client, NoTls};
 
 const WAIT: Duration = Duration::from_secs(2);
+/// The container `scripts/pool-server-tests` starts the server in.
+const CONTAINER: &str = "djogi-pool-tests";
 /// Enough for the server to start on a slow machine.
 const RESTART_WAIT: Duration = Duration::from_secs(60);
 
@@ -84,7 +86,7 @@ async fn reserved_slots_do_not_count_and_a_full_server_refuses_with_a_transient_
 
 async fn docker(arguments: &[&str]) {
     let mut command = std::process::Command::new("docker");
-    command.args(arguments).arg(setting("DJOGI_POOL_TEST_CONTAINER"));
+    command.args(arguments).arg(CONTAINER);
     let status = tokio::task::spawn_blocking(move || command.status());
     assert!(status.await.expect("join").expect("docker").success());
 }
