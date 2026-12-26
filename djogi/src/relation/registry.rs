@@ -544,6 +544,15 @@ pub mod __macro_support {
             std::panic::catch_unwind(|| __const_assert_user_supplied_ident(value, "test_role"))
         }
 
+        /// Accessor names are Rust method names, never SQL; they follow the
+        /// fully reserved keyword list only.
+        #[test]
+        fn accessor_names_accept_function_and_type_name_keywords() {
+            assert!(try_const_assert_user("similar").is_ok());
+            assert!(try_make("similar", "owner_id").is_ok());
+            assert!(try_const_assert_user("select").is_err());
+        }
+
         #[test]
         fn accepts_plain_identifiers() {
             let marker = __make_reverse_relation_marker(

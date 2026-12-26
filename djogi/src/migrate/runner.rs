@@ -5489,6 +5489,7 @@ mod tests {
         let id_col = ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,

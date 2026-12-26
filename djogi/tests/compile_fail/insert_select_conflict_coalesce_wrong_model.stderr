@@ -10,19 +10,19 @@ error[E0277]: the trait bound `ConflictExpr<_, Option<i32>>: IntoConflictExpr<_,
      |
 help: the trait `IntoConflictExpr<ConflictCoalesceWrongModelTarget, Option<_>>` is not implemented for `ConflictExpr<ConflictCoalesceWrongModelOtherTarget, Option<i32>>`
       but trait `IntoConflictExpr<ConflictCoalesceWrongModelOtherTarget, Option<_>>` is implemented for it
-    --> djogi/src/query/insert_select.rs:1577:1
+    --> djogi/src/query/insert_select.rs:1597:1
      |
-1577 | impl<T: Model, V> IntoConflictExpr<T, V> for ConflictExpr<T, V> {
+1597 | impl<T: Model, V> IntoConflictExpr<T, V> for ConflictExpr<T, V> {
      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      = help: for that trait implementation, expected `ConflictCoalesceWrongModelOtherTarget`, found `ConflictCoalesceWrongModelTarget`
 note: required by a bound in `DjogiField::<M, V>::conflict_set_expr`
-    --> djogi/src/query/field.rs:1082:12
+    --> djogi/src/query/field.rs:1098:12
      |
- 983 | impl<M: Model, V> DjogiField<M, V> {
+ 999 | impl<M: Model, V> DjogiField<M, V> {
 ...
-1077 |     pub fn conflict_set_expr<S: Model, E>(
+1093 |     pub fn conflict_set_expr<S: Model, E>(
 ...
-1082 |         E: crate::query::insert_select::IntoConflictExpr<M, V>,
+1098 |         E: crate::query::insert_select::IntoConflictExpr<M, V>,
      |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiField::<M, V>::conflict_set_expr`
      = note: the full name for the type has been written to '$LONGTYPE_FILE'
      = note: consider using `--verbose` to print the full type name to the console

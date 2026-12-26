@@ -2605,6 +2605,7 @@ mod tests {
         ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -2673,6 +2674,7 @@ mod tests {
             ColumnSchema {
                 check: check.map(|s| s.to_string()),
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: None,
                 foreign_key: None,

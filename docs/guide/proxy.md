@@ -60,7 +60,11 @@ pub struct Vehicle {
 ```
 
 The proxy declares the **same** table name + a `proxy_for = ParentType`
-attribute. Field declarations mirror the parent (proxies and parents share
+attribute. `ParentType` is a single type name in scope — the parent itself,
+or an import or type alias of it (`use fleet::Vehicle as Base;`,
+`type Base = fleet::Vehicle;`); the proxy records the model the name
+resolves to. `proxy_for = Self`, or the proxy's own type name, is refused:
+a proxy maps another model's table. Field declarations mirror the parent (proxies and parents share
 storage; the field shape must match):
 
 ```rust
@@ -120,6 +124,18 @@ the rejection path either:
 - Implement `Model::default_filter_condition` by hand (returns
   `Option<Condition>` constructed via the typed `Condition::and()` /
   `Condition::or()` builders).
+
+### Column references must be declared
+
+`default_filter` and `default_order` are lowered to SQL when the proxy
+expands — the closure is never compiled — so every column they name is
+checked against the proxy's own fields (plus `id`, `created_at`, and
+`updated_at`). A column the proxy does not declare, or a spelling that differs
+from the declaration only by case, is a compile error on the reference. A raw
+identifier field such as `r#type` is referenced as `(r#type, Asc)` in
+`default_order`; `default_filter` cannot reference it, because the filter is
+SQL text the encrypted-column operand check does not read — apply such a
+condition with `.filter(...)` where the queryset is built.
 
 ## What `default_order` accepts
 
@@ -197,22 +213,38 @@ parent coexist without surfacing duplicate-table-in-bucket collisions.
 ### Constraint: tables must match
 
 The proxy's `table = "..."` declaration must match the parent's `table` value.
-The macro accepts the declaration verbatim and the cross-type "tables match"
-invariant is enforced at descriptor-lookup time — declaring a different table
-on the proxy will surface as a runtime error when the differ tries to
-register both descriptors.
-
-The macro could enforce this at parse time via cross-type lookup, but proc
-macros cannot reach across type-definition sites at expansion. The runtime
-check is the v0.1.0 backstop; future phases may add a build-time descriptor
-audit pass.
+Every `#[model]` exposes its table and columns as compile-time storage
+metadata, so a proxy whose table differs from its parent's fails to compile,
+with the error on its `proxy_for` value. Building a `DjogiPool` and
+projecting migrations repeat the check across the registered models.
 
 ### Constraint: field shapes must match
 
-Proxies share storage with their parent. If the parent declares `pub price:
-i64` and the proxy declares `pub price: f64`, the resulting `FromPgRow`
-decoding will fail. Keep the field set + types identical between proxy and
-parent.
+Proxies share storage with their parent. Every column a proxy declares must
+exist on the parent — a proxy cannot map a column of a different table — and
+must declare the same at-rest codec as the parent's column; an encrypted
+column must also have the same nullability. A violation fails to compile,
+with the error on the proxy's field. Encrypted columns encode and decode
+under the parent's storage identity (for a chain of proxies, the root
+parent's), so the proxy and the parent read each other's ciphertext; see
+[Encrypted at rest](encrypted-at-rest.md#proxies-share-their-parents-storage-identity).
+
+Rust types are not compared across the two declarations: if the parent
+declares `pub price: i64` and the proxy declares `pub price: f64`, the
+resulting `FromPgRow` decoding fails at runtime. Keep the field types
+identical between proxy and parent.
+
+## Events
+
+A proxy shares its parent's table, and the table's outbox with it, so the
+event policy is the storage owner's — the root model of the chain. A proxy
+cannot declare `#[model(events)]` or `#[field(outbox = "...")]`; declare
+them on the owner. When the owner publishes events, the proxy cannot build
+the owner's event from its own columns, so every write through it is
+refused with `DjogiError::ProxyEventWrite` before any SQL (and
+`INSERT ... SELECT` / `MERGE` into it with `DjogiError::EventWriteUnsupported`);
+write those rows through the owner. Queries through the proxy are
+unaffected. See [Transactional Outbox](./outbox.md#proxies-follow-their-tables-owner).
 
 ## Composition with `#[model(soft_deletable)]` / `#[model(auditable)]`
 
@@ -241,13 +273,24 @@ fire alongside in the normal hook sequence.
 
 ## Constraints summary
 
-- The proxy's `table = "..."` MUST match the parent's.
-- The proxy's field set + types SHOULD match the parent's (storage is
-  shared; mismatched types fail decode).
+- The proxy's `table = "..."` MUST match the parent's (compile error
+  otherwise).
+- A table has exactly one non-proxy model, across every app. A second model
+  over the same table MUST be declared with `proxy_for`; building a
+  `DjogiPool` or projecting migrations rejects two independent models on one
+  table even when they belong to different apps, because generated SQL names
+  tables unqualified and nothing routes a model's queries to its app's
+  database.
+- Every column the proxy declares MUST exist on the parent with the same
+  at-rest codec, and an encrypted column with the same nullability (compile
+  error otherwise). Field types SHOULD match the parent's (mismatched types
+  fail decode).
 - `default_filter` accepts only inline-literal RHS (bool / integer / float /
   string / `null`); runtime-bound RHS requires hand-implementing
   `Model::default_filter_condition`.
 - `default_order` requires a non-empty array if present.
+- A proxy cannot declare `events` or `#[field(outbox = "...")]`, and refuses
+  every write when its storage owner publishes events.
 - Generic proxies (`#[model(proxy_for = Vehicle<T>)]`) are not yet
   supported — concrete-type proxies only in v0.1.0.
 

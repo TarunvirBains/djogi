@@ -283,16 +283,17 @@ impl<T: Model> std::fmt::Debug for Q<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Portable(predicate) => f.debug_tuple("Portable").field(predicate).finish(),
-            Self::Ilike(field, value) => f
+            // Patterns are query values; print only their place.
+            Self::Ilike(field, _) => f
                 .debug_tuple("Ilike")
                 .field(&field.column())
-                .field(value)
+                .field(&format_args!(".."))
                 .finish(),
             Self::JsonbPath(leaf) => f.debug_tuple("JsonbPath").field(leaf).finish(),
-            Self::Regex(field, value, case_sensitive) => f
+            Self::Regex(field, _, case_sensitive) => f
                 .debug_tuple("Regex")
                 .field(&field.column())
-                .field(value)
+                .field(&format_args!(".."))
                 .field(case_sensitive)
                 .finish(),
             Self::Expression(_) => f.debug_struct("Expression").finish_non_exhaustive(),
@@ -468,8 +469,11 @@ impl<T: Model> From<crate::array::ArrayOverlapLeaf> for Q<T> {
 // field methods (`f.col.eq(v) -> PortablePredicate<T>`) instead.
 
 mod sealed_into_q {
-    /// Crate-private seal. Only djogi (and macro-emitted code routed
-    /// through `crate::__private`) may impl `IntoQ<T>`.
+    /// Supertrait marker of `IntoQ<T>`. The module is private, but its
+    /// marker is re-exported through `crate::__private` so macro-emitted
+    /// code can implement it for each `{Model}Filter`; that path is macro
+    /// support, and implementing `IntoQ<T>` by hand is outside the
+    /// supported surface.
     pub trait Sealed {}
 }
 
@@ -554,10 +558,10 @@ impl<T: Model> IntoQ<T> for crate::query::visage_queryset::VisageExists {
 // `FilterClause` vector as the single source of truth, reconstructs
 // conservative portable leaves lazily, and uses `Q::Condition(_)` as
 // the fallback for SQL-only clauses.
-// The seal extension lives in `crate::__private::__seal_into_q_for_model_filter`
-// so adopter crates cannot impl `IntoQ<T>` for arbitrary types — only
-// the macro (which routes through that helper) and djogi itself reach
-// the seal. See `djogi/src/lib.rs` for the helper definition.
+// The marker extension lives in `crate::__private::__seal_into_q_for_model_filter`
+// for the macro to route through; it keeps an accidental `IntoQ<T>` impl
+// from compiling, while hand use of the macro-support path is outside the
+// supported surface. See `djogi/src/lib.rs` for the helper definition.
 
 // ── `Q<T>` constructors + operator overloads ─────────────────────────────────
 

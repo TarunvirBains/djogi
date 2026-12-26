@@ -107,16 +107,25 @@ network = []
 # an index every row is scanned in full for every similarity call.
 trgm = []
 
-# testing — exposes `djogi::testing::setup_test_db` and other general test
-# helpers in non-test builds (e.g. for integration harnesses that can't use
-# `cfg(test)`). The HMAC key installer is gated separately by `hmac-codec`.
+# testing — exposes the test-only surface in non-test builds (integration
+# harnesses can't use `cfg(test)`): the helpers that read or write arbitrary
+# tables, install fixtures or keys, or read stored ciphertext and outbox
+# payloads (`djogi::testing::stored_ciphertext_for_test`,
+# `outbox_rows_for_test`, `clear_outbox_for_test`,
+# `install_accounts_balance_increment_trigger_for_test`, and — with
+# `hmac-codec` — `install_presentation_hmac_key_for_testing`), the SQL
+# renderers and cache-binding hooks suffixed `_for_testing` / `_for_test`,
+# and `djogi::testing::cli`. A production build without the feature cannot
+# reach them. The per-test-database lifecycle `#[djogi_test]` calls
+# (`setup_test_db`, `sync_models`, `teardown_test_db`) is always available.
 testing = []
 
 # hmac-codec — gates presentation HMAC built-ins
-# (`HmacSha256HexString`, `HmacSha256HexOptionString`) and the doc-hidden
-# unsafe test helper `djogi::testing::install_presentation_hmac_key_for_testing`.
-# The helper remains under this gate so HMAC support and test-key installation
-# stay aligned instead of leaking into non-HMAC builds.
+# (`HmacSha256HexString`, `HmacSha256HexOptionString`) and, together with
+# `testing`, the doc-hidden unsafe test helper
+# `djogi::testing::install_presentation_hmac_key_for_testing`. The helper
+# needs both gates so test-key installation never leaks into non-HMAC or
+# production builds.
 #
 # The `hmac` crate dependency itself remains always-on because the snapshot
 # signing module also uses HMAC-SHA256 independently of presentation codecs.
@@ -190,6 +199,8 @@ figment = { workspace = true, features = ["test"] }
 rust_decimal_macros.workspace = true
 tracing-test = "0.2"
 serial_test = { workspace = true }
+# Captures the driver's `log` output in the driver-diagnostics test.
+log = "0.4"
 
 # Lihaaf v0.1 — djogi-runtime fixture gate
 #
@@ -239,7 +250,7 @@ fixture_dirs = ["tests/compile_fail_spatial"]
 [[package.metadata.lihaaf.suite]]
 name = "aes"
 features = ["testing", "aes-codec"]
-fixture_dirs = ["tests/compile_fail_aes"]
+fixture_dirs = ["tests/compile_fail_aes", "tests/compile_pass_aes"]
 
 [[bin]]
 name = "djogi-outbox-relay"
@@ -320,6 +331,7 @@ harness = true
 name = "queryset"
 path = "../tests/integration/queryset.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "relations"
@@ -330,6 +342,7 @@ harness = true
 name = "transactions_expressions"
 path = "../tests/integration/transactions_expressions.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "visages"
@@ -447,6 +460,7 @@ harness = true
 name = "visage_traversal_shape"
 path = "../tests/internal/visage_traversal_shape.rs"
 harness = true
+required-features = ["testing"]
 
 # PR3 — `QuerySet::filter` SQL parity through the post-flip
 # root accessor surface. Pins simple equality, AND composition,
@@ -459,6 +473,7 @@ harness = true
 name = "queryset_filter_preservation"
 path = "../tests/internal/queryset_filter_preservation.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "select_narrowing_live"
@@ -489,6 +504,7 @@ harness = true
 name = "proxy_visage_default_filter"
 path = "../tests/internal/proxy_visage_default_filter.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "ensure_enum_type_live"
@@ -636,6 +652,7 @@ harness = true
 name = "hooks_delete"
 path = "../tests/integration/hooks_delete.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "hooks_canonical_sequence"
@@ -914,6 +931,7 @@ required-features = ["testing"]
 name = "cte_sql_shape"
 path = "../tests/internal/cte_sql_shape.rs"
 harness = true
+required-features = ["testing"]
 
 # Composed queries renumber bind placeholders only. No live database: runs
 # against the SQL builders through the `__sql_for_test` hooks.
@@ -921,6 +939,7 @@ harness = true
 name = "placeholder_composition"
 path = "../tests/internal/placeholder_composition.rs"
 harness = true
+required-features = ["testing"]
 
 [[test]]
 name = "lateral_sql_shape"
@@ -979,6 +998,18 @@ harness = true
 [[test]]
 name = "lateral_join_live"
 path = "../tests/integration/lateral_join_live.rs"
+harness = true
+
+# Filters that name a column of another relation in their statement — the
+# outer relation of a lateral join, the other side of a pair join, a child
+# joined by `select_related`, the query enclosing a correlated subquery, a
+# VALUES list — over models without encrypted fields, including tables named
+# like the aliases other relations get: each statement returns the rows
+# PostgreSQL's name resolution implies, and a reference PostgreSQL could not
+# resolve is refused before any SQL.
+[[test]]
+name = "cross_relation_references_live"
+path = "../tests/integration/cross_relation_references_live.rs"
 harness = true
 
 # Issue #106 — typed INSERT...SELECT live coverage.
@@ -1220,6 +1251,34 @@ harness = true
 name = "outbox_tombstones"
 path = "../tests/integration/outbox_tombstones.rs"
 harness = true
+required-features = ["testing"]
+
+# Writes of a `#[model(events)]` model commit their mutation, outbox rows,
+# notifications and hook statements together or not at all. Reads outbox
+# rows through `djogi::testing`, so it needs `testing`.
+[[test]]
+name = "event_write_atomicity"
+path = "../tests/integration/event_write_atomicity.rs"
+harness = true
+required-features = ["testing"]
+
+# Which writes of a `#[model(events)]` model publish which events: one per
+# changed row, built from the row the database returned. Reads outbox rows
+# through `djogi::testing`, so it needs `testing`.
+[[test]]
+name = "event_write_coverage"
+path = "../tests/integration/event_write_coverage.rs"
+harness = true
+required-features = ["testing"]
+
+# The outbox worker publishes only payloads a current writer stamped with
+# the current payload version, and quarantines the rest. Uses the worker
+# (`outbox`) and seeds legacy rows through `djogi::testing` (`testing`).
+[[test]]
+name = "outbox_worker_gate"
+path = "../tests/integration/outbox_worker_gate.rs"
+harness = true
+required-features = ["outbox", "testing"]
 
 # ── T8.8 — DeltaRefreshHandle knobs: LRU warn + recovery + periodic ──
 
@@ -1271,7 +1330,7 @@ required-features = ["notify"]
 name = "trgm_sql_shape"
 path = "../tests/internal/trgm_sql_shape.rs"
 harness = true
-required-features = ["trgm"]
+required-features = ["trgm", "testing"]
 
 # Issue #83 — macro-path integration coverage for PK
 # no-id-index and field-level index synthesis.
@@ -1320,6 +1379,16 @@ harness = true
 name = "field_codec_aes_roundtrip"
 path = "../tests/integration/field_codec_aes_roundtrip.rs"
 harness = true
+required-features = ["aes-codec", "testing"]
+
+# Columns encrypted at rest never move through SQL: INSERT ... SELECT,
+# MERGE, closure tables, set operations, row exports and visage reads
+# refuse or decode them through the codec. Requires `aes-codec`; runs
+# against the live dev DB.
+[[test]]
+name = "field_codec_aes_transfers"
+path = "../tests/integration/field_codec_aes_transfers.rs"
+harness = true
 required-features = ["aes-codec"]
 
 [[test]]
@@ -1330,4 +1399,35 @@ harness = true
 [[test]]
 name = "verify_column_unique"
 path = "../tests/integration/verify_column_unique.rs"
+harness = true
+
+# Driver-level diagnostics (parameter logging, SQL text, server notices)
+# carry no query values. Installs process-global `log` and `tracing`
+# collectors, so it runs as its own binary.
+[[test]]
+name = "driver_diagnostics"
+path = "../tests/integration/driver_diagnostics.rs"
+harness = true
+
+# Raw-identifier fields (`r#type`) name their SQL column without the `r#`
+# prefix on every generated read and write path (issue #518).
+[[test]]
+name = "raw_identifier_columns"
+path = "../tests/integration/raw_identifier_columns.rs"
+harness = true
+
+# A proxy's parent named through an import alias, a type alias or an aliased
+# proxy is the model that type resolves to: descriptors, the storage
+# registry, migration projection and reads agree. Its own binary, so the
+# inventory holds only these models.
+[[test]]
+name = "proxy_parent_aliases"
+path = "../tests/integration/proxy_parent_aliases.rs"
+harness = true
+
+# Every supported `Option` / `Tracked` field shape binds, decodes and
+# dirty-tracks according to its declared wrapper order.
+[[test]]
+name = "field_wrapper_shapes"
+path = "../tests/integration/field_wrapper_shapes.rs"
 harness = true

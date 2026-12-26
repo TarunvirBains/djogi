@@ -25,8 +25,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use djogi::DjogiError;
 use djogi::pg::pool::{DjogiPool, ENV_DATABASE_MAX_CONNECTIONS};
+use djogi::{DjogiContext, DjogiError};
+use futures::FutureExt;
 use djogi::testing::{TestDbCleanup, setup_test_db, teardown_test_db};
 use tokio::sync::{Mutex, MutexGuard, oneshot};
 
@@ -610,5 +611,208 @@ async fn pool_status_exposes_deadpool_counters() {
     // No checkouts yet — the pool is empty, not pre-filled.
     assert_eq!(status.size, 0);
 
+    teardown_test_db(cleanup).await;
+}
+
+// ---------------------------------------------------------------------------
+// Transaction-backed contexts — a cancelled commit
+// ---------------------------------------------------------------------------
+
+/// A commit cancelled while the server runs it never hands its session
+/// back to the pool, whatever state the session then reaches: the next
+/// transaction on a one-connection pool runs on a new backend.
+#[tokio::test]
+async fn a_cancelled_commit_never_returns_its_connection_to_the_pool() {
+    let (cleanup, url) = provision_test_db().await;
+    let pool = DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("pool builds");
+    let ctx = DjogiContext::from_pool(pool.clone());
+
+    let mut tx = ctx.begin().await.expect("begin");
+    let first: i32 = tx
+        .raw_scalar("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the backend pid");
+    assert!(
+        tx.raw_execute("SELECT 1 / 0", &[]).await.is_err(),
+        "the failing statement aborts the transaction"
+    );
+    assert!(
+        tx.commit().now_or_never().is_none(),
+        "the commit waits on the server, so this drops it mid-flight"
+    );
+
+    let mut next = ctx
+        .begin()
+        .await
+        .expect("begin on the one-connection pool");
+    let second: i32 = next
+        .raw_scalar("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the backend pid");
+    assert_ne!(
+        first, second,
+        "the cancelled commit's session came back to the pool"
+    );
+    next.commit().await.expect("a new transaction commits");
+
+    drop(ctx);
+    drop(pool);
+    teardown_test_db(cleanup).await;
+}
+
+/// A transaction that commits hands its connection back to the pool.
+#[tokio::test]
+async fn a_committed_transaction_returns_its_connection_to_the_pool() {
+    let (cleanup, url) = provision_test_db().await;
+    let pool = DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("pool builds");
+    let ctx = DjogiContext::from_pool(pool.clone());
+
+    let tx = ctx.begin().await.expect("begin");
+    tx.commit().await.expect("an empty transaction commits");
+
+    let status = pool.status();
+    assert_eq!(
+        status.size, 1,
+        "the committed connection must stay open, got: {status:?}"
+    );
+    assert_eq!(
+        status.available, 1,
+        "the committed connection must be back in the pool, got: {status:?}"
+    );
+
+    drop(ctx);
+    drop(pool);
+    teardown_test_db(cleanup).await;
+}
+
+/// A `COMMIT` that fails at the server with anything but an aborted
+/// transaction's error — here a deferred unique key checked at commit —
+/// leaves the session's state unknown to the caller, so the connection is
+/// closed.
+#[tokio::test]
+async fn a_commit_that_fails_at_the_server_closes_its_connection() {
+    let (cleanup, url) = provision_test_db().await;
+    let pool = DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("pool builds");
+    let mut ctx = DjogiContext::from_pool(pool.clone());
+    ctx.raw_ddl("CREATE TABLE deferred_keys (k integer UNIQUE DEFERRABLE INITIALLY DEFERRED)")
+        .await
+        .expect("create a table with a deferred key");
+
+    let mut tx = ctx.begin().await.expect("begin");
+    tx.raw_execute("INSERT INTO deferred_keys VALUES (1), (1)", &[])
+        .await
+        .expect("the duplicate key is checked only at commit");
+    match tx.commit().await {
+        Err(DjogiError::Db(e)) => {
+            assert_eq!(e.code().map(|c| c.code()), Some("23505"), "{e}");
+        }
+        other => panic!("expected the deferred unique violation, got {other:?}"),
+    }
+
+    let status = pool.status();
+    assert_eq!(
+        status.size, 0,
+        "a commit that failed at the server must close its connection, got: {status:?}"
+    );
+
+    drop(ctx);
+    drop(pool);
+    teardown_test_db(cleanup).await;
+}
+
+/// The commit of a transaction a handled statement failure aborted rolls
+/// it back and reports the server's `25P02`. The rollback leaves the
+/// session clean, so the connection goes back to the pool.
+#[tokio::test]
+async fn an_aborted_transaction_returns_its_rolled_back_connection_to_the_pool() {
+    let (cleanup, url) = provision_test_db().await;
+    let pool = DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("pool builds");
+    let ctx = DjogiContext::from_pool(pool.clone());
+
+    let mut tx = ctx.begin().await.expect("begin");
+    assert!(
+        tx.raw_execute("SELECT 1 / 0", &[]).await.is_err(),
+        "the failing statement aborts the transaction"
+    );
+    match tx.commit().await {
+        Err(DjogiError::Db(e)) => {
+            assert_eq!(e.code().map(|c| c.code()), Some("25P02"), "{e}");
+        }
+        other => panic!("expected the aborted transaction's error, got {other:?}"),
+    }
+
+    let status = pool.status();
+    assert_eq!(
+        status.size, 1,
+        "the rolled-back connection must stay open, got: {status:?}"
+    );
+    assert_eq!(
+        status.available, 1,
+        "the rolled-back connection must be back in the pool, got: {status:?}"
+    );
+
+    drop(ctx);
+    drop(pool);
+    teardown_test_db(cleanup).await;
+}
+
+/// Inside `atomic()` the same holds: a closure that handles a failed
+/// statement gets the aborted transaction's `25P02`, and the rolled-back
+/// connection goes back to the pool instead of being closed.
+#[tokio::test]
+async fn an_aborted_atomic_scope_returns_its_rolled_back_connection_to_the_pool() {
+    let (cleanup, url) = provision_test_db().await;
+    let pool = DjogiPool::builder(&url)
+        .max_size(1)
+        .build()
+        .await
+        .expect("pool builds");
+    let mut ctx = DjogiContext::from_pool(pool.clone());
+
+    let result = djogi::transaction::atomic(&mut ctx, |tx| {
+        Box::pin(async move {
+            assert!(
+                tx.raw_execute("SELECT 1 / 0", &[]).await.is_err(),
+                "the failing statement aborts the transaction"
+            );
+            Ok::<_, DjogiError>(())
+        })
+    })
+    .await;
+    match result {
+        Err(DjogiError::Db(e)) => {
+            assert_eq!(e.code().map(|c| c.code()), Some("25P02"), "{e}");
+        }
+        other => panic!("expected the aborted transaction's error, got {other:?}"),
+    }
+
+    let status = pool.status();
+    assert_eq!(
+        status.size, 1,
+        "the rolled-back connection must stay open, got: {status:?}"
+    );
+    assert_eq!(
+        status.available, 1,
+        "the rolled-back connection must be back in the pool, got: {status:?}"
+    );
+
+    drop(ctx);
+    drop(pool);
     teardown_test_db(cleanup).await;
 }

@@ -53,7 +53,7 @@
 //! 5. **`validate_startup_inventory()` returns `Err` when the HMAC key is
 //!    missing** — the freestanding validator surfaces the same error as the pool
 //!    connection path. *(feature `hmac-codec` only)*
-//! 6. **Test-key install before pool connect** *(feature `hmac-codec` only)* — the doc-hidden,
+//! 6. **Test-key install before pool connect** *(features `hmac-codec` and `testing`)* — the doc-hidden,
 //!    unsafe testing helper `djogi::testing::install_presentation_hmac_key_for_testing`
 //!    installs a 64-hex-char key and allows `DjogiPool::connect` to succeed; a
 //!    `UserWithCodec::create` / fetch round-trip then works end-to-end.
@@ -212,8 +212,9 @@ pub struct UserWithQueryableIdentityCodec {
 /// binary-wide key requirement does not conflict with those tests.
 ///
 /// The constant `"aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"` is
-/// the conventional test key used throughout this file and in
-/// `djogi::testing::install_presentation_hmac_key_for_testing`.
+/// the conventional value to export, and the one CI sets. The test that installs
+/// a key itself, with `djogi::testing::install_presentation_hmac_key_for_testing`,
+/// uses the number one as 64 hex digits.
 #[model(table = "gh227_hmac_users")]
 #[derive(Debug, Clone)]
 #[cfg(feature = "hmac-codec")]
@@ -255,12 +256,13 @@ pub struct UserWithFailingFetchCodec {
 
 struct FailingFetchCodec;
 
+/// Quotes the value it rejected, as a careless codec error might.
 #[derive(Debug)]
-struct FailingFetchCodecError;
+struct FailingFetchCodecError(String);
 
 impl std::fmt::Display for FailingFetchCodecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("failing fetch codec rejected sentinel value")
+        write!(f, "failing fetch codec rejected {}", self.0)
     }
 }
 
@@ -277,7 +279,7 @@ impl TryPresentationCodec<String> for FailingFetchCodec {
 
     fn try_present(value: &String) -> Result<String, Self::Error> {
         if value == "fail-on-fetch" {
-            Err(FailingFetchCodecError)
+            Err(FailingFetchCodecError(value.clone()))
         } else {
             Ok(format!("presented:{value}"))
         }
@@ -615,13 +617,21 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
         .await
         .expect_err("fetch public visage must surface the fallible codec error");
 
+    // The codec's error quoted the rejected value; the visage error keeps
+    // only its type name.
+    let text = format!("{err} {err:?} {err:#?}");
+    assert!(
+        !text.contains("fail-on-fetch"),
+        "the visage error carries the rejected value"
+    );
     match err {
         DjogiError::Visage(VisageError::PresentationCodec {
             model,
             field,
             scope,
             codec,
-            source,
+            failure,
+            ..
         }) => {
             assert_eq!(model, "UserWithFailingFetchCodec");
             assert_eq!(field, "secret");
@@ -630,13 +640,26 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
                 codec.contains("FailingFetchCodec"),
                 "codec context must name FailingFetchCodec, got {codec}"
             );
-            assert!(
-                source.is::<FailingFetchCodecError>(),
-                "source error must preserve FailingFetchCodecError, got {source:?}"
-            );
+            match failure {
+                PresentationFailure::Codec { error_type, .. } => assert!(
+                    error_type.ends_with("FailingFetchCodecError"),
+                    "the failure names the codec's error type, got {error_type}"
+                ),
+                other => panic!("expected a codec failure, got {other:?}"),
+            }
         }
         other => panic!("expected VisageError::PresentationCodec, got {other:?}"),
     }
+
+    // The in-memory conversion maps the same way.
+    let in_memory = UserWithFailingFetchCodecPublic::try_from(&user)
+        .expect_err("the in-memory conversion surfaces the codec error");
+    let text = format!("{in_memory} {in_memory:?}");
+    assert!(
+        !text.contains("fail-on-fetch"),
+        "the in-memory error carries the rejected value"
+    );
+    assert!(text.contains("FailingFetchCodecError"), "{text}");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -671,7 +694,7 @@ async fn visage_queryset_fetch_maps_try_codec_errors(mut ctx: DjogiContext) {
 ///    normal create/fetch round-trip still works.
 #[serial_test::serial]
 #[tokio::test]
-#[cfg(feature = "hmac-codec")]
+#[cfg(all(feature = "hmac-codec", feature = "testing"))]
 async fn test_key_installed_before_pool_connect() {
     use djogi::__private::futures::FutureExt as _;
     use std::panic::AssertUnwindSafe;
@@ -718,9 +741,7 @@ async fn test_key_installed_before_pool_connect() {
     // std::env::set_var/remove_var (not just key-local serialization).
     #[allow(unsafe_code)]
     unsafe {
-        djogi::testing::install_presentation_hmac_key_for_testing(
-            "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
-        );
+        djogi::testing::install_presentation_hmac_key_for_testing(&format!("{:064x}", 1));
     }
 
     let (cleanup, mut ctx) = djogi::testing::setup_test_db()

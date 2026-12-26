@@ -1,0 +1,51 @@
+error[E0277]: `UpdateAssignment<RawToken>` is not a set of update assignments for `Vault`
+   --> $DIR/update_assignment_from_another_model.rs:28:30
+    |
+ 28 |     let _ = Vault::objects().update(|_| RawTokenFields::default().token().set(vec![1, 2, 3]));
+    |                              ^^^^^^ expected assignments built from `Vault`'s own fields
+    |
+    = note: an assignment carries the model whose field built it; build it from the `Vault` field handle the update closure receives
+help: the trait `IntoAssignments<Vault>` is not implemented for `UpdateAssignment<RawToken>`
+      but trait `IntoAssignments<RawToken>` is implemented for it
+   --> djogi/src/query/update.rs:376:1
+    |
+376 | impl<M: Model> IntoAssignments<M> for UpdateAssignment<M> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = help: for that trait implementation, expected `RawToken`, found `Vault`
+note: required by a bound in `update::<impl QuerySet<T>>::update`
+   --> djogi/src/query/update.rs:708:12
+    |
+678 | impl<T: Model> QuerySet<T> {
+...
+705 |     pub fn update<F, A>(self, f: F) -> UpdateStmt<T>
+...
+708 |         A: IntoAssignments<T>,
+    |            ^^^^^^^^^^^^^^^^^^ required by this bound in `update::<impl QuerySet<T>>::update`
+
+error[E0277]: `Vec<UpdateAssignment<RawToken>>` is not a set of update assignments for `Vault`
+   --> $DIR/update_assignment_from_another_model.rs:29:13
+    |
+ 29 |       let _ = Vault::bulk_update(ctx, ids, |_| {
+    |  _____________^
+ 30 | |         vec![RawTokenFields::default().token().set(vec![4, 5, 6])]
+ 31 | |     })
+    | |______^ expected assignments built from `Vault`'s own fields
+    |
+    = note: an assignment carries the model whose field built it; build it from the `Vault` field handle the update closure receives
+help: the trait `IntoAssignments<Vault>` is not implemented for `Vec<UpdateAssignment<RawToken>>`
+      but trait `IntoAssignments<RawToken>` is implemented for it
+   --> djogi/src/query/update.rs:382:1
+    |
+382 | impl<M: Model> IntoAssignments<M> for Vec<UpdateAssignment<M>> {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = help: for that trait implementation, expected `RawToken`, found `Vault`
+note: required by a bound in `Vault::bulk_update`
+   --> $DIR/update_assignment_from_another_model.rs:10:1
+    |
+ 10 | #[model(table = "typed_assignment_vaults", no_default)]
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Vault::bulk_update`
+    = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0277`.

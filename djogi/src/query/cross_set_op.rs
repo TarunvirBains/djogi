@@ -42,6 +42,15 @@
 //! reserved `__djogi_` namespace. Postgres set-operation outer ORDER BY
 //! accepts only output column names; this validation catches invalid columns
 //! before the SQL round trip.
+//! ## Columns encrypted at rest
+//! An arm's rows decode as the target `R`, not as the arm's model, so a
+//! projected column encrypted at rest would reach `R`'s decoder as
+//! ciphertext authenticated under the arm model's identity — exposed as
+//! plain bytes or failing authentication. An arm that projects an
+//! encrypted column is refused with [`DjogiError::ProtectedOperand`], as
+//! is an encrypted column in an arm's filter or ordering, before any SQL
+//! or tenant statement. Combine rows of an encrypted model with the
+//! same-model [`QuerySet::union_all`].
 //! ## Tenant reconciliation
 //! Terminal execution (`fetch_all`, `first`, `count`) reconciles arm tenants
 //! before issuing any `SET LOCAL`: both tenant-keyed arms must resolve to the
@@ -87,6 +96,12 @@ pub trait CrossArm<R: FromPgRow>: Send + Sync {
     /// Column names this arm emits, in SELECT ordinal position.
     /// Used at SQL-build time for shape compatibility validation against decode target `R`.
     fn arm_columns(&self) -> &'static [&'static str];
+    /// Validate the arm's operands and projection against columns
+    /// encrypted at rest. A projected encrypted column is refused: its
+    /// ciphertext authenticates under the arm model's identity, and the
+    /// combined row decodes as `R`, which would expose it as plain bytes
+    /// or authenticate it under another identity.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError>;
 }
 
 struct QuerySetArm<M, R>
@@ -138,6 +153,15 @@ where
     fn arm_columns(&self) -> &'static [&'static str] {
         <M as FromPgRow>::COLUMNS
     }
+
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset(&self.qs)?;
+        crate::query::protected::check_projection(
+            M::__djogi_table_storage(),
+            <M as FromPgRow>::COLUMNS,
+            crate::query::protected::OperandUse::SetOperation,
+        )
+    }
 }
 
 struct VisageArm<V, R>
@@ -180,6 +204,15 @@ where
 
     fn arm_columns(&self) -> &'static [&'static str] {
         <V as DjogiVisage>::COLUMNS
+    }
+
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        self.qs.check_operands()?;
+        crate::query::protected::check_projection(
+            <V::Model as Model>::__djogi_table_storage(),
+            <V as DjogiVisage>::COLUMNS,
+            crate::query::protected::OperandUse::SetOperation,
+        )
     }
 }
 
@@ -521,6 +554,8 @@ fn build_cross_set_op_select_inner<R: FromPgRow>(
     acc: &mut SqlAccumulator,
     sop: &CrossModelSetOpQuerySet<R>,
 ) -> Result<(), DjogiError> {
+    sop.left.check_operands()?;
+    sop.right.check_operands()?;
     validate_arm_columns(&*sop.left, &*sop.right)?;
     for o in &sop.ordering {
         o.validate()?;
@@ -561,6 +596,8 @@ pub(crate) fn build_cross_set_op_select<R: FromPgRow>(
 pub(crate) fn build_cross_set_op_count<R: FromPgRow>(
     sop: &CrossModelSetOpQuerySet<R>,
 ) -> Result<SqlAccumulator, DjogiError> {
+    sop.left.check_operands()?;
+    sop.right.check_operands()?;
     validate_arm_columns(&*sop.left, &*sop.right)?;
     for o in &sop.ordering {
         o.validate()?;
@@ -733,6 +770,7 @@ where
 
     /// Render the full cross-model set-op SQL for test assertions.
     /// **Internal-test plumbing — never call from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, DjogiError> {
         let acc = build_cross_set_op_select(self)?;
@@ -741,6 +779,7 @@ where
 
     /// Render the count SQL + post-strip bind count for test assertions.
     /// **Internal-test plumbing — never call from adopter code.**
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __count_sql_for_test(&self) -> Result<(String, u32), DjogiError> {
         let acc = build_cross_set_op_count(self)?;
@@ -960,5 +999,85 @@ mod tests {
             Some("org_a".to_string()),
             "tenant-keyed arm must report AUTH tenant (org_a), not stale applied_tenant_id"
         );
+    }
+
+    mod encrypted {
+        //! Cross-model arms cannot carry encrypted columns.
+        use super::super::*;
+        use crate::query::ProtectedOperandError;
+        use crate::query::field::FieldRef;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+        fake_storage_model!(Ledger, "ledgers", ENTRY_COLUMNS);
+
+        fn refused(result: Result<String, DjogiError>, column: &str, usage: OperandUse) {
+            match result {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                })) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn arms_projecting_encrypted_columns_are_refused() {
+            // Equal arity is not enough: the encrypted arm's ciphertext
+            // would decode as the target row type.
+            let left: QuerySet<Vault> = QuerySet::new();
+            let right: QuerySet<Entry> = QuerySet::new();
+            refused(
+                union_all_as::<Entry, _, _>(right.clone(), left.clone()).__sql_for_test(),
+                "token",
+                OperandUse::SetOperation,
+            );
+            refused(
+                intersect_as::<Vault, _, _>(left, right.clone())
+                    .__count_sql_for_test()
+                    .map(|(sql, _)| sql),
+                "token",
+                OperandUse::SetOperation,
+            );
+            // An arm's filter is checked against its own model.
+            let filtered: QuerySet<Entry> = QuerySet::new()
+                .filter(|_| FieldRef::<Entry, String>::new("note").eq("x".to_string()));
+            assert!(
+                union_as::<Entry, _, _>(filtered, QuerySet::<Ledger>::new())
+                    .__sql_for_test()
+                    .is_ok()
+            );
+            // A foreign handle naming a column the arm's table does not
+            // declare: no encrypted column is visible from the plain
+            // `ledgers` arm, so the name is PostgreSQL's to resolve or refuse
+            // there …
+            let forged: QuerySet<Ledger> = QuerySet::new()
+                .filter(|_| FieldRef::<Vault, String>::new("token").eq("x".to_string()));
+            let sql = union_as::<Entry, _, _>(right.clone(), forged)
+                .__sql_for_test()
+                .expect("a plain arm leaves the name to PostgreSQL");
+            assert!(sql.contains("token = $"), "{sql}");
+            // … while an arm over a table with an encrypted column refuses a
+            // name its table does not declare.
+            let unknown: QuerySet<Vault> = QuerySet::new()
+                .filter(|_| FieldRef::<Vault, String>::new("no_such_column").eq("x".to_string()));
+            assert!(
+                matches!(
+                    union_all_as::<Entry, _, _>(right, unknown).__sql_for_test(),
+                    Err(DjogiError::ProtectedOperand(
+                        ProtectedOperandError::UnknownColumn {
+                            reference: "no_such_column",
+                            ..
+                        }
+                    ))
+                ),
+                "`vaults` has no `no_such_column` column"
+            );
+        }
     }
 }

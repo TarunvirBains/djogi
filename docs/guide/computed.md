@@ -152,6 +152,18 @@ incorrect — Rust does not allow two inherent methods with the same name
 on the same type (E0201). Removing the stub honors the lens resolution
 without the duplicate-method footgun.
 
+### Encrypted columns
+
+The expression runs without a field codec, so what it reads of a column
+[encrypted at rest](./encrypted-at-rest.md#sql-written-in-attributes) is
+ciphertext. An expression that only names such a column — `token`, `TOKEN`,
+`"token"`, `vaults.token`, `(token)::text` — is a compile error, also on a
+proxy that does not declare the column. Expressions that compute from the
+column, such as `octet_length(token)`, are not checked: `encode(token, 'hex')`
+compiles and returns the ciphertext as text, so keep encrypted columns out of
+them unless the result reveals nothing you mean to protect. For a `NULL` test,
+use the field's own `is_null()` / `is_not_null()`.
+
 ### Constraint: stored variant is out of scope for v0.1.0
 
 `#[computed(sql = "...", stored)]` (a stored generated column whose value is

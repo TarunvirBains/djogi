@@ -30,8 +30,10 @@ macro justification gate landing 2026-05-15
   operands bind through `rust_decimal::Decimal` (full `u64` range, never
   `as i64`). Path segments and keys are bound parameters; nothing is
   interpolated.
-- Trusted-provenance posture: `IntoQ<T>` is sealed; raw Sassi
-  `BasicPredicate<T>` cannot reach `Q::Portable(_)` from adopter code.
+- Trusted-provenance posture: every `PortablePredicate<T>` constructor is
+  private to Djogi, so raw Sassi `BasicPredicate<T>` cannot reach
+  `Q::Portable(_)` from adopter code. `IntoQ<T>`'s marker supertrait is
+  macro support; hand use is outside the supported surface.
   `PortablePredicateError::UntrustedJsonPredicate` is the defense-in-depth
   rejection for the (currently unreachable) case where a `LookupOp::Json`
   payload fails the `JSahibONPredicateBody` downcast.

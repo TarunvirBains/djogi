@@ -583,12 +583,23 @@ fn discover_snapshot_buckets_on_disk(
     out
 }
 
+/// The operator opt-ins of `djogi migrations compose`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ComposeFlags {
+    /// `--allow-destructive`: permit destructive / lossy / tombstone deltas.
+    pub allow_destructive: bool,
+    /// `--force-overwrite`: discard hand-edits to existing migration files.
+    pub force_overwrite: bool,
+    /// `--adopt-codec-identities`: record the current storage identity of
+    /// every encrypted column whose snapshot has none, before composing.
+    pub adopt_codec_identities: bool,
+}
+
 /// `djogi migrations compose` entry point.
 pub fn compose_cmd(
     provider: &dyn DescriptorProvider,
     name: &str,
-    allow_destructive: bool,
-    force_overwrite: bool,
+    flags: ComposeFlags,
     workspace: Option<PathBuf>,
 ) -> ExitCode {
     let workspace = resolve_workspace(workspace);
@@ -626,8 +637,7 @@ pub fn compose_cmd(
     compose_with_inputs(
         &workspace,
         name,
-        allow_destructive,
-        force_overwrite,
+        flags,
         &models,
         &apps,
         time::OffsetDateTime::now_utc(),
@@ -643,18 +653,10 @@ pub fn compose_cmd(
 /// Acquires the workspace lock, walks the on-disk migration tree to
 /// recover orphaned snapshots (renamed-from buckets), and
 /// invokes [`djogi::migrate::compose`].
-// Compose has 8 inputs because it sits at the bridge between
-// CLI flag parsing (workspace / name / flags / clock) and the
-// engine (`models` / `apps` / `pk_flip_join_table_option`).
-// Folding these into a struct would push the same fields onto
-// the caller; the CLI tests already pass them positionally and
-// a struct-based refactor would be churn for no clarity gain.
-#[allow(clippy::too_many_arguments)]
 fn compose_with_inputs(
     workspace: &Path,
     name: &str,
-    allow_destructive: bool,
-    force_overwrite: bool,
+    flags: ComposeFlags,
     models: &std::collections::BTreeMap<
         djogi::migrate::projection::BucketKey,
         djogi::migrate::AppliedSchema,
@@ -707,14 +709,20 @@ fn compose_with_inputs(
         }
     }
 
+    if flags.adopt_codec_identities
+        && let Err(code) = adopt_codec_identities(workspace, &mut snapshots, models)
+    {
+        return code;
+    }
+
     let req = ComposeRequest {
         workspace_root: workspace,
         models,
         snapshots: &snapshots,
         apps,
         name,
-        allow_destructive,
-        force_overwrite,
+        allow_destructive: flags.allow_destructive,
+        force_overwrite: flags.force_overwrite,
         now,
         _guard: &guard,
         pk_flip_join_table_option,
@@ -786,6 +794,52 @@ fn compose_with_inputs(
             ExitCode::from(compose_error_exit_code(&e) as u8)
         }
     }
+}
+
+/// `compose --adopt-codec-identities`: record in `snapshots` the current
+/// storage identity of every encrypted column whose snapshot has none,
+/// print each one, and write every bucket snapshot that changed, so the
+/// differ — and every later compose — sees the identity. Exit code `1` when
+/// a snapshot cannot be written.
+fn adopt_codec_identities(
+    workspace: &Path,
+    snapshots: &mut std::collections::BTreeMap<
+        djogi::migrate::projection::BucketKey,
+        djogi::migrate::AppliedSchema,
+    >,
+    models: &std::collections::BTreeMap<
+        djogi::migrate::projection::BucketKey,
+        djogi::migrate::AppliedSchema,
+    >,
+) -> Result<(), ExitCode> {
+    let adopted = djogi::migrate::adopt_codec_identities(snapshots, models);
+    if adopted.is_empty() {
+        println!("no encrypted-column identity to adopt: every snapshot records them");
+        return Ok(());
+    }
+    let mut changed = std::collections::BTreeSet::new();
+    for identity in &adopted {
+        println!(
+            "adopted encrypted-column identity: {database}/{app} {table}.{column} -> `{owner}`",
+            database = identity.bucket.database,
+            app = djogi::migrate::app_dirname(&identity.bucket.app),
+            table = identity.table,
+            column = identity.column,
+            owner = identity.owner,
+        );
+        changed.insert(identity.bucket.clone());
+    }
+    for bucket in changed {
+        let path = djogi::migrate::snapshot_path(workspace, &bucket);
+        if let Err(e) = djogi::migrate::save_snapshot(&snapshots[&bucket], &path) {
+            eprintln!(
+                "djogi migrations compose: writing the adopted snapshot {} failed: {e}",
+                path.display()
+            );
+            return Err(ExitCode::from(1));
+        }
+    }
+    Ok(())
 }
 
 /// Map a [`ComposeError`] to an exit code for compose command handling.
@@ -6912,6 +6966,7 @@ mod tests {
         djogi::migrate::ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -7225,6 +7280,155 @@ mod tests {
     /// would never see billing's snapshot and the compose would exit
     /// `NothingToCompose` (no DROP, no SQL written).
     /// End-to-end regression guard.
+    /// A snapshot written before encrypted-column identities were recorded
+    /// is refused until the operator adopts the current identities, which
+    /// `--adopt-codec-identities` records in the snapshot on disk.
+    #[test]
+    fn compose_adopts_unrecorded_codec_identities_only_on_request() {
+        use djogi::migrate::projection::BucketKey;
+        use djogi::migrate::schema::{
+            CodecIdentitySchema, ColumnSchema, PkKindSchema, PrimaryKeySchema,
+            SNAPSHOT_FORMAT_VERSION, TableSchema,
+        };
+        use djogi::migrate::{AppliedSchema, load_snapshot, save_snapshot, snapshot_path};
+        use std::collections::BTreeMap;
+
+        fn column(name: &str, sql_type: &str, codec: Option<&str>) -> ColumnSchema {
+            ColumnSchema {
+                check: None,
+                codec: codec.map(str::to_string),
+                codec_identity: None,
+                comment: None,
+                default_sql: None,
+                foreign_key: None,
+                generated: None,
+                identity: None,
+                index_type: None,
+                indexed: false,
+                max_length: None,
+                name: name.to_string(),
+                nullable: false,
+                on_delete: None,
+                outbox_exclude: false,
+                rationale: None,
+                relation_kind: None,
+                renamed_from: None,
+                sequence_within: None,
+                sql_type: sql_type.to_string(),
+                unique: false,
+                type_change_using: None,
+            }
+        }
+        fn schema(identity: Option<&str>) -> AppliedSchema {
+            let mut token = column("token", "BYTEA", Some("aes256_gcm_v1"));
+            token.codec_identity = identity.map(|owner| CodecIdentitySchema {
+                owner: owner.to_string(),
+                column: "token".to_string(),
+            });
+            let mut models = BTreeMap::new();
+            models.insert(
+                "vaults".to_string(),
+                TableSchema {
+                    app: None,
+                    columns: vec![column("id", "BIGINT", None), token],
+                    exclusion_constraints: Vec::new(),
+                    fts: None,
+                    is_through: false,
+                    moved_from_app: None,
+                    partition: None,
+                    primary_key: PrimaryKeySchema {
+                        columns: vec!["id".to_string()],
+                        kind: PkKindSchema::HeerId,
+                    },
+                    rationale: None,
+                    renamed_from: None,
+                    rls_enabled: false,
+                    table: "vaults".to_string(),
+                    table_comment: None,
+                    storage_params: None,
+                    tablespace: None,
+                    tenant_key: None,
+                },
+            );
+            AppliedSchema {
+                djogi_version: env!("CARGO_PKG_VERSION").to_string(),
+                enums: BTreeMap::new(),
+                format_version: SNAPSHOT_FORMAT_VERSION.to_string(),
+                generated_at: "2026-04-25T00:00:00Z".to_string(),
+                indexes: Vec::new(),
+                models,
+                registered_apps: Vec::new(),
+            }
+        }
+
+        let work = temp_workspace("compose_adopts_codec_identities");
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: String::new(),
+        };
+        let snap_path = snapshot_path(&work, &bucket);
+        save_snapshot(&schema(None), &snap_path).expect("write the legacy snapshot");
+        let models = BTreeMap::from([(bucket.clone(), schema(Some("Vault")))]);
+        let now = time::OffsetDateTime::from_unix_timestamp(1_745_549_523).unwrap();
+        let unrecorded = |path: &std::path::Path| {
+            load_snapshot(path).expect("snapshot").models["vaults"]
+                .columns
+                .iter()
+                .find(|c| c.name == "token")
+                .and_then(|c| c.codec_identity.clone())
+        };
+
+        // Without the flag compose refuses and leaves the snapshot as it was.
+        let exit = compose_with_inputs(
+            &work,
+            "adopt",
+            ComposeFlags::default(),
+            &models,
+            &[],
+            now,
+            None,
+        );
+        assert_eq!(exit, ExitCode::from(2), "an unrecorded identity is refused");
+        assert_eq!(unrecorded(&snap_path), None);
+
+        // With it the identity is adopted into the snapshot on disk, after
+        // which nothing is left to compose.
+        let exit = compose_with_inputs(
+            &work,
+            "adopt",
+            ComposeFlags {
+                adopt_codec_identities: true,
+                ..ComposeFlags::default()
+            },
+            &models,
+            &[],
+            now,
+            None,
+        );
+        assert_eq!(exit, ExitCode::from(0), "adoption lets compose proceed");
+        assert_eq!(
+            unrecorded(&snap_path),
+            Some(CodecIdentitySchema {
+                owner: "Vault".to_string(),
+                column: "token".to_string(),
+            })
+        );
+        let exit = compose_with_inputs(
+            &work,
+            "adopt",
+            ComposeFlags::default(),
+            &models,
+            &[],
+            now,
+            None,
+        );
+        assert_eq!(
+            exit,
+            ExitCode::from(0),
+            "a later compose sees the recorded identity"
+        );
+    }
+
     #[test]
     fn b1_round2_compose_consumes_discovered_orphan_snapshot() {
         use djogi::migrate::projection::BucketKey;
@@ -7258,6 +7462,7 @@ mod tests {
                 columns: vec![ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: Some("heerid_next_desc()".to_string()),
                     foreign_key: None,
@@ -7309,8 +7514,11 @@ mod tests {
         let exit = compose_with_inputs(
             &work,
             "drop billing remnant",
-            true,  // allow_destructive — billing's snapshot will produce DROP ops
-            false, // force_overwrite
+            ComposeFlags {
+                // billing's snapshot will produce DROP ops
+                allow_destructive: true,
+                ..ComposeFlags::default()
+            },
             &empty_models,
             &[AppLifecycle {
                 label: "billing".to_string(),
@@ -7442,8 +7650,8 @@ mod tests {
         let exit = compose_with_inputs(
             &work,
             "cross-bucket cycle",
-            false, // allow_destructive — irrelevant; the cycle refuses first
-            false, // force_overwrite
+            // allow_destructive is irrelevant; the cycle refuses first
+            ComposeFlags::default(),
             &models,
             &[
                 AppLifecycle {
@@ -7524,8 +7732,7 @@ mod tests {
         let exit = compose_with_inputs(
             &work,
             "flip and more",
-            false,
-            false,
+            ComposeFlags::default(),
             &std::collections::BTreeMap::from([(bucket.clone(), combined)]),
             &[AppLifecycle {
                 label: "catalog".to_string(),
@@ -7618,8 +7825,10 @@ mod tests {
             compose_with_inputs(
                 &work,
                 name,
-                allow_destructive,
-                false,
+                ComposeFlags {
+                    allow_destructive,
+                    ..ComposeFlags::default()
+                },
                 &std::collections::BTreeMap::from([(bucket.clone(), schema(bucket, columns))]),
                 &[AppLifecycle {
                     label: bucket.app.clone(),

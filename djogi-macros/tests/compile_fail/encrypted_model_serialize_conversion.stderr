@@ -1,0 +1,13 @@
+error: `#[serde(into = ...)]` cannot be combined with `#[model(serialize)]`: it serializes a converted value the skipped fields do not shape
+  --> $DIR/encrypted_model_serialize_conversion.rs:11:9
+   |
+11 | #[serde(into = "VaultDto", crate = "serde")]
+   |         ^^^^
+
+error: `#[serde(crate = ...)]` cannot be combined with `#[model(serialize)]`: it is set by `#[model(serialize)]` itself
+  --> $DIR/encrypted_model_serialize_conversion.rs:11:28
+   |
+11 | #[serde(into = "VaultDto", crate = "serde")]
+   |                            ^^^^^
+
+error: aborting due to 2 previous errors

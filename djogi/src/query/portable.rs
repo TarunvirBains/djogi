@@ -131,6 +131,12 @@ pub enum PortablePredicateError {
         kind: &'static str,
     },
 
+    /// A column encrypted at rest reached the SQL emitter as a value
+    /// operand. Converts to
+    /// [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand).
+    #[error(transparent)]
+    ProtectedOperand(#[from] crate::query::protected::ProtectedOperandError),
+
     /// A future Sassi `BasicPredicate<T>` variant reached the portable SQL
     /// walker. Sassi marks the enum `#[non_exhaustive]`, so PR2b's
     /// `emit_portable_predicate` includes a wildcard arm that produces this
@@ -193,6 +199,17 @@ pub(crate) struct LateralOuterScope {
     pub(crate) alias: &'static str,
     pub(crate) model_type: TypeId,
     pub(crate) model_name: &'static str,
+}
+
+impl LateralOuterScope {
+    /// The lateral outer relation over `L`, visible as `alias`.
+    pub(crate) fn of<L: Model>(alias: &'static str) -> Self {
+        Self {
+            alias,
+            model_type: TypeId::of::<L>(),
+            model_name: std::any::type_name::<L>(),
+        }
+    }
 }
 
 /// Trust marker threaded through SQL emission to gate `LookupOp::Json`
@@ -298,16 +315,27 @@ impl SqlEmitContext {
     pub fn lateral_inner_scope<L: Model>(alias: &'static str) -> Self {
         Self {
             parent_table: None,
-            lateral_outer: Some(LateralOuterScope {
-                alias,
-                model_type: TypeId::of::<L>(),
-                model_name: std::any::type_name::<L>(),
-            }),
+            lateral_outer: Some(LateralOuterScope::of::<L>(alias)),
+        }
+    }
+
+    /// The context an operand scope renders a clause with
+    /// ([`OperandScope::emit_context`](crate::query::protected::OperandScope::emit_context)):
+    /// the qualifier of the query's own column names, and the lateral outer
+    /// relation, if any.
+    pub(crate) const fn from_parts(
+        parent_table: Option<&'static str>,
+        lateral_outer: Option<LateralOuterScope>,
+    ) -> Self {
+        Self {
+            parent_table,
+            lateral_outer,
         }
     }
 
     /// Push a column reference into the accumulator with the appropriate
-    /// qualifier.
+    /// qualifier, by the rule [`push_qualified_column`] applies everywhere
+    /// a model's own column names render:
     /// - Plain column names (no `.`): pre-qualified as
     /// `<parent_table>.<column>` when the context is joined; emitted bare
     /// otherwise.
@@ -317,15 +345,7 @@ impl SqlEmitContext {
     /// dotted column because relation traversal is not portable.
     #[doc(hidden)]
     pub fn push_column(self, acc: &mut SqlAccumulator, column: &'static str) {
-        if column.contains('.') {
-            acc.push_sql(column);
-            return;
-        }
-        if let Some(table) = self.parent_table {
-            acc.push_sql(table);
-            acc.push_sql(".");
-        }
-        acc.push_sql(column);
+        push_qualified_column(acc, self.parent_table, column);
     }
 
     /// Crate-internal accessor — PR2b's `emit_q` walker reads this to
@@ -355,6 +375,27 @@ impl SqlEmitContext {
             lateral_outer: self.lateral_outer,
         }
     }
+}
+
+/// Push `column`, a column name of a clause's own model, qualified the way
+/// that clause renders such names: a name that already names its relation
+/// (`rel.field`) as written, any other as `<qualifier>.<column>` — or bare
+/// when the clause has no qualifier. Every renderer of a model's own column
+/// names (filters, expressions, orderings, distinct keys) goes through this
+/// rule, and operand validation resolves the reference it produces
+/// ([`OperandScope`](crate::query::protected::OperandScope)).
+pub(crate) fn push_qualified_column(
+    acc: &mut SqlAccumulator,
+    qualifier: Option<&'static str>,
+    column: &'static str,
+) {
+    if !column.contains('.')
+        && let Some(qualifier) = qualifier
+    {
+        acc.push_sql(qualifier);
+        acc.push_sql(".");
+    }
+    acc.push_sql(column);
 }
 
 /// Walk a [`PortablePredicate<T>`] by reference and emit SQL into `acc`.

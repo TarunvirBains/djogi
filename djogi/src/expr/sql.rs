@@ -256,13 +256,15 @@ pub(crate) fn check_aggregate_legality(node: &ExprNode) -> Result<(), crate::Djo
 /// [`crate::query::sql::push_filter_value`]); internal nodes push SQL
 /// operator tokens and recurse.
 /// # Invariants
-/// - The input tree is always constructed via the typed [`Expr<T>`]
-///   surface — user code cannot fabricate an `ExprNode` directly (the
-///   enum is `pub(crate)`). That means every arm's operand types match
-///   the operator's SQL semantics: `Cmp` operands are always
-///   compatible-typed, `Add`/`Sub`/`Mul`/`Div` operands are always
-///   [`super::arithmetic::Numeric`]. The emitter does not re-check;
-///   the sealed trait + phantom-typed wrapper is the seal.
+/// - The input tree is constructed via the typed [`Expr<T>`] surface —
+///   user code cannot name an `ExprNode` directly (the enum is
+///   `pub(crate)`), and the doc-hidden raw-fragment constructor is
+///   code-generation support outside the supported surface. That means
+///   every arm's operand types match the operator's SQL semantics:
+///   `Cmp` operands are always compatible-typed, `Add`/`Sub`/`Mul`/`Div`
+///   operands are always [`super::arithmetic::Numeric`]. The emitter
+///   does not re-check; the sealed trait + phantom-typed wrapper carry
+///   the invariant.
 /// - `ExprNode::Field { column }`'s column string is always a
 ///   validated identifier (see
 ///   [`crate::query::field::FieldRef::new`]); safe to push under
@@ -1036,8 +1038,9 @@ pub(crate) fn emit_expr(
         ExprNode::ArrayLength { column } => {
             // array_length(column, 1) — dimension is always 1 (Djogi arrays
             // are 1-dimensional; multi-dimensional arrays are not supported).
+            // The column is the model's own, qualified like any field.
             acc.push_sql("array_length(");
-            acc.push_sql(column);
+            ctx.push_column(acc, column);
             acc.push_sql(", 1)");
         }
         ExprNode::CurrentYear => {
@@ -1048,7 +1051,7 @@ pub(crate) fn emit_expr(
             // server clock, never user-supplied.
             acc.push_sql("EXTRACT(YEAR FROM CURRENT_DATE)::INTEGER");
         }
-        ExprNode::OuterRef { column } => {
+        ExprNode::OuterRef { column, .. } => {
             // Outer-scope column reference — emitted unqualified.
             // Postgres resolves the name against the enclosing query
             // scope when the inner `FROM` list has no matching column.
@@ -1091,6 +1094,7 @@ pub(crate) fn emit_expr(
             column,
             model_type,
             model_name,
+            ..
         } => {
             // Lateral-only outer ref. Enforce scope + model identity at
             // SQL-build time so escaped/wrong-model refs fail as
@@ -1117,16 +1121,13 @@ pub(crate) fn emit_expr(
             acc.push_sql(column);
         }
         ExprNode::IntervalLiteral { microseconds } => {
-            // INTERVAL '{N} microseconds' — the full precision of
-            // `time::Duration` as a Postgres interval literal. The
-            // microsecond count was saturating-clamped to i64 at ExprNode
-            // construction time via `expr::literal::saturating_micros`
-            // (Durations outside ±292,277 years encode as i64::MAX/MIN).
-            // The formatted string consists solely of a decimal integer and
-            // the ASCII keyword "microseconds" — no user-controlled text
-            // reaches this arm, so pushing raw SQL is safe.
-            let literal = format!("INTERVAL '{microseconds} microseconds'");
-            acc.push_sql(&literal);
+            // Bound, never inlined: a duration can be application data, and
+            // SQL text reaches driver and server logs. `Interval` with zero
+            // months and days is the value `INTERVAL 'N microseconds'`
+            // denotes; the explicit cast keeps operator resolution as
+            // unambiguous as the literal form (`date + $n::interval`).
+            acc.push_bind(crate::Interval::new(0, 0, *microseconds));
+            acc.push_sql("::interval");
         }
 
         ExprNode::TsMatch {
@@ -1137,7 +1138,7 @@ pub(crate) fn emit_expr(
             // `<col> @@ to_tsquery('<dictionary>', $n)`. Column and dictionary
             // identifiers are validated at construction; query_text is user-
             // supplied so it always rides as a bound parameter.
-            emit_ts(acc, "", column, dictionary, query_text, " @@ ", ")");
+            emit_ts(acc, ctx, TsForm::Match, column, dictionary, query_text);
         }
         ExprNode::TsRank {
             column,
@@ -1146,7 +1147,7 @@ pub(crate) fn emit_expr(
         } => {
             // `ts_rank(<col>, to_tsquery('<dictionary>', $n))`. Standard
             // relevance score — higher = more relevant.
-            emit_ts(acc, "ts_rank(", column, dictionary, query_text, ", ", "))");
+            emit_ts(acc, ctx, TsForm::Rank, column, dictionary, query_text);
         }
         ExprNode::TsRankCd {
             column,
@@ -1155,15 +1156,7 @@ pub(crate) fn emit_expr(
         } => {
             // `ts_rank_cd(...)`. Cover-density variant; weighs term proximity
             // more heavily than `ts_rank`.
-            emit_ts(
-                acc,
-                "ts_rank_cd(",
-                column,
-                dictionary,
-                query_text,
-                ", ",
-                "))",
-            );
+            emit_ts(acc, ctx, TsForm::RankCd, column, dictionary, query_text);
         }
 
         // ── pg_trgm (gated on `trgm` feature) ─────────────────────────────
@@ -1195,9 +1188,6 @@ pub(crate) fn emit_expr(
             // those target the operator family, not the function form.
             // column: routed through `ctx.push_column` for the same
             // joined-query qualification as `TrgmSimilarTo` above.
-            // Follow-up: the FTS arms (`TsMatch` / `TsRank` / `TsRankCd`)
-            // have the same bare-push bug via `emit_ts`; fix is tracked
-            // separately so this commit stays narrow to #147.
             acc.push_sql("similarity(");
             ctx.push_column(acc, column);
             acc.push_sql(", ");
@@ -1208,9 +1198,10 @@ pub(crate) fn emit_expr(
         // ── Spatial (gated on `spatial` feature) ───────────────────────────
         #[cfg(feature = "spatial")]
         ExprNode::Spatial(s) => {
-            // Delegate entirely to `SpatialExpr::emit`, which handles all
-            // bind-parameter placement for PostGIS functions.
-            s.emit(acc);
+            // Delegate entirely to `SpatialExpr::emit_in`, which handles all
+            // bind-parameter placement for PostGIS functions and qualifies
+            // the model's column like any field.
+            s.emit_in(acc, ctx);
         }
 
         ExprNode::GroupingVariadic { args } => {
@@ -1307,28 +1298,45 @@ fn emit_row_aggregate(acc: &mut SqlAccumulator, op: &crate::expr::node::RowAggOp
     }
 }
 
+/// The full-text forms [`emit_ts`] renders around a tsvector column and a
+/// `to_tsquery` call.
+#[derive(Clone, Copy)]
+enum TsForm {
+    /// `<col> @@ to_tsquery(...)`.
+    Match,
+    /// `ts_rank(<col>, to_tsquery(...))`.
+    Rank,
+    /// `ts_rank_cd(<col>, to_tsquery(...))`.
+    RankCd,
+}
+
 /// Emit a Postgres FTS expression — `<prefix><col><sep>to_tsquery('<dictionary>', $n)<suffix>`.
-/// Three [`ExprNode`] variants share this shape:
-/// - `TsMatch` — `<col> @@ to_tsquery('<dict>', $n)` (`prefix=""`,
-///   `sep=" @@ "`, `suffix=")"`).
-/// - `TsRank` — `ts_rank(<col>, to_tsquery('<dict>', $n))` (`prefix="ts_rank("`,
-///   `sep=", "`, `suffix="))"`).
+/// Three [`ExprNode`] variants share this shape, one per [`TsForm`]:
+/// - `TsMatch` — `<col> @@ to_tsquery('<dict>', $n)`.
+/// - `TsRank` — `ts_rank(<col>, to_tsquery('<dict>', $n))`.
 /// - `TsRankCd` — same shape with `ts_rank_cd(`.
-///   `column` is a `&'static str` macro-validated via `assert_plain_ident`.
-///   `dictionary` is byte-level validated at attribute parse time; embedded
-///   literally as a single-quoted string. `query_text` is user-supplied
-///   and always rides through `push_bind`.
+///
+/// `column` is a `&'static str` macro-validated via `assert_plain_ident`,
+/// the clause model's own column, qualified through `ctx` like any field.
+/// `dictionary` is byte-level validated at attribute parse time; embedded
+/// literally as a single-quoted string. `query_text` is user-supplied and
+/// always rides through `push_bind`.
 fn emit_ts(
     acc: &mut SqlAccumulator,
-    prefix: &'static str,
-    column: &str,
+    ctx: SqlEmitContext,
+    form: TsForm,
+    column: &'static str,
     dictionary: &str,
     query_text: &str,
-    sep: &'static str,
-    suffix: &'static str,
 ) {
+    let (prefix, sep, suffix) = match form {
+        TsForm::Match => ("", " @@ ", ")"),
+        TsForm::Rank => ("ts_rank(", ", ", "))"),
+        TsForm::RankCd => ("ts_rank_cd(", ", ", "))"),
+    };
     acc.push_sql(prefix);
-    acc.push_sql(column);
+    // The tsvector column is the model's own, qualified like any field.
+    ctx.push_column(acc, column);
     acc.push_sql(sep);
     acc.push_sql("to_tsquery('");
     acc.push_sql(dictionary);

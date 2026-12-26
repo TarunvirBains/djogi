@@ -25,6 +25,15 @@
 //! The emitted impls write `::djogi::types::Cacheable for …` instead.
 //! This module is the adopter-facing surface; `crate::types` is the
 //! macro-emission target. Both paths resolve to the same sassi types.
+//! # Djogi does not cache models encrypted at rest
+//! A cached row is a decoded model, so a model with a field encrypted at
+//! rest would hold that field's plaintext in the cache, and an L2 backend,
+//! an export or a restore would write it outside the process. Djogi
+//! therefore manages a Sassi cache only for models that implement
+//! [`CacheEligible`], which Djogi supplies, through a blanket impl, for the
+//! models `#[model]` classifies as storing no encrypted column. See
+//! [`CacheEligible`] for the entry points it gates; it does not govern
+//! caches application code manages itself.
 
 // `Cacheable` (the TRAIT) is imported from `sassi::cacheable::Cacheable`,
 // not `sassi::Cacheable` — the latter glob-resolves to BOTH the trait
@@ -59,6 +68,124 @@ pub use sassi::{
 pub mod boot;
 #[doc(hidden)]
 pub use boot::SassiBootHook;
+
+/// A model whose decoded rows Djogi may hold in a Sassi cache.
+///
+/// # What
+/// `#[model]` classifies every model's storage for the cache: a model with
+/// a primary key that declares no field encrypted at rest is *eligible*,
+/// and gets the [`Cacheable`], [`DeltaSyncCacheable`] and
+/// [`DjogiDeltaSyncMeta`] impls and the boot hook that registers a
+/// `Punnu<T>` on every top-level [`DjogiContext`](crate::DjogiContext).
+/// `CacheEligible` is implemented — by Djogi, for every such model — exactly
+/// when that classification is eligible and the model is [`Cacheable`].
+/// Every Djogi cache entry point requires it:
+///
+/// - [`DjogiContext::punnu`](crate::DjogiContext::punnu) and
+///   [`DjogiContext::use_punnu`](crate::DjogiContext::use_punnu) (lookup);
+/// - [`QuerySet::cache`](crate::QuerySet::cache) and
+///   [`PortableQuerySet::cache`](crate::PortableQuerySet::cache)
+///   (attachment, and the row population behind them);
+/// - [`QuerySet::refresh_into`](crate::QuerySet::refresh_into) and
+///   [`PortableQuerySet::refresh_into`](crate::PortableQuerySet::refresh_into)
+///   (delta refresh);
+///
+/// and the generated `save` / `delete` invalidation runs only for models
+/// that implement it.
+///
+/// # Why models encrypted at rest are excluded
+/// A cache holds decoded rows. For a model with a
+/// `#[field(protected(codec = "..."))]` field — or a proxy that maps such a
+/// column — every cached row would carry the decrypted value, and Sassi can
+/// serialize entries to an L2 backend, export them and restore them, which
+/// would write the plaintext outside the process. For such a generated
+/// model `#[model]` therefore emits none of the cache impls and Djogi
+/// registers no `Punnu`. Its
+/// ordinary queries, CRUD and field handles are unaffected; `#[model]`
+/// gives it an inherent `fields()` constructor in place of
+/// `Cacheable::fields()`.
+///
+/// A proxy that maps only plain columns of a table with encrypted columns
+/// decodes no encrypted value and stays eligible.
+///
+/// # Classification
+/// The eligibility is the classification `#[model]` generated:
+/// `CacheEligible` has a supertrait that no path outside Djogi names,
+/// implemented for models whose classification is eligible. For a model
+/// `#[model]` generates, a hand-written `impl CacheEligible for Model {}`
+/// therefore fails to compile (for an ineligible model the supertrait is
+/// unsatisfied; for an eligible one the impl already exists), and an
+/// independent [`Cacheable`] impl on the same generated type — which only
+/// satisfies Sassi — does not change that classification. The
+/// classification is macro support: hand-implementing Djogi's macro-support
+/// traits for a type `#[model]` did not generate is outside the supported
+/// surface. The gate does not govern caches application code manages
+/// itself — a `Punnu` it builds and fills directly, say. Use the trait as a
+/// bound for generic code that caches models:
+///
+/// ```ignore
+/// use djogi::cache::CacheEligible;
+///
+/// fn warm<T: CacheEligible + Clone>(ctx: &djogi::DjogiContext) -> bool {
+///     ctx.punnu::<T>().is_some()
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not cached by Djogi",
+    label = "`{Self}` does not implement `CacheEligible`",
+    note = "`#[model]` makes a model cache-eligible only when it has a primary key and stores \
+            no field encrypted at rest: a cached row would hold the decrypted value"
+)]
+pub trait CacheEligible: crate::model::Model + Cacheable + sealed::Sealed {}
+
+impl<T> CacheEligible for T where T: crate::model::Model + Cacheable + sealed::Sealed {}
+
+/// The cache classifications `#[model]` gives a model's storage, through
+/// [`StorageModel::CacheClassification`](crate::storage_identity::StorageModel::CacheClassification).
+/// Generated code names them through `::djogi::__private`; they carry no
+/// values.
+#[doc(hidden)]
+pub mod classification {
+    /// The model's decoded rows may be cached: it has a primary key and
+    /// maps no field encrypted at rest.
+    #[derive(Debug)]
+    pub enum Eligible {}
+    /// Djogi does not cache the model's decoded rows.
+    #[derive(Debug)]
+    pub enum Ineligible {}
+}
+
+/// The seal of [`CacheEligible`]. The module is private, so no path outside
+/// this crate names its traits: `Sealed`'s only impl is the one below, for
+/// models whose storage classification is [`classification::Eligible`]
+/// — the only type implementing `EligibleClassification`. The
+/// classification is macro support `#[model]` generates, so the seal
+/// decides for the types `#[model]` generates; a hand-written
+/// `StorageModel` impl is outside the supported surface.
+mod sealed {
+    use crate::storage_identity::StorageModel;
+
+    pub trait Sealed {}
+
+    impl<T> Sealed for T
+    where
+        T: StorageModel,
+        T::CacheClassification: EligibleClassification,
+    {
+    }
+
+    #[diagnostic::on_unimplemented(
+        message = "the model is not cached by Djogi: `#[model]` classified its storage as \
+                   `{Self}`",
+        label = "classified `{Self}`",
+        note = "`#[model]` makes a model cache-eligible only when it has a primary key and stores \
+                no field encrypted at rest: a cached row would hold the decrypted value; a \
+                hand-written `Cacheable` or `CacheEligible` impl does not change that"
+    )]
+    pub trait EligibleClassification {}
+
+    impl EligibleClassification for super::classification::Eligible {}
+}
 
 /// SQL column name that carries the delta-sync watermark for a
 /// `#[model]`-annotated struct.

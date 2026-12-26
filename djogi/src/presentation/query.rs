@@ -53,9 +53,11 @@ pub struct PresentationFieldRef<Source: Model, Codec, FieldTy> {
 
 impl<Source: Model, Codec, FieldTy> PresentationFieldRef<Source, Codec, FieldTy> {
     /// Construct a `PresentationFieldRef` from a storage-level `FieldRef`.
-    /// This is a crate-private constructor called only from macro-emitted
-    /// code. Downstream code cannot construct this type; it is received
-    /// from generated accessor methods on visage `Fields` structs.
+    /// A doc-hidden public constructor for macro-emitted code — it is
+    /// public so generated code can call it, despite its name. Adopter
+    /// code receives this type from the generated accessor methods on
+    /// visage `Fields` structs; calling the constructor by hand is
+    /// outside the supported surface.
     #[doc(hidden)]
     pub fn __new_crate_private(inner: FieldRef<Source, FieldTy>) -> Self {
         Self {
@@ -117,9 +119,9 @@ where
 /// # Security boundary
 /// The underlying `FieldRef` is crate-private. Codec implementations that
 /// receive this type in their trait method can only call the narrow public
-/// surface below. A downstream adopter cannot construct `PresentationQueryField`
-/// directly — it arrives from `PresentationFieldRef::eq`, which is gated
-/// by the `PresentationQueryCodec` bound.
+/// surface below. Adopter code receives a `PresentationQueryField` from
+/// `PresentationFieldRef::eq`, which is gated by the
+/// `PresentationQueryCodec` bound; it has no public constructor.
 /// # Granting storage-predicate power
 /// Implementing `PresentationQueryCodec` with an `eq_storage`-based
 /// implementation (as `Identity` does) grants storage-value predicates for

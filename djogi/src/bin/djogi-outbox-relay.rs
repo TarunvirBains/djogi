@@ -1,8 +1,9 @@
-//! Reference outbox relay binary — .
+//! Reference outbox relay binary.
 //! Polls one or more outbox tables, claims pending rows, publishes them via a
-//! configured [`Publisher`], and marks them published or failed. Stale
-//! `processing` rows (abandoned by crashed workers) are recovered back to
-//! `pending` on each iteration.
+//! configured [`Publisher`](djogi::outbox::Publisher), and marks them
+//! published, retried or failed. Each iteration also recovers rows whose
+//! lease expired with a crashed worker: back to `pending`, or to
+//! `quarantined` when their payload is unverified.
 //! # Compile requirements
 //! This binary requires `features = ["outbox"]` — see `required-features` in
 //! `djogi/Cargo.toml`. It is built with:
@@ -17,14 +18,24 @@
 //! | `OUTBOX_BATCH_SIZE` | `32` | Rows to claim per table per iteration |
 //! | `OUTBOX_CHANNEL_PREFIX` | `djogi_outbox_` | NOTIFY channel prefix |
 //! | `OUTBOX_POLL_MS` | `500` | Milliseconds between poll iterations |
+//! # Payload provenance
+//! The relay never publishes a row whose `payload_version` predates the
+//! current [`PAYLOAD_VERSION`](djogi::outbox::PAYLOAD_VERSION): a claim takes
+//! only rows stamped with at least the current version. Claims and stale
+//! recovery also move unverified rows to `quarantined`, where an operator
+//! can see them. Remediate quarantined rows from an application binary that
+//! links the models, with the worker functions the outbox guide's upgrade
+//! procedure describes — the relay knows only table names, never models.
 //! # Runtime behaviour
 //! Each iteration:
 //! 1. For every configured outbox table, opens an atomic scope and claims a
 //!    batch of pending rows.
 //! 2. Publishes each row via the configured publisher.
-//! 3. Marks each row published (success) or failed (error).
+//! 3. Marks each row published on success; on a failure, `mark_failed`
+//!    retries it (a transient or provider error, until the retry budget is
+//!    spent) or fails it.
 //! 4. After the atomic scope, calls `recover_stale` outside any transaction
-//!    to reset rows whose leases have expired.
+//!    to recover rows whose leases have expired.
 //! 5. Sleeps for `OUTBOX_POLL_MS` before the next iteration.
 //! # Note on long-running loop
 //! This binary is intentionally a reference implementation. Production
@@ -127,22 +138,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Ok(()) => {
                                 worker::mark_published(ctx, &tbl, row_id).await?;
                             }
-                            Err(djogi::outbox::PublishError::Transient { message }) => {
-                                worker::mark_failed(ctx, &tbl, row_id, &message, true).await?;
-                            }
-                            Err(djogi::outbox::PublishError::Permanent { message }) => {
-                                worker::mark_failed(ctx, &tbl, row_id, &message, false).await?;
-                            }
-                            // Provider errors have unknown transience. Per
-                            // `PublishError::Provider`'s rustdoc, the relay
-                            // treats them as transient by default so a pool
-                            // hiccup or connection drop does not terminally
-                            // fail the row. The retry budget
-                            // (`MAX_RETRY_COUNT`) is what bounds pathological
-                            // cases.
-                            Err(e) => {
-                                let msg = e.to_string();
-                                worker::mark_failed(ctx, &tbl, row_id, &msg, true).await?;
+                            // `mark_failed` retries a transient or provider
+                            // failure (provider errors have unknown
+                            // transience; the retry budget bounds them) and
+                            // fails a permanent one, recording only the
+                            // failure's value-free reason.
+                            Err(failure) => {
+                                worker::mark_failed(ctx, &tbl, row_id, &failure).await?;
                             }
                         }
                     }
@@ -160,7 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut stale_ctx = DjogiContext::from_pool(pool.clone());
             match worker::recover_stale(&mut stale_ctx, table, stale_threshold).await {
                 Ok(0) => {}
-                Ok(n) => eprintln!("relay: recovered {n} stale rows from {table}"),
+                Ok(n) => eprintln!("relay: moved {n} stale rows of {table} out of processing"),
                 Err(e) => eprintln!("relay: recover_stale error for {table}: {e}"),
             }
         }

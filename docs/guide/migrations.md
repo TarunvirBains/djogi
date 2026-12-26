@@ -415,9 +415,11 @@ Without this step the move goes wrong in one or more of these ways: `apply` refu
 
 If the move is already applied, delete the table, its `<table>_outbox` table if it has one, and their indexes from the file of the old app. Do not remove `moved_from_app` before that: compose would plan to drop the table.
 
+If you leave a table in the file of the app it left and later move the model back to that app, the two files describe different versions of the table. Compose would compare the models with the outdated one: it would add a column that already exists, leave out a column to drop, or miss that the values of an [encrypted column](encrypted-at-rest.md#renaming-a-model-or-an-encrypted-column) belong to another model. It therefore refuses with exit code `2`, names the outdated file and says which entries to replace or delete. It also refuses while the file of the old app records another identity for an encrypted column than the model has now.
+
 If `DJOGI_SNAPSHOT_SIGNING_KEY` is set, `djogi verify` (the signature check, not `djogi migrations verify`) compares each `schema_snapshot.json` with the signature that `apply` last recorded for its app. A file that you edited by hand, here or in the repair steps below, no longer matches the signature recorded for its app: `djogi verify` reports `MISMATCH` and exits with code `1` until `apply` records a new signature for that app. A migration that runs no SQL, such as a move, records none (#670). A new app has no signature yet, so its file is skipped with a warning.
 
-Never move a model to another app and change it in the same compose, its primary key included. If the file of the old app still lists the table, compose sees only the move: it writes no primary key change, does not refuse, and records the new kind as if it had been applied (#588).
+Compose a move to another app and a primary key change of the same model as separate migrations: compose refuses the two together. A change to the model's columns is composed with the move. Releases before `0.1.0-alpha.22` composed only the move when the file of the old app still listed the table, and recorded every other change to it, a new primary key kind included, as if it had been applied (#588). A database that applied such a migration lacks those changes: repair it as described below.
 
 A primary key change in one app composes beside changes in other apps; each app's migration is checked on its own.
 

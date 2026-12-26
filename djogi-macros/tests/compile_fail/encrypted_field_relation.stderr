@@ -1,0 +1,7 @@
+error: field `owner` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be a relation (`ForeignKey` / `OneToOneField`): Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. The foreign-key constraint and every join compare the stored key.
+  --> $DIR/encrypted_field_relation.rs:19:17
+   |
+19 |         codec = "aes256_gcm_v1"
+   |                 ^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error

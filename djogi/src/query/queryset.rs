@@ -128,18 +128,18 @@ pub(crate) trait CacheTarget<T>: Send + Sync {
 /// from `Punnu::insert` get logged-and-swallowed — see the impl below
 /// for why "do not propagate cache-side errors out of a fetch
 /// terminal" is the load-bearing contract.
-pub(crate) struct PunnuCacheTarget<T: crate::types::Cacheable> {
+pub(crate) struct PunnuCacheTarget<T: crate::cache::CacheEligible> {
     punnu: sassi::Punnu<T>,
 }
 
-impl<T: crate::types::Cacheable> PunnuCacheTarget<T> {
+impl<T: crate::cache::CacheEligible> PunnuCacheTarget<T> {
     /// Wrap a `sassi::Punnu<T>` for use as a [`CacheTarget`].
     pub(crate) fn new(punnu: sassi::Punnu<T>) -> Self {
         Self { punnu }
     }
 }
 
-impl<T: crate::types::Cacheable + Clone> CacheTarget<T> for PunnuCacheTarget<T> {
+impl<T: crate::cache::CacheEligible + Clone> CacheTarget<T> for PunnuCacheTarget<T> {
     fn insert<'a>(
         &'a self,
         value: &'a T,
@@ -167,9 +167,11 @@ impl<T: crate::types::Cacheable + Clone> CacheTarget<T> for PunnuCacheTarget<T> 
             // the error preserves observability without breaking the
             // caller.
             if let Err(e) = punnu.insert(value).await {
+                // A cache error can carry serializer or backend text that
+                // quotes the cached value; record only its type.
                 tracing::warn!(
                     target: "djogi::cache",
-                    error = ?e,
+                    error_type = std::any::type_name_of_val(&e),
                     "Punnu::insert failed during QuerySet::cache hook; continuing",
                 );
             }
@@ -311,7 +313,7 @@ pub struct PortableQuerySet<T: Model> {
 /// The wrapper owns the database queryset and borrows the target Punnu only
 /// long enough to clone Sassi's cheap handle before delegating to the existing
 /// QuerySet terminal implementations.
-pub struct CachedPortableQuerySet<'p, T: Model + crate::types::Cacheable + Clone> {
+pub struct CachedPortableQuerySet<'p, T: crate::cache::CacheEligible + Clone> {
     inner: PortableQuerySet<T>,
     punnu: &'p sassi::Punnu<T>,
 }
@@ -414,7 +416,7 @@ impl<T: Model> PortableQuerySet<T> {
     }
 }
 
-impl<T: Model + crate::types::Cacheable + Clone> PortableQuerySet<T> {
+impl<T: crate::cache::CacheEligible + Clone> PortableQuerySet<T> {
     /// Bind a [`sassi::Punnu`] to the queryset so that rows returned by the
     /// next terminal call are mirrored into the Punnu's identity map.
     /// The returned [`CachedPortableQuerySet`] borrows `punnu` only long
@@ -428,7 +430,7 @@ impl<T: Model + crate::types::Cacheable + Clone> PortableQuerySet<T> {
     }
 }
 
-impl<T: Model + crate::types::Cacheable + Clone> CachedPortableQuerySet<'_, T> {
+impl<T: crate::cache::CacheEligible + Clone> CachedPortableQuerySet<'_, T> {
     /// Run the queryset, return every matching row, and mirror the rows
     /// into the bound Punnu's identity map.
     /// Cache binding happens at the moment of the terminal call: the
@@ -494,17 +496,17 @@ impl<T: Model + crate::types::Cacheable + Clone> CachedPortableQuerySet<'_, T> {
 #[cfg(any(test, feature = "testing"))]
 impl<T> CachedPortableQuerySet<'_, T>
 where
-    T: Model + crate::types::Cacheable + Clone + crate::pg::decode::FromPgRow,
+    T: crate::cache::CacheEligible + Clone + crate::pg::decode::FromPgRow,
 {
     /// Render the plain `SELECT` SQL for test assertions.
     /// Mirrors [`QuerySet::render_select_sql_for_testing`] without forcing
-    /// tests to unwrap the cache-bound wrapper.
+    /// tests to unwrap the cache-bound wrapper, errors included.
     pub fn render_select_sql_for_testing(&self) -> Result<String, PortablePredicateError> {
         self.inner.as_query_set().render_select_sql_for_testing()
     }
 }
 
-impl<T: Model + crate::types::Cacheable + Clone> std::fmt::Debug for CachedPortableQuerySet<'_, T> {
+impl<T: crate::cache::CacheEligible + Clone> std::fmt::Debug for CachedPortableQuerySet<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.inner.as_query_set().fmt(f)
     }
@@ -589,6 +591,14 @@ where
     /// Render the plain `SELECT` SQL for test assertions.
     /// Exposed only under the `testing` feature so integration tests can pin
     /// SQL-emitter invariants without coupling to the `Debug` projection.
+    ///
+    /// # Errors
+    /// Rendering runs the terminals' encrypted-column operand check first,
+    /// so a filter, ordering or `DISTINCT ON` key the terminals refuse
+    /// returns [`PortablePredicateError::ProtectedOperand`] here — this
+    /// helper's error type — where the hidden `__sql_for_test` hook returns
+    /// [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand);
+    /// a filter that cannot render returns its own `PortablePredicateError`.
     pub fn render_select_sql_for_testing(&self) -> Result<String, PortablePredicateError> {
         crate::query::sql::build_select(self).map(|acc| acc.into_parts().0)
     }
@@ -1421,15 +1431,15 @@ impl<T: Model> QuerySet<T> {
 
         self.select_related_paths.push(ErasedSelectRelated {
             source_column: path.source_column(),
-            child_table: path.target_table(),
+            child_table: <Child as Model>::table_name(),
             decoder: join_decoder::<Child>,
-            // `child_descriptor::<Child>` coerces to a plain `fn` pointer
-            // that the SELECT-list emitter uses to read every child
-            // column name. Going through the descriptor (rather than a
-            // pre-projected `Vec<&'static str>`) avoids an allocation
-            // per `.select_related(...)` call and lets later phases
-            // pull richer metadata off the same hook.
+            // Plain `fn` pointers to the child's descriptor — the
+            // SELECT-list emitter reads every child column name from it,
+            // with no per-call allocation — and to its storage record,
+            // which classifies the child's columns when the query's
+            // operands are validated.
             child_descriptor: child_descriptor::<Child>,
+            child_storage: <Child as Model>::__djogi_table_storage,
         });
         self
     }
@@ -1545,6 +1555,17 @@ impl<T: Model> QuerySet<T> {
     /// rows returned by `.fetch_all`.
     /// Arity-1 per set (one column per set). Multi-column sets are a
     /// future extension.
+    /// # Column names
+    /// Each column is a column name as PostgreSQL reads one: unquoted,
+    /// which folds to lowercase, or double-quoted — `"..."`, or
+    /// Unicode-escaped as `U&"..."` with the default escape character —
+    /// which compares exactly, optionally qualified by the table, its schema
+    /// and catalog, with whitespace allowed around each part. The terminal
+    /// refuses any other text, a `UESCAPE` clause or a comment included,
+    /// with [`ProtectedOperandError::InvalidReference`](crate::query::ProtectedOperandError::InvalidReference),
+    /// and a column encrypted at rest with
+    /// [`ProtectedOperandError::EncryptedColumn`](crate::query::ProtectedOperandError::EncryptedColumn),
+    /// both as [`DjogiError::ProtectedOperand`](crate::DjogiError::ProtectedOperand).
     /// # Example
     /// ```ignore
     /// // Emits: GROUP BY GROUPING SETS ((org_id), (region))
@@ -1596,6 +1617,8 @@ impl<T: Model> QuerySet<T> {
     ///     .annotate(|f| f.amount().sum())
     ///     .fetch_all(&mut ctx).await?;
     /// ```
+    /// Each column is read as [`Self::group_by_sets`] describes under
+    /// "Column names".
     /// Use [`Self::group_by_sets`] for the simpler arity-1-per-set
     /// shape (one column per set, no nested tuples). Use
     /// [`Self::rollup`] / [`Self::cube`] for hierarchical subtotal
@@ -1830,6 +1853,7 @@ impl<T: Model> QuerySet<T> {
             r_table: R::table_name(),
             r_geo_col,
             r_pk_col,
+            r_storage: R::__djogi_table_storage(),
         };
 
         let keys = crate::query::spatial_grouping::RegionKey::<R> {
@@ -1949,7 +1973,7 @@ impl<T: Model> QuerySet<T> {
     /// SELECT ST_GeoHash(t.<col>::geometry, $precision) AS geohash, <aggregates>
     /// FROM <table> AS t
     /// [WHERE ...]
-    /// GROUP BY geohash
+    /// GROUP BY 1
     /// ```
     /// Geohash strings are prefix-ordered: a `P5` key is a prefix of any
     /// `P6` key that falls in the same parent cell — coarser re-aggregation
@@ -1960,8 +1984,8 @@ impl<T: Model> QuerySet<T> {
     /// SQL evaluates `WHERE` before the `ST_GeoHash` projection, so
     /// `.filter(...)` calls chained *before* `bucket_by_cell` prune points
     /// **from the bucketing input** — only the survivors are assigned a
-    /// geohash and aggregated. Use `.having(...)` (evaluated after
-    /// `GROUP BY geohash`) when you want to filter on aggregate output
+    /// geohash and aggregated. Use `.having(...)` (evaluated after the
+    /// grouping by cell) when you want to filter on aggregate output
     /// without affecting which rows are bucketed.
     /// # Example
     /// ```ignore
@@ -2088,23 +2112,16 @@ impl<M: crate::SoftDeletable + 'static> QuerySet<M> {
 }
 
 // ── `.cache(&punnu)` opt-in modifier ─────────────────────
-// Bound `T: Model + sassi::Cacheable` is split into a dedicated impl
-// block for the same reason `not_deleted` lives in its own block: the
-// extra trait bound is opt-in. Models that don't go through
-// `#[model(...)]` (and therefore don't pick up the auto-emitted
-// `Cacheable` impl) keep the existing `impl<T: Model> QuerySet<T>`
-// surface unchanged — `.cache(...)` simply doesn't compile for them,
-// matching the spec contract that the cache modifier is opt-in.
-// Why `crate::types::Cacheable` (not `sassi::Cacheable`) for the
-// bound: per `feedback_macro_path_routing.md`, code that names
-// trait paths routes through `crate::types` so a future sassi
-// reshuffle (e.g., moving `Cacheable` to a sub-module) only has to
-// update one re-export instead of every `use sassi::Cacheable;`
-// site in the framework. The trait identity is the same — the
-// re-export at `djogi/src/types.rs` is `pub use sassi::cacheable::Cacheable;`
-// so the bound resolves byte-identically.
+// The `CacheEligible` bound is split into a dedicated impl block for the
+// same reason `not_deleted` lives in its own block: the extra trait bound
+// is opt-in. Models without it — `pk = None` models and models that store
+// a field encrypted at rest — keep the existing `impl<T: Model>
+// QuerySet<T>` surface unchanged, and `.cache(...)` simply doesn't compile
+// for them. `CacheEligible` (rather than `Cacheable` alone) is the bound
+// because it follows the classification `#[model]` generates, so another
+// `Cacheable` impl on a generated encrypted model attaches nothing.
 // Spec anchors: §664 (`.cache(&punnu)` modifier; opt-in).
-impl<T: Model + crate::types::Cacheable + Clone> QuerySet<T> {
+impl<T: crate::cache::CacheEligible + Clone> QuerySet<T> {
     /// Internal helper: stamp this QuerySet with a type-erased Punnu cache
     /// target so the next terminal method sends each materialised row
     /// through [`sassi::Punnu::insert`] before returning to the caller.
@@ -2178,6 +2195,10 @@ impl<T: Model + crate::types::Cacheable + Clone> QuerySet<T> {
     /// passes the gate even though its `is_empty` short-circuit means no
     /// row will ever be inserted.
     /// # Bounds
+    /// `T:` [`CacheEligible`](crate::cache::CacheEligible) admits the
+    /// models `#[model]` classifies as cacheable: a generated model storing
+    /// a field encrypted at rest would put its plaintext in the cache, so
+    /// it is not one, and calling `cache` on its queryset does not compile.
     /// `T: Clone` is required because the post-fetch hook runs after the
     /// terminal has materialised the `Vec<T>` for the caller — the cache
     /// target needs its own copy of each row to feed into `Punnu::insert`,
@@ -2420,6 +2441,20 @@ fn try_reduce_q_ref_to_basic<T: crate::model::Model>(
     }
 }
 
+/// Classify the reduced predicate's operands against columns encrypted at
+/// rest: a portable filter is evaluated in Rust against cached rows and
+/// rendered into a delta refresh's baseline SQL against the model's table,
+/// so its shape alone does not make it safe to compare.
+fn check_portable_operands<T: crate::model::Model>(
+    predicate: &sassi::BasicPredicate<T>,
+) -> Result<(), PortablePredicateError> {
+    crate::query::protected::check_basic_predicate(
+        &crate::query::protected::OperandScope::of::<T>(),
+        predicate,
+    )
+    .map_err(PortablePredicateError::from)
+}
+
 fn validate_portable_sql_emit<T: crate::model::Model>(
     predicate: &sassi::BasicPredicate<T>,
 ) -> Result<(), PortablePredicateError> {
@@ -2450,6 +2485,7 @@ impl<T: crate::model::Model> QuerySet<T> {
         } else {
             try_reduce_q_ref_to_basic(&self.condition)?
         };
+        check_portable_operands::<T>(&portable_predicate)?;
         validate_portable_sql_emit::<T>(&portable_predicate)
     }
 
@@ -2470,7 +2506,9 @@ impl<T: crate::model::Model> QuerySet<T> {
                 Err(err) => return Err((self, err)),
             }
         };
-        if let Err(err) = validate_portable_sql_emit::<T>(&portable_predicate) {
+        if let Err(err) = check_portable_operands::<T>(&portable_predicate)
+            .and_then(|()| validate_portable_sql_emit::<T>(&portable_predicate))
+        {
             return Err((self, err));
         }
         Ok(PortableQuerySet {
@@ -2572,11 +2610,14 @@ impl<T: crate::model::Model> QuerySet<T> {
 
 // ── 3 — delta-sync refresh subscription ────────────────────────
 // `refresh_into` lives in its own impl block (separate from the base
-// `impl<T: Model>` block and the `impl<T: Model + Cacheable + Clone>` cache
+// `impl<T: Model>` block and the `impl<T: CacheEligible + Clone>` cache
 // block) because it requires the stricter combined bound
-// `T: Model + DeltaSyncCacheable + Send + Sync + 'static`. Widening any
-// existing block's bound would cascade to methods that have no need of
-// `DeltaSyncCacheable`, breaking the clean opt-in layering.
+// `T: CacheEligible + DeltaSyncCacheable + Send + Sync + 'static`. Widening
+// any existing block's bound would cascade to methods that have no need of
+// `DeltaSyncCacheable`, breaking the clean opt-in layering. `CacheEligible`
+// keeps a refresh from pulling decoded rows of a generated model storing a
+// field encrypted at rest into a Punnu, whatever `DeltaSyncCacheable` /
+// `DjogiDeltaSyncMeta` impls it also carries.
 // `into_basic_predicate` was previously stubbed here but has been
 // moved to `impl<T: Model> QuerySet<T>` — extraction is purely
 // structural (no DeltaSyncCacheable behaviour needed).
@@ -2587,7 +2628,7 @@ impl<T: crate::model::Model> QuerySet<T> {
 // `crate::pg::pool::DjogiPool`, and `sassi::BasicPredicate` directly.
 impl<T> QuerySet<T>
 where
-    T: crate::model::Model
+    T: crate::cache::CacheEligible
         + sassi::DeltaSyncCacheable
         + crate::pg::decode::FromPgRow
         + crate::cache::DjogiDeltaSyncMeta
@@ -2656,7 +2697,12 @@ where
         auth: crate::auth::AuthContext,
     ) -> Result<sassi::DeltaRefreshHandle<T>, (Self, PortablePredicateError)> {
         match self.try_portable() {
-            Ok(portable) => Ok(portable.refresh_into(punnu, pool, auth)),
+            // The watermark is compared, ordered and aggregated on every
+            // tick; refuse an encrypted one before the subscription starts.
+            Ok(portable) => match crate::query::refresh::check_refresh_operands::<T>(None) {
+                Ok(()) => Ok(portable.refresh_into(punnu, pool, auth)),
+                Err(err) => Err((portable.inner, err.into())),
+            },
             Err((queryset, err)) => Err((queryset, err)),
         }
     }
@@ -2664,7 +2710,7 @@ where
 
 impl<T> PortableQuerySet<T>
 where
-    T: crate::model::Model
+    T: crate::cache::CacheEligible
         + sassi::DeltaSyncCacheable
         + crate::pg::decode::FromPgRow
         + crate::cache::DjogiDeltaSyncMeta
@@ -3084,6 +3130,17 @@ mod tests {
         }
 
         fn fields() -> Self::Fields {}
+    }
+
+    // `CacheEligible` follows from an eligible storage classification.
+    impl crate::storage_identity::StorageModel for FakeProxy {
+        const TYPE_NAME: &'static str = "FakeProxy";
+        const STORAGE_OWNER: &'static str = "FakeProxy";
+        const STORAGE_TABLE: &'static str = "fake_proxy";
+        const STORAGE_COLUMNS: &'static [crate::storage_identity::StorageColumn] = &[];
+        const STORAGE_EVENTS: bool = false;
+        type CacheClassification = crate::cache::classification::Eligible;
+        type EventClassification = crate::outbox::classification::Silent;
     }
 
     impl FromPgRow for FakeProxy {

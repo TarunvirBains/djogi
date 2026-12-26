@@ -916,8 +916,11 @@ let buckets: Vec<(GeohashKey, i64)> = Store::objects()
 > ```sql
 > SELECT ST_GeoHash(t.location::geometry, $1) AS geohash, COUNT(*) AS __djogi_agg_0
 > FROM stores AS t
-> GROUP BY geohash
+> GROUP BY 1
 > ```
+
+The cell is grouped by its output position: `GROUP BY` would bind a bare
+`geohash` to a column of the table with that name before the alias.
 
 `GeohashPrecision::{P1 .. P12}` — each `P` step increases resolution by
 roughly 4×. Approximate cell sizes at the equator: `P5` ≈ 4.9 km,

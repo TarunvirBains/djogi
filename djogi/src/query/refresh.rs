@@ -6,6 +6,10 @@
 //! `BasicPredicate<T>` filter (optional). Each tick of
 //! `Punnu::start_delta_refresh(...)` calls `DeltaPunnuFetcher::fetch_delta`
 //! on this struct.
+//! # Eligible models only
+//! The fetcher decodes rows into the Punnu, so it is implemented only for
+//! [`CacheEligible`](crate::cache::CacheEligible) models: Djogi refreshes no
+//! generated model that stores a field encrypted at rest into a cache.
 //! # Why owned substrate
 //! Sassi's `DeltaPunnuFetcher<T>` is `Send + Sync + 'static`. The fetcher
 //! lives across ticks, threads, and beyond any single `DjogiContext`'s
@@ -51,8 +55,10 @@
 //!   watermark per spec §415.
 //! - **Pattern 2 (outbox-derived):** per-tick poll of
 //!   `<table>_outbox` for `action='delete'` rows whose `created_at`
-//!   advances past a per-fetcher watermark; gated on
-//!   `T::descriptor().has_outbox && t_id_decodes_from_outbox_bigint::<T::Id>()`
+//!   advances past a per-fetcher watermark; gated on the table having an
+//!   outbox — its storage owner publishes events, so a proxy of an events
+//!   owner polls the owner's outbox too — and on
+//!   `t_id_decodes_from_outbox_bigint::<T::Id>()`
 //!   (`HeerId` and `HeerIdDesc` both round-trip through the outbox's
 //!   BIGINT `row_id` column; other PK types would already have failed
 //!   at `emit_event`'s INSERT). The poll runs inside the same
@@ -196,7 +202,7 @@ impl<T> DeltaPunnuFetcher<T> for DjogiDeltaFetcher<T>
 where
     T: sassi::DeltaSyncCacheable
         + FromPgRow
-        + crate::model::Model
+        + crate::cache::CacheEligible
         + DjogiDeltaSyncMeta
         + Send
         + Sync
@@ -208,6 +214,10 @@ where
         &self,
         query: DeltaQuery<T>,
     ) -> Result<DeltaResult<T, T::Watermark>, FetchError> {
+        // Before any SQL — the filter a full baseline renders and the
+        // watermark every tick reads — however the subscription started.
+        check_refresh_operands::<T>(self.filter.as_ref())
+            .map_err(|e| FetchError::Custom(Box::new(crate::DjogiError::from(e))))?;
         if self.empty {
             return Ok(DeltaResult::new(Vec::new(), HashSet::new()));
         }
@@ -273,12 +283,15 @@ where
         let table_name = <T as crate::model::Model>::table_name();
         let column_list = <T as FromPgRow>::COLUMN_LIST;
 
-        // Pattern 2 gate: model emitted `<table>_outbox` AND `T::Id`
+        // Pattern 2 gate: the table has a `<table>_outbox` AND `T::Id`
         // decodes from the BIGINT `row_id` column. Default events models
         // use `pk = HeerIdDesc`, so the gate must accept that flavour
-        // alongside ascending `HeerId`.
-        let outbox_enabled =
-            T::descriptor().has_outbox && t_id_decodes_from_outbox_bigint::<T::Id>();
+        // alongside ascending `HeerId`. The outbox belongs to the table's
+        // storage owner, so a proxy of an events owner reads the owner's
+        // delete tombstones too.
+        let outbox_enabled = (T::descriptor().has_outbox
+            || <T as crate::model::Model>::__djogi_table_storage().owner_events)
+            && t_id_decodes_from_outbox_bigint::<T::Id>();
         let outbox_watermark_snapshot: Option<OffsetDateTime> = if outbox_enabled {
             *self
                 .outbox_watermark
@@ -582,3 +595,87 @@ const _: fn() = || {
         _assert_send_sync_static::<DjogiDeltaFetcher<T>>();
     }
 };
+
+/// Validate a delta refresh's operands against columns encrypted at rest:
+/// the portable filter its full baselines render (`filter`, when it has one)
+/// and the watermark every tick compares, orders and aggregates, each
+/// resolved in the model's table, which the fetcher reads. A hand-written
+/// [`DjogiDeltaSyncMeta`] can name any column, so the watermark is checked
+/// here as well as by `#[model]`. `QuerySet::refresh_into` runs this before
+/// the subscription starts and the fetcher before every tick's SQL.
+pub(crate) fn check_refresh_operands<T: crate::model::Model + DjogiDeltaSyncMeta>(
+    filter: Option<&sassi::BasicPredicate<T>>,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    use crate::query::protected::{OperandScope, OperandUse, check_basic_predicate, check_column};
+    let scope = OperandScope::of::<T>();
+    if let Some(filter) = filter {
+        check_basic_predicate(&scope, filter)?;
+    }
+    check_column(&scope, T::WATERMARK_COLUMN, OperandUse::Predicate)
+}
+
+/// A delta refresh classifies its operands — the portable filter its full
+/// baselines render, and the watermark every tick compares, orders and
+/// aggregates — against columns encrypted at rest.
+#[cfg(test)]
+mod operand_tests {
+    use super::*;
+    use crate::query::ProtectedOperandError;
+    use crate::query::portable::PortablePredicateError;
+    use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+    use crate::query::queryset::QuerySet;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    impl DjogiDeltaSyncMeta for Vault {
+        const WATERMARK_COLUMN: &'static str = "label";
+    }
+    // A hand-written meta naming an encrypted watermark.
+    fake_storage_model!(TokenWatermark, "vaults", VAULT_COLUMNS);
+    impl DjogiDeltaSyncMeta for TokenWatermark {
+        const WATERMARK_COLUMN: &'static str = "token";
+    }
+
+    /// `column = 'x'` through a field handle, a portable predicate.
+    fn portable_eq<M: crate::model::Model>(column: &'static str) -> QuerySet<M> {
+        let field = crate::query::field::djogi_field_macro_support::__make_djogi_field::<M, String>(
+            column,
+            |_| unreachable!("a portable filter compared in SQL only"),
+        );
+        QuerySet::new().filter(move |_| field.eq("x".to_string()))
+    }
+
+    #[test]
+    fn a_portable_filter_naming_an_encrypted_column_is_refused() {
+        match portable_eq::<Vault>("token").try_portable() {
+            Err((
+                _,
+                PortablePredicateError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    ..
+                }),
+            )) => {}
+            Err((_, other)) => panic!("expected `token` refused, got {other:?}"),
+            Ok(_) => panic!("expected `token` refused, got a portable queryset"),
+        }
+        assert!(matches!(
+            portable_eq::<Vault>("token").is_portable(),
+            Err(PortablePredicateError::ProtectedOperand(
+                ProtectedOperandError::EncryptedColumn { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn a_refresh_checks_its_filter_and_its_watermark() {
+        assert_eq!(check_refresh_operands::<Vault>(None), Ok(()));
+        let reduced = sassi::BasicPredicate::<Vault>::True;
+        assert_eq!(check_refresh_operands::<Vault>(Some(&reduced)), Ok(()));
+        assert!(matches!(
+            check_refresh_operands::<TokenWatermark>(None),
+            Err(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                ..
+            })
+        ));
+    }
+}

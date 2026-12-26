@@ -38,6 +38,7 @@ pub mod closure;
 // names the module path.
 pub mod condition;
 pub mod cte;
+pub mod encrypted;
 pub mod field;
 pub mod filter;
 pub mod grouped;
@@ -58,6 +59,7 @@ pub mod lateral;
 pub(crate) mod lock;
 // Issue #178 — typed `MERGE INTO ... USING` query surface.
 pub mod merge;
+pub mod protected;
 // Djogi#195 — `MirJzSON` JSON predicate builders.
 // Wraps Sassi's `JSahibONFieldRef` / `JSahibONOptionFieldRef` /
 // `JSahibONPathRef` / `JSahibONValueRef` surfaces with Djogi
@@ -139,11 +141,13 @@ pub use field::{
     IntoPortableFieldValue, IntoSqlField, OptionalRelationRef,
 };
 // Djogi#195 — MirJzSON JSON predicate builder re-exports.
+pub use encrypted::{EncryptedField, EncryptedNullable, EncryptedOuterRef, NullLookup};
 pub use filter::{FilterClause, Lookup, ModelFilter};
 pub use mirjzson::{
     DjogiJSahibONFieldRef, DjogiJSahibONOptionFieldRef, DjogiJSahibONPathRef,
     DjogiJSahibONValueRef, MirJzSONFieldRef, MirJzSONOptionFieldRef,
 };
+pub use protected::{OperandUse, ProtectedOperandError};
 // Djogi#106) — public re-export for the
 // INSERT...SELECT surface. `InsertSelectColumn<S, T>` is the typed
 // (target_column, source_expression) leaf carrying both source and

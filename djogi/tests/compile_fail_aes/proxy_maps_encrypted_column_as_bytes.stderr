@@ -1,0 +1,9 @@
+error[E0080]: evaluation panicked: proxy model `SecretBytes` declares column `token` without an at-rest codec, which does not match how its parent `Secret` stores the column; a proxy must declare each shared column with the same at-rest codec as its parent, otherwise it could read or write the stored ciphertext as a plain value, or store ciphertext the parent reads as plaintext
+  --> $DIR/proxy_maps_encrypted_column_as_bytes.rs:22:9
+   |
+22 |     pub token: Vec<u8>,
+   |         ^^^^^ evaluation of `_` failed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0080`.

@@ -246,8 +246,31 @@ pub enum SpatialExpr {
 
 #[cfg(feature = "spatial")]
 impl SpatialExpr {
+    /// The model column this spatial expression reads, if it reads one;
+    /// operand validation checks it like any other column operand.
+    pub(crate) fn field_column(&self) -> Option<&'static str> {
+        match self {
+            SpatialExpr::Within { field_column, .. }
+            | SpatialExpr::Distance { field_column, .. }
+            | SpatialExpr::Contains { field_column, .. }
+            | SpatialExpr::Intersects { field_column, .. }
+            | SpatialExpr::Touches { field_column, .. }
+            | SpatialExpr::WithinShape { field_column, .. }
+            | SpatialExpr::BoundedBy { field_column, .. } => Some(field_column),
+            SpatialExpr::Area { .. }
+            | SpatialExpr::Intersection { .. }
+            | SpatialExpr::AreaOfIntersection { .. } => None,
+        }
+    }
+    /// [`Self::emit_in`] in a clause that renders column names bare — the
+    /// shape the unit tests pin.
+    #[cfg(test)]
+    pub(crate) fn emit(&self, acc: &mut SqlAccumulator) {
+        self.emit_in(acc, crate::query::portable::SqlEmitContext::root());
+    }
+
     /// Emit the SQL fragment for this spatial expression onto `acc`.
-    /// - The column name is pushed via `push_sql` (trusted static identifier).
+    /// - The column name is pushed through `ctx` (trusted static identifier).
     /// - Longitude, latitude, radius, and EWKB bytes are pushed via
     ///   `push_bind` — no string interpolation of user-supplied values.
     /// ## SQL shapes
@@ -291,10 +314,18 @@ impl SpatialExpr {
     /// `ST_Intersection` in PostGIS 3.x). The result is cast `::geography`
     /// so `Polygon::FromSql` can decode it. Constructed by
     /// [`super::Expr::intersection_of`].
-    /// The parameter numbers shown are relative to when `emit` is called
-    /// the accumulator's global counter determines the actual `$n` values
-    /// in context.
-    pub(crate) fn emit(&self, acc: &mut SqlAccumulator) {
+    /// The parameter numbers shown are relative to when `emit_in` is
+    /// called: the accumulator's global counter determines the actual `$n`
+    /// values in context.
+    ///
+    /// The geography column is the clause model's own, so it is qualified
+    /// through `ctx` the way the clause qualifies the model's column names
+    /// (`l.<column>` on a pair side), as every other field reference is.
+    pub(crate) fn emit_in(
+        &self,
+        acc: &mut SqlAccumulator,
+        ctx: crate::query::portable::SqlEmitContext,
+    ) {
         match self {
             SpatialExpr::Within {
                 field_column,
@@ -303,7 +334,7 @@ impl SpatialExpr {
             } => {
                 // ST_DWithin(col, ST_Point($lon, $lat)::geography, $radius)
                 acc.push_sql("ST_DWithin(");
-                acc.push_sql(field_column);
+                ctx.push_column(acc, field_column);
                 acc.push_sql(", ST_Point(");
                 acc.push_bind(center.lon);
                 acc.push_sql(", ");
@@ -318,7 +349,7 @@ impl SpatialExpr {
             } => {
                 // ST_Distance(col, ST_Point($lon, $lat)::geography)
                 acc.push_sql("ST_Distance(");
-                acc.push_sql(field_column);
+                ctx.push_column(acc, field_column);
                 acc.push_sql(", ST_Point(");
                 acc.push_bind(center.lon);
                 acc.push_sql(", ");
@@ -330,25 +361,31 @@ impl SpatialExpr {
                 field_column,
                 other_ewkb,
             } => {
-                emit_binary_predicate(acc, ShapePredicate::Contains, field_column, other_ewkb);
+                emit_binary_predicate(acc, ctx, ShapePredicate::Contains, field_column, other_ewkb);
             }
             SpatialExpr::Intersects {
                 field_column,
                 other_ewkb,
             } => {
-                emit_binary_predicate(acc, ShapePredicate::Intersects, field_column, other_ewkb);
+                emit_binary_predicate(
+                    acc,
+                    ctx,
+                    ShapePredicate::Intersects,
+                    field_column,
+                    other_ewkb,
+                );
             }
             SpatialExpr::Touches {
                 field_column,
                 other_ewkb,
             } => {
-                emit_binary_predicate(acc, ShapePredicate::Touches, field_column, other_ewkb);
+                emit_binary_predicate(acc, ctx, ShapePredicate::Touches, field_column, other_ewkb);
             }
             SpatialExpr::WithinShape {
                 field_column,
                 other_ewkb,
             } => {
-                emit_binary_predicate(acc, ShapePredicate::Within, field_column, other_ewkb);
+                emit_binary_predicate(acc, ctx, ShapePredicate::Within, field_column, other_ewkb);
             }
             SpatialExpr::BoundedBy {
                 field_column,
@@ -369,7 +406,7 @@ impl SpatialExpr {
                 acc.push_sql(", ");
                 acc.push_bind(*max_lat);
                 acc.push_sql(", 4326)::geography && ");
-                acc.push_sql(field_column);
+                ctx.push_column(acc, field_column);
             }
             // Scalar geometry / area helpers
             SpatialExpr::Area { geom_ewkb } => {
@@ -498,6 +535,7 @@ impl ShapePredicate {
 #[cfg(feature = "spatial")]
 fn emit_binary_predicate(
     acc: &mut SqlAccumulator,
+    ctx: crate::query::portable::SqlEmitContext,
     predicate: ShapePredicate,
     field_column: &'static str,
     other_ewkb: &[u8],
@@ -512,7 +550,7 @@ fn emit_binary_predicate(
 
     acc.push_sql(predicate.function_name());
     acc.push_sql("(");
-    acc.push_sql(field_column);
+    ctx.push_column(acc, field_column);
     acc.push_sql(col_cast);
     acc.push_sql(", ");
     push_ewkb_arg(acc, other_ewkb, bind_cast);

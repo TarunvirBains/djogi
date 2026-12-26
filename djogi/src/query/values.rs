@@ -91,9 +91,7 @@ use crate::pg::decode::{
     decode_u64_from_decimal,
 };
 use crate::query::portable::PortablePredicateError;
-use crate::query::portable::SqlEmitContext;
 use crate::query::queryset::{DistinctMode, QuerySet};
-use crate::query::sql::{emit_q, q_is_vacuously_true};
 use std::future::Future;
 use std::marker::PhantomData;
 
@@ -655,7 +653,7 @@ enum ValuesOnKind<T: Model> {
 }
 
 impl<T: Model> ValuesOn<T> {
-    fn eq(model_col: &'static str, values_col_idx: usize) -> Self {
+    pub(crate) fn eq(model_col: &'static str, values_col_idx: usize) -> Self {
         Self(ValuesOnKind::Eq {
             model_col,
             values_col_idx,
@@ -1021,7 +1019,131 @@ impl<T: Model> QuerySet<T> {
 
 // ── Left-queryset state validation ───────────────────────────────────────────
 
-fn validate_left_qs<T: Model>(qs: &QuerySet<T>, site: &str) -> Result<(), DjogiError> {
+/// The relations a VALUES join makes visible to its model filter and
+/// ordering: the model's table under [`MODEL_ALIAS`] — which the statement
+/// qualifies the model's column names with, and which hides the table
+/// name — and, when the statement joins it, the VALUES relation (or its
+/// typed empty stand-in) under its alias, exposing its columns, plus the
+/// presence sentinel in the left-join forms. Every VALUES column holds a
+/// bound value, so all are plain.
+fn values_scope<T: Model, Row: ValuesRow>(
+    joined: Option<(&InlineValues<Row>, bool)>,
+) -> crate::query::protected::OperandScope {
+    use crate::query::protected::{FieldNames, OperandScope, Relation};
+    let mut relations = vec![Relation::model_as::<T>(MODEL_ALIAS)];
+    if let Some((values, sentinel)) = joined {
+        let mut columns = values.columns.clone();
+        if sentinel {
+            columns.push(SENTINEL_COL);
+        }
+        relations.push(Relation::values(&values.alias, columns));
+    }
+    OperandScope::new(
+        T::__djogi_table_storage(),
+        relations,
+        FieldNames::Qualified(MODEL_ALIAS),
+    )
+}
+
+/// The statement a left VALUES join renders, which decides whether the
+/// VALUES relation is joined at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftShape {
+    /// Rows: joined to the VALUES relation, or to its typed empty
+    /// stand-in when there are no VALUES rows.
+    Rows,
+    /// `count`: joined only when there are VALUES rows.
+    Count,
+    /// `exists`: never joined — every left row yields a pair.
+    Exists,
+}
+
+impl<T: Model, Row: ValuesRow> ValuesJoinedQuerySet<T, Row> {
+    /// The scope this join renders its model filter and ordering in.
+    fn operand_scope(&self) -> crate::query::protected::OperandScope {
+        values_scope::<T, Row>(Some((&self.values, false)))
+    }
+}
+
+impl<T: Model, Row: ValuesRow> LeftValuesJoinedQuerySet<T, Row> {
+    /// The scope the statement of `shape` renders the model filter and
+    /// ordering in.
+    fn operand_scope(&self, shape: LeftShape) -> crate::query::protected::OperandScope {
+        let joined = match shape {
+            LeftShape::Rows => true,
+            LeftShape::Count => !self.values.is_empty(),
+            LeftShape::Exists => false,
+        };
+        values_scope::<T, Row>(joined.then_some((&self.values, true)))
+    }
+}
+
+impl<T: Model, Row: ValuesRow> CrossValuesJoinedQuerySet<T, Row> {
+    /// The scope this join renders its model filter and ordering in.
+    fn operand_scope(&self) -> crate::query::protected::OperandScope {
+        values_scope::<T, Row>(Some((&self.values, false)))
+    }
+
+    /// The operand check its builders run before rendering: the model
+    /// queryset in [`Self::operand_scope`].
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(&self.operand_scope(), &self.left)
+    }
+}
+
+impl<T: Model, Row: ValuesRow> ValuesJoinedQuerySet<T, Row> {
+    /// The operand check its builders run before rendering, the one its
+    /// terminals run too: the model queryset in [`Self::operand_scope`] and
+    /// every join key.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(&self.operand_scope(), &self.left)?;
+        check_join_keys(&self.on.0)
+    }
+}
+
+impl<T: Model, Row: ValuesRow> LeftValuesJoinedQuerySet<T, Row> {
+    /// The operand check the builder of `shape` runs before rendering, the
+    /// one the terminals run too: the model queryset in the scope of that
+    /// statement and every join key.
+    fn check_operands(&self, shape: LeftShape) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(&self.operand_scope(shape), &self.left)?;
+        check_join_keys(&self.on.0)
+    }
+}
+
+/// Check one join key: the model column `__djogi_m.<column>` an `ON`
+/// predicate compares.
+fn check_join_key<T: Model>(
+    model_col: &'static str,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    crate::query::protected::check_column(
+        &crate::query::protected::OperandScope::of::<T>(),
+        model_col,
+        crate::query::OperandUse::JoinKey,
+    )
+}
+
+/// Check every join key `on` compares.
+fn check_join_keys<T: Model>(
+    on: &ValuesOnKind<T>,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    match on {
+        ValuesOnKind::Eq { model_col, .. } => check_join_key::<T>(model_col),
+        ValuesOnKind::And(l, r) => {
+            check_join_keys(l)?;
+            check_join_keys(r)
+        }
+    }
+}
+
+/// Validate the left queryset — in `scope`, the statement the terminal
+/// renders — and its state.
+fn validate_left_qs<T: Model>(
+    qs: &QuerySet<T>,
+    site: &str,
+    scope: &crate::query::protected::OperandScope,
+) -> Result<(), DjogiError> {
+    crate::query::protected::check_queryset_in(scope, qs)?;
     if !qs.prefetch_paths.is_empty() {
         return Err(DjogiError::Validation(format!(
             "{site}: left queryset has prefetch paths, which change the row shape. \
@@ -1090,6 +1212,7 @@ fn validate_values_on_kind<T: Model>(on: &ValuesOnKind<T>, site: &str) -> Result
                      relation-path field `{model_col}` is not supported in `.eq_values(...)`."
                 )));
             }
+            check_join_key::<T>(model_col)?;
             Ok(())
         }
         ValuesOnKind::And(l, r) => {
@@ -1100,6 +1223,9 @@ fn validate_values_on_kind<T: Model>(on: &ValuesOnKind<T>, site: &str) -> Result
 }
 
 // ── SQL builders ─────────────────────────────────────────────────────────────
+// Each builder runs its join's `check_operands` before rendering anything —
+// the model queryset in the statement's scope and every join key — as the
+// terminals do, whichever caller reached it.
 
 /// Build the full SELECT SQL for an INNER VALUES join.
 /// # Preconditions
@@ -1112,6 +1238,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     emit_select_projection::<T, Row>(&vqs.values, &mut acc, false);
     acc.push_sql(" FROM ");
@@ -1119,7 +1246,7 @@ where
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
     push_inner_join_values(&vqs.values, &vqs.on, &mut acc);
-    push_qualified_tail(&mut acc, &vqs.left)?;
+    push_qualified_tail(&mut acc, &vqs.left, &vqs.operand_scope())?;
     Ok(acc)
 }
 
@@ -1131,6 +1258,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Rows)?;
     let mut acc = SqlAccumulator::new("");
     emit_select_projection::<T, Row>(&vqs.values, &mut acc, true);
     acc.push_sql(" FROM ");
@@ -1138,7 +1266,7 @@ where
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
     push_left_join_values(&vqs.values, &vqs.on, &mut acc);
-    push_qualified_tail(&mut acc, &vqs.left)?;
+    push_qualified_tail(&mut acc, &vqs.left, &vqs.operand_scope(LeftShape::Rows))?;
     Ok(acc)
 }
 
@@ -1175,6 +1303,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Rows)?;
     let values = &vqs.values;
     let on = &vqs.on;
 
@@ -1219,7 +1348,7 @@ where
     push_on_predicate(on, values, &mut acc);
 
     // WHERE / ORDER BY / LIMIT / OFFSET
-    push_qualified_tail(&mut acc, &vqs.left)?;
+    push_qualified_tail(&mut acc, &vqs.left, &vqs.operand_scope(LeftShape::Rows))?;
 
     Ok(acc)
 }
@@ -1232,12 +1361,13 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
     push_inner_join_values(&vqs.values, &vqs.on, &mut acc);
-    push_qualified_where(&mut acc, &vqs.left)?;
+    push_qualified_where(&mut acc, &vqs.left, &vqs.operand_scope())?;
     Ok(acc)
 }
 
@@ -1249,6 +1379,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Count)?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
@@ -1256,7 +1387,7 @@ where
     if !vqs.values.is_empty() {
         push_left_join_values(&vqs.values, &vqs.on, &mut acc);
     }
-    push_qualified_where(&mut acc, &vqs.left)?;
+    push_qualified_where(&mut acc, &vqs.left, &vqs.operand_scope(LeftShape::Count))?;
     Ok(acc)
 }
 
@@ -1268,12 +1399,13 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT EXISTS (SELECT 1 FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
     push_inner_join_values(&vqs.values, &vqs.on, &mut acc);
-    push_qualified_where(&mut acc, &vqs.left)?;
+    push_qualified_where(&mut acc, &vqs.left, &vqs.operand_scope())?;
     acc.push_sql(")");
     Ok(acc)
 }
@@ -1289,11 +1421,12 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    vqs.check_operands(LeftShape::Exists)?;
     let mut acc = SqlAccumulator::new("SELECT EXISTS(SELECT 1 FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
-    push_qualified_where(&mut acc, &vqs.left)?;
+    push_qualified_where(&mut acc, &vqs.left, &vqs.operand_scope(LeftShape::Exists))?;
     acc.push_sql(" LIMIT 1)");
     Ok(acc)
 }
@@ -1309,6 +1442,7 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    cqs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     emit_select_projection::<T, Row>(&cqs.values, &mut acc, false);
     acc.push_sql(" FROM ");
@@ -1316,7 +1450,7 @@ where
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
     push_cross_join_values(&cqs.values, &mut acc);
-    push_qualified_tail(&mut acc, &cqs.left)?;
+    push_qualified_tail(&mut acc, &cqs.left, &cqs.operand_scope())?;
     Ok(acc)
 }
 
@@ -1331,12 +1465,13 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    cqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
     push_cross_join_values(&cqs.values, &mut acc);
-    push_qualified_where(&mut acc, &cqs.left)?;
+    push_qualified_where(&mut acc, &cqs.left, &cqs.operand_scope())?;
     Ok(acc)
 }
 
@@ -1351,12 +1486,13 @@ where
     T: Model + FromPgRow,
     Row: ValuesRow,
 {
+    cqs.check_operands()?;
     let mut acc = SqlAccumulator::new("SELECT EXISTS (SELECT 1 FROM ");
     acc.push_sql(T::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(MODEL_ALIAS);
     push_cross_join_values(&cqs.values, &mut acc);
-    push_qualified_where(&mut acc, &cqs.left)?;
+    push_qualified_where(&mut acc, &cqs.left, &cqs.operand_scope())?;
     acc.push_sql(")");
     Ok(acc)
 }
@@ -1525,19 +1661,22 @@ fn push_on_predicate_kind<T: Model, Row: ValuesRow>(
     }
 }
 
-/// Emit WHERE (qualified) + ORDER BY + LIMIT + OFFSET.
+/// Emit WHERE (qualified) + ORDER BY + LIMIT + OFFSET, rendering the
+/// model's column names from `scope`, the statement's.
 fn push_qualified_tail<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
+    scope: &crate::query::protected::OperandScope,
 ) -> Result<(), PortablePredicateError> {
-    push_qualified_where(acc, qs)?;
+    push_qualified_where(acc, qs, scope)?;
     if !qs.ordering.is_empty() {
         acc.push_sql(" ORDER BY ");
+        let qualifier = scope.emit_context().parent_table();
         for (i, o) in qs.ordering.iter().enumerate() {
             if i > 0 {
                 acc.push_sql(", ");
             }
-            o.emit(acc, Some(MODEL_ALIAS));
+            o.emit(acc, qualifier);
         }
     }
     if let Some(n) = qs.limit {
@@ -1551,16 +1690,15 @@ fn push_qualified_tail<T: Model>(
     Ok(())
 }
 
-/// Emit WHERE clause with column references qualified by MODEL_ALIAS.
+/// Emit the WHERE clause from `scope`, the statement's, which qualifies the
+/// model's column references by [`MODEL_ALIAS`]; the filter is checked
+/// there before it renders.
 fn push_qualified_where<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
+    scope: &crate::query::protected::OperandScope,
 ) -> Result<(), PortablePredicateError> {
-    if q_is_vacuously_true(&qs.condition) {
-        return Ok(());
-    }
-    acc.push_sql(" WHERE ");
-    emit_q::<T>(acc, &qs.condition, SqlEmitContext::joined(MODEL_ALIAS))
+    crate::query::sql::push_where_in(acc, qs, scope)
 }
 
 // ── Shared decode helpers ─────────────────────────────────────────────────────
@@ -1581,11 +1719,7 @@ fn decode_left_pair<T: Model + FromPgRow, Row: ValuesRow>(
     let sentinel_idx = model_col_count + Row::ARITY;
     let present: Option<bool> = pg_row
         .try_get::<_, Option<bool>>(sentinel_idx)
-        .map_err(|e| {
-            DjogiError::Decode(format!(
-                "column `__djogi_values_present` at position {sentinel_idx}: {e}"
-            ))
-        })?;
+        .map_err(|e| crate::pg::decode::decode_failure("__djogi_values_present", &e))?;
     let values_row = if present.unwrap_or(false) {
         Some(Row::decode_from(pg_row, model_col_count)?)
     } else {
@@ -1611,7 +1745,7 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "join_values::fetch_all")?;
+            validate_left_qs(&self.left, "join_values::fetch_all", &self.operand_scope())?;
             validate_values_on(&self.on, "join_values::fetch_all")?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(vec![]);
@@ -1641,7 +1775,7 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "join_values::first")?;
+            validate_left_qs(&self.left, "join_values::first", &self.operand_scope())?;
             validate_values_on(&self.on, "join_values::first")?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(None);
@@ -1673,7 +1807,7 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "join_values::fetch_one")?;
+            validate_left_qs(&self.left, "join_values::fetch_one", &self.operand_scope())?;
             validate_values_on(&self.on, "join_values::fetch_one")?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Err(DjogiError::not_found(T::table_name()));
@@ -1706,7 +1840,7 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "join_values::count")?;
+            validate_left_qs(&self.left, "join_values::count", &self.operand_scope())?;
             validate_values_on(&self.on, "join_values::count")?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(0);
@@ -1720,7 +1854,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, i64>(0)
-                .map_err(|e| DjogiError::Decode(format!("join_values count: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("join_values count", &e))
         }
     }
 
@@ -1734,7 +1868,7 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "join_values::exists")?;
+            validate_left_qs(&self.left, "join_values::exists", &self.operand_scope())?;
             validate_values_on(&self.on, "join_values::exists")?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(false);
@@ -1748,7 +1882,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, bool>(0)
-                .map_err(|e| DjogiError::Decode(format!("join_values exists: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("join_values exists", &e))
         }
     }
 }
@@ -1772,7 +1906,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "left_join_values::fetch_all")?;
+            validate_left_qs(
+                &self.left,
+                "left_join_values::fetch_all",
+                &self.operand_scope(LeftShape::Rows),
+            )?;
             validate_values_on(&self.on, "left_join_values::fetch_all")?;
             if self.left.is_empty() {
                 return Ok(vec![]);
@@ -1808,7 +1946,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "left_join_values::first")?;
+            validate_left_qs(
+                &self.left,
+                "left_join_values::first",
+                &self.operand_scope(LeftShape::Rows),
+            )?;
             validate_values_on(&self.on, "left_join_values::first")?;
             if self.left.is_empty() {
                 return Ok(None);
@@ -1846,7 +1988,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "left_join_values::fetch_one")?;
+            validate_left_qs(
+                &self.left,
+                "left_join_values::fetch_one",
+                &self.operand_scope(LeftShape::Rows),
+            )?;
             validate_values_on(&self.on, "left_join_values::fetch_one")?;
             if self.left.is_empty() {
                 return Err(DjogiError::not_found(T::table_name()));
@@ -1888,7 +2034,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "left_join_values::count")?;
+            validate_left_qs(
+                &self.left,
+                "left_join_values::count",
+                &self.operand_scope(LeftShape::Count),
+            )?;
             validate_values_on(&self.on, "left_join_values::count")?;
             if self.left.is_empty() {
                 return Ok(0);
@@ -1902,7 +2052,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, i64>(0)
-                .map_err(|e| DjogiError::Decode(format!("left_join_values count: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("left_join_values count", &e))
         }
     }
 
@@ -1916,7 +2066,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "left_join_values::exists")?;
+            validate_left_qs(
+                &self.left,
+                "left_join_values::exists",
+                &self.operand_scope(LeftShape::Exists),
+            )?;
             validate_values_on(&self.on, "left_join_values::exists")?;
             if self.left.is_empty() {
                 return Ok(false);
@@ -1932,7 +2086,7 @@ where
                 .query_one(&sql, &params)
                 .await?
                 .try_get::<_, bool>(0)
-                .map_err(|e| DjogiError::Decode(format!("left_join_values exists: {e}")))?;
+                .map_err(|e| crate::pg::decode::decode_failure("left_join_values exists", &e))?;
             Ok(exists)
         }
     }
@@ -1957,7 +2111,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "cross_join_values::fetch_all")?;
+            validate_left_qs(
+                &self.left,
+                "cross_join_values::fetch_all",
+                &self.operand_scope(),
+            )?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(vec![]);
             }
@@ -1988,7 +2146,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "cross_join_values::first")?;
+            validate_left_qs(
+                &self.left,
+                "cross_join_values::first",
+                &self.operand_scope(),
+            )?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(None);
             }
@@ -2021,7 +2183,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "cross_join_values::fetch_one")?;
+            validate_left_qs(
+                &self.left,
+                "cross_join_values::fetch_one",
+                &self.operand_scope(),
+            )?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Err(DjogiError::not_found(T::table_name()));
             }
@@ -2055,7 +2221,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "cross_join_values::count")?;
+            validate_left_qs(
+                &self.left,
+                "cross_join_values::count",
+                &self.operand_scope(),
+            )?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(0);
             }
@@ -2068,7 +2238,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, i64>(0)
-                .map_err(|e| DjogiError::Decode(format!("cross_join_values count: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("cross_join_values count", &e))
         }
     }
 
@@ -2084,7 +2254,11 @@ where
         Row: 'ctx,
     {
         async move {
-            validate_left_qs(&self.left, "cross_join_values::exists")?;
+            validate_left_qs(
+                &self.left,
+                "cross_join_values::exists",
+                &self.operand_scope(),
+            )?;
             if self.left.is_empty() || self.values.is_empty() {
                 return Ok(false);
             }
@@ -2097,7 +2271,7 @@ where
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
             row.try_get::<_, bool>(0)
-                .map_err(|e| DjogiError::Decode(format!("cross_join_values exists: {e}")))
+                .map_err(|e| crate::pg::decode::decode_failure("cross_join_values exists", &e))
         }
     }
 }
@@ -2632,5 +2806,104 @@ mod tests {
             0,
             "no binds for empty left join; sql = {s}"
         );
+    }
+}
+
+/// A VALUES join's model filter resolves among `__djogi_m` and the VALUES
+/// relation the statement of each terminal renders, not the model's table
+/// name.
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::{Condition, FilterValue, Leaf, LookupOp};
+    use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+
+    fn leaf(column: &'static str) -> Condition {
+        Condition::Leaf(Leaf::new(column, LookupOp::Eq, FilterValue::I64(1)))
+    }
+
+    /// VALUES `(score)` aliased `alias`.
+    fn values(alias: &str) -> InlineValues<(i64,)> {
+        InlineValues::new(vec![(1_i64,)], alias, ("score",)).expect("valid VALUES")
+    }
+
+    fn filtered(column: &'static str) -> QuerySet<Vault> {
+        QuerySet::new().filter(move |_| leaf(column))
+    }
+
+    #[test]
+    fn values_columns_resolve_through_the_values_alias() {
+        // `FROM vaults AS __djogi_m CROSS JOIN (VALUES ...) AS vaults(score)`:
+        // the model's table name is hidden by `__djogi_m`, so `vaults.score`
+        // is the plain VALUES column.
+        let cross = |column| CrossValuesJoinedQuerySet {
+            left: filtered(column),
+            values: values("vaults"),
+        };
+        let check = |column| {
+            let qs = cross(column);
+            check_queryset_in_scope(&qs.left, &qs.operand_scope())
+        };
+        assert_eq!(check("vaults.score"), Ok(()));
+        // The model's own names render `__djogi_m.<column>`: `token` is the
+        // model's encrypted column, and the model has no `score`.
+        assert!(matches!(
+            check("token"),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        assert!(matches!(
+            check("score"),
+            Err(ProtectedOperandError::UnknownColumn { .. })
+        ));
+        // `vaults.token` names the VALUES relation, which has no `token`.
+        assert!(matches!(
+            check("vaults.token"),
+            Err(ProtectedOperandError::UnknownColumn { .. })
+        ));
+    }
+
+    #[test]
+    fn the_presence_sentinel_and_the_join_follow_each_shape() {
+        let left = |column| LeftValuesJoinedQuerySet {
+            left: filtered(column),
+            values: values("w"),
+            on: ValuesOn::eq("id", 0),
+        };
+        let check = |column, shape| {
+            let qs = left(column);
+            check_queryset_in_scope(&qs.left, &qs.operand_scope(shape))
+        };
+        assert_eq!(check("w.__djogi_present", LeftShape::Rows), Ok(()));
+        assert_eq!(check("w.score", LeftShape::Count), Ok(()));
+        // `exists` renders no VALUES join.
+        assert!(matches!(
+            check("w.score", LeftShape::Exists),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
+        // Without VALUES rows, `count` renders no join either.
+        let empty = LeftValuesJoinedQuerySet {
+            left: filtered("w.score"),
+            values: InlineValues::<(i64,)>::new(Vec::new(), "w", ("score",)).expect("empty"),
+            on: ValuesOn::eq("id", 0),
+        };
+        assert!(matches!(
+            check_queryset_in_scope(&empty.left, &empty.operand_scope(LeftShape::Count)),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
+        // … while rows render its typed empty stand-in.
+        assert_eq!(
+            check_queryset_in_scope(&empty.left, &empty.operand_scope(LeftShape::Rows)),
+            Ok(())
+        );
+    }
+
+    fn check_queryset_in_scope<T: Model>(
+        qs: &QuerySet<T>,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), ProtectedOperandError> {
+        crate::query::protected::check_queryset_in(scope, qs)
     }
 }

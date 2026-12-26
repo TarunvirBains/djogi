@@ -65,15 +65,15 @@ fn framework_field_descriptor(
             // `<table>_id_idx` on every model. Always `false` here;
             // `unique: #pk` is the correct uniqueness signal for the snapshot.
             indexed: false,
-            max_length: None,
-            renamed_from: None,
-            rationale: None,
+            max_length: ::std::option::Option::None,
+            renamed_from: ::std::option::Option::None,
+            rationale: ::std::option::Option::None,
             outbox_exclude: false,
-            sequence_within: None,
-            index_type: None,
-            relation_kind: None,
-            on_delete: None,
-            target_type_name: None,
+            sequence_within: ::std::option::Option::None,
+            index_type: ::std::option::Option::None,
+            relation_kind: ::std::option::Option::None,
+            on_delete: ::std::option::Option::None,
+            target_type_name: ::std::option::Option::None,
             // Framework-injected columns (`id`, `created_at`,
             // `updated_at`) are never relation fields, so the
             // self-FK flag is always `false`.
@@ -119,16 +119,22 @@ fn framework_field_descriptor(
     }
 }
 
+/// Emit the model's descriptor constant and its inventory registration.
+///
+/// # Errors
+///
+/// Returns the span-precise validation error for an invalid
+/// `tree_edge`, `indexes(...)` declaration, or `default_filter` closure.
+/// The caller stops expansion on an error: `Model::descriptor()` returns
+/// the constant emitted here, so no other generated item can compile
+/// without it.
 pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
     field_attrs: &[FieldAttrs],
     computed_attrs: &[(syn::Ident, crate::model::computed::ComputedAttr)],
-) -> TokenStream {
-    match try_expand(struct_item, model_attrs, field_attrs, computed_attrs) {
-        Ok(tokens) => tokens,
-        Err(err) => err.to_compile_error(),
-    }
+) -> syn::Result<TokenStream> {
+    try_expand(struct_item, model_attrs, field_attrs, computed_attrs)
 }
 
 /// Inner emission entry point — returns `syn::Result` so the new
@@ -450,12 +456,12 @@ fn try_expand(
             let unique = fa.inline_unique(model_attrs, &name);
             let indexed = fa.index || fa.index_method.is_some();
             let max_length = match fa.max_length {
-                Some(n) => quote! { Some(#n) },
-                None => quote! { None },
+                Some(n) => quote! { ::std::option::Option::Some(#n) },
+                None => quote! { ::std::option::Option::None },
             };
             let renamed_from = match &fa.renamed_from {
-                Some(s) => quote! { Some(#s) },
-                None => quote! { None },
+                Some(s) => quote! { ::std::option::Option::Some(#s) },
+                None => quote! { ::std::option::Option::None },
             };
 
             // `#[field(index)]` or `#[field(index = "method")]`.
@@ -504,18 +510,18 @@ fn try_expand(
                     Some(info) => {
                         let kind_tokens = match info.kind {
                             MacroRelationKind::ForeignKey => {
-                                quote! { Some(::djogi::descriptor::RelationKind::ForeignKey) }
+                                quote! { ::std::option::Option::Some(::djogi::descriptor::RelationKind::ForeignKey) }
                             }
                             MacroRelationKind::OneToOne => {
-                                quote! { Some(::djogi::descriptor::RelationKind::OneToOne) }
+                                quote! { ::std::option::Option::Some(::djogi::descriptor::RelationKind::OneToOne) }
                             }
                         };
                         let on_delete = match &fa.on_delete {
                             Some(s) => {
                                 let variant = on_delete_str_to_tokens(s);
-                                quote! { Some(#variant) }
+                                quote! { ::std::option::Option::Some(#variant) }
                             }
-                            None => quote! { None },
+                            None => quote! { ::std::option::Option::None },
                         };
                         let target_lit = info.target_name.as_str();
                         // Name-based self-FK
@@ -529,11 +535,11 @@ fn try_expand(
                         (
                             kind_tokens,
                             on_delete,
-                            quote! { Some(#target_lit) },
+                            quote! { ::std::option::Option::Some(#target_lit) },
                             is_self_fk,
                         )
                     }
-                    None => (quote! { None }, quote! { None }, quote! { None }, false),
+                    None => (quote! { ::std::option::Option::None }, quote! { ::std::option::Option::None }, quote! { ::std::option::Option::None }, false),
                 };
 
             // `#[field(protected(...))]` lowers to
@@ -705,7 +711,7 @@ fn try_expand(
                     indexed: #indexed,
                     max_length: #max_length,
                     renamed_from: #renamed_from,
-                    rationale: None,
+                    rationale: ::std::option::Option::None,
                     // `#[field(outbox = "ignore")]` toggles
                     // per-column outbox exclusion. The outbox helper walks
                     // `descriptor.fields` at emit time and strips any key
@@ -1031,7 +1037,7 @@ fn try_expand(
             },
             quote! {
                 const _: () = {
-                    assert!(
+                    ::core::assert!(
                         !<#path as ::djogi::apps::App>::TOMBSTONE,
                         "cannot declare an active model on a tombstoned \
                          app; use `#[model(app = NewApp, moved_from_app = \
@@ -1083,16 +1089,21 @@ fn try_expand(
         None => quote! { ::core::option::Option::None },
     };
 
-    // 3 — `#[model(proxy_for = ParentType)]` lowers the bare
-    // identifier to a `&'static str` carrying the parent's Rust type
-    // name. The migration differ uses this discriminator to skip DDL
+    // 3 — `#[model(proxy_for = ParentType)]` records the parent's Rust
+    // type name. The migration differ uses this discriminator to skip DDL
     // emission for proxies; the runtime composer uses it to
     // identify proxy querysets that need default-filter / default-order
-    // composition.
+    // composition, and the storage registry follows it to the storage
+    // owner. The name is the resolved type's own (`StorageModel::TYPE_NAME`),
+    // not the spelling in the attribute: an import or type alias of the
+    // parent names the same model, and a spelling would name none.
     let proxy_for_tokens = match &model_attrs.proxy_for {
         Some(ident) => {
-            let value = ident.to_string();
-            quote! { ::core::option::Option::Some(#value) }
+            quote! {
+                ::core::option::Option::Some(
+                    <#ident as ::djogi::__private::StorageModel>::TYPE_NAME
+                )
+            }
         }
         None => quote! { ::core::option::Option::None },
     };
@@ -1159,19 +1170,27 @@ fn try_expand(
         quote! { &[ #(#entries,)* ] }
     };
 
+    // The descriptor is a named associated const so the model's
+    // `Model::descriptor()` returns this model's own descriptor directly.
+    // Looking a descriptor up in the inventory by its bare type name would
+    // pick whichever registration came first when two models share a name.
+    // The inventory submission copies the same constant, so both views are
+    // byte-identical.
     Ok(quote! {
         #tombstone_guard_tokens
 
-        ::djogi::__private::inventory::submit! {
-            ::djogi::ModelDescriptor {
+        impl #source_ident {
+            /// The model's descriptor, as registered in the model inventory.
+            #[doc(hidden)]
+            pub const __DJOGI_MODEL_DESCRIPTOR: ::djogi::ModelDescriptor = ::djogi::ModelDescriptor {
                 type_name: #type_name,
                 table_name: #table_name,
                 pk_type: #pk_type_tokens,
                 fields: &[
                     #(#all_field_descriptors,)*
                 ],
-                // Defaults — populated by later phases' attr parsers.
-                partition_by: None,
+                // No `#[model]` attribute sets this.
+                partition_by: ::std::option::Option::None,
                 // `#[model(table = "...", events)]` toggles
                 // transactional outbox emission on every ctx-scoped
                 // create/save/delete. `djogi::outbox::emit_event` keys off
@@ -1180,8 +1199,8 @@ fn try_expand(
                 idempotency_key: #idempotency_key_tokens,
                 // RLS tenant discriminator column.
                 tenant_key: #tenant_key_tokens,
-                cache_ttl: None,
-                rationale: None,
+                cache_ttl: ::std::option::Option::None,
+                rationale: ::std::option::Option::None,
                 // implicit GiST IndexSpec for every GeoPoint
                 // field. Non-spatial models keep the empty slice default.
                 indexes: #indexes_tokens,
@@ -1231,7 +1250,11 @@ fn try_expand(
                 // soft-delete column name, or `None`. See
                 // `ModelDescriptor::soft_delete_column`.
                 soft_delete_column: #soft_delete_column_lit,
-            }
+            };
+        }
+
+        ::djogi::__private::inventory::submit! {
+            <#source_ident>::__DJOGI_MODEL_DESCRIPTOR
         }
         #(#deferrability_submits)*
         #(#codec_startup_submits)*
@@ -1667,6 +1690,8 @@ fn fts_descriptor_tokens(spec: &Option<FtsSpec>) -> TokenStream {
                 ::std::option::Option::Some(::djogi::descriptor::FtsDescriptor {
                     // Default generated column name. will add a
                     // `column = "..."` override; until then it is always "search".
+                    // `storage::emit_storage_model` lists the same name among the
+                    // table's columns.
                     column: "search",
                     source: #source,
                     dictionary: #dictionary,
@@ -1679,6 +1704,31 @@ fn fts_descriptor_tokens(spec: &Option<FtsSpec>) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A proxy's descriptor records its parent through the type its
+    /// `proxy_for` identifier resolves to, so an import or type alias
+    /// records the parent model rather than the alias.
+    #[test]
+    fn proxy_parent_identity_comes_from_the_resolved_type() {
+        let expanded: String = crate::model::expand(
+            quote::quote! { table = "vehicles", proxy_for = Base },
+            quote::quote! { pub struct Truck { pub plate: String } },
+        )
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+        assert!(
+            expanded.contains(
+                "proxy_for:::core::option::Option::Some(<Baseas::djogi::__private::StorageModel>::TYPE_NAME)"
+            ),
+            "{expanded}"
+        );
+        assert!(
+            !expanded.contains("proxy_for:::core::option::Option::Some(\"Base\")"),
+            "{expanded}"
+        );
+    }
 
     #[test]
     fn test_is_jsonb_type_bare() {

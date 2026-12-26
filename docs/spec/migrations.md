@@ -1075,11 +1075,17 @@ flipped table's `id` DEFAULT change, which the cutover installs. `compose`
 refuses a bucket whose delta pairs a flip with any other operation —
 including the metadata-only `RenameApp` and `MoveModelBetweenApps` — with
 `ComposeError::UnsupportedDelta`, naming every other operation; the segment
-planner refuses the same delta with `SqlEmitError::Unsupported`. When the
-model that moves between apps is itself the one whose key changes, the key
-change does not reach the delta, so it is not refused
-([djogi#588](https://github.com/TarunvirBains/djogi/issues/588)). The check
-runs after cross-bucket enum reconciliation and before any artifact,
+planner refuses the same delta with `SqlEmitError::Unsupported`. A model
+that moves between apps is diffed against its entry in the snapshot of the
+app it leaves, or in that of the app it joins once that one lists the table,
+so its own key change reaches the delta and is refused beside the move. When
+both snapshots list the table and describe it differently, the entry of the
+app it joins is used only if it records this move (`moved_from_app` names the
+app it leaves) and the other entry does not record the reverse move; otherwise
+the delta is `Unsupported` and names the outdated file. It is also
+`Unsupported` while the entry of the app it leaves records another identity
+for an encrypted column than the model has. The
+check runs after cross-bucket enum reconciliation and before any artifact,
 bootstrap included, is written. Each bucket is checked on its own, so a flip
 in one app composes beside changes in another.
 

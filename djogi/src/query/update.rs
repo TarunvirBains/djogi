@@ -60,6 +60,7 @@
 use crate::DjogiError;
 use crate::context::DjogiContext;
 use crate::model::Model;
+use crate::outbox::OutboxAction;
 use crate::pg::accumulator::as_params;
 use crate::pg::decode::{FromJoinedPgRow, FromPgRow, decode_at};
 use crate::query::condition::FilterValue;
@@ -71,6 +72,7 @@ use crate::query::sql::{
     build_update_returning_pairs,
 };
 use crate::query::terminal::auto_set_tenant;
+use crate::transaction::EventWriteScope;
 use std::future::Future;
 use std::marker::PhantomData;
 
@@ -82,16 +84,45 @@ use std::marker::PhantomData;
 /// use [`IntoFilterValue`] for a single value. An absent optional value
 /// uses the SQL null literal. [`FieldRef::set_expr`] takes a typed `Expr<V>`.
 /// The inner
-/// `ExprNode` is crate-private so downstream code cannot fabricate
-/// unsafe tree shapes. `column` is always a macro-baked `&'static str`.
-/// `Debug` + `Clone` are derived so callers can log pending assignments
-/// and retry an `UpdateStmt` without re-running the builder closure.
-#[derive(Debug, Clone)]
-pub struct UpdateAssignment {
+/// `ExprNode` is crate-private, so supported code builds it through the
+/// typed `Expr` constructors (the doc-hidden raw-fragment constructor is
+/// code-generation support, outside the supported surface). `column` is
+/// always a macro-baked `&'static str`.
+/// # Target model
+/// `M` is the model whose field produced the assignment. [`QuerySet::update`]
+/// accepts only assignments for its own model, so an assignment built from
+/// another model's field — even one with the same column name and value
+/// type — is a compile error rather than a write of that model's value
+/// shape into this model's column.
+/// `Clone` and `Debug` are implemented by hand (no `M: Clone` / `M: Debug`
+/// bound) so callers can log pending assignments and retry an
+/// `UpdateStmt` without re-running the builder closure.
+pub struct UpdateAssignment<M: Model> {
     /// SQL column name — macro-baked literal, never user input.
     pub(crate) column: &'static str,
     /// Assignment payload — either a projected literal or an IR tree.
     pub(crate) value: AssignmentValue,
+    /// Target-model tag; never owns or borrows an `M`.
+    pub(crate) _model: PhantomData<fn() -> M>,
+}
+
+impl<M: Model> Clone for UpdateAssignment<M> {
+    fn clone(&self) -> Self {
+        Self {
+            column: self.column,
+            value: self.value.clone(),
+            _model: PhantomData,
+        }
+    }
+}
+
+impl<M: Model> std::fmt::Debug for UpdateAssignment<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateAssignment")
+            .field("column", &self.column)
+            .field("value", &self.value)
+            .finish()
+    }
 }
 
 /// The right-hand side of an `UpdateAssignment`.
@@ -109,7 +140,7 @@ pub(crate) enum AssignmentValue {
     Expr(crate::expr::node::ExprNode),
 }
 
-impl UpdateAssignment {
+impl<M: Model> UpdateAssignment<M> {
     /// Internal constructor for literal assignments — called only by
     /// [`FieldRef::set`] and [`FieldRef::set_optional`]. Kept `pub(crate)` because the public-API path
     /// is the typed `FieldRef::set` surface; hand-building an assignment
@@ -119,6 +150,7 @@ impl UpdateAssignment {
         Self {
             column,
             value: AssignmentValue::Literal(value),
+            _model: PhantomData,
         }
     }
 
@@ -129,6 +161,7 @@ impl UpdateAssignment {
         Self {
             column,
             value: AssignmentValue::Expr(node),
+            _model: PhantomData,
         }
     }
 
@@ -164,7 +197,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     /// Build a typed `SET column = value` assignment for
     /// [`QuerySet::update`].
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set(self, value: V) -> UpdateAssignment {
+    pub fn set(self, value: V) -> UpdateAssignment<M> {
         UpdateAssignment::new(self.column(), value.into_filter_value())
     }
 }
@@ -174,7 +207,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, Option<V>> {
     /// A present value uses the same binding as a non-nullable field.
     /// An absent value emits SQL `NULL` without consuming a bind parameter.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_optional(self, value: Option<V>) -> UpdateAssignment {
+    pub fn set_optional(self, value: Option<V>) -> UpdateAssignment<M> {
         UpdateAssignment::new(
             self.column(),
             value.map_or(FilterValue::Null, IntoFilterValue::into_filter_value),
@@ -200,7 +233,7 @@ impl<M: Model, V: IntoFilterValue> DjogiField<M, Option<V>> {
     /// }
     /// ```
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_optional(self, value: Option<V>) -> crate::query::update::UpdateAssignment {
+    pub fn set_optional(self, value: Option<V>) -> crate::query::update::UpdateAssignment<M> {
         self.into_sql_field().set_optional(value)
     }
 }
@@ -229,7 +262,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     /// [`QuerySet::update`]. `<expr>` composes field references,
     /// arithmetic, and literals via the [`crate::expr::Expr<V>`] IR.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> UpdateAssignment {
+    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> UpdateAssignment<M> {
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
 
@@ -247,7 +280,7 @@ impl<M: Model, V: IntoFilterValue> FieldRef<M, V> {
     ///     .execute(&mut ctx).await?;
     /// ```
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_field(self, other: FieldRef<M, V>) -> UpdateAssignment {
+    pub fn set_field(self, other: FieldRef<M, V>) -> UpdateAssignment<M> {
         UpdateAssignment::new_expr(self.column(), other.as_expr().node)
     }
 }
@@ -288,7 +321,7 @@ where
     /// Build `SET col = col + amount` — emits `col = col + $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: V) -> UpdateAssignment {
+    pub fn increment(self, amount: V) -> UpdateAssignment<M> {
         let expr = self.as_expr() + crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -296,7 +329,7 @@ where
     /// Build `SET col = col - amount` — emits `col = col - $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: V) -> UpdateAssignment {
+    pub fn decrement(self, amount: V) -> UpdateAssignment<M> {
         let expr = self.as_expr() - crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -306,7 +339,7 @@ impl<M: Model> FieldRef<M, crate::Interval> {
     /// Build `SET col = col + amount` — emits `col = col + $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: crate::Interval) -> UpdateAssignment {
+    pub fn increment(self, amount: crate::Interval) -> UpdateAssignment<M> {
         let expr = self.as_expr() + crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -314,7 +347,7 @@ impl<M: Model> FieldRef<M, crate::Interval> {
     /// Build `SET col = col - amount` — emits `col = col - $n` in SQL.
     /// `amount` is bound as a positional parameter (`$n`), not inlined.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: crate::Interval) -> UpdateAssignment {
+    pub fn decrement(self, amount: crate::Interval) -> UpdateAssignment<M> {
         let expr = self.as_expr() - crate::expr::Expr::literal(amount);
         UpdateAssignment::new_expr(self.column(), expr.node)
     }
@@ -323,24 +356,31 @@ impl<M: Model> FieldRef<M, crate::Interval> {
 /// Closure-return shape for [`QuerySet::update`]. The closure can return
 /// a single [`UpdateAssignment`] or a `Vec<UpdateAssignment>` — this trait
 /// bridges both so the user writes the natural thing at the call site.
-/// Sealed-by-convention: only the two shipped impls (`UpdateAssignment`
-/// and `Vec<UpdateAssignment>`) exist, and there is no public trait method
-/// that a downstream impl would add value beyond. Users do not implement
-/// this trait by hand.
-pub trait IntoAssignments {
+/// Sealed-by-convention: only the two shipped impls (`UpdateAssignment<M>`
+/// and `Vec<UpdateAssignment<M>>`) exist, and there is no public trait
+/// method that a downstream impl would add value beyond. Users do not
+/// implement this trait by hand. `M` is the model being updated: an
+/// assignment for another model does not implement `IntoAssignments<M>`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a set of update assignments for `{M}`",
+    label = "expected assignments built from `{M}`'s own fields",
+    note = "an assignment carries the model whose field built it; build it from the \
+            `{M}` field handle the update closure receives"
+)]
+pub trait IntoAssignments<M: Model> {
     /// Flatten `self` into the ordered list of assignments the UPDATE
     /// emitter renders as `SET col = $n, col = $n, ...`.
-    fn into_assignments(self) -> Vec<UpdateAssignment>;
+    fn into_assignments(self) -> Vec<UpdateAssignment<M>>;
 }
 
-impl IntoAssignments for UpdateAssignment {
-    fn into_assignments(self) -> Vec<UpdateAssignment> {
+impl<M: Model> IntoAssignments<M> for UpdateAssignment<M> {
+    fn into_assignments(self) -> Vec<UpdateAssignment<M>> {
         vec![self]
     }
 }
 
-impl IntoAssignments for Vec<UpdateAssignment> {
-    fn into_assignments(self) -> Vec<UpdateAssignment> {
+impl<M: Model> IntoAssignments<M> for Vec<UpdateAssignment<M>> {
+    fn into_assignments(self) -> Vec<UpdateAssignment<M>> {
         self
     }
 }
@@ -362,7 +402,7 @@ pub struct UpdateStmt<T: Model> {
     pub(crate) qs: QuerySet<T>,
     /// The `SET col = $n, ...` payload built by the closure the user
     /// passed to [`QuerySet::update`].
-    pub(crate) assignments: Vec<UpdateAssignment>,
+    pub(crate) assignments: Vec<UpdateAssignment<T>>,
     /// Covariant `T` tag — matches [`QuerySet<T>`]'s variance so an
     /// `UpdateStmt<T>` composes with the same `Send + Sync` story.
     pub(crate) _m: PhantomData<fn() -> T>,
@@ -389,9 +429,29 @@ impl<T: Model> std::fmt::Debug for UpdateStmt<T> {
 }
 
 impl<T: Model> UpdateStmt<T> {
-    // Validate once before tenant setup, the cache-aware path and either
-    // SQL emitter. Only macro-provided column names belong in diagnostics.
-    fn validate(&self, terminal: &str) -> Result<(), DjogiError> {
+    /// Validate the statement's filter and assignments against columns
+    /// encrypted at rest: an encrypted column is refused as an assignment
+    /// target in every form (literal, expression, copy), and as an
+    /// operand of an assignment expression.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset(&self.qs)?;
+        crate::query::protected::check_assignments(
+            &crate::query::protected::OperandScope::of::<T>(),
+            &self.assignments,
+        )
+    }
+
+    /// Validate the complete statement the way `terminal` does before it
+    /// runs: encrypted-column operands, unsupported queryset modifiers,
+    /// explicit `updated_at` assignments and repeated targets. Both update
+    /// terminals call this before tenant setup, the cache-aware path and
+    /// either SQL emitter; the generated `bulk_update` wrappers call it
+    /// before their empty-input return and before any row-security
+    /// statement, so a refused statement fails for every input. Only
+    /// macro-provided column names belong in its diagnostics.
+    #[doc(hidden)]
+    pub fn __validate(&self, terminal: &str) -> Result<(), DjogiError> {
+        self.check_operands()?;
         self.qs.validate_mutation_read_tail(terminal)?;
         let mut targets = std::collections::HashSet::new();
         for assignment in &self.assignments {
@@ -435,6 +495,15 @@ impl<T: Model> UpdateStmt<T> {
     /// The public return type remains `u64`. Pool-backed contexts keep the
     /// existing row-count fast path; wrap the call in `atomic(...)` when bulk cache
     /// invalidation must be commit/rollback-aware.
+    /// # Events
+    /// For a `#[model(events)]` model the update returns every changed row
+    /// and publishes one `Save` event per row, built from its returned
+    /// image — it runs as [`execute_returning_pairs`](Self::execute_returning_pairs)
+    /// and returns the number of rows — so a count-only update never
+    /// changes rows without their events. On a proxy whose table's storage
+    /// owner publishes events it fails with
+    /// [`DjogiError::ProxyEventWrite`] before any SQL, also for an empty
+    /// statement: the proxy cannot build the owner's events.
     pub fn execute<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -443,7 +512,10 @@ impl<T: Model> UpdateStmt<T> {
         T: 'ctx,
     {
         async move {
-            self.validate("update")?;
+            // Event policy first: a proxy of an events owner is refused
+            // before validation, SQL or the empty-input return.
+            let publishes = crate::outbox::write_publishes_events::<T>("queryset update")?;
+            self.__validate("update")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns
@@ -456,6 +528,12 @@ impl<T: Model> UpdateStmt<T> {
             // and matches the structural-empty contract on `QuerySet::none()`.
             if self.qs.is_empty() || self.assignments.is_empty() {
                 return Ok(0);
+            }
+            // An events model publishes a `Save` event per changed row, so
+            // its update returns every changed row (see
+            // `execute_returning_pairs`) instead of only counting them.
+            if publishes {
+                return T::__djogi_update_emitting_events(self, ctx).await;
             }
             auto_set_tenant::<T>(ctx).await?;
             if T::__djogi_should_collect_bulk_update_ids(ctx) {
@@ -512,9 +590,11 @@ impl<T: Model> UpdateStmt<T> {
     /// `execute_returning_pairs`, or process rows in application-level chunks
     /// using multiple filtered update passes.
     /// # Protected fields
-    /// Both `old` and `new` contain full model values, including
-    /// `#[field(protected(...))]` fields. Field-level redaction is presently
-    /// not implemented. Log or persist pairs with care.
+    /// Both `old` and `new` hold every field decoded, including the
+    /// plaintext of fields encrypted at rest. `Debug` output redacts those
+    /// fields (the model's generated `Debug` prints them as `<redacted>`);
+    /// the values themselves are application data — persist or export them
+    /// deliberately.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -522,7 +602,12 @@ impl<T: Model> UpdateStmt<T> {
     /// Lifecycle hooks are **not** run for this bulk path:
     /// `before_save`/`after_save` do not fire per row.
     /// For `#[model(events)]` models, this method emits one `Save` outbox row
-    /// per returned `pair.new` payload using a batched insert path.
+    /// per returned `pair.new` payload using a batched insert path, and the
+    /// update, its outbox rows and its notifications run in one
+    /// framework-owned transaction (pool-backed context) or savepoint
+    /// (inside a transaction), so they commit together or not at all. On a
+    /// proxy whose table's storage owner publishes events it fails with
+    /// [`DjogiError::ProxyEventWrite`] before any SQL.
     /// Cache invalidation is enqueued once per bulk statement with
     /// `InvalidationReason::OnSave` via `ctx.on_commit`, invalidating every
     /// returned `pair.new` primary key after commit and preserving warmed entries
@@ -535,7 +620,8 @@ impl<T: Model> UpdateStmt<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
-            self.validate("execute_returning_pairs")?;
+            let publishes = crate::outbox::write_publishes_events::<T>("execute_returning_pairs")?;
+            self.__validate("execute_returning_pairs")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset OR empty assignment list returns an
@@ -543,28 +629,50 @@ impl<T: Model> UpdateStmt<T> {
             if self.qs.is_empty() || self.assignments.is_empty() {
                 return Ok(Vec::new());
             }
-            auto_set_tenant::<T>(ctx).await?;
-            let acc = build_update_returning_pairs(&self.qs, &self.assignments)
-                .map_err(crate::DjogiError::from)?;
-            let (sql, binds) = acc.into_parts();
-            let params = as_params(&binds);
-            let rows = ctx.query_all(&sql, &params).await?;
-            let mut pairs = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let old = T::from_joined_pg_row(row, "__djogi_old__")?;
-                let new = T::from_joined_pg_row(row, "__djogi_new__")?;
-                pairs.push(ReturningPair { old, new });
+            if publishes {
+                // The update, its events and its notifications commit
+                // together or not at all.
+                let mut scope = EventWriteScope::open(ctx).await?;
+                let outcome =
+                    EventWriteScope::catch(update_returning_pairs(&self, scope.context())).await;
+                return scope.finish(outcome).await;
             }
-            let outbox_rows: Vec<&T> = pairs.iter().map(|pair| &pair.new).collect();
-            <T as Model>::__djogi_emit_save_outbox_batch(ctx, &outbox_rows).await?;
-            let cache_ids: Vec<T::Pk> = pairs
-                .iter()
-                .map(|pair| pair.new.pk_value().clone())
-                .collect();
-            <T as Model>::__djogi_enqueue_bulk_on_save_cache_invalidation(ctx, cache_ids)?;
-            Ok(pairs)
+            update_returning_pairs(&self, ctx).await
         }
     }
+}
+
+/// The body of [`UpdateStmt::execute_returning_pairs`] after validation:
+/// run the update, decode both images of every changed row, publish one
+/// `Save` event per new image (a no-op for a model without events) and
+/// enqueue the cache invalidation.
+async fn update_returning_pairs<T>(
+    stmt: &UpdateStmt<T>,
+    ctx: &mut DjogiContext,
+) -> Result<Vec<ReturningPair<T>>, DjogiError>
+where
+    T: Model + FromPgRow + FromJoinedPgRow,
+{
+    auto_set_tenant::<T>(ctx).await?;
+    let acc = build_update_returning_pairs(&stmt.qs, &stmt.assignments)
+        .map_err(crate::DjogiError::from)?;
+    let (sql, binds) = acc.into_parts();
+    let params = as_params(&binds);
+    let rows = ctx.query_all(&sql, &params).await?;
+    let mut pairs = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let old = T::from_joined_pg_row(row, "__djogi_old__")?;
+        let new = T::from_joined_pg_row(row, "__djogi_new__")?;
+        pairs.push(ReturningPair { old, new });
+    }
+    let outbox_rows: Vec<&T> = pairs.iter().map(|pair| &pair.new).collect();
+    <T as Model>::__djogi_emit_outbox_batch(ctx, &outbox_rows, OutboxAction::Save).await?;
+    let cache_ids: Vec<T::Pk> = pairs
+        .iter()
+        .map(|pair| pair.new.pk_value().clone())
+        .collect();
+    <T as Model>::__djogi_enqueue_bulk_on_save_cache_invalidation(ctx, cache_ids)?;
+    Ok(pairs)
 }
 
 impl<T: Model> QuerySet<T> {
@@ -597,7 +705,7 @@ impl<T: Model> QuerySet<T> {
     pub fn update<F, A>(self, f: F) -> UpdateStmt<T>
     where
         F: FnOnce(T::Fields) -> A,
-        A: IntoAssignments,
+        A: IntoAssignments<T>,
     {
         let assignments = f(T::Fields::default()).into_assignments();
         UpdateStmt {
@@ -621,6 +729,13 @@ impl<T: Model> QuerySet<T> {
     /// table" DDL-style reach for `TRUNCATE` via
     /// [`DjogiContext::raw_execute`](crate::DjogiContext::raw_execute);
     /// this method only runs `DELETE FROM`.
+    /// # Events
+    /// For a `#[model(events)]` model the delete returns every deleted row
+    /// and publishes one `Delete` event per row, built from its snapshot —
+    /// it runs as [`delete_returning`](Self::delete_returning) and returns
+    /// the number of rows. On a proxy whose table's storage owner publishes
+    /// events it fails with [`DjogiError::ProxyEventWrite`] before any SQL,
+    /// also for a `none()` queryset.
     /// ```ignore
     /// Post::objects()
     ///     .filter(|f| f.published().eq(false))
@@ -635,12 +750,20 @@ impl<T: Model> QuerySet<T> {
         T: 'ctx,
     {
         async move {
+            let publishes = crate::outbox::write_publishes_events::<T>("queryset delete")?;
+            crate::query::protected::check_queryset(&self)?;
             self.validate_mutation_read_tail("delete")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
             // structural-none queryset returns `Ok(0)` with no SQL.
             if self.is_empty() {
                 return Ok(0);
+            }
+            // An events model publishes a `Delete` event per deleted row,
+            // so its delete returns every deleted row (see
+            // `delete_returning`) instead of only counting them.
+            if publishes {
+                return T::__djogi_delete_emitting_events(self, ctx).await;
             }
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_delete(&self).map_err(crate::DjogiError::from)?;
@@ -670,9 +793,17 @@ impl<T: Model> QuerySet<T> {
     /// the queryset with `.filter(...)` or process rows in application-level
     /// chunks.
     /// # Protected fields
-    /// The returned snapshots contain full model values, including
-    /// `#[field(protected(...))]` fields. Field-level redaction is presently
-    /// not implemented.
+    /// The returned snapshots hold every field decoded, including the
+    /// plaintext of fields encrypted at rest. `Debug` output redacts those
+    /// fields (the model's generated `Debug` prints them as `<redacted>`);
+    /// the values themselves are application data.
+    /// # Events
+    /// For a `#[model(events)]` model, publishes one `Delete` event per
+    /// returned snapshot; the delete, its outbox rows and its notifications
+    /// run in one framework-owned transaction or savepoint, so they commit
+    /// together or not at all. On a proxy whose table's storage owner
+    /// publishes events it fails with [`DjogiError::ProxyEventWrite`]
+    /// before any SQL.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -684,6 +815,8 @@ impl<T: Model> QuerySet<T> {
         T: FromPgRow + FromJoinedPgRow + 'ctx,
     {
         async move {
+            let publishes = crate::outbox::write_publishes_events::<T>("delete_returning")?;
+            crate::query::protected::check_queryset(&self)?;
             self.validate_mutation_read_tail("delete_returning")?;
             // TASK6:empty_contract — runs AFTER validation (see
             // insert_select.rs validate-then-short-circuit contract):
@@ -691,18 +824,41 @@ impl<T: Model> QuerySet<T> {
             if self.is_empty() {
                 return Ok(Vec::new());
             }
-            auto_set_tenant::<T>(ctx).await?;
-            let acc = build_delete_returning(&self).map_err(crate::DjogiError::from)?;
-            let (sql, binds) = acc.into_parts();
-            let params = as_params(&binds);
-            let rows = ctx.query_all(&sql, &params).await?;
-            let mut deleted = Vec::with_capacity(rows.len());
-            for row in &rows {
-                deleted.push(T::from_joined_pg_row(row, "__djogi_old__")?);
+            if publishes {
+                // The delete, its events and its notifications commit
+                // together or not at all.
+                let mut scope = EventWriteScope::open(ctx).await?;
+                let outcome =
+                    EventWriteScope::catch(delete_returning_rows(&self, scope.context())).await;
+                return scope.finish(outcome).await;
             }
-            Ok(deleted)
+            delete_returning_rows(&self, ctx).await
         }
     }
+}
+
+/// The body of [`QuerySet::delete_returning`] after validation: run the
+/// delete, decode every deleted row's snapshot and publish one `Delete`
+/// event per snapshot (a no-op for a model without events).
+async fn delete_returning_rows<T>(
+    qs: &QuerySet<T>,
+    ctx: &mut DjogiContext,
+) -> Result<Vec<T>, DjogiError>
+where
+    T: Model + FromPgRow + FromJoinedPgRow,
+{
+    auto_set_tenant::<T>(ctx).await?;
+    let acc = build_delete_returning(qs).map_err(crate::DjogiError::from)?;
+    let (sql, binds) = acc.into_parts();
+    let params = as_params(&binds);
+    let rows = ctx.query_all(&sql, &params).await?;
+    let mut deleted = Vec::with_capacity(rows.len());
+    for row in &rows {
+        deleted.push(T::from_joined_pg_row(row, "__djogi_old__")?);
+    }
+    let outbox_rows: Vec<&T> = deleted.iter().collect();
+    <T as Model>::__djogi_emit_outbox_batch(ctx, &outbox_rows, OutboxAction::Delete).await?;
+    Ok(deleted)
 }
 
 #[cfg(test)]
@@ -827,7 +983,7 @@ mod tests {
             for terminal in ["update", "execute_returning_pairs"] {
                 for stmt in [&duplicate, &timestamp] {
                     assert!(matches!(
-                        stmt.validate(terminal),
+                        stmt.__validate(terminal),
                         Err(DjogiError::Validation(_))
                     ));
                 }

@@ -132,7 +132,7 @@ For models with `#[field(version)]`, the same optimistic-lock behavior applies: 
 
 **`delete_returning`** — consumes `self`, performs `DELETE … RETURNING WITH (OLD AS __djogi_old)`, and returns the pre-delete DB snapshot (`Self`). The returned row is more authoritative than the consumed `self` because it reflects any `BEFORE DELETE` trigger effects.
 
-Hook order: `before_delete → DELETE RETURNING → outbox(deleted) → after_delete(deleted) → on_commit`.
+Hook order: `before_delete → DELETE RETURNING → outbox(deleted) → after_delete(self) → on_commit`. The `Delete` outbox payload is the DB snapshot the `DELETE` returned; `after_delete` receives the consumed `self`, including any `before_delete` mutations, which never reached the database. Plain `delete()` likewise publishes the row its `DELETE … RETURNING` removed, and nothing when no row matched.
 
 **`ReturningPair<T>`** — both fields are non-null typed model instances:
 - `pair.old` — row state immediately before the UPDATE.
@@ -140,7 +140,7 @@ Hook order: `before_delete → DELETE RETURNING → outbox(deleted) → after_de
 
 **PG18 only.** No fallback or polyfill for older PostgreSQL versions.
 
-**Protected fields.** Both sides expose full model values including `#[field(protected(...))]` fields. Field-level redaction is not presently implemented.
+**Protected fields.** Both sides are full model values, so they hold every field decoded — including the plaintext of fields encrypted at rest. Their `Debug` output prints encrypted fields as `<redacted>` (the model's generated `Debug`), and a derived `Serialize` must skip them; what the application does with the decrypted values is its own responsibility.
 
 **Outbox.** The outbox `Save` payload is `pair.new` (the DB post-image). No diff-shaped payload is emitted — outbox consumers receive the same single-payload schema as `save()`.
 

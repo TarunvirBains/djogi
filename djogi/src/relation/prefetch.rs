@@ -383,11 +383,11 @@ where
         let target_fields = target_descriptor.fields;
         let mut acc = SqlAccumulator::new("SELECT ");
         for (i, field) in target_fields.iter().enumerate() {
-            // The Model trait is sealed, so `target_fields` comes from a
-            // `#[derive(Model)]`-emitted descriptor — `field.name` should
-            // already satisfy the identifier contract. Re-validate in
-            // debug builds so a malformed emission surfaces as a loud
-            // framework-bug panic instead of malformed SQL.
+            // A supported `Model` comes from `#[model]`, whose descriptor
+            // names satisfy the identifier contract. Re-validate in debug
+            // builds so a malformed emission (or a hand-written impl
+            // outside the supported surface) surfaces as a loud panic
+            // instead of malformed SQL.
             crate::ident::debug_assert_ident!(field.name, "field_name");
             if i > 0 {
                 acc.push_sql(", ");

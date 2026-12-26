@@ -311,9 +311,11 @@ impl Expr<crate::geo::Polygon> {
 
 impl<T> Expr<T> {
     /// Package an already-constructed `ExprNode` into `Expr<T>`. Crate-
-    /// private so downstream code cannot fabricate an arbitrarily-typed
-    /// expression by bypassing the typed constructors (`literal`,
-    /// `FieldRef::as_expr`, operator overloads).
+    /// private: the typed constructors (`literal`, `FieldRef::as_expr`,
+    /// operator overloads) are the supported way to build an expression.
+    /// The doc-hidden [`Expr::__raw_sql_fragment`] is code-generation
+    /// support for computed fields, and hand use is outside the supported
+    /// surface.
     /// Used internally by [`compare`] and [`arithmetic`] to wrap the
     /// newly-built node without repeating the `PhantomData` boilerplate
     /// at every call site.

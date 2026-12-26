@@ -20,8 +20,10 @@ All governance metadata is nested under the `protected(...)` attribute. Top-leve
 ```rust
 use djogi::prelude::*;
 
+// No `Debug` derive: a model with an encrypted field (`recovery_code` below)
+// gets a generated `Debug` that prints the field as `<redacted>`.
 #[model(table = "users")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct User {
     // PII field with sensitivity + redaction + retention
     #[field(protected(

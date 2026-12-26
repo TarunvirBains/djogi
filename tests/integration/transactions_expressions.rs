@@ -103,9 +103,68 @@ pub struct Notification {
     pub internal_notes: Option<String>,
 }
 
+/// A plain model with a unique key, for a statement that fails inside a
+/// transaction.
+#[model(table = "tx_keys", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct TxKey {
+    #[field(unique)]
+    pub key: String,
+}
+
 // ---------------------------------------------------------------------------
 // Fixture helpers
 // ---------------------------------------------------------------------------
+
+fn tx_key(key: &str) -> TxKey {
+    TxKey {
+        key: key.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// Create `"k"`, register an on-commit callback that sets `committed`,
+/// then create `"k"` again and handle the unique violation — which leaves
+/// the transaction aborted.
+async fn handle_a_failed_statement(
+    tx: &mut djogi::DjogiContext,
+    committed: Arc<AtomicBool>,
+) -> Result<(), DjogiError> {
+    TxKey::create(tx, tx_key("k")).await?;
+    tx.on_commit(move || async move {
+        committed.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+    match TxKey::create(tx, tx_key("k")).await {
+        Err(DjogiError::Db(e)) if e.code().map(|c| c.code()) == Some("23505") => Ok(()),
+        other => panic!("expected a unique violation, got {other:?}"),
+    }
+}
+
+/// The commit of a transaction a handled error aborted fails with the
+/// server's `25P02`, its callbacks never run, and nothing is committed.
+async fn assert_aborted_commit(
+    ctx: &mut djogi::DjogiContext,
+    result: Result<(), DjogiError>,
+    committed: &AtomicBool,
+) {
+    match result {
+        Err(DjogiError::Db(e)) => assert_eq!(e.code().map(|c| c.code()), Some("25P02"), "{e}"),
+        other => panic!("expected the aborted transaction's error, got {other:?}"),
+    }
+    assert!(
+        !committed.load(Ordering::SeqCst),
+        "a callback of the aborted transaction ran"
+    );
+    assert!(
+        TxKey::objects()
+            .fetch_all(ctx)
+            .await
+            .expect("read keys")
+            .is_empty(),
+        "the aborted transaction committed a row"
+    );
+}
 
 const NOTIFICATIONS_OUTBOX: &str = "notifications_outbox";
 
@@ -232,6 +291,69 @@ where
 // ---------------------------------------------------------------------------
 // Integration tests — atomic() / savepoints / on_commit
 // ---------------------------------------------------------------------------
+
+#[djogi::djogi_test(sync_models = [TxKey])]
+async fn atomic_reports_a_transaction_aborted_by_a_handled_error(mut ctx: djogi::DjogiContext) {
+    let committed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&committed);
+    let result = atomic(&mut ctx, |tx| Box::pin(handle_a_failed_statement(tx, flag))).await;
+    assert_aborted_commit(&mut ctx, result, &committed).await;
+}
+
+/// An aborted scope leaves the parent's tenant trackers reset, like every
+/// other way an `atomic(&mut pool_ctx)` scope ends: the tenant was set on
+/// the scope's own connection, which the parent does not keep.
+#[djogi::djogi_test(sync_models = [TxKey])]
+async fn an_aborted_atomic_scope_resets_the_parents_tenant_trackers(mut ctx: djogi::DjogiContext) {
+    ctx.set_tenant("stale")
+        .await
+        .expect("prime the parent's tenant trackers");
+    assert!(ctx.tenant_set, "parent tracker should be primed");
+    assert_eq!(ctx.applied_tenant_id(), Some("stale"));
+
+    let committed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&committed);
+    let result = atomic(&mut ctx, |tx| Box::pin(handle_a_failed_statement(tx, flag))).await;
+    match &result {
+        Err(DjogiError::Db(e)) => assert_eq!(e.code().map(|c| c.code()), Some("25P02"), "{e}"),
+        other => panic!("expected the aborted transaction's error, got {other:?}"),
+    }
+    assert!(
+        !ctx.tenant_set,
+        "an aborted scope must clear the parent's tenant_set tracker"
+    );
+    assert_eq!(
+        ctx.applied_tenant_id(),
+        None,
+        "an aborted scope must clear the parent's applied_tenant_id tracker"
+    );
+}
+
+#[djogi::djogi_test(sync_models = [TxKey])]
+async fn atomic_with_reports_a_transaction_aborted_by_a_handled_error(
+    mut ctx: djogi::DjogiContext,
+) {
+    let committed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&committed);
+    let result = djogi::transaction::atomic_with(
+        djogi::transaction::IsolationLevel::Serializable,
+        &mut ctx,
+        |tx| Box::pin(handle_a_failed_statement(tx, flag)),
+    )
+    .await;
+    assert_aborted_commit(&mut ctx, result, &committed).await;
+}
+
+#[djogi::djogi_test(sync_models = [TxKey])]
+async fn commit_reports_a_transaction_aborted_by_a_handled_error(mut ctx: djogi::DjogiContext) {
+    let committed = Arc::new(AtomicBool::new(false));
+    let mut tx = ctx.begin().await.expect("begin");
+    handle_a_failed_statement(&mut tx, Arc::clone(&committed))
+        .await
+        .expect("the closure handles the failed statement");
+    let result = tx.commit().await;
+    assert_aborted_commit(&mut ctx, result, &committed).await;
+}
 
 #[djogi::djogi_test(sync_models = [Account, Ledger, Entry, Notification])]
 async fn atomic_commits_on_success(mut ctx: djogi::DjogiContext) {
@@ -864,6 +986,16 @@ async fn nested_atomic_cancellation_poisoned_outer_transaction_rolls_back_all_wo
         ctx.applied_tenant_id(),
         None,
         "poisoned outer commit must clear parent applied_tenant_id tracker"
+    );
+    // The poison was rolled back, so the session is clean and the
+    // connection goes back to the pool rather than being closed.
+    let status = ctx
+        .share_pool()
+        .expect("the test context is pool-backed")
+        .status();
+    assert_eq!(
+        status.size, 1,
+        "a rolled-back poisoned scope must return its connection, got: {status:?}"
     );
 
     let count: i64 = Account::objects()

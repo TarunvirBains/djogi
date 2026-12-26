@@ -226,9 +226,23 @@ pub struct ClosurePairJoin {
     /// [`PairClosureKinshipSum`]'s SUM emission and by terminal-time
     /// identifier validation ([`Self::validate_idents`]).
     pub(crate) path_count_column: &'static str,
+    /// The closure table's at-rest classification: the closure model's
+    /// own storage when [`ClosureModel::table`] names its own table, `None`
+    /// when it names another relation, whose columns operand validation
+    /// then cannot classify.
+    pub(crate) storage: Option<crate::storage_identity::TableStorage>,
 }
 
 impl ClosurePairJoin {
+    /// The closure table as the pair statement joins it under `alias`.
+    fn relation(&self, alias: &'static str) -> crate::query::protected::Relation {
+        use crate::query::protected::Relation;
+        match self.storage {
+            Some(storage) => Relation::table_as(alias, storage),
+            None => Relation::opaque(alias),
+        }
+    }
+
     /// Validate this closure-pair join's metadata identifiers against
     /// the Postgres unquoted-identifier contract AND the
     /// framework-reserved `__djogi_` prefix block before SQL emission.
@@ -379,6 +393,11 @@ pub struct JoinedQuerySet<L: Model, R: Model> {
     /// Optional closure-pair join — set by
     /// [`left_join_closure_pair`](JoinedQuerySet::left_join_closure_pair).
     pub(crate) closure_pair: Option<ClosurePairJoin>,
+    /// Classifies the joined closure model's key columns against columns
+    /// encrypted at rest; set with [`Self::closure_pair`] and run by every
+    /// terminal's operand check.
+    pub(crate) closure_columns_check:
+        Option<fn() -> Result<(), crate::query::ProtectedOperandError>>,
     /// Covariant tag for both model parameters; never owned or borrowed.
     pub(crate) _marker: PhantomData<fn() -> (L, R)>,
 }
@@ -409,8 +428,101 @@ impl<L: Model, R: Model> Clone for JoinedQuerySet<L, R> {
             limit: self.limit,
             offset: self.offset,
             closure_pair: self.closure_pair.clone(),
+            closure_columns_check: self.closure_columns_check,
             _marker: PhantomData,
         }
+    }
+}
+
+/// The `FROM` shape a pair statement renders, which decides the relations
+/// its clauses can reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairShape {
+    /// Rows (`fetch_all`, and an annotated `fetch_all`): both sides, and
+    /// the closure table twice (`la`, `ra`) when a closure pair is joined.
+    Rows,
+    /// `count`: both sides only — the count omits the closure joins.
+    Count,
+}
+
+impl<L: Model, R: Model> JoinedQuerySet<L, R> {
+    /// The relations a pair statement of `shape` makes visible:
+    /// `<left> AS l CROSS JOIN <right> AS r`, then, for the row shape, the
+    /// closure-pair joins `la` and `ra`. Each side is visible only under
+    /// its alias.
+    fn relations(&self, shape: PairShape) -> Vec<crate::query::protected::Relation> {
+        use crate::query::protected::Relation;
+        let mut relations = vec![
+            Relation::model_as::<L>(LEFT_ALIAS),
+            Relation::model_as::<R>(RIGHT_ALIAS),
+        ];
+        if shape == PairShape::Rows
+            && let Some(closure) = &self.closure_pair
+        {
+            relations.push(closure.relation(LEFT_CLOSURE_ALIAS));
+            relations.push(closure.relation(RIGHT_CLOSURE_ALIAS));
+        }
+        relations
+    }
+
+    /// The scope `side`'s filter, ordering and keys render in: the pair
+    /// statement of `shape`, with the side's own column names qualified by
+    /// its alias. Its terminal validates the side in it, and the `WHERE`
+    /// renders the side from it.
+    pub(crate) fn side_scope(
+        &self,
+        side: PairSide,
+        shape: PairShape,
+    ) -> crate::query::protected::OperandScope {
+        use crate::query::protected::{FieldNames, OperandScope};
+        let subject = match side {
+            PairSide::Left => L::__djogi_table_storage(),
+            PairSide::Right => R::__djogi_table_storage(),
+        };
+        OperandScope::new(
+            subject,
+            self.relations(shape),
+            FieldNames::Qualified(side.alias()),
+        )
+    }
+
+    /// The scope of an expression over the whole pair — an annotation or
+    /// aggregate whose column names the statement renders as written.
+    pub(crate) fn pair_scope(&self, shape: PairShape) -> crate::query::protected::OperandScope {
+        use crate::query::protected::{FieldNames, OperandScope};
+        OperandScope::new(
+            L::__djogi_table_storage(),
+            self.relations(shape),
+            FieldNames::Bare,
+        )
+    }
+
+    /// Validate both sides' filters, orderings and distinct keys, and the
+    /// pair ordering, against columns encrypted at rest, in the statement
+    /// of `shape`.
+    ///
+    /// Both sides' filters render into one `WHERE` over
+    /// `<left> AS l CROSS JOIN <right> AS r` (plus the closure-pair joins
+    /// of the row shape), each side's own column names qualified by its
+    /// alias, so each side is checked in [`Self::side_scope`]: its own
+    /// names resolve through its alias, and an outer reference's bare name
+    /// resolves to the one relation that declares it.
+    fn check_operands(&self, shape: PairShape) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::OperandUse;
+        use crate::query::protected::{check_order, check_queryset_in};
+        check_queryset_in(&self.side_scope(PairSide::Left, shape), &self.left)?;
+        check_queryset_in(&self.side_scope(PairSide::Right, shape), &self.right)?;
+        if let Some(check) = self.closure_columns_check {
+            check()?;
+        }
+        for pair_order in &self.ordering {
+            check_order(
+                &self.side_scope(pair_order.side, shape),
+                &pair_order.order,
+                OperandUse::Ordering,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -593,13 +705,16 @@ impl<L: Model> JoinedQuerySet<L, L> {
     where
         C: ClosureModel<Source = L>,
     {
+        let own = <C as Model>::__djogi_table_storage();
         self.closure_pair = Some(ClosurePairJoin {
             table: C::table(),
             source_column: C::source_column(),
             ancestor_column: C::ancestor_column(),
             depth_column: C::depth_column(),
             path_count_column: C::path_count_column(),
+            storage: own.is_named(C::table()).then_some(own),
         });
+        self.closure_columns_check = Some(crate::query::closure::check_closure_join_columns::<C>);
         self
     }
 }
@@ -628,6 +743,7 @@ where
         R: 'ctx,
     {
         async move {
+            self.check_operands(PairShape::Rows)?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(Vec::new());
             }
@@ -685,6 +801,7 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
         R: 'ctx,
     {
         async move {
+            self.check_operands(PairShape::Count)?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(0);
             }
@@ -751,6 +868,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_columns_check: None,
             _marker: PhantomData,
         }
     }
@@ -795,6 +913,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_columns_check: None,
             _marker: PhantomData,
         }
     }
@@ -924,6 +1043,18 @@ where
         A::Decoded: Send + 'ctx,
     {
         async move {
+            self.inner.check_operands(PairShape::Rows)?;
+            self.aggregates
+                .__check_operands(&self.inner.pair_scope(PairShape::Rows))?;
+            // The qualify wrap's rows expose each side's columns as
+            // `l_<column>` / `r_<column>`: refuse a colliding alias whatever
+            // the input, before the empty-input return as well.
+            if let Some(condition) = &self.qualify {
+                condition
+                    .check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
+                condition
+                    .check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
+            }
             if self.inner.left.is_empty() || self.inner.right.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1025,8 +1156,7 @@ where
                 qualify.as_ref(),
                 l_pk,
                 r_pk,
-            )
-            .map_err(DjogiError::from)?;
+            )?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;
@@ -1073,6 +1203,9 @@ where
     L: Model + crate::pg::decode::FromPgRow,
     R: Model + crate::pg::decode::FromPgRow,
 {
+    // Both sides, the closure-pair columns and the pair ordering render
+    // below; run the terminals' check before any of it.
+    jqs.check_operands(PairShape::Rows)?;
     let mut acc = SqlAccumulator::new("SELECT ");
     push_aliased_columns::<L>(&mut acc, PairSide::Left, true);
     push_aliased_columns::<R>(&mut acc, PairSide::Right, false);
@@ -1087,7 +1220,7 @@ where
     acc.push_sql(RIGHT_ALIAS);
 
     push_closure_pair_joins::<L, R>(&mut acc, jqs, l_pk, r_pk);
-    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk)?;
+    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk, PairShape::Rows)?;
     push_joined_order_by(&mut acc, &jqs.ordering);
 
     if let Some(n) = jqs.limit {
@@ -1119,6 +1252,7 @@ pub(crate) fn build_joined_count<L: Model, R: Model>(
     l_pk: Option<&'static str>,
     r_pk: Option<&'static str>,
 ) -> Result<SqlAccumulator, crate::query::PortablePredicateError> {
+    jqs.check_operands(PairShape::Count)?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
     acc.push_sql(L::table_name());
     acc.push_sql(" AS ");
@@ -1127,7 +1261,7 @@ pub(crate) fn build_joined_count<L: Model, R: Model>(
     acc.push_sql(R::table_name());
     acc.push_sql(" AS ");
     acc.push_sql(RIGHT_ALIAS);
-    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk)?;
+    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk, PairShape::Count)?;
     Ok(acc)
 }
 
@@ -1143,12 +1277,23 @@ pub(crate) fn build_joined_annotated_select_for_fetch<L, R, A>(
     qualify: Option<&crate::expr::QualifyCondition>,
     l_pk: Option<&'static str>,
     r_pk: Option<&'static str>,
-) -> Result<SqlAccumulator, crate::query::PortablePredicateError>
+) -> Result<SqlAccumulator, crate::DjogiError>
 where
     L: Model + crate::pg::decode::FromPgRow,
     R: Model + crate::pg::decode::FromPgRow,
     A: IntoAggregateTuple,
 {
+    // Both sides and the annotations render below; check them where they
+    // render before any of it.
+    jqs.check_operands(PairShape::Rows)?;
+    aggregates.__check_operands(&jqs.pair_scope(PairShape::Rows))?;
+    // The outer `WHERE` names the qualify alias bare over each side's
+    // prefixed columns, as the terminal checks: refuse a collision before
+    // the inner select renders.
+    if let Some(qualify) = qualify {
+        qualify.check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
+        qualify.check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
+    }
     let inner = build_joined_annotated_inner::<L, R, A>(jqs, aggregates, l_pk, r_pk)?;
     let Some(qualify) = qualify else {
         return Ok(inner);
@@ -1191,7 +1336,7 @@ where
     acc.push_sql(RIGHT_ALIAS);
 
     push_closure_pair_joins::<L, R>(&mut acc, jqs, l_pk, r_pk);
-    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk)?;
+    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk, PairShape::Rows)?;
 
     // When the queryset has a closure-pair LEFT JOIN AND the
     // annotation tuple includes a closure-pair-requiring aggregate
@@ -1288,9 +1433,16 @@ pub(crate) fn push_aliased_columns<M: Model + crate::pg::decode::FromPgRow>(
         acc.push_sql(".");
         acc.push_sql(col);
         acc.push_sql(" AS ");
-        acc.push_sql(prefix);
-        acc.push_sql(col);
+        acc.push_sql(&pair_column_alias(prefix, col));
     }
+}
+
+/// The alias `column` renders under in a pair's derived table: `prefix`
+/// (`l_` / `r_`, empty for a model's own columns) followed by the column
+/// name. PostgreSQL keeps only the first 63 bytes of a longer alias
+/// ([`crate::ident::as_postgres_reads`]).
+pub(crate) fn pair_column_alias(prefix: &str, column: &str) -> String {
+    format!("{prefix}{column}")
 }
 
 /// Emit the two `LEFT JOIN <closure_table>` clauses for a closure-pair
@@ -1362,12 +1514,15 @@ fn push_closure_pair_joins<L: Model, R: Model>(
 /// [`validated_pk_column_for_pair_identity`] when the path needs the
 /// `l.<pk> <> r.<pk>` anti-equality (i.e. `exclude_equal_pk` is true).
 /// When the anti-equality is not in scope, both PK columns are
-/// permitted to be `None` because no identity column is emitted.
+/// permitted to be `None` because no identity column is emitted. Each
+/// side's filter renders from its scope in the statement of `shape`
+/// ([`JoinedQuerySet::side_scope`]).
 fn push_joined_where<L: Model, R: Model>(
     acc: &mut SqlAccumulator,
     jqs: &JoinedQuerySet<L, R>,
     l_pk: Option<&'static str>,
     r_pk: Option<&'static str>,
+    shape: PairShape,
 ) -> Result<(), crate::query::PortablePredicateError> {
     // Build WHERE in two stages: the pair-side anti-equality first
     // (when set), then the left and right side conditions if they are
@@ -1414,14 +1569,16 @@ fn push_joined_where<L: Model, R: Model>(
                 acc.push_sql(".");
                 acc.push_sql(r_pk);
             }
-            "left" => {
-                let ctx = crate::query::SqlEmitContext::joined(LEFT_ALIAS);
-                crate::query::sql::emit_q::<L>(acc, &jqs.left.condition, ctx)?;
-            }
-            "right" => {
-                let ctx = crate::query::SqlEmitContext::joined(RIGHT_ALIAS);
-                crate::query::sql::emit_q::<R>(acc, &jqs.right.condition, ctx)?;
-            }
+            "left" => crate::query::sql::push_checked_predicate::<L>(
+                acc,
+                &jqs.left.condition,
+                &jqs.side_scope(PairSide::Left, shape),
+            )?,
+            "right" => crate::query::sql::push_checked_predicate::<R>(
+                acc,
+                &jqs.right.condition,
+                &jqs.side_scope(PairSide::Right, shape),
+            )?,
             _ => unreachable!("part tag must be one of pair/left/right"),
         }
     }
@@ -1812,6 +1969,15 @@ impl<C: ClosureModel> PairClosureKinshipSum<C> {
 // per-pair Wright F value.
 impl<C: ClosureModel> crate::query::annotate::AnnotationSlot for PairClosureKinshipSum<C> {
     type Decoded = f64;
+
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        // Reads only the closure table's structural depth / path-count
+        // columns, never a model column.
+        Ok(())
+    }
 
     fn push_column(&self, acc: &mut SqlAccumulator, slot: usize) {
         acc.push_sql(", ");
@@ -2224,6 +2390,22 @@ impl<L: Model, R: Model> PairAreaOverlapRatio<L, R> {
 impl<L: Model, R: Model> crate::query::annotate::AnnotationSlot for PairAreaOverlapRatio<L, R> {
     type Decoded = f64;
 
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        // Each column belongs to a known side; check it against that
+        // side's table.
+        crate::query::protected::check_model_column::<L>(
+            self.left_column,
+            crate::query::OperandUse::Aggregate,
+        )?;
+        crate::query::protected::check_model_column::<R>(
+            self.right_column,
+            crate::query::OperandUse::Aggregate,
+        )
+    }
+
     fn push_column(&self, acc: &mut SqlAccumulator, slot: usize) {
         acc.push_sql(", ");
         self.emit_inline(acc);
@@ -2419,7 +2601,7 @@ mod tests {
         jqs: &JoinedQuerySet<L, R>,
         aggregates: &A,
         qualify: Option<&crate::expr::QualifyCondition>,
-    ) -> Result<SqlAccumulator, crate::query::PortablePredicateError>
+    ) -> Result<SqlAccumulator, crate::DjogiError>
     where
         L: Model + crate::pg::decode::FromPgRow,
         R: Model + crate::pg::decode::FromPgRow,
@@ -2799,6 +2981,23 @@ mod tests {
             ancestor_column: "ancestor_id",
             depth_column: "depth",
             path_count_column: "path_count",
+            storage: None,
+        };
+        assert!(cp.validate_idents().is_ok());
+    }
+
+    /// The pair join renders a closure model's columns qualified
+    /// (`la.<column>`), where any keyword is a valid column reference; the
+    /// shared validator refuses fully reserved keywords only.
+    #[test]
+    fn closure_metadata_accepts_function_and_type_name_keywords() {
+        let cp = ClosurePairJoin {
+            table: "mini_ancestries",
+            source_column: "left",
+            ancestor_column: "right",
+            depth_column: "inner",
+            path_count_column: "full",
+            storage: None,
         };
         assert!(cp.validate_idents().is_ok());
     }
@@ -2815,6 +3014,7 @@ mod tests {
             ancestor_column: "ancestor_id",
             depth_column: "depth",
             path_count_column: "path_count",
+            storage: None,
         };
         let err = cp.validate_idents().expect_err("must reject");
         match err {
@@ -2839,6 +3039,7 @@ mod tests {
             ancestor_column: "ancestor_id",
             depth_column: "depth",
             path_count_column: "path_count",
+            storage: None,
         };
         let err = cp.validate_idents().expect_err("must reject");
         match err {
@@ -2868,6 +3069,7 @@ mod tests {
                     ancestor_column: "0bad",
                     depth_column: "depth",
                     path_count_column: "path_count",
+                    storage: None,
                 },
             ),
             (
@@ -2879,6 +3081,7 @@ mod tests {
                     ancestor_column: "ancestor_id",
                     depth_column: "0bad",
                     path_count_column: "path_count",
+                    storage: None,
                 },
             ),
             (
@@ -2890,6 +3093,7 @@ mod tests {
                     ancestor_column: "ancestor_id",
                     depth_column: "depth",
                     path_count_column: "0bad",
+                    storage: None,
                 },
             ),
         ] {
@@ -3032,8 +3236,8 @@ mod tests {
         use crate::expr::Expr;
         // Direct test of the joined `Q::Expression(_)` emission path.
         // Build a Q::Expression wrapping an Expr<bool> whose LHS is a
-        // bare field reference, then drop it through `emit_q::<Mini>`
-        // with `SqlEmitContext::joined("l")`. The pre-fix emitter
+        // bare field reference, then render it through the checked
+        // predicate renderer in each side's scope. The pre-fix emitter
         // pushed the bare column string, so the joined WHERE rendered
         // `name = $1` — Postgres flags it as ambiguous when L and R
         // share columns (a self-join always does). The fix threads
@@ -3046,12 +3250,13 @@ mod tests {
         // contributes a clause.
         let q: crate::query::Q<Mini> = crate::query::Q::Expression(bool_expr);
 
+        let pair = QuerySet::<Mini>::new().cross_join_with(QuerySet::<Mini>::new());
         // Joined-context emission ("l" alias) must qualify the column.
         let mut acc_left = crate::pg::accumulator::SqlAccumulator::new("");
-        crate::query::sql::emit_q::<Mini>(
+        crate::query::sql::push_checked_predicate::<Mini>(
             &mut acc_left,
             &q,
-            crate::query::SqlEmitContext::joined(LEFT_ALIAS),
+            &pair.side_scope(PairSide::Left, PairShape::Rows),
         )
         .expect("emit");
         let sql_left = acc_left.sql();
@@ -3062,10 +3267,10 @@ mod tests {
 
         // Same expression under the right side's alias.
         let mut acc_right = crate::pg::accumulator::SqlAccumulator::new("");
-        crate::query::sql::emit_q::<Mini>(
+        crate::query::sql::push_checked_predicate::<Mini>(
             &mut acc_right,
             &q,
-            crate::query::SqlEmitContext::joined(RIGHT_ALIAS),
+            &pair.side_scope(PairSide::Right, PairShape::Rows),
         )
         .expect("emit");
         let sql_right = acc_right.sql();
@@ -3076,8 +3281,12 @@ mod tests {
 
         // Sanity: root context still emits bare (non-joined queries).
         let mut acc_root = crate::pg::accumulator::SqlAccumulator::new("");
-        crate::query::sql::emit_q::<Mini>(&mut acc_root, &q, crate::query::SqlEmitContext::root())
-            .expect("emit");
+        crate::query::sql::push_checked_predicate::<Mini>(
+            &mut acc_root,
+            &q,
+            &crate::query::protected::OperandScope::of::<Mini>(),
+        )
+        .expect("emit");
         let sql_root = acc_root.sql();
         assert!(
             sql_root.starts_with("name = $"),
@@ -3138,6 +3347,7 @@ mod tests {
             ancestor_column: MiniClosure::ancestor_column(),
             depth_column: MiniClosure::depth_column(),
             path_count_column: MiniClosure::path_count_column(),
+            storage: None,
         };
         assert!(
             crate::query::annotate::AnnotationSlot::validate_against_closure_pair(
@@ -3262,6 +3472,7 @@ mod tests {
             ancestor_column: "different_ancestor",
             depth_column: "different_depth",
             path_count_column: "different_path_count",
+            storage: None,
         };
         let sum: PairClosureKinshipSum<MiniClosure> = PairClosureKinshipSum::new();
         let err = crate::query::annotate::AnnotationSlot::validate_against_closure_pair(
@@ -4148,5 +4359,239 @@ mod tests {
                 panic!("expected WindowTerm::Expr, got Column");
             }
         }
+    }
+}
+
+/// A pair statement's column references resolve in the relations its SQL
+/// makes visible: each side only under its alias, the closure-pair joins
+/// only in the statements that render them.
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use crate::expr::Expr;
+    use crate::expr::subquery::__macro_support::__make_outer_ref;
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::Condition;
+    use crate::query::protected::OperandUse;
+    use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+    use crate::storage_identity::StorageColumn;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+
+    /// A plain `token` column.
+    static PLAIN_TOKEN: [StorageColumn; 2] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("token", None, true),
+    ];
+    // Real tables named like the pair aliases.
+    fake_storage_model!(TableL, "l", PLAIN_TOKEN);
+    fake_storage_model!(TableR, "r", PLAIN_TOKEN);
+
+    /// `M.token = 'x'`, the qualified outer reference rendered
+    /// `<M's table>.token`.
+    fn qualified_token<M: Model>() -> Condition {
+        Condition::Expr(
+            __make_outer_ref::<M, String>("token")
+                .as_qualified_expr()
+                .eq(Expr::literal("x".to_string())),
+        )
+    }
+
+    fn refused(result: Result<(), ProtectedOperandError>) {
+        match result {
+            Err(ProtectedOperandError::EncryptedColumn {
+                table: "vaults",
+                column: "token",
+                usage: OperandUse::Predicate,
+                ..
+            }) => {}
+            other => panic!("expected `vaults.token` refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_table_named_like_an_alias_is_visible_only_under_its_own_alias() {
+        // `FROM vaults AS l CROSS JOIN l AS r`: `l.token` names the left
+        // side's encrypted column — the table `l` is visible only as `r`.
+        let left_filtered = QuerySet::<Vault>::new()
+            .filter(|_| qualified_token::<TableL>())
+            .cross_join_with(QuerySet::<TableL>::new());
+        refused(left_filtered.check_operands(PairShape::Rows));
+        refused(left_filtered.check_operands(PairShape::Count));
+        // The same reference from the right side's filter.
+        let right_filtered = QuerySet::<Vault>::new()
+            .cross_join_with(QuerySet::<TableL>::new().filter(|_| qualified_token::<TableL>()));
+        refused(right_filtered.check_operands(PairShape::Rows));
+
+        // The inverse: `FROM r AS l CROSS JOIN vaults AS r`, where `r.token`
+        // is the right side's encrypted column.
+        let inverse = QuerySet::<TableR>::new()
+            .filter(|_| qualified_token::<TableR>())
+            .cross_join_with(QuerySet::<Vault>::new());
+        refused(inverse.check_operands(PairShape::Rows));
+
+        // A table's own name is hidden by its alias: `vaults.token` reaches
+        // nothing in `FROM vaults AS l ...`.
+        let hidden = QuerySet::<Vault>::new()
+            .filter(|_| qualified_token::<Vault>())
+            .cross_join_with(QuerySet::<TableL>::new());
+        assert!(
+            matches!(
+                hidden.check_operands(PairShape::Rows),
+                Err(ProtectedOperandError::UnresolvedColumn { .. })
+            ),
+            "{:?}",
+            hidden.check_operands(PairShape::Rows)
+        );
+    }
+
+    #[test]
+    fn a_self_pairs_bare_outer_name_is_ambiguous() {
+        // Both sides of a self-pair declare every column, so a bare outer
+        // name is ambiguous — PostgreSQL refuses it — whatever its
+        // classification.
+        let qs = QuerySet::<Vault>::new()
+            .filter_expr(|_| {
+                __make_outer_ref::<Vault, String>("label")
+                    .as_expr()
+                    .eq(Expr::literal("x".to_string()))
+            })
+            .self_pairs();
+        assert!(
+            matches!(
+                qs.check_operands(PairShape::Rows),
+                Err(ProtectedOperandError::AmbiguousColumn {
+                    reference: "label",
+                    ..
+                })
+            ),
+            "{:?}",
+            qs.check_operands(PairShape::Rows)
+        );
+    }
+
+    /// Plain columns typed expressions read: an array, a tsvector and a
+    /// geography.
+    static TAGGED_COLUMNS: [StorageColumn; 4] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("tags", None, false),
+        StorageColumn::new("search", None, false),
+        StorageColumn::new("geo", None, false),
+    ];
+    fake_storage_model!(Tagged, "tagged", TAGGED_COLUMNS);
+
+    #[test]
+    fn expressions_qualify_their_own_columns_by_the_side_alias() {
+        use crate::expr::node::{CmpOp, ExprNode};
+        let positive = |node: ExprNode| {
+            Condition::Expr(Expr::from_node(ExprNode::Cmp {
+                op: CmpOp::Gt,
+                lhs: Box::new(node),
+                rhs: Box::new(ExprNode::Literal(
+                    crate::query::condition::FilterValue::I64(0),
+                )),
+            }))
+        };
+        let jqs = QuerySet::<Tagged>::new()
+            .filter(move |_| positive(ExprNode::ArrayLength { column: "tags" }))
+            .filter(|_| {
+                Condition::Expr(Expr::from_node(ExprNode::TsMatch {
+                    column: "search",
+                    dictionary: "english",
+                    query_text: "x".to_string(),
+                }))
+            })
+            .cross_join_with(QuerySet::<Tagged>::new());
+        assert_eq!(jqs.check_operands(PairShape::Rows), Ok(()));
+        let sql = build_joined_select(&jqs, None, None)
+            .expect("renders")
+            .into_parts()
+            .0;
+        assert!(sql.contains("array_length(l.tags, 1) > $1"), "{sql}");
+        assert!(sql.contains("l.search @@ to_tsquery"), "{sql}");
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn spatial_expressions_qualify_their_column_by_the_side_alias() {
+        use crate::expr::node::ExprNode;
+        use crate::expr::spatial::SpatialExpr;
+        let jqs =
+            QuerySet::<Tagged>::new().cross_join_with(QuerySet::<Tagged>::new().filter(|_| {
+                Condition::Expr(Expr::from_node(ExprNode::Spatial(SpatialExpr::Within {
+                    field_column: "geo",
+                    center: crate::geo::GeoPoint::new(1.0, 2.0).expect("point"),
+                    radius_meters: 10.0,
+                })))
+            }));
+        assert_eq!(jqs.check_operands(PairShape::Rows), Ok(()));
+        let sql = build_joined_select(&jqs, None, None)
+            .expect("renders")
+            .into_parts()
+            .0;
+        assert!(sql.contains("ST_DWithin(r.geo, "), "{sql}");
+    }
+
+    static ANCESTRY: [StorageColumn; 4] = [
+        StorageColumn::new("vault_id", None, false),
+        StorageColumn::new("ancestor_id", None, false),
+        StorageColumn::new("depth", None, false),
+        StorageColumn::new("path_count", None, false),
+    ];
+    fake_storage_model!(VaultAncestry, "vault_ancestries", ANCESTRY);
+
+    impl crate::query::ClosureModel for VaultAncestry {
+        type Source = Vault;
+        fn source_column() -> &'static str {
+            "vault_id"
+        }
+        fn ancestor_column() -> &'static str {
+            "ancestor_id"
+        }
+        fn depth_column() -> &'static str {
+            "depth"
+        }
+        fn path_count_column() -> &'static str {
+            "path_count"
+        }
+    }
+
+    #[test]
+    fn closure_aliases_resolve_only_where_the_statement_joins_them() {
+        use crate::query::field::FieldRef;
+        let qs = QuerySet::<Vault>::new()
+            .filter(|_| FieldRef::<Vault, i32>::new("la.depth").eq(1))
+            .self_pairs()
+            .left_join_closure_pair::<VaultAncestry>();
+        // Rows and annotated rows render the closure-pair joins, so `la`
+        // is visible and its `depth` is a plain closure column.
+        assert_eq!(qs.check_operands(PairShape::Rows), Ok(()));
+        // `count` omits the joins: `la` names nothing there.
+        assert!(
+            matches!(
+                qs.check_operands(PairShape::Count),
+                Err(ProtectedOperandError::UnresolvedColumn { .. })
+            ),
+            "{:?}",
+            qs.check_operands(PairShape::Count)
+        );
+        // `la` and `ra` are the same table twice, so a bare closure column
+        // is ambiguous wherever they are joined.
+        let bare = QuerySet::<Vault>::new()
+            .filter_expr(|_| {
+                __make_outer_ref::<VaultAncestry, i32>("depth")
+                    .as_expr()
+                    .eq(Expr::literal(1))
+            })
+            .self_pairs()
+            .left_join_closure_pair::<VaultAncestry>();
+        assert!(
+            matches!(
+                bare.check_operands(PairShape::Rows),
+                Err(ProtectedOperandError::AmbiguousColumn { .. })
+            ),
+            "{:?}",
+            bare.check_operands(PairShape::Rows)
+        );
     }
 }

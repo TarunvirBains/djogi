@@ -144,9 +144,8 @@ use crate::pg::decode::{FromPgRow, try_get_scalar};
 #[cfg(test)]
 use crate::query::field::FieldRef;
 use crate::query::order::OrderExpr;
-use crate::query::portable::SqlEmitContext;
 use crate::query::q::Q;
-use crate::query::sql::{emit_q, q_is_vacuously_true};
+use crate::query::sql::q_is_vacuously_true;
 use crate::query::terminal::auto_set_tenant;
 use crate::relation::path::{RelationKind, RelationPath};
 use postgres_types::ToSql;
@@ -282,6 +281,107 @@ impl<T: Model> std::fmt::Debug for RecursiveQuerySet<T> {
             .finish_non_exhaustive()
     }
 }
+
+impl<T: Model + FromPgRow> RecursiveQuerySet<T> {
+    /// The scope the walk's filter renders in: the recursive term's `FROM
+    /// __djogi_tree parent JOIN LATERAL (...) child`, where `parent` is the
+    /// tree so far — `T`'s columns plus `depth` and `path` — and `child`
+    /// the rows one edge away — `T`'s columns plus the edge label. The
+    /// filter's column names render qualified `child.`; a bare name both
+    /// relations expose is ambiguous. `T`'s table itself is visible only
+    /// inside the lateral subquery.
+    fn filter_scope() -> crate::query::protected::OperandScope {
+        use crate::query::protected::{FieldNames, OperandScope, Relation};
+        let storage = T::__djogi_table_storage();
+        let columns = <T as FromPgRow>::COLUMNS;
+        OperandScope::new(
+            storage,
+            vec![
+                Relation::derived(PARENT_ALIAS, storage, columns, vec!["depth", "path"]),
+                Relation::derived(CHILD_ALIAS, storage, columns, vec![EDGE_LABEL_COL]),
+            ],
+            FieldNames::Qualified(CHILD_ALIAS),
+        )
+    }
+
+    /// The scope the walk's ordering renders in: the outer `SELECT ... FROM
+    /// __djogi_tree`, whose rows expose `T`'s columns, `depth` and `path`,
+    /// the `CYCLE` clause's mark and path and, under a `SEARCH` clause, its
+    /// sequence column; column names render bare.
+    fn output_scope(search: bool) -> crate::query::protected::OperandScope {
+        use crate::query::protected::{FieldNames, OperandScope, Relation};
+        let storage = T::__djogi_table_storage();
+        let mut added = vec!["depth", "path", CYCLE_MARK_COL, CYCLE_PATH_COL];
+        if search {
+            added.push(SEARCH_SEQ_COL);
+        }
+        OperandScope::new(
+            storage,
+            vec![Relation::derived(
+                TREE_ALIAS,
+                storage,
+                <T as FromPgRow>::COLUMNS,
+                added,
+            )],
+            FieldNames::Bare,
+        )
+    }
+
+    /// The scope a `SEARCH ... FIRST BY` key resolves in: the recursive
+    /// query's own rows — `T`'s columns plus `depth` and `path` — without
+    /// the columns the `CYCLE` and `SEARCH` clauses add.
+    fn search_scope() -> crate::query::protected::OperandScope {
+        use crate::query::protected::{FieldNames, OperandScope, Relation};
+        let storage = T::__djogi_table_storage();
+        OperandScope::new(
+            storage,
+            vec![Relation::derived(
+                TREE_ALIAS,
+                storage,
+                <T as FromPgRow>::COLUMNS,
+                vec!["depth", "path"],
+            )],
+            FieldNames::Bare,
+        )
+    }
+
+    /// Validate the walk's filter, search key and ordering against columns
+    /// encrypted at rest, each in the scope it renders in. The edges are
+    /// foreign keys, which an encrypted column can never be.
+    fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_q(&Self::filter_scope(), &self.condition)?;
+        // `SEARCH ... FIRST BY <key>` orders the walk's rows by `key`.
+        if let Some(mode) = self.search_mode {
+            crate::query::protected::check_column(
+                &Self::search_scope(),
+                mode.column(),
+                crate::query::OperandUse::Ordering,
+            )?;
+        }
+        crate::query::protected::check_orderings(
+            &Self::output_scope(self.search_mode.is_some()),
+            &self.ordering,
+        )
+    }
+}
+
+/// The recursive CTE's name, which the outer `SELECT` reads from.
+const TREE_ALIAS: &str = "__djogi_tree";
+
+/// The alias of the tree so far in the recursive term.
+const PARENT_ALIAS: &str = "parent";
+
+/// The alias of the rows one edge away in the recursive term.
+const CHILD_ALIAS: &str = "child";
+
+/// The edge-label column the recursive term's lateral subquery adds.
+const EDGE_LABEL_COL: &str = "__djogi_edge_label";
+
+/// The `CYCLE` clause's mark column.
+const CYCLE_MARK_COL: &str = "is_cycle";
+
+/// The `CYCLE` clause's path column.
+const CYCLE_PATH_COL: &str = "cycle_path";
 
 impl<T: Model> RecursiveQuerySet<T> {
     /// Construct from a typed [`RelationPath<T, T>`] and a root id
@@ -474,11 +574,15 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// is framework-reserved (see
     /// `docs/spec/reserved-identifiers.md`), so a model field cannot
     /// collide with the synthetic search column.
-    /// PR3: accepts both legacy `FieldRef<T, V>` and the post-flip root
-    /// accessor return type `DjogiField<T, V>` through the sealed
+    /// Accepts both `FieldRef<T, V>` and the root accessor return type
+    /// `DjogiField<T, V>` through the sealed
     /// [`IntoSqlField`](crate::query::field::IntoSqlField) bridge.
     /// Recursive search ordering is a SQL-only emission boundary; the
     /// wrapper's column metadata flows through unchanged.
+    /// A key naming a column encrypted at rest — reachable only through a
+    /// handle built outside the generated `{Model}Fields`, which return no
+    /// orderable handle for one — is refused when the walk runs, with
+    /// [`DjogiError::ProtectedOperand`].
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn search_breadth_first_by<V, S>(mut self, field: S) -> Self
     where
@@ -492,7 +596,8 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// the CTE — DFS sibling of
     /// [`search_breadth_first_by`](Self::search_breadth_first_by).
     /// Same auto-prepended outer `ORDER BY __djogi_search_seq`,
-    /// same mutual-exclusion rule. Same `IntoSqlField` bridge as
+    /// same mutual-exclusion rule. Same `IntoSqlField` bridge, and the same
+    /// refusal of an encrypted key, as
     /// [`search_breadth_first_by`](Self::search_breadth_first_by).
     /// Calling it again replaces the column.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
@@ -605,10 +710,14 @@ enum RecursiveProjection {
     Exists,
 }
 
+/// The one renderer behind the four builders. It runs the walk's whole
+/// check — filter, `SEARCH` key and ordering — before rendering any of it,
+/// as the terminals do.
 fn build_recursive_inner<T: Model + FromPgRow>(
     qs: RecursiveQuerySet<T>,
     projection: RecursiveProjection,
 ) -> Result<SqlAccumulator, DjogiError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
 
     // The Count / Exists wraps need an outer expression around the row
@@ -749,8 +858,12 @@ fn build_recursive_inner<T: Model + FromPgRow>(
             // plain `QuerySet` path. `emit_q` handles both legacy
             // `Condition` leaves and trusted portable predicates, qualifying
             // root columns through the `child` lateral alias.
-            emit_q::<T>(&mut acc, &condition, SqlEmitContext::joined("child"))
-                .map_err(crate::DjogiError::from)?;
+            crate::query::sql::push_checked_predicate::<T>(
+                &mut acc,
+                &condition,
+                &RecursiveQuerySet::<T>::filter_scope(),
+            )
+            .map_err(crate::DjogiError::from)?;
         }
         if has_depth_cap {
             if has_user_filter {
@@ -790,7 +903,10 @@ fn build_recursive_inner<T: Model + FromPgRow>(
     // `path`) to avoid collision with our user-visible `path: text[]`
     // column that records the edge-name sequence from root to the
     // current node.
-    acc.push_sql(" CYCLE id SET is_cycle USING cycle_path");
+    acc.push_sql(" CYCLE id SET ");
+    acc.push_sql(CYCLE_MARK_COL);
+    acc.push_sql(" USING ");
+    acc.push_sql(CYCLE_PATH_COL);
 
     // ── Outer SELECT ──────────────────────────────────────────────────────
     match projection {
@@ -885,6 +1001,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_select(self)?;
@@ -931,6 +1048,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_select_with_paths(self)?;
@@ -969,6 +1087,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let mut acc = build_recursive_select(self)?;
@@ -997,6 +1116,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_count(self)?;
@@ -1018,6 +1138,7 @@ where
         T: 'ctx,
     {
         async move {
+            self.check_operands()?;
             check_edges_present::<T>(&self.edges)?;
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_exists(self)?;
@@ -1716,5 +1837,189 @@ mod tests {
             "expected 2 binds (root + 1 depth cap), got {}",
             acc.bind_count()
         );
+    }
+}
+
+/// A walk's filter resolves among the recursive term's `parent` and `child`
+/// relations, and its ordering in the rows the outer `SELECT` reads.
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::{Condition, FilterValue, Leaf, LookupOp};
+    use crate::query::protected::test_models::fake_storage_model;
+    use crate::storage_identity::StorageColumn;
+
+    /// `nodes`: a self-FK, a plain `label`, an encrypted `token` and a
+    /// plain `extra` a proxy below does not map.
+    static NODE_COLUMNS: [StorageColumn; 5] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("parent_id", None, true),
+        StorageColumn::new("label", None, false),
+        StorageColumn::new("token", Some("aes256_gcm_v1"), true),
+        StorageColumn::new("extra", None, false),
+    ];
+    fake_storage_model!(Node, "nodes", NODE_COLUMNS);
+    fake_storage_model!(
+        NodeLabel,
+        "nodes",
+        NODE_COLUMNS,
+        projection = ["id", "parent_id", "label"]
+    );
+    // A model whose table is named like the recursive term's alias.
+    fake_storage_model!(TableChild, "child", NODE_COLUMNS);
+
+    fn walk<T: Model + FromPgRow>() -> RecursiveQuerySet<T>
+    where
+        T::Pk: From<i64>,
+    {
+        RecursiveQuerySet::from_path(
+            crate::relation::__macro_support::__make_relation_path::<T, T>(
+                "parent_id",
+                T::table_name(),
+                crate::relation::RelationKind::ForeignKey,
+            ),
+            T::Pk::from(1),
+            RecursiveDirection::Descendants,
+        )
+    }
+
+    fn leaf(column: &'static str) -> Condition {
+        Condition::Leaf(Leaf::new(
+            column,
+            LookupOp::Eq,
+            FilterValue::String("x".into()),
+        ))
+    }
+
+    #[test]
+    fn the_filter_resolves_among_parent_and_child() {
+        let filtered = |column| {
+            walk::<Node>()
+                .filter(move |_| leaf(column))
+                .check_operands()
+        };
+        assert_eq!(filtered("parent.depth"), Ok(()));
+        assert_eq!(filtered("child.label"), Ok(()));
+        assert_eq!(filtered("child.__djogi_edge_label"), Ok(()));
+        // The filter's own column names render `child.<column>`.
+        assert_eq!(filtered("label"), Ok(()));
+        assert!(matches!(
+            filtered("token"),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        assert!(matches!(
+            filtered("parent.token"),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        // The model's table is visible only inside the lateral subquery.
+        assert!(matches!(
+            filtered("nodes.label"),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
+        // A bare outer name both relations expose is ambiguous.
+        let bare = walk::<Node>()
+            .filter(|_| {
+                Condition::Expr(
+                    crate::expr::subquery::__macro_support::__make_outer_ref::<Node, String>(
+                        "label",
+                    )
+                    .as_expr()
+                    .eq(crate::expr::Expr::literal("x".to_string())),
+                )
+            })
+            .check_operands();
+        assert!(
+            matches!(bare, Err(ProtectedOperandError::AmbiguousColumn { .. })),
+            "{bare:?}"
+        );
+        // A table named `child` is not the lateral alias `child`.
+        assert_eq!(
+            walk::<TableChild>()
+                .filter(|_| leaf("child.label"))
+                .check_operands(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_search_key_resolves_in_the_walks_output() {
+        use crate::query::field::__macro_support::__make_field_ref;
+        // `SEARCH ... FIRST BY <key>` orders the walk's own rows by `key`.
+        let breadth = |column| {
+            walk::<Node>()
+                .search_breadth_first_by(__make_field_ref::<Node, String>(None, column))
+                .check_operands()
+        };
+        assert_eq!(breadth("label"), Ok(()));
+        assert_eq!(breadth("depth"), Ok(()));
+        match breadth("token") {
+            Err(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                usage: crate::query::OperandUse::Ordering,
+                ..
+            }) => {}
+            other => panic!("expected the search key `token` refused, got {other:?}"),
+        }
+        let depth_first = walk::<Node>()
+            .search_depth_first_by(__make_field_ref::<Node, String>(None, "token"))
+            .check_operands();
+        assert!(
+            matches!(
+                depth_first,
+                Err(ProtectedOperandError::EncryptedColumn { .. })
+            ),
+            "{depth_first:?}"
+        );
+        // The `CYCLE` clause's mark is added after the search runs, and a
+        // column the walk does not project is not one of its rows'.
+        assert!(matches!(
+            breadth("is_cycle"),
+            Err(ProtectedOperandError::UnknownColumn { .. })
+        ));
+        let unprojected = walk::<NodeLabel>()
+            .search_breadth_first_by(__make_field_ref::<NodeLabel, String>(None, "extra"))
+            .check_operands();
+        assert!(
+            matches!(
+                unprojected,
+                Err(ProtectedOperandError::UnknownColumn { .. })
+            ),
+            "{unprojected:?}"
+        );
+    }
+
+    #[test]
+    fn the_relations_expose_only_the_columns_the_walk_projects() {
+        assert!(matches!(
+            walk::<NodeLabel>()
+                .filter(|_| leaf("child.extra"))
+                .check_operands(),
+            Err(ProtectedOperandError::UnknownColumn { .. })
+        ));
+    }
+
+    #[test]
+    fn the_ordering_resolves_in_the_walks_output() {
+        use crate::query::order::{Direction, NullsOrder, OrderExpr};
+        let ordered = |column| {
+            let mut qs = walk::<Node>();
+            qs.ordering.push(OrderExpr::Column {
+                column,
+                direction: Direction::Asc,
+                nulls: NullsOrder::Default,
+            });
+            qs.check_operands()
+        };
+        assert_eq!(ordered("depth"), Ok(()));
+        assert_eq!(ordered("label"), Ok(()));
+        assert!(matches!(
+            ordered("token"),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        assert!(matches!(
+            ordered("child.label"),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
+        ));
     }
 }

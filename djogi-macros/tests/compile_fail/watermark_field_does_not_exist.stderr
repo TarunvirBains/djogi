@@ -4,29 +4,31 @@ error: `watermark_field = "no_such_field"` does not name a field on this model â
 33 |     watermark_field = "no_such_field",
    |                       ^^^^^^^^^^^^^^^
 
-error[E0277]: the trait bound `WatermarkMissingRow: Cacheable` is not satisfied
+error[E0277]: `WatermarkMissingRow` is not cached by Djogi
    --> $DIR/watermark_field_does_not_exist.rs:31:1
     |
  31 | / #[model(
  32 | |     table = "phase8_t7_watermark_missing_rows",
  33 | |     watermark_field = "no_such_field",
  34 | | )]
-    | |__^ unsatisfied trait bound
+    | |__^ `WatermarkMissingRow` does not implement `CacheEligible`
     |
 help: the trait `Cacheable` is not implemented for `WatermarkMissingRow`
    --> $DIR/watermark_field_does_not_exist.rs:36:1
     |
  36 | pub struct WatermarkMissingRow {
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: `#[model]` makes a model cache-eligible only when it has a primary key and stores no field encrypted at rest: a cached row would hold the decrypted value
+    = note: required for `WatermarkMissingRow` to implement `CacheEligible`
 note: required by a bound in `DjogiContext::punnu`
-   --> djogi/src/context/mod.rs:458:12
+   --> djogi/src/context/mod.rs:465:12
     |
 206 | impl DjogiContext {
 ...
-456 |     pub fn punnu<T>(&self) -> Option<Arc<sassi::Punnu<T>>>
-457 |     where
-458 |         T: crate::types::Cacheable + 'static,
-    |            ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiContext::punnu`
+463 |     pub fn punnu<T>(&self) -> Option<Arc<sassi::Punnu<T>>>
+464 |     where
+465 |         T: crate::cache::CacheEligible,
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiContext::punnu`
     = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0599]: the method `invalidate` exists for struct `Arc<Punnu<WatermarkMissingRow>>`, but its trait bounds were not satisfied

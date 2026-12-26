@@ -10,8 +10,10 @@ pub mod computed;
 pub mod crud;
 pub mod derived;
 pub mod descriptor;
+pub mod events;
 pub mod exclusion;
 pub mod filter;
+pub mod formatting;
 pub mod from_joined_row;
 pub mod from_row;
 pub mod hooks;
@@ -25,6 +27,8 @@ pub mod proxy;
 pub mod relations;
 pub mod schema_const;
 pub mod sql_bind;
+mod sql_reference;
+pub mod storage;
 pub mod stubs;
 pub mod visage_ctx;
 pub mod visage_fields;
@@ -43,6 +47,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
+    // Kept so later validation passes can place diagnostics on a specific
+    // `#[model(...)]` key; `ModelAttrs` does not retain per-key spans.
+    let model_attr_tokens = attr.clone();
     let model_attrs = ModelAttrs::parse(attr)?;
 
     // Parse the struct (all user attributes remain intact).
@@ -162,6 +169,18 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     validate_through_model_shape(&struct_item, &model_attrs)?;
     validate_version_fields(&struct_item, &field_attrs)?;
+    proxy::validate_proxy_parent(&struct_item, &model_attrs)?;
+    proxy::validate_default_references(&struct_item, &model_attrs)?;
+    proxy::validate_proxy_payload_attrs(&struct_item, &model_attrs)?;
+    // Encrypted-role checks run before the general sequence-parent check so
+    // an encrypted parent reports why it cannot scope a sequence.
+    protected::validate_encrypted_field_roles(
+        &struct_item,
+        &field_attrs,
+        &model_attrs,
+        &model_attr_tokens,
+    )?;
+    validate_sequence_parents(&struct_item, &field_attrs)?;
 
     // #231 — cross-attribute validation for `#[derived(...)]`.
     // Runs once the column set is in scope (after the computed-strip
@@ -260,6 +279,19 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         )?;
     }
 
+    // SQL in these attributes runs without the field codec, so an expression
+    // that only names a column encrypted at rest would return its
+    // ciphertext. The assertions read the storage owner's columns, which a
+    // proxy's own declaration need not list. Built while the `#[field(...)]`
+    // attributes, which the diagnostics point at, are still on the struct.
+    let sql_reference_checks = sql_reference::expand_checks(
+        &struct_item,
+        &model_attrs,
+        &field_attrs,
+        &derived_attrs,
+        &computed_attrs,
+    );
+
     // Strip the struct-level `#[derived(...)]` attributes from the
     // re-emitted struct. rustc does not recognise `derived` as a
     // helper attribute on the `#[model]` ATTRIBUTE macro (helper
@@ -312,10 +344,57 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         }
     }
 
+    // Serialization of a model that stores a field encrypted at rest is
+    // framework-owned: `#[model(serialize)]` adds the derive (with the
+    // encrypted fields skipped) to the struct before it is emitted, and
+    // without it the returned constant refuses any `Serialize` impl.
+    let serialization_check = formatting::prepare_serialization(
+        &mut struct_item,
+        &model_attrs,
+        &field_attrs,
+        &model_attr_tokens,
+    )?;
+
     // 1. Inject framework fields (`id`, `created_at`, `updated_at`) and emit
     // the `Default` impl. Returns `syn::Error` for tuple/unit structs and
     // for user fields that collide with reserved framework names.
     let expanded = inject::expand(&mut struct_item, &model_attrs)?;
+
+    // 1a. Canonical per-field storage records — built once from the
+    // post-injection struct and shared by the row decoders and every
+    // generated write path, so SQL column names, wrapper order, bind
+    // strategy and at-rest codec cannot drift between emitters.
+    let storage_fields = storage::StorageFields::build(&struct_item, &model_attrs, &field_attrs)?;
+    // `StorageModel` — the storage owner, table and per-column at-rest
+    // classification as compile-time constants. Encrypted columns encode
+    // and decode under the owner; a proxy additionally checks at compile
+    // time that it maps its parent's table and columns exactly.
+    let storage_model = storage_fields.emit_storage_model(&struct_item, &model_attrs);
+    // A model that maps a field encrypted at rest holds its plaintext in
+    // memory: reject the derives that would print or serialize it, and
+    // generate the redacting `Debug` impl in place of the derive.
+    formatting::validate_derives(&struct_item, &storage_fields)?;
+    let redacting_debug = formatting::emit_debug(&struct_item, &storage_fields);
+
+    // ModelDescriptor constant + inventory registration. Built before the
+    // other emitters because `Model::descriptor()` returns this constant: if
+    // the descriptor cannot be built (an invalid `tree_edge`, index
+    // declaration or `default_filter`), emit only the struct and that one
+    // diagnostic rather than a cascade of errors from items referencing it.
+    // `computed_attrs` is threaded through so the emitter can populate
+    // `ModelDescriptor.computed_fields` with one `ComputedFieldDescriptor`
+    // literal per parsed `#[computed]` field.
+    let descriptor =
+        match descriptor::expand(&struct_item, &model_attrs, &field_attrs, &computed_attrs) {
+            Ok(tokens) => tokens,
+            Err(err) => {
+                let error = err.to_compile_error();
+                return Ok(quote::quote! {
+                    #expanded
+                    #error
+                });
+            }
+        };
 
     // 1b. Hooks opt-in — 3. Emits the `Sealed` + `HasHooks`
     // impl pair when `#[model(hooks)]` is set; otherwise returns an
@@ -355,14 +434,14 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         crate::compose::soft_deletable::expand(&struct_item.ident, &model_attrs);
 
     // 2. FromPgRow — positional ordinal decode against the canonical projection.
-    let from_row = from_row::expand(&struct_item, &model_attrs, &field_attrs);
+    let from_row = from_row::expand(&struct_item, &storage_fields);
 
     // 2b. FromJoinedPgRow — sibling decoder that accepts a `prefix` parameter,
     // used by `QuerySet::select_related` to decode both parent (empty
     // prefix) and child (`"rel_{source_column}."`) from a single joined
     // row. Emitted for every model so `.select_related(path)` never fails
     // at compile time for lack of a decoder.
-    let from_joined_row = from_joined_row::expand(&struct_item, &model_attrs, &field_attrs);
+    let from_joined_row = from_joined_row::expand(&struct_item, &storage_fields);
 
     // 2c. shared per-field metadata for portable SQL
     // emission. Built once here so both `crud.rs` (the
@@ -385,14 +464,15 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         &struct_item,
         &model_attrs,
         &field_attrs,
+        &storage_fields,
         &portable_field_info,
     );
 
-    // 4. ModelDescriptor + inventory::submit! for migration-differ consumption.
-    // `computed_attrs` is threaded through so the emitter can
-    // populate `ModelDescriptor.computed_fields` with one
-    // `ComputedFieldDescriptor` literal per parsed `#[computed]` field.
-    let descriptor = descriptor::expand(&struct_item, &model_attrs, &field_attrs, &computed_attrs);
+    // 3a. `EventPayload` for `#[model(events)]` — the payload every outbox
+    // emitter writes. A model with a field encrypted at rest gets a
+    // column-by-column projection of its publishable columns; any other
+    // model keeps its serialized row. See `model::events`.
+    let event_payload = events::expand(&struct_item, &model_attrs, &field_attrs, &storage_fields);
 
     // 4b. Cacheable + DeltaSyncCacheable auto-emission — 2.
     // Both arms route through `sassi-codegen` so the surface stays in
@@ -402,10 +482,11 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // `model::stubs::expand` already owns the `{Model}Fields` name with
     // a different (`DjogiField<Self, V>`) accessor shape. Skipped
     // entirely for `pk = None` models — the cache surface cannot ride
-    // the `QuerySet`-driven path without a `Model` impl. See
-    // `model::cacheable` for the full rationale + the macro-path-
-    // routing contract.
-    let cacheable = cacheable::expand(&struct_item, &model_attrs, &field_attrs);
+    // the `QuerySet`-driven path without a `Model` impl — and for models
+    // that map a field encrypted at rest, whose cached rows would hold the
+    // decrypted value. See `model::cacheable` for the full rationale + the
+    // macro-path-routing contract.
+    let cacheable = cacheable::expand(&struct_item, &model_attrs, &storage_fields);
 
     // 5. {Model}Fields — root ZST with one `DjogiField<Self, V>`
     // accessor per column, plus `{Model}SqlFields` — the SQL-only
@@ -414,7 +495,12 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // metadata so `{Model}SqlFields`, `{Model}Fields`, and
     // `crud::expand`'s `__djogi_emit_field_predicate` arms agree on
     // column names and Rust types.
-    let stubs = stubs::expand(&struct_item, &model_attrs, &portable_field_info);
+    let stubs = stubs::expand(
+        &struct_item,
+        &model_attrs,
+        &storage_fields,
+        &portable_field_info,
+    );
 
     // 6. {Model}Filter — runtime struct carrying `Vec<FilterClause>` with one
     // setter per user field. Separate codegen path from `{Model}Fields`;
@@ -422,7 +508,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     let filter = filter::expand(
         &struct_item,
         &model_attrs,
-        &field_attrs,
+        &storage_fields,
         &portable_field_info,
     );
 
@@ -436,7 +522,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // associated functions (no receiver) returning `OuterRef<Self, V>`
     // instead of `FieldRef<Self, V>`. Consumed by `Subquery::new` /
     // `Exists::new` when building EXISTS / scalar-subquery predicates.
-    let outer = outer_ref::expand(&struct_item, &model_attrs);
+    let outer = outer_ref::expand(&struct_item, &model_attrs, &storage_fields);
 
     // 9. Visage structs + conversion impls. Emits `{Model}Public` / `SelfView`
     // / `Admin` / `Export` plus scalar `From<&Self>` and relation-nesting
@@ -449,7 +535,13 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // visage struct fields, alias-bearing SELECT projection
     // entries, positional FromPgRow decode arms, and From/TryFrom
     // init blocks per the spec.
-    let projections_ts = visages::expand(&struct_item, &model_attrs, &field_attrs, &derived_attrs);
+    let projections_ts = visages::expand(
+        &struct_item,
+        &model_attrs,
+        &field_attrs,
+        &derived_attrs,
+        &storage_fields,
+    );
 
     // 10. Advisory warnings — emit a `#[deprecated]` const for each field
     // that carries `outbox = "ignore"` without a matching `rationale`.
@@ -497,12 +589,17 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
 
     Ok(quote::quote! {
         #expanded
+        #storage_model
+        #sql_reference_checks
+        #redacting_debug
+        #serialization_check
         #hooks_impl
         #auditable_impl
         #soft_deletable_impl
         #from_row
         #from_joined_row
         #model_impl
+        #event_payload
         #descriptor
         #cacheable
         #stubs
@@ -593,6 +690,70 @@ fn emit_rationale_advisories(
     }
 
     ts
+}
+
+/// Validate the parent each `#[field(sequence_within = "parent")]` names.
+///
+/// The generated `create` reads the parent's key through
+/// `value.<parent>.key()` to scope the sequence counter, so the parent must
+/// be another user field of this model, spelled exactly as declared, whose
+/// type is a non-nullable `ForeignKey<T>`. Checking here reports a bad
+/// declaration at its `sequence_within` value instead of as an unrelated
+/// type error in generated code or invalid SQL.
+///
+/// `struct_item` must still hold only the user-declared fields, aligned
+/// with `field_attrs`.
+fn validate_sequence_parents(
+    struct_item: &ItemStruct,
+    field_attrs: &[attrs::FieldAttrs],
+) -> syn::Result<()> {
+    let fields: Vec<&syn::Field> = struct_item.fields.iter().collect();
+    let mut errors: Option<syn::Error> = None;
+    for (field, fa) in fields.iter().zip(field_attrs) {
+        let Some(parent) = fa.sequence_within.as_deref() else {
+            continue;
+        };
+        let parent_field = fields.iter().find(|f| {
+            f.ident
+                .as_ref()
+                .is_some_and(|i| crate::syn_util::column_name_from_ident(i) == parent)
+        });
+        let problem = match parent_field {
+            None => Some(format!(
+                "`sequence_within = \"{parent}\"` does not name a field of this model; \
+                 name the `ForeignKey<T>` field whose value scopes the sequence"
+            )),
+            Some(p) if std::ptr::eq(*p, *field) => Some(format!(
+                "`sequence_within = \"{parent}\"` names the sequence field itself; name the \
+                 `ForeignKey<T>` field whose value scopes the sequence"
+            )),
+            Some(p) => match attrs::detect_relation(&p.ty) {
+                Some(attrs::RelationInfo {
+                    kind: attrs::RelationKind::ForeignKey,
+                    nullable: false,
+                    ..
+                }) => None,
+                _ => Some(format!(
+                    "`sequence_within = \"{parent}\"` must name a non-nullable `ForeignKey<T>` \
+                     field; the sequence is scoped by that field's key"
+                )),
+            },
+        };
+        if let Some(message) = problem {
+            let error = match protected::field_attr_key(field, "sequence_within") {
+                Some(meta) => syn::Error::new_spanned(meta, message),
+                None => syn::Error::new_spanned(field, message),
+            };
+            match &mut errors {
+                Some(all) => all.combine(error),
+                None => errors = Some(error),
+            }
+        }
+    }
+    match errors {
+        Some(errors) => Err(errors),
+        None => Ok(()),
+    }
 }
 
 /// Validate `#[field(version)]` annotations across all user fields.

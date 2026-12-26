@@ -43,16 +43,28 @@
 //! "block_on called from async context" panic that a Drop impl would face
 //! inside a running Tokio runtime.
 //! # Usage
-//! This module is always compiled (it depends only on crates that are already
-//! in the djogi runtime dep-graph: tokio-postgres, heeranjid, uuid). Only call
-//! its functions from test code — the runtime overhead of importing this module
-//! in production is negligible, but its entry points are meaningless outside
-//! tests. The HMAC installer helper below is additionally gated on
-//! `hmac-codec` and is `unsafe` because it mutates process-global
-//! environment state; callers must ensure no concurrent environment
-//! reads or writes occur process-wide while it runs (or otherwise satisfy
-//! the platform-specific stronger requirement). A mutex for only
-//! `DJOGI_PRESENTATION_HMAC_KEY` is not sufficient by itself.
+//! The per-test-database lifecycle (`setup_test_db`, `sync_models`,
+//! `teardown_test_db`, …) is always compiled, because `#[djogi_test]`
+//! expands to calls into it in any test target (it depends only on crates
+//! already in the djogi runtime dep-graph: tokio-postgres, heeranjid, uuid).
+//! Only call its functions from test code — its entry points are
+//! meaningless outside tests.
+//!
+//! The helpers that read or write arbitrary tables, install schema fixtures
+//! or keys, or read stored ciphertext and outbox payloads —
+//! `stored_ciphertext_for_test`, `outbox_rows_for_test` /
+//! `OutboxRowForTest`, `insert_outbox_row_for_test` /
+//! `OutboxSeedForTest`, `clear_outbox_for_test`,
+//! `install_accounts_balance_increment_trigger_for_test` and
+//! `install_presentation_hmac_key_for_testing` — exist only when the
+//! `testing` feature is enabled (or under `cfg(test)`), so a production
+//! build cannot reach them; `#[doc(hidden)]` alone would leave them
+//! callable. The HMAC installer is additionally gated on `hmac-codec` and is
+//! `unsafe` because it mutates process-global environment state; callers
+//! must ensure no concurrent environment reads or writes occur process-wide
+//! while it runs (or otherwise satisfy the platform-specific stronger
+//! requirement). A mutex for only `DJOGI_PRESENTATION_HMAC_KEY` is not
+//! sufficient by itself.
 
 #![allow(clippy::disallowed_methods)]
 
@@ -139,15 +151,15 @@ pub enum DerivedParityError {
 ///    for [`E_DJG_VDF_016`] surfaces at the impl block, not at the
 ///    inner `!=` site).
 ///    [E_DJG_VDF_016]: https://github.com/tarunvir/djogi/blob/main/docs/spec/visage-derived-fields.md#error-taxonomy
-/// # Seal
-/// `DerivedParity` is **sealed** — only macro-emitted visages may
-/// satisfy it. Adopter crates cannot implement the trait directly
-/// because the seal supertrait `__private::DerivedParitySealed`
-/// lives in a `#[doc(hidden)]` module. The seal exists for the same
+/// # Marker supertrait
+/// Macro-emitted visages implement `DerivedParity`. Its supertrait
+/// `__private::DerivedParitySealed` lives in a `#[doc(hidden)]`
+/// module that generated code names, so it keeps an accidental impl
+/// from compiling but is not a visibility boundary: the trait promise
+/// is "this is a macro-emitted projection-aware parity check," and a
+/// hand-written impl is outside the supported surface, for the same
 /// reason as [`DjogiVisage`](crate::DjogiVisage)'s
-/// `DjogiVisageOf<Self::Model>` supertrait: the trait promise is
-/// "this is a macro-emitted projection-aware parity check," and a
-/// hand-written impl would defeat the contract.
+/// `DjogiVisageOf<Self::Model>` supertrait.
 /// # Sync surface
 /// `DerivedParity` is intentionally **synchronous** — the
 /// comparison itself is in-memory. The async convenience that
@@ -1001,7 +1013,7 @@ pub async fn cleanup_orphaned_test_databases(admin_url: &str) -> Result<Vec<Stri
             Err(e) => {
                 eprintln!(
                     "[djogi_test] WARNING: failed to drop orphaned test database \
-                     \"{datname}\": {e}"
+                     {datname:?}: {e}"
                 );
             }
         }
@@ -1179,6 +1191,7 @@ pub async fn sync_models(
 /// setup rather than typed Djogi behavior. Keeping the raw DDL inside the
 /// framework test harness avoids reopening raw SQL escape hatches in ordinary
 /// integration tests.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn install_accounts_balance_increment_trigger_for_test(
     ctx: &mut DjogiContext,
@@ -1223,7 +1236,7 @@ pub async fn install_accounts_balance_increment_trigger_for_test(
 /// a mutex for only `DJOGI_PRESENTATION_HMAC_KEY` is not sufficient by
 /// itself. In a lib-test context, a caller annotated with
 /// `#[serial_test::serial]` (default key) satisfies this requirement.
-#[cfg(feature = "hmac-codec")]
+#[cfg(all(feature = "hmac-codec", any(test, feature = "testing")))]
 #[doc(hidden)]
 pub unsafe fn install_presentation_hmac_key_for_testing(key: &str) {
     // SAFETY: caller has ensured the process-wide env-mutation invariant
@@ -1236,12 +1249,68 @@ pub unsafe fn install_presentation_hmac_key_for_testing(key: &str) {
         .expect("install_presentation_hmac_key_for_testing: key validation failed");
 }
 
+/// Read the bytes Postgres stores for one encrypted-at-rest column of one
+/// row, without decoding them — for tests that verify a column holds
+/// ciphertext.
+///
+/// `column` must be a column of `M` declared with an at-rest codec
+/// (`#[field(protected(codec = "..."))]`); plain columns are read through
+/// the model itself. The function issues one `SELECT` of that column for
+/// the row whose primary key is `id` and returns its value, `None` for SQL
+/// `NULL`. It writes nothing: tests inspect ciphertext through this
+/// read-only path instead of declaring a second model that maps the
+/// encrypted column as plain bytes, which `#[model]` rejects because such a
+/// model could also write arbitrary bytes into the column.
+///
+/// # Errors
+///
+/// - [`DjogiError::Validation`] when `column` is not an encrypted-at-rest
+///   column of `M`.
+/// - [`DjogiError::NotFound`] when no row of `M` has primary key `id`.
+/// - [`DjogiError::Decode`] when the stored value is not `BYTEA`.
+/// - Database errors from the `SELECT`.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub async fn stored_ciphertext_for_test<M: crate::model::Model>(
+    ctx: &mut DjogiContext,
+    id: &M::Pk,
+    column: &str,
+) -> Result<Option<Vec<u8>>, DjogiError> {
+    let descriptor = M::descriptor();
+    let field = descriptor
+        .fields
+        .iter()
+        .find(|f| f.name == column && f.protected.and_then(|p| p.codec).is_some())
+        .ok_or_else(|| {
+            DjogiError::Validation(format!(
+                "`{column}` is not an encrypted-at-rest column of `{}`",
+                descriptor.type_name
+            ))
+        })?;
+    // Both identifiers come from the macro-validated descriptor, never from
+    // the caller's string: `field.name` is the matched descriptor entry.
+    let sql = format!(
+        "SELECT {} FROM {} WHERE id = $1",
+        field.name,
+        M::table_name()
+    );
+    let rows = ctx
+        .raw_rows(&sql, &[id as &(dyn tokio_postgres::types::ToSql + Sync)])
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| DjogiError::not_found(M::table_name()))?;
+    row.try_get::<_, Option<Vec<u8>>>(0)
+        .map_err(|e| crate::pg::decode::decode_failure(field.name, &e))
+}
+
 /// Minimal outbox row shape used by integration tests.
 /// Runtime outbox tables are framework-owned tables, not ordinary
 /// `#[model]` tables: they carry `id` and `created_at`, but intentionally do
 /// not carry the usual `updated_at` framework column. Tests that need to
 /// inspect outbox rows should use this helper shape instead of declaring a
 /// fake model for `{table}_outbox`.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct OutboxRowForTest {
@@ -1255,8 +1324,35 @@ pub struct OutboxRowForTest {
     pub payload: serde_json::Value,
     /// Worker state, usually `pending` immediately after emission.
     pub state: String,
+    /// Event-payload version the writer recorded.
+    pub payload_version: i16,
+    /// The reason the worker recorded for the last failed publish, if any.
+    pub failed_reason: Option<String>,
 }
 
+/// One outbox row as [`insert_outbox_row_for_test`] seeds it — typically
+/// a row an earlier release, or an older relay, would have left behind.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub struct OutboxSeedForTest<'a> {
+    /// Source-row primary key, bound as the outbox table's `row_id` type.
+    pub row_id: &'a (dyn tokio_postgres::types::ToSql + Sync),
+    /// `create`, `save` or `delete`.
+    pub action: &'a str,
+    /// The stored payload.
+    pub payload: serde_json::Value,
+    /// Worker state: `pending`, `processing`, `published`, `failed` or
+    /// `quarantined`.
+    pub state: &'a str,
+    /// Event-payload version; `0` for a row that predates versions.
+    pub payload_version: i16,
+    /// Retryable failures recorded so far.
+    pub retry_count: i32,
+    /// Lease expiry (`processing`) or next-attempt time (retried `pending`).
+    pub leased_until: Option<time::OffsetDateTime>,
+}
+
+#[cfg(any(test, feature = "testing"))]
 fn validate_outbox_table_for_test(table: &str) -> Result<(), DjogiError> {
     crate::ident::check_user_supplied_ident(table, false).map_err(|error| {
         DjogiError::Db(DbError::other(format!(
@@ -1266,6 +1362,7 @@ fn validate_outbox_table_for_test(table: &str) -> Result<(), DjogiError> {
 }
 
 /// Read all rows from a framework-owned outbox table for integration tests.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn outbox_rows_for_test(
     ctx: &mut DjogiContext,
@@ -1273,7 +1370,7 @@ pub async fn outbox_rows_for_test(
 ) -> Result<Vec<OutboxRowForTest>, DjogiError> {
     validate_outbox_table_for_test(table)?;
     let sql = format!(
-        "SELECT id, row_id::text, action, payload, state \
+        "SELECT id, row_id::text, action, payload, state, payload_version, failed_reason \
          FROM {table} \
          ORDER BY created_at, id"
     );
@@ -1301,6 +1398,14 @@ pub async fn outbox_rows_for_test(
         let state = row
             .try_get(4)
             .map_err(|e| DjogiError::Db(DbError::other(format!("outbox state decode: {e}"))))?;
+        let payload_version = row.try_get(5).map_err(|e| {
+            DjogiError::Db(DbError::other(format!(
+                "outbox payload_version decode: {e}"
+            )))
+        })?;
+        let failed_reason = row.try_get(6).map_err(|e| {
+            DjogiError::Db(DbError::other(format!("outbox failed_reason decode: {e}")))
+        })?;
 
         out.push(OutboxRowForTest {
             id,
@@ -1308,13 +1413,69 @@ pub async fn outbox_rows_for_test(
             action,
             payload,
             state,
+            payload_version,
+            failed_reason,
         });
     }
 
     Ok(out)
 }
 
+/// Insert one row into the outbox of `M` — the events model that owns its
+/// table — exactly as `seed` describes it, returning its id: for tests that
+/// need rows no current writer produces, such as a payload without the
+/// current payload version or a row an older relay left mid-lease.
+///
+/// # Errors
+/// [`DjogiError::Validation`] before any SQL when `M` is a proxy (its
+/// table's outbox belongs to the storage owner) or declares no events; a
+/// database error when the insert fails.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub async fn insert_outbox_row_for_test<M: crate::model::Model>(
+    ctx: &mut DjogiContext,
+    seed: OutboxSeedForTest<'_>,
+) -> Result<crate::types::HeerId, DjogiError> {
+    let table = crate::outbox::events_owner_outbox_table(
+        "insert_outbox_row_for_test",
+        M::descriptor(),
+        &M::__djogi_table_storage(),
+    )?;
+    validate_outbox_table_for_test(&table)?;
+    let sql = format!(
+        "INSERT INTO {table} \
+         (row_id, action, payload, state, payload_version, retry_count, leased_until) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id"
+    );
+    let rows = ctx
+        .raw_rows(
+            &sql,
+            &[
+                seed.row_id,
+                &seed.action,
+                &seed.payload,
+                &seed.state,
+                &seed.payload_version,
+                &seed.retry_count,
+                &seed.leased_until,
+            ],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| DjogiError::Db(DbError::other("outbox seed returned no id")))?;
+    let id_raw: i64 = row
+        .try_get(0)
+        .map_err(|e| DjogiError::Db(DbError::other(format!("outbox id decode: {e}"))))?;
+    crate::types::HeerId::from_i64(id_raw).map_err(|e| {
+        DjogiError::Db(DbError::other(format!(
+            "outbox id is not a valid HeerId {id_raw}: {e}"
+        )))
+    })
+}
+
 /// Delete all rows from a framework-owned outbox table for integration tests.
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub async fn clear_outbox_for_test(ctx: &mut DjogiContext, table: &str) -> Result<(), DjogiError> {
     validate_outbox_table_for_test(table)?;
@@ -2091,7 +2252,8 @@ mod tests {
         .expect("admin URL with userinfo accepted");
         assert!(
             !url.contains("admin:secret"),
-            "previous userinfo must be stripped; got: {url}",
+            "previous userinfo must be stripped; got: {}",
+            url.replace("admin:secret", "<userinfo>"),
         );
         assert!(
             url.contains(&format!(

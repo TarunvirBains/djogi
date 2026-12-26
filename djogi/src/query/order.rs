@@ -74,7 +74,9 @@ pub enum NullsOrder {
 /// `OrderExpr` was `Copy` before . The `SpatialDistance` variant stores a
 /// `GeoPoint`, which is `Clone` but not `Copy`. `Copy` is therefore not derived
 /// on the enum — callers that need a second handle should `.clone()` explicitly.
-#[derive(Debug, Clone)]
+/// `Debug` omits the distance reference point: a location is a query
+/// value.
+#[derive(Clone)]
 pub enum OrderExpr {
     /// Standard column ordering: `<column> [ASC|DESC] [NULLS FIRST|LAST]`.
     /// Produced by [`FieldRef::asc`] / [`FieldRef::desc`] and the fluent
@@ -114,6 +116,33 @@ pub enum OrderExpr {
         /// Captured at construction time from `Model::pk_column()`.
         pk_column: &'static str,
     },
+}
+
+impl std::fmt::Debug for OrderExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OrderExpr::Column {
+                column,
+                direction,
+                nulls,
+            } => f
+                .debug_struct("Column")
+                .field("column", column)
+                .field("direction", direction)
+                .field("nulls", nulls)
+                .finish(),
+            #[cfg(feature = "spatial")]
+            OrderExpr::SpatialDistance {
+                field_column,
+                pk_column,
+                ..
+            } => f
+                .debug_struct("SpatialDistance")
+                .field("field_column", field_column)
+                .field("pk_column", pk_column)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl OrderExpr {
@@ -168,11 +197,7 @@ impl OrderExpr {
                 direction,
                 nulls,
             } => {
-                if let Some(table) = table_qualifier {
-                    acc.push_sql(table);
-                    acc.push_sql(".");
-                }
-                acc.push_sql(column);
+                crate::query::portable::push_qualified_column(acc, table_qualifier, column);
                 match direction {
                     Direction::Asc => acc.push_sql(" ASC"),
                     Direction::Desc => acc.push_sql(" DESC"),
@@ -192,11 +217,7 @@ impl OrderExpr {
             } => {
                 // First term: ST_Distance(col, ST_Point($lon, $lat)::geography) ASC
                 acc.push_sql("ST_Distance(");
-                if let Some(table) = table_qualifier {
-                    acc.push_sql(table);
-                    acc.push_sql(".");
-                }
-                acc.push_sql(field_column);
+                crate::query::portable::push_qualified_column(acc, table_qualifier, field_column);
                 acc.push_sql(", ST_Point(");
                 acc.push_bind(center.lon);
                 acc.push_sql(", ");
@@ -204,11 +225,7 @@ impl OrderExpr {
                 acc.push_sql(")::geography) ASC");
                 // Second term: pk_col ASC — deterministic tiebreak.
                 acc.push_sql(", ");
-                if let Some(table) = table_qualifier {
-                    acc.push_sql(table);
-                    acc.push_sql(".");
-                }
-                acc.push_sql(pk_column);
+                crate::query::portable::push_qualified_column(acc, table_qualifier, pk_column);
                 acc.push_sql(" ASC");
             }
         }
@@ -286,11 +303,17 @@ impl OrderExpr {
     /// the [`crate::query::Condition::__from_raw_sql_fragment`] pattern
     /// from the same task.
     /// Not part of the user-facing API. The macro never quotes the
-    /// `column` argument at the call site, but `#[model(default_order)]`
-    /// only accepts a parsed `syn::Ident` (validated against the
+    /// `column` argument at the call site; `#[model(default_order)]` only
+    /// accepts a parsed `syn::Ident` (validated against the
     /// unquoted-identifier byte grammar in
-    /// `model::proxy::parse_default_order_list`), so an out-of-grammar
-    /// column name cannot reach this constructor.
+    /// `model::proxy::parse_default_order_list`), and this constructor
+    /// checks the same grammar itself, so no other caller can emit SQL text
+    /// as an ordering key.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `column` is not a plain identifier, exactly as the
+    /// generated field handles do (see [`crate::ident::assert_plain_ident`]).
     #[doc(hidden)]
     #[must_use]
     pub fn __from_macro_column(
@@ -298,6 +321,7 @@ impl OrderExpr {
         direction: Direction,
         nulls: NullsOrder,
     ) -> Self {
+        crate::ident::assert_plain_ident(column, "order column");
         OrderExpr::Column {
             column,
             direction,

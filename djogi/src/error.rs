@@ -82,10 +82,32 @@ fn field_codec_startup_error_summary(errors: &[crate::field_codec::CodecStartupE
 /// errors such as "commit called on a pool-backed context". Keeping that shape
 /// behind `DbError` avoids exposing `tokio_postgres` directly in the public
 /// enum while preserving the old generic database-error behavior.
-#[derive(Debug)]
+///
+/// # What `Display` and `Debug` show
+///
+/// A server error formats as its severity, its SQLSTATE and the name of the
+/// SQLSTATE's class — `ERROR 23505 (integrity constraint violation)` — and
+/// nothing the server sent as text: not the primary message, `DETAIL`,
+/// `HINT` or context, and not the constraint, table or column it names.
+/// Any of those can carry row values (`Key (email)=(…) already exists`),
+/// and a PL/pgSQL `RAISE` sets each of them to any text under any SQLSTATE,
+/// so no class is safe to print. A SQLSTATE whose class PostgreSQL does not
+/// document (`U0001` from a custom `RAISE`) prints without a class name.
+///
+/// A driver error that is not a server error formats as the driver's own
+/// description of the operation (`error serializing parameter 0`) and a
+/// fixed description of the cause — a type mismatch, an unexpected NULL,
+/// the kind of an I/O failure, or a value that could not be converted —
+/// never the cause's text: an encoder or decoder can return an error whose
+/// message, or whose "type name", is the value it rejected. `Debug` shows
+/// the same fields as `Display`.
+///
+/// The driver error is not exposed as an error source either, so an error
+/// reporter walking the chain cannot reach that text. Code that needs it
+/// reads it deliberately through [`DbError::message`], [`DbError::detail`],
+/// [`DbError::constraint`], [`DbError::table`] and [`DbError::column`].
 pub struct DbError(DbErrorKind);
 
-#[derive(Debug)]
 enum DbErrorKind {
     Pg(tokio_postgres::Error),
     Message(Box<str>),
@@ -113,16 +135,69 @@ impl DbError {
         }
     }
 
-    /// Return the most useful human-readable message for this database error.
+    /// The server's severity (`ERROR`, `FATAL`, …), for a database error,
+    /// as the server sent it (possibly localized).
+    pub fn severity(&self) -> Option<&str> {
+        self.db().map(|db| db.severity())
+    }
+
+    /// The constraint a database error names, if any (a unique, foreign
+    /// key, check or exclusion constraint).
+    ///
+    /// Read deliberately: the server reports the name, and a PL/pgSQL
+    /// `RAISE ... USING CONSTRAINT = ...` sets it to any text, so it is
+    /// never part of `Display` or `Debug`.
+    pub fn constraint(&self) -> Option<&str> {
+        self.db().and_then(|db| db.constraint())
+    }
+
+    /// The table a database error names, if any.
+    ///
+    /// Read deliberately, like [`DbError::constraint`]: a `RAISE` can set
+    /// it to any text.
+    pub fn table(&self) -> Option<&str> {
+        self.db().and_then(|db| db.table())
+    }
+
+    /// The column a database error names, if any.
+    ///
+    /// Read deliberately, like [`DbError::constraint`]: a `RAISE` can set
+    /// it to any text.
+    pub fn column(&self) -> Option<&str> {
+        self.db().and_then(|db| db.column())
+    }
+
+    /// The server's primary message, the driver's description of a driver
+    /// error with its cause's full text, or the framework message.
+    ///
+    /// Read deliberately: a server message can quote input or row values
+    /// (and a PL/pgSQL `RAISE` writes any text there), and a cause's text
+    /// comes from the encoder or decoder that failed and can quote the
+    /// value it rejected — which is why `Display` omits both.
     pub fn message(&self) -> Cow<'_, str> {
         match &self.0 {
             DbErrorKind::Pg(error) => error
                 .as_db_error()
                 .map(|db| Cow::Borrowed(db.message()))
-                .unwrap_or_else(|| Cow::Owned(error.to_string())),
+                .unwrap_or_else(|| Cow::Owned(driver_message(error))),
             DbErrorKind::Message(message) => Cow::Borrowed(message),
             #[cfg(test)]
             DbErrorKind::SyntheticDb { message, .. } => Cow::Borrowed(message),
+        }
+    }
+
+    /// The server's `DETAIL` line, if any.
+    ///
+    /// Read deliberately: it routinely quotes row values (`Key (email)=(…)
+    /// already exists`), so it is never part of `Display` or `Debug`.
+    pub fn detail(&self) -> Option<&str> {
+        self.db().and_then(|db| db.detail())
+    }
+
+    fn db(&self) -> Option<&tokio_postgres::error::DbError> {
+        match &self.0 {
+            DbErrorKind::Pg(error) => error.as_db_error(),
+            _ => None,
         }
     }
 
@@ -135,31 +210,266 @@ impl DbError {
     }
 }
 
+/// The SQLSTATE classes PostgreSQL 18 and 19 define (their
+/// `errcodes.txt`, from which Appendix A, "PostgreSQL Error Codes", is
+/// built), sorted by their two-byte class code for
+/// [`sqlstate_class_name`]'s binary search. A code of any other class
+/// formats without a class name.
+const SQLSTATE_CLASSES: &[(&[u8; 2], &str)] = &[
+    (b"00", "successful completion"),
+    (b"01", "warning"),
+    (b"02", "no data"),
+    (b"03", "SQL statement not yet complete"),
+    (b"08", "connection exception"),
+    (b"09", "triggered action exception"),
+    (b"0A", "feature not supported"),
+    (b"0B", "invalid transaction initiation"),
+    (b"0F", "locator exception"),
+    (b"0L", "invalid grantor"),
+    (b"0P", "invalid role specification"),
+    (b"0Z", "diagnostics exception"),
+    (b"10", "XQuery error"),
+    (b"20", "case not found"),
+    (b"21", "cardinality violation"),
+    (b"22", "data exception"),
+    (b"23", "integrity constraint violation"),
+    (b"24", "invalid cursor state"),
+    (b"25", "invalid transaction state"),
+    (b"26", "invalid SQL statement name"),
+    (b"27", "triggered data change violation"),
+    (b"28", "invalid authorization specification"),
+    (b"2B", "dependent privilege descriptors still exist"),
+    (b"2D", "invalid transaction termination"),
+    (b"2F", "SQL routine exception"),
+    (b"34", "invalid cursor name"),
+    (b"38", "external routine exception"),
+    (b"39", "external routine invocation exception"),
+    (b"3B", "savepoint exception"),
+    (b"3D", "invalid catalog name"),
+    (b"3F", "invalid schema name"),
+    (b"40", "transaction rollback"),
+    (b"42", "syntax error or access rule violation"),
+    (b"44", "WITH CHECK OPTION violation"),
+    (b"53", "insufficient resources"),
+    (b"54", "program limit exceeded"),
+    (b"55", "object not in prerequisite state"),
+    (b"57", "operator intervention"),
+    (b"58", "system error"),
+    (b"F0", "configuration file error"),
+    (b"HV", "foreign data wrapper error"),
+    (b"P0", "PL/pgSQL error"),
+    (b"XX", "internal error"),
+];
+
+/// The name of `code`'s SQLSTATE class, read from its first two bytes, or
+/// `None` for a class PostgreSQL does not document or a code shorter than
+/// two bytes.
+fn sqlstate_class_name(code: &str) -> Option<&'static str> {
+    let class = code.as_bytes().get(..2)?;
+    let index = SQLSTATE_CLASSES
+        .binary_search_by(|(key, _)| key.as_slice().cmp(class))
+        .ok()?;
+    SQLSTATE_CLASSES.get(index).map(|(_, name)| *name)
+}
+
+/// Write a server error as `Display` shows it: the non-localized severity
+/// when the server sent one, the SQLSTATE, and the class name when the
+/// class is documented.
+fn fmt_server(
+    f: &mut std::fmt::Formatter<'_>,
+    severity: Option<tokio_postgres::error::Severity>,
+    code: &str,
+) -> std::fmt::Result {
+    if let Some(severity) = severity {
+        write!(f, "{severity} ")?;
+    }
+    f.write_str(code)?;
+    if let Some(class) = sqlstate_class_name(code) {
+        write!(f, " ({class})")?;
+    }
+    Ok(())
+}
+
+/// The driver's description of a driver error that is not a server error
+/// — its own text names the operation and never the cause — followed by a
+/// fixed description of the cause.
+///
+/// No cause text is formatted. An encoder or decoder chooses its error's
+/// message, a `WrongType`'s "type name" included (`postgres_types::Type`
+/// and `WrongType` can be built with any name), and an I/O error's text
+/// too (`io::Error::from_raw_os_error` lets it pick the operating-system
+/// message), so each cause is described by its class: a type mismatch, an
+/// unexpected NULL, the I/O error's kind, or a value that could not be
+/// converted.
+fn driver_description(
+    operation: &str,
+    cause: Option<&(dyn std::error::Error + 'static)>,
+) -> String {
+    let Some(cause) = cause else {
+        return operation.to_owned();
+    };
+    if cause.downcast_ref::<postgres_types::WrongType>().is_some() {
+        format!("{operation}: the Rust and PostgreSQL types do not match")
+    } else if cause.downcast_ref::<postgres_types::WasNull>().is_some() {
+        format!("{operation}: unexpected NULL")
+    } else if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+        format!("{operation}: {}", io.kind())
+    } else {
+        format!("{operation}: the value could not be converted")
+    }
+}
+
+/// [`driver_description`] of `error`, or `connection closed`.
+fn driver_summary(error: &tokio_postgres::Error) -> String {
+    use std::error::Error as _;
+    if error.is_closed() {
+        return "connection closed".to_owned();
+    }
+    driver_description(&error.to_string(), error.source())
+}
+
+/// The driver's description of `error` and its cause's full text, for
+/// [`DbError::message`].
+fn driver_message(error: &tokio_postgres::Error) -> String {
+    use std::error::Error as _;
+    match error.source() {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
+    }
+}
+
 impl std::fmt::Display for DbError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0 {
-            DbErrorKind::Pg(error) => write!(f, "{error}"),
+            DbErrorKind::Pg(error) => match error.as_db_error() {
+                Some(db) => fmt_server(f, db.parsed_severity(), db.code().code()),
+                None => f.write_str(&driver_summary(error)),
+            },
             DbErrorKind::Message(message) => write!(f, "{message}"),
             #[cfg(test)]
-            DbErrorKind::SyntheticDb { message, .. } => write!(f, "{message}"),
+            DbErrorKind::SyntheticDb { code, .. } => {
+                fmt_server(f, Some(tokio_postgres::error::Severity::Error), code.code())
+            }
         }
     }
 }
 
-impl std::error::Error for DbError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl std::fmt::Debug for DbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("DbError");
         match &self.0 {
-            DbErrorKind::Pg(error) => Some(error),
-            DbErrorKind::Message(_) => None,
+            DbErrorKind::Pg(error) => match error.as_db_error() {
+                Some(db) => {
+                    let code = db.code().code();
+                    debug
+                        .field("sqlstate", &code)
+                        .field("severity", &db.parsed_severity())
+                        .field("class", &sqlstate_class_name(code));
+                }
+                None => {
+                    debug.field("driver", &driver_summary(error));
+                }
+            },
+            DbErrorKind::Message(message) => {
+                debug.field("message", message);
+            }
             #[cfg(test)]
-            DbErrorKind::SyntheticDb { .. } => None,
+            DbErrorKind::SyntheticDb { code, .. } => {
+                debug
+                    .field("sqlstate", &code.code())
+                    .field("severity", &Some(tokio_postgres::error::Severity::Error))
+                    .field("class", &sqlstate_class_name(code.code()));
+            }
         }
+        debug.finish_non_exhaustive()
     }
 }
+
+/// No source: the driver error carries the server's `DETAIL` and context,
+/// which can quote row values.
+impl std::error::Error for DbError {}
 
 impl From<tokio_postgres::Error> for DbError {
     fn from(error: tokio_postgres::Error) -> Self {
         Self(DbErrorKind::Pg(error))
+    }
+}
+
+/// A JSON serialization or parsing failure, described by category and
+/// position only. A `serde_json` message can quote the value being
+/// processed — or a serializer's own error text, which can embed anything —
+/// so the message is not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonError {
+    category: JsonErrorCategory,
+    line: usize,
+    column: usize,
+}
+
+/// The kind of a [`JsonError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JsonErrorCategory {
+    /// Reading or writing the underlying stream failed.
+    Io,
+    /// The input is not syntactically valid JSON.
+    Syntax,
+    /// The JSON or Rust value does not match the expected shape, or a
+    /// `Serialize` / `Deserialize` implementation returned an error.
+    Data,
+    /// The input ended early.
+    Eof,
+}
+
+impl JsonError {
+    /// The failure's category.
+    pub fn category(&self) -> JsonErrorCategory {
+        self.category
+    }
+
+    /// One-based line and column of a parse failure; `(0, 0)` for a
+    /// serialization failure, which has no input position.
+    pub fn position(&self) -> (usize, usize) {
+        (self.line, self.column)
+    }
+}
+
+impl std::fmt::Display for JsonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let category = match self.category {
+            JsonErrorCategory::Io => "I/O",
+            JsonErrorCategory::Syntax => "syntax",
+            JsonErrorCategory::Data => "data",
+            JsonErrorCategory::Eof => "unexpected end of input",
+        };
+        if self.line == 0 {
+            write!(f, "{category} error")
+        } else {
+            write!(
+                f,
+                "{category} error at line {} column {}",
+                self.line, self.column
+            )
+        }
+    }
+}
+
+impl std::error::Error for JsonError {}
+
+impl From<serde_json::Error> for JsonError {
+    fn from(error: serde_json::Error) -> Self {
+        use serde_json::error::Category;
+        let category = match error.classify() {
+            Category::Io => JsonErrorCategory::Io,
+            Category::Syntax => JsonErrorCategory::Syntax,
+            Category::Data => JsonErrorCategory::Data,
+            Category::Eof => JsonErrorCategory::Eof,
+        };
+        Self {
+            category,
+            line: error.line(),
+            column: error.column(),
+        }
     }
 }
 
@@ -341,13 +651,13 @@ pub enum DjogiError {
     },
 
     /// JSON serialization / deserialization failed. Raised by the
-    /// Task 6 transactional-outbox emitter when `serde_json::to_value`
-    /// cannot lower a model row into a JSON document — typically because
-    /// a user field's `Serialize` impl returned an error. Wraps the
-    /// `serde_json::Error` verbatim so the caller can inspect the
-    /// underlying failure.
+    /// transactional-outbox emitter when `serde_json::to_value` cannot lower
+    /// a model row into a JSON document — typically because a user field's
+    /// `Serialize` impl returned an error. Carries the failure's category
+    /// and position, not the `serde_json` message, which can quote the
+    /// value being serialized.
     #[error("JSON serialization error: {0}")]
-    Serde(#[from] serde_json::Error),
+    Serde(JsonError),
 
     /// Visage projection failure — raised when a `TryFrom<&Model>` impl on
     /// a generated visage cannot convert the row.
@@ -701,7 +1011,17 @@ pub enum DjogiError {
     /// Retrying the same closure cannot turn an unknown field into a
     /// known one.
     #[error("predicate cannot be lowered to SQL: {0}")]
-    Predicate(#[from] crate::query::PortablePredicateError),
+    Predicate(crate::query::PortablePredicateError),
+
+    /// A query used a column encrypted at rest as a value operand, or named
+    /// a column whose at-rest classification could not be established.
+    /// Raised before any SQL is built, tenant set, or row touched; the
+    /// error names the model, table, column and how the query used it,
+    /// never a bound value. See [`crate::query::protected`].
+    /// Classified as **terminal** by [`DjogiError::is_transient`] — the
+    /// query itself must change.
+    #[error("{0}")]
+    ProtectedOperand(#[from] crate::query::ProtectedOperandError),
 
     /// A [`SetOpQuerySet`](crate::query::SetOpQuerySet) arm carried
     /// state that cannot ride through a Postgres set-operation
@@ -1167,9 +1487,78 @@ pub enum DjogiError {
     #[non_exhaustive]
     FieldCodecStartup(Vec<crate::field_codec::CodecStartupError>),
 
+    /// The registered models disagree about storage identity — two distinct
+    /// models share a Rust type name, or a proxy's parent, table, or
+    /// columns do not match its storage owner. Raised when a
+    /// [`DjogiPool`](crate::DjogiPool) is built, before any model operation
+    /// can read or write data under an ambiguous identity. See
+    /// [`crate::storage_identity`].
+    /// Classified as **terminal** — the model declarations must change.
+    #[error("model storage identity validation failed: {0}")]
+    StorageIdentity(#[from] crate::storage_identity::StorageIdentityError),
+
+    /// A set-based write would change rows of a `#[model(events)]` model
+    /// without building their outbox events.
+    ///
+    /// `INSERT ... SELECT` (`QuerySet::insert_into`), `MERGE`
+    /// (`QuerySet::merge_into`) and closure-table materialization
+    /// (`Model::materialize_closure`) compute the rows they write inside the
+    /// database and return no snapshot an event can be built from, so they
+    /// refuse a target model that publishes events — before any SQL, tenant
+    /// statement or empty-input short-circuit. Write those rows through the
+    /// model's own write methods (`create`, `bulk_create`, `bulk_upsert`,
+    /// `save`, queryset `update` / `delete`), which publish one event per
+    /// changed row.
+    ///
+    /// Classified as **terminal** — the statement must change.
+    #[error(
+        "{operation} cannot write rows of `{model}`: the model publishes outbox events and \
+         this statement returns no row to build them from; write the rows through the \
+         model's own write methods"
+    )]
+    #[non_exhaustive]
+    EventWriteUnsupported {
+        /// Rust type name of the events model the statement targets.
+        model: &'static str,
+        /// The refused operation, such as `INSERT ... SELECT`.
+        operation: &'static str,
+    },
+
+    /// A write through a proxy model would change rows of a table whose
+    /// storage owner publishes outbox events (`#[model(events)]`).
+    ///
+    /// Event policy belongs to the table's storage owner — the root model
+    /// of the proxy chain — because the outbox belongs to the table. Every
+    /// write of the owner publishes an event built from the owner's whole
+    /// row; a proxy maps its own subset of the columns, so it cannot build
+    /// that event, and writing without one would leave the change
+    /// unpublished. Every write method of such a proxy and the queryset
+    /// `update` / `delete` terminals on it refuse — before any SQL, tenant
+    /// statement or empty-input short-circuit. Write the rows through the
+    /// storage owner.
+    ///
+    /// Classified as **terminal** — the call must change.
+    #[error(
+        "{operation} cannot write rows through proxy `{proxy}`: its table's storage owner \
+         `{owner}` publishes outbox events, which a proxy cannot build — write the rows \
+         through `{owner}`"
+    )]
+    #[non_exhaustive]
+    ProxyEventWrite {
+        /// Rust type name of the proxy the write was called on.
+        proxy: &'static str,
+        /// Rust type name of the table's storage owner.
+        owner: &'static str,
+        /// The refused operation, such as `save` or `queryset update`.
+        operation: &'static str,
+    },
+
     /// Field codec encode failed during CRUD write.
     /// Carries the model, field, and codec ID so operators can identify which
     /// protected field failed from log output. Terminal — not retryable.
+    /// `error` is the codec's own message, which describes the failure
+    /// structurally (lengths, key indices, codec IDs) and never contains
+    /// plaintext, ciphertext or key material.
     #[cfg(feature = "aes-codec")]
     #[error("field codec encode error on `{model}`.{field} (codec={codec_id}): {error}")]
     #[non_exhaustive]
@@ -1183,6 +1572,9 @@ pub enum DjogiError {
     /// Field codec decode failed during CRUD read.
     /// Carries the model, field, and codec ID so operators can identify which
     /// protected field failed from log output. Terminal — not retryable.
+    /// `error` is the codec's own message, which describes the failure
+    /// structurally (lengths, key indices, codec IDs) and never contains
+    /// plaintext, ciphertext or key material.
     #[cfg(feature = "aes-codec")]
     #[error("field codec decode error on `{model}`.{field} (codec={codec_id}): {error}")]
     #[non_exhaustive]
@@ -1240,6 +1632,27 @@ pub enum DjogiError {
         /// Offending SQL statement (truncated for log safety).
         statement: String,
     },
+}
+
+/// Bridge: a `serde_json` failure keeps its category and position only.
+impl From<serde_json::Error> for DjogiError {
+    fn from(error: serde_json::Error) -> Self {
+        DjogiError::Serde(JsonError::from(error))
+    }
+}
+
+/// Bridge: a lowering failure caused by an encrypted operand surfaces as
+/// [`DjogiError::ProtectedOperand`]; every other lowering failure as
+/// [`DjogiError::Predicate`].
+impl From<crate::query::PortablePredicateError> for DjogiError {
+    fn from(e: crate::query::PortablePredicateError) -> Self {
+        match e {
+            crate::query::PortablePredicateError::ProtectedOperand(inner) => {
+                DjogiError::ProtectedOperand(inner)
+            }
+            other => DjogiError::Predicate(other),
+        }
+    }
 }
 
 /// Bridge: convert `tokio_postgres::Error` into `DjogiError`.
@@ -1340,6 +1753,12 @@ impl DjogiError {
         Self::InvalidSubqueryModifier { op, reason }
     }
 
+    /// Construct an [`EventWriteUnsupported`](Self::EventWriteUnsupported)
+    /// error for `operation` targeting the events model `model`.
+    pub fn event_write_unsupported(model: &'static str, operation: &'static str) -> Self {
+        Self::EventWriteUnsupported { model, operation }
+    }
+
     /// Construct a `FieldCodecStartup` error. Called by startup validation when
     /// codec key is missing or malformed. Accepts a Vec of errors (collected
     /// from all validators), matching the [`PresentationStartup`](Self::PresentationStartup) pattern.
@@ -1417,6 +1836,8 @@ impl DjogiError {
     /// | [`DuplicateConstraintName`](Self::DuplicateConstraintName) | terminal |
     /// | [`ConcurrentReadsRequirePoolContext`](Self::ConcurrentReadsRequirePoolContext) | terminal |
     /// | [`UnsupportedPostgresVersion`](Self::UnsupportedPostgresVersion) | terminal |
+    /// | [`EventWriteUnsupported`](Self::EventWriteUnsupported) | terminal |
+    /// | [`ProxyEventWrite`](Self::ProxyEventWrite) | terminal |
     /// The Db row reflects the existing `is_lock_error`
     /// classifier: Postgres SQLSTATEs `40001` (serialization
     /// failure), `40P01` (deadlock detected), and `55P03`
@@ -1447,6 +1868,97 @@ impl DjogiError {
     /// Same contract, inverted.
     pub fn is_terminal(&self) -> bool {
         !self.is_transient()
+    }
+}
+
+/// A value-free description of a [`DjogiError`] for diagnostics: its
+/// variant and, for a database error, its SQLSTATE. Framework `tracing`
+/// events about a failed rollback, callback or cache operation record this
+/// instead of the error itself, whose message can quote application data.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ErrorDiagnostic<'a> {
+    kind: &'static str,
+    sqlstate: Option<&'a str>,
+}
+
+impl std::fmt::Display for ErrorDiagnostic<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.sqlstate {
+            Some(code) => write!(f, "{}({code})", self.kind),
+            None => f.write_str(self.kind),
+        }
+    }
+}
+
+impl DjogiError {
+    /// The variant and SQLSTATE of this error, for value-free diagnostics.
+    pub(crate) fn diagnostic(&self) -> ErrorDiagnostic<'_> {
+        let sqlstate = match self {
+            DjogiError::Db(db) | DjogiError::LockConflict(db) => db.code().map(|code| code.code()),
+            _ => None,
+        };
+        let kind = match self {
+            DjogiError::Auth { .. } => "Auth",
+            #[cfg(feature = "spatial")]
+            DjogiError::Geo { .. } => "Geo",
+            DjogiError::Db { .. } => "Db",
+            DjogiError::NotFound { .. } => "NotFound",
+            DjogiError::MultipleObjects { .. } => "MultipleObjects",
+            DjogiError::IdGeneration { .. } => "IdGeneration",
+            DjogiError::RelationUnloaded { .. } => "RelationUnloaded",
+            DjogiError::Serde { .. } => "Serde",
+            DjogiError::Visage { .. } => "Visage",
+            DjogiError::GoneAggregate { .. } => "GoneAggregate",
+            DjogiError::Decode { .. } => "Decode",
+            DjogiError::MissingIdempotencyKey { .. } => "MissingIdempotencyKey",
+            DjogiError::Validation { .. } => "Validation",
+            DjogiError::LockConflict { .. } => "LockConflict",
+            DjogiError::StreamOutsideTransaction => "StreamOutsideTransaction",
+            DjogiError::TransactionPoisoned { .. } => "TransactionPoisoned",
+            DjogiError::SessionStatementDisallowedInTransaction { .. } => {
+                "SessionStatementDisallowedInTransaction"
+            }
+            DjogiError::RawTransactionControlDisallowedInTransaction { .. } => {
+                "RawTransactionControlDisallowedInTransaction"
+            }
+            DjogiError::UnsupportedAggregate { .. } => "UnsupportedAggregate",
+            DjogiError::InvalidSubqueryModifier { .. } => "InvalidSubqueryModifier",
+            DjogiError::AliasCollision { .. } => "AliasCollision",
+            DjogiError::PoolTimeout { .. } => "PoolTimeout",
+            DjogiError::SetRoleOutsideTransaction => "SetRoleOutsideTransaction",
+            DjogiError::InvalidRoleName { .. } => "InvalidRoleName",
+            DjogiError::Predicate { .. } => "Predicate",
+            DjogiError::ProtectedOperand { .. } => "ProtectedOperand",
+            DjogiError::SetOpArmInvalid { .. } => "SetOpArmInvalid",
+            DjogiError::SetOpOuterOrderingInvalid { .. } => "SetOpOuterOrderingInvalid",
+            DjogiError::CrossModelSetOpTenantConflict { .. } => "CrossModelSetOpTenantConflict",
+            DjogiError::CrossModelSetOpColumnMismatch { .. } => "CrossModelSetOpColumnMismatch",
+            DjogiError::IsolationLevelOnNestedScope { .. } => "IsolationLevelOnNestedScope",
+            DjogiError::ConstraintModeOutsideTransaction => "ConstraintModeOutsideTransaction",
+            DjogiError::UnknownConstraintName { .. } => "UnknownConstraintName",
+            DjogiError::ConstraintNotDeferrable { .. } => "ConstraintNotDeferrable",
+            DjogiError::EmptyDeferConstraintsScope => "EmptyDeferConstraintsScope",
+            DjogiError::ConflictingDeferrabilitySpec { .. } => "ConflictingDeferrabilitySpec",
+            DjogiError::OrphanDeferrabilitySpec { .. } => "OrphanDeferrabilitySpec",
+            DjogiError::DuplicateConstraintName { .. } => "DuplicateConstraintName",
+            DjogiError::ConcurrentReadsRequirePoolContext => "ConcurrentReadsRequirePoolContext",
+            DjogiError::MergeSourceInvalid { .. } => "MergeSourceInvalid",
+            DjogiError::MergeBranchInvalid { .. } => "MergeBranchInvalid",
+            DjogiError::MergeNoBranches { .. } => "MergeNoBranches",
+            DjogiError::PresentationStartup { .. } => "PresentationStartup",
+            #[cfg(feature = "aes-codec")]
+            DjogiError::FieldCodecStartup { .. } => "FieldCodecStartup",
+            DjogiError::StorageIdentity { .. } => "StorageIdentity",
+            DjogiError::EventWriteUnsupported { .. } => "EventWriteUnsupported",
+            DjogiError::ProxyEventWrite { .. } => "ProxyEventWrite",
+            #[cfg(feature = "aes-codec")]
+            DjogiError::FieldCodecEncode { .. } => "FieldCodecEncode",
+            #[cfg(feature = "aes-codec")]
+            DjogiError::FieldCodecDecode { .. } => "FieldCodecDecode",
+            DjogiError::UnsupportedPostgresVersion { .. } => "UnsupportedPostgresVersion",
+            DjogiError::StalePhaseZeroStatement { .. } => "StalePhaseZeroStatement",
+        };
+        ErrorDiagnostic { kind, sqlstate }
     }
 }
 
@@ -1485,6 +1997,236 @@ pub(crate) fn map_pg_err(e: tokio_postgres::Error) -> DjogiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server error formats as its severity, SQLSTATE and the SQLSTATE
+    /// class's name, never its message, whatever the class: a PL/pgSQL
+    /// `RAISE` can put any text under any SQLSTATE. The accessor still
+    /// reads the message.
+    #[test]
+    fn server_errors_format_their_sqlstate_class_and_no_server_text() {
+        use std::error::Error as _;
+        for (code, display) in [
+            ("23514", "ERROR 23514 (integrity constraint violation)"),
+            ("P0001", "ERROR P0001 (PL/pgSQL error)"),
+            ("U0001", "ERROR U0001"),
+        ] {
+            let err = DbError::synthetic_sqlstate(code, "token canary-secret");
+            assert_eq!(err.to_string(), display);
+            assert_eq!(err.message(), "token canary-secret");
+            assert!(err.source().is_none());
+            let wrapped = DjogiError::Db(DbError::synthetic_sqlstate(code, "token canary-secret"));
+            let text = format!("{err:?} {err:#?} {wrapped} {wrapped:?} {wrapped:#?}");
+            assert!(!text.contains("canary"), "{text}");
+        }
+    }
+
+    /// The class table is searched with a binary search, so it must stay
+    /// strictly sorted by its two-byte code.
+    #[test]
+    fn sqlstate_class_table_is_sorted_and_two_bytes() {
+        for pair in SQLSTATE_CLASSES.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "{:?} sorts after {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        assert!(SQLSTATE_CLASSES.iter().all(|(code, _)| {
+            code.iter()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        }));
+    }
+
+    #[test]
+    fn sqlstate_class_names_read_a_checked_prefix() {
+        assert_eq!(
+            sqlstate_class_name("23505"),
+            Some("integrity constraint violation")
+        );
+        assert_eq!(sqlstate_class_name("00000"), Some("successful completion"));
+        assert_eq!(sqlstate_class_name("XX000"), Some("internal error"));
+        assert_eq!(
+            sqlstate_class_name("HV00R"),
+            Some("foreign data wrapper error")
+        );
+        assert_eq!(sqlstate_class_name("10608"), Some("XQuery error"));
+        // Class 72 (snapshot failure) is no longer defined by PostgreSQL.
+        for unknown in ["U0001", "72000", "2", "", "é2345", "\u{1F600}"] {
+            assert_eq!(sqlstate_class_name(unknown), None, "{unknown:?}");
+        }
+    }
+
+    /// A driver error's cause is described by its class; no cause text is
+    /// formatted, an operating-system I/O message included.
+    #[test]
+    fn driver_descriptions_never_format_a_cause() {
+        use std::io;
+        let op = "error serializing parameter 0";
+        let custom = io::Error::new(io::ErrorKind::InvalidData, "canary-secret");
+        let os = io::Error::from_raw_os_error(2);
+        let bare = io::Error::from(io::ErrorKind::TimedOut);
+        let wrong = canary_wrong_type();
+        let null = postgres_types::WasNull;
+        let other = io::Error::other("canary-secret")
+            .into_inner()
+            .expect("a custom error has an inner error");
+        let cases: [(&(dyn std::error::Error + 'static), String); 6] = [
+            (&custom, format!("{op}: {}", io::ErrorKind::InvalidData)),
+            (&os, format!("{op}: {}", os.kind())),
+            (&bare, format!("{op}: {}", io::ErrorKind::TimedOut)),
+            (
+                &wrong,
+                format!("{op}: the Rust and PostgreSQL types do not match"),
+            ),
+            (&null, format!("{op}: unexpected NULL")),
+            (&*other, format!("{op}: the value could not be converted")),
+        ];
+        for (cause, expected) in cases {
+            let described = driver_description(op, Some(cause));
+            assert_eq!(described, expected);
+            assert!(!described.contains("canary"), "{described}");
+            assert!(!described.contains("os error"), "{described}");
+        }
+        assert_eq!(driver_description(op, None), op);
+    }
+
+    use djogi_macros::djogi_test;
+
+    /// Every text a `RAISE` sets — the message and the constraint, table
+    /// and column names — stays out of `Display` and `Debug`; the
+    /// accessors read them.
+    #[djogi_test]
+    async fn a_raised_exception_formats_without_any_text_it_set(mut ctx: crate::DjogiContext) {
+        let err = ctx
+            .batch_execute(
+                "DO $$ BEGIN RAISE EXCEPTION 'token %', 'canary-secret' USING \
+                 ERRCODE = '23514', CONSTRAINT = 'canary-secret', TABLE = 'canary-secret', \
+                 COLUMN = 'canary-secret'; END $$",
+            )
+            .await
+            .expect_err("the block raises");
+        let text = format!("{err} {err:?} {err:#?}");
+        assert!(!text.contains("canary"), "{text}");
+        match &err {
+            DjogiError::Db(e) => {
+                assert_eq!(e.code().map(|c| c.code()), Some("23514"));
+                assert_eq!(
+                    e.to_string(),
+                    "ERROR 23514 (integrity constraint violation)"
+                );
+                assert!(e.message().contains("canary-secret"), "{}", e.message());
+                assert_eq!(e.constraint(), Some("canary-secret"));
+                assert_eq!(e.table(), Some("canary-secret"));
+                assert_eq!(e.column(), Some("canary-secret"));
+            }
+            other => panic!("expected a database error, got {other:?}"),
+        }
+    }
+
+    /// A parameter whose encoder fails with text of its choosing.
+    #[derive(Debug)]
+    enum RejectingEncoder {
+        /// An I/O error carrying the text.
+        Io,
+        /// A `WrongType` whose PostgreSQL type name is the text.
+        WrongType,
+    }
+
+    fn canary_wrong_type() -> postgres_types::WrongType {
+        postgres_types::WrongType::new::<String>(postgres_types::Type::new(
+            "canary-secret".to_owned(),
+            0,
+            postgres_types::Kind::Simple,
+            "canary-schema".to_owned(),
+        ))
+    }
+
+    impl postgres_types::ToSql for RejectingEncoder {
+        fn to_sql(
+            &self,
+            _ty: &postgres_types::Type,
+            _out: &mut bytes::BytesMut,
+        ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+            Err(match self {
+                Self::Io => Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "canary-secret",
+                )),
+                Self::WrongType => Box::new(canary_wrong_type()),
+            })
+        }
+
+        fn accepts(ty: &postgres_types::Type) -> bool {
+            *ty == postgres_types::Type::TEXT
+        }
+
+        postgres_types::to_sql_checked!();
+    }
+
+    /// An encoder's error text — an I/O message, or a `WrongType` whose
+    /// type names the encoder chose — is never formatted; the accessor
+    /// still reads it.
+    #[djogi_test]
+    async fn an_encoder_error_formats_without_its_text(mut ctx: crate::DjogiContext) {
+        for (value, display) in [
+            (
+                RejectingEncoder::Io,
+                "error serializing parameter 0: invalid data",
+            ),
+            (
+                RejectingEncoder::WrongType,
+                "error serializing parameter 0: the Rust and PostgreSQL types do not match",
+            ),
+        ] {
+            let err = ctx
+                .query_one("SELECT $1::text", &[&value])
+                .await
+                .expect_err("the encoder fails");
+            let text = format!("{err} {err:?} {err:#?}");
+            assert!(!text.contains("canary"), "{value:?}: {text}");
+            match &err {
+                DjogiError::Db(e) => {
+                    assert_eq!(e.to_string(), display);
+                    assert!(e.message().contains("canary"), "{}", e.message());
+                }
+                other => panic!("expected a database error, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn json_errors_keep_category_and_position_only() {
+        let err: DjogiError = serde_json::from_str::<u32>("\"canary-json\"")
+            .expect_err("a string is not a u32")
+            .into();
+        let text = format!("{err} {err:?}");
+        assert!(
+            !text.contains("canary"),
+            "a JSON error formats the input it rejected"
+        );
+        match err {
+            DjogiError::Serde(json) => {
+                assert_eq!(json.category(), JsonErrorCategory::Data);
+                assert_eq!(json.position().0, 1);
+            }
+            other => panic!("expected DjogiError::Serde, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn diagnostics_name_the_variant_and_sqlstate_only() {
+        let db = DjogiError::Db(DbError::synthetic_sqlstate("23505", "duplicate key canary"));
+        assert_eq!(db.diagnostic().to_string(), "Db(23505)");
+        let validation = DjogiError::Validation("validation-canary".into());
+        assert_eq!(validation.diagnostic().to_string(), "Validation");
+        assert_eq!(
+            DjogiError::not_found("canary_table")
+                .diagnostic()
+                .to_string(),
+            "NotFound"
+        );
+    }
 
     #[test]
     fn not_found_displays_table_name() {

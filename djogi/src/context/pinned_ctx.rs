@@ -1,11 +1,13 @@
 use super::DjogiContext;
 
-/// Guard for a pool-backed pinned migration context.
-/// Owns a transaction-backed `DjogiContext` that was created by checking out
-/// one connection from the parent's pool. On drop, if [`mark_clean`](Self::mark_clean)
-/// was not called, the underlying connection is **detached** from the pool
-/// (closing the socket) to prevent session poisoning of subsequent checkouts.
-/// GH #331.
+/// Guard for a transaction-backed context whose connection must not return
+/// to the pool unless the session is known clean: a pinned migration
+/// context, or a context [`DjogiContext::commit`] is committing.
+/// On drop, if [`mark_clean`](Self::mark_clean) was not called, the
+/// underlying connection is **detached** from the pool (closing the socket)
+/// to prevent session poisoning of subsequent checkouts — stale advisory
+/// locks, an open transaction, or a session whose last command's outcome is
+/// unknown. GH #331.
 pub(crate) struct OwnedPinnedCtx {
     ctx: DjogiContext,
     clean: bool,
@@ -17,11 +19,12 @@ impl OwnedPinnedCtx {
         Self { ctx, clean: false }
     }
 
-    /// Mark this session as clean (advisory lock released).
+    /// Mark this session as clean (advisory lock released, transaction
+    /// ended).
     /// When called before drop, the underlying connection is returned to the
     /// pool normally instead of being detached. This is the happy path for
-    /// migrations that complete successfully and release their locks.
-    #[allow(dead_code)] // Used by migration runner after GH #331 integration
+    /// migrations that complete successfully and release their locks, and
+    /// for a commit or rollback that finished.
     pub(crate) fn mark_clean(&mut self) {
         self.clean = true;
     }

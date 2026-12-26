@@ -37,36 +37,35 @@ use crate::context::DjogiContext;
 use crate::descriptor::ModelDescriptor;
 use std::future::Future;
 
-/// Seal marker for the [`Model`] trait.
+/// Supertrait marker of the [`Model`] trait, part of code generation.
 /// The `#[model(...)]` attribute macro emits
 /// `impl djogi::model::__sealed::Sealed for T {}` alongside the
-/// `impl Model for T` block. A hand-rolled `impl Model` that skips
-/// `#[model(...)]` fails to compile because the sealed supertrait is
-/// unsatisfied — so hostile downstream code cannot fabricate a `Model`
-/// whose `table_name()` or `descriptor().fields[].name` smuggles SQL
-/// into the emitter's `SqlAccumulator::push_sql` sites. The sibling
+/// `impl Model for T` block, so an accidental hand-rolled `impl Model`
+/// that skips `#[model(...)]` does not compile. The sibling
 /// `#[derive(Model)]` proc-macro is a no-op stub kept as a placeholder
 /// for future derive-based extensions; it does not produce a working
 /// `Model` impl. The module is `#[doc(hidden)] pub` because `djogi-macros`
-/// emits a cross-crate path through it; the `__` prefix plus the
-/// seal-marker doc comment are the social signal that downstream code
-/// must never reach into it directly. This is social sealing, not a hard
-/// visibility boundary: a determined downstream crate can still create
-/// equivalent types to bypass convention.
-/// The threat model defends against accidental hand-impls, not deliberate
-/// framework subversion (which has simpler routes via `unsafe`).
+/// emits a cross-crate path through it, so it is not a visibility
+/// boundary: a downstream crate can name it and implement the marker.
+/// Doing so is outside the supported surface, as raw SQL is — Djogi trusts
+/// the table name, descriptor and storage record such a type supplies, and
+/// its identifier validators check their spelling, not their provenance.
+/// The contract is protection against accidental disclosure through
+/// supported APIs, not against deliberate framework subversion.
 #[doc(hidden)]
 pub mod __sealed {
     pub trait Sealed {}
 }
 
 /// The contract every adopter struct that participates in djogi's data layer
-/// satisfies. Implemented exclusively by the `#[model(...)]` attribute macro
-/// re-exported through `djogi::prelude` (the sibling `#[derive(Model)]`
-/// proc-macro is a no-op stub); the sealed `__sealed::Sealed` supertrait
-/// makes hand-rolled `impl Model` blocks unsatisfiable, so every `Model` in
-/// production code carries the full derivation chain (descriptor emission,
-/// `FromPgRow`, the `{Model}Fields` / `{Model}Filter` companions, registration).
+/// satisfies. The `#[model(...)]` attribute macro re-exported through
+/// `djogi::prelude` supplies the supported implementation, with the full
+/// derivation chain (descriptor emission, `FromPgRow`, the `{Model}Fields` /
+/// `{Model}Filter` companions, registration); the sibling `#[derive(Model)]`
+/// proc-macro is a no-op stub. Its doc-hidden `__sealed::Sealed` supertrait
+/// is part of code generation: it keeps an accidental hand-rolled
+/// `impl Model` from compiling, and hand-implementing it is outside the
+/// supported surface.
 /// # What implementing `Model` gives the adopter
 /// - **Single-row CRUD.** [`Model::create`], [`Model::get`], [`Model::save`],
 ///   [`Model::delete`], [`Model::refresh_from_db`] — every method takes
@@ -86,10 +85,10 @@ pub mod __sealed {
 ///   [`docs/spec/raw-sql-escape-hatches.md`](https://github.com/tarunvir/djogi/blob/main/docs/spec/raw-sql-escape-hatches.md))
 ///   can decode rows into the model with positional, debug-asserted column
 ///   reads.
-/// # How to implement (and the only way to)
-/// Adopters never write `impl Model for MyType` by hand. The sealed
-/// supertrait blocks it at compile time. Use the `#[model(...)]` attribute
-/// macro re-exported through `djogi::prelude`:
+/// # How to implement
+/// Use the `#[model(...)]` attribute macro re-exported through
+/// `djogi::prelude`; a hand-written `impl Model for MyType` is outside the
+/// supported surface:
 /// ```ignore
 /// use djogi::prelude::*;
 ///
@@ -113,16 +112,35 @@ pub mod __sealed {
 /// - **Getting started** — [`docs/guide/getting-started.md`](https://github.com/tarunvir/djogi/blob/main/docs/guide/getting-started.md)
 ///   for an end-to-end walkthrough.
 /// - **Crate root rustdoc** — module table summarising the public surface.
-/// # Why the seal
+/// # Formatting and serialization
+/// A model value holds every field decoded, including the plaintext of
+/// fields encrypted at rest (`#[field(protected(codec = "..."))]`). For a
+/// model with such a field, `#[model]` implements `Debug` itself — encrypted
+/// fields print as `<redacted>`, every other field through its own `Debug`
+/// — and rejects `#[derive(Debug)]`. Its serialization is framework-owned:
+/// `#[model(serialize)]` derives `Serialize` with every encrypted field
+/// skipped, and without the flag the model may not implement `Serialize`
+/// at all — a compile-time check refuses any impl, derived under any name
+/// or written by hand, unless `#[model(serialize_insecurely)]` admits a
+/// hand-written one. Containers that format a model
+/// ([`ReturningPair`](crate::query::ReturningPair),
+/// [`JoinedRow`](crate::relation::JoinedRow),
+/// [`PrefetchedRow`](crate::relation::PrefetchedRow), resolved relation
+/// wrappers) delegate to its `Debug`, so they redact too. Models without
+/// encrypted fields derive `Debug` and `Serialize` as usual. Exporting an
+/// encrypted value deliberately goes through an explicit DTO or a visage
+/// with a revealing presentation codec.
+/// # Why the marker supertrait
 /// Every `Model` method composes through emitter sites that trust
 /// `Self::table_name()` and `Self::descriptor().fields[].name` to be
-/// well-formed identifiers. A hand-rolled `impl Model` could smuggle hostile
-/// strings into those positions; the seal removes that route.
-/// Threat model: defends against accidental hand-impls, not deliberate
-/// framework subversion (which has simpler routes via `unsafe`). These
-/// `__djogi_` hooks are socially sealed: overriding them through
-/// unsupported channels is an explicit tradeoff and may violate cache
-/// invalidation guarantees.
+/// well-formed identifiers, and the at-rest protections trust the storage
+/// record a model supplies. The macro supplies the supported
+/// implementation; its doc-hidden witnesses and constructors are part of
+/// code generation, and hand use is outside the supported surface. The
+/// marker keeps an accidental hand-rolled `impl Model` from compiling;
+/// deliberately implementing the macro-support traits or overriding the
+/// `__djogi_` hooks is an explicit step outside it, like raw SQL, and may
+/// break cache invalidation and the at-rest guarantees.
 pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// Primary key Rust type.
     /// - `pk = HeerIdRecencyBiased` (default) → `HeerIdDesc`
@@ -256,6 +274,24 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// Static model descriptor — used by the migration differ .
     fn descriptor() -> &'static ModelDescriptor;
 
+    /// Framework-internal: the at-rest classification of every column of
+    /// this model's table, used to refuse query values that name an
+    /// encrypted column.
+    ///
+    /// `#[model]` overrides this with the model's
+    /// [`StorageModel`](crate::storage_identity::StorageModel) table
+    /// columns. The default — reached only by hand-written `Model` impls,
+    /// which are outside the supported surface (Djogi's own test fixtures
+    /// use them) — is unclassified: it lists no columns, and operand
+    /// validation treats every name it is asked about as a plain column.
+    #[doc(hidden)]
+    fn __djogi_table_storage() -> crate::storage_identity::TableStorage {
+        crate::storage_identity::TableStorage::unclassified(
+            ::core::any::type_name::<Self>(),
+            Self::table_name(),
+        )
+    }
+
     /// Fetch by primary key. Returns `DjogiError::NotFound` if absent.
     fn get(
         ctx: &mut DjogiContext,
@@ -275,12 +311,27 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// result — `updated_at` advances, and any column mutated by a
     /// `BEFORE UPDATE` trigger or server-side default surfaces in the
     /// receiver. In-memory state cannot drift from database truth.
+    /// On failure `self` is left as it was, including the dirty flags of
+    /// its `Tracked` fields, so a retry writes the same changes; only a
+    /// `before_save` hook may have changed it.
+    /// # Events
+    /// For a `#[model(events)]` model the update, its `Save` outbox row,
+    /// its notification and the statements its hooks issue run in one
+    /// framework-owned transaction (pool-backed context) or savepoint
+    /// (inside a transaction), and `self` is rehydrated only after that
+    /// scope commits. The same scope wraps every write method of an
+    /// events model. See the [outbox module](crate::outbox#atomicity).
     fn save<'ctx>(
         &'ctx mut self,
         ctx: &'ctx mut DjogiContext,
     ) -> impl Future<Output = Result<(), DjogiError>> + Send + 'ctx;
 
-    /// Delete this row.
+    /// Delete this row. Deleting a row that no longer exists succeeds.
+    /// # Events
+    /// For a `#[model(events)]` model the `DELETE` returns the row it
+    /// removed and the `Delete` outbox row carries that row as the database
+    /// held it — not this possibly stale value. A delete that matches no
+    /// row publishes nothing.
     fn delete(self, ctx: &mut DjogiContext) -> impl Future<Output = Result<(), DjogiError>> + Send;
 
     /// Reload this row from the database, returning a fresh instance.
@@ -316,9 +367,12 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// not the (stale) consumed `self`. No diff-shaped outbox payload is
     /// emitted in this release — see the outbox module docs for the v1 policy.
     /// # Protected fields
-    /// Both `old` and `new` expose full model field values, including
-    /// `#[field(protected(...))]` fields. Redaction policy is deferred to
-    /// issue #227.
+    /// Both `old` and `new` are ordinary model values, so they hold every
+    /// field decoded, including the plaintext of fields encrypted at rest.
+    /// Their `Debug` output prints those fields as `<redacted>` (see
+    /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
+    /// and `#[model(serialize)]` skips them; what the application does
+    /// with the decrypted values themselves is its own responsibility.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -353,15 +407,18 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// is the DB-authoritative pre-delete snapshot, not the caller's value.
     /// # Hooks and outbox
     /// Hook and outbox order mirrors `delete()`:
-    /// `before_delete → DELETE RETURNING → outbox(self) → after_delete(self) → on_commit`.
-    /// The outbox `Delete` payload is the in-memory instance (`self`) after
-    /// `before_delete` mutations. This keeps hook-time mutations visible to both
-    /// `after_delete` and outbox consumers, while the return value remains the
-    /// DB snapshot (`deleted`) returned by `RETURNING`.
+    /// `before_delete → DELETE RETURNING → outbox(deleted) → after_delete(self) → on_commit`.
+    /// The outbox `Delete` payload is the DB snapshot (`deleted`) the
+    /// `DELETE` returned — the value this method also returns. `after_delete`
+    /// receives the in-memory instance (`self`), including any
+    /// `before_delete` mutations, which never reached the database.
     /// # Protected fields
-    /// The returned snapshot contains full model field values, including
-    /// `#[field(protected(...))]` fields. Redaction policy is deferred to
-    /// issue #227.
+    /// The returned snapshot is an ordinary model value, so it holds every
+    /// field decoded, including the plaintext of fields encrypted at rest.
+    /// Its `Debug` output prints those fields as `<redacted>` (see
+    /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
+    /// and `#[model(serialize)]` skips them; what the application does
+    /// with the decrypted values themselves is its own responsibility.
     /// # PostgreSQL 18 only
     /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
     /// provided for older PostgreSQL versions.
@@ -477,10 +534,10 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// # Adopter contract
     /// Adopters do **not** override this method directly — the `#[model(...)]`
     /// attribute macro emits the override on every macro-generated impl.
-    /// Hand-written `impl Model` blocks (which are themselves discouraged
-    /// outside of internal test fixtures because `__sealed::Sealed` is
-    /// private) keep the default and surface a typed error if a portable
-    /// predicate against the model ever reaches SQL emission.
+    /// Hand-written `impl Model` blocks (outside the supported surface;
+    /// Djogi's own test fixtures use them) keep the default and surface a
+    /// typed error if a portable predicate against the model ever reaches
+    /// SQL emission.
     #[doc(hidden)]
     fn __djogi_emit_field_predicate(
         acc: &mut crate::pg::accumulator::SqlAccumulator,
@@ -496,7 +553,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// Framework-internal outbox hook for `execute_returning_pairs`/bulk
     /// save-style mutations.
     /// The default implementation is a hidden no-op so non-events models
-    /// compile without `serde::Serialize`/outbox plumbing.
+    /// compile without `EventPayload`/outbox plumbing.
     /// #[model(events)]-annotated implementations override this hook to
     /// emit a single `Save` outbox row per returned `pair.new` payload.
     #[doc(hidden)]
@@ -508,17 +565,64 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
         async { Ok(()) }
     }
 
-    /// Framework-internal batched outbox hook for bulk
-    /// `execute_returning_pairs` writes.
+    /// Framework-internal batched outbox hook for the queryset writes
+    /// (`execute_returning_pairs`, `delete_returning`): one `action` event
+    /// per row.
     /// Default is a hidden no-op so non-events models compile without
-    /// `serde::Serialize`/outbox plumbing.
+    /// `EventPayload`/outbox plumbing.
     #[doc(hidden)]
-    fn __djogi_emit_save_outbox_batch<'ctx>(
+    fn __djogi_emit_outbox_batch<'ctx>(
         ctx: &'ctx mut DjogiContext,
         rows: &'ctx [&'ctx Self],
+        action: crate::outbox::OutboxAction,
     ) -> impl Future<Output = Result<(), DjogiError>> + Send + 'ctx {
-        let _ = (ctx, rows);
+        let _ = (ctx, rows, action);
         async { Ok(()) }
+    }
+
+    /// Framework-internal: the event-emitting form of a count-only queryset
+    /// `update` on a `#[model(events)]` model.
+    ///
+    /// [`UpdateStmt::execute`](crate::query::UpdateStmt::execute) routes an
+    /// events model here, and `#[model(events)]` implements it with
+    /// [`execute_returning_pairs`](crate::query::UpdateStmt::execute_returning_pairs),
+    /// so every changed row's returned image publishes a `Save` event. The
+    /// default — reached only by hand-written `Model` impls, which never
+    /// declare events — refuses rather than update rows without events.
+    #[doc(hidden)]
+    fn __djogi_update_emitting_events<'ctx>(
+        stmt: crate::query::UpdateStmt<Self>,
+        ctx: &'ctx mut DjogiContext,
+    ) -> impl Future<Output = Result<u64, DjogiError>> + Send + 'ctx {
+        let _ = (stmt, ctx);
+        async {
+            Err(DjogiError::event_write_unsupported(
+                ::core::any::type_name::<Self>(),
+                "queryset update",
+            ))
+        }
+    }
+
+    /// Framework-internal: the event-emitting form of a count-only queryset
+    /// `delete` on a `#[model(events)]` model.
+    ///
+    /// [`QuerySet::delete`](crate::query::QuerySet::delete) routes an events
+    /// model here, and `#[model(events)]` implements it with
+    /// [`delete_returning`](crate::query::QuerySet::delete_returning), so
+    /// every deleted row's snapshot publishes a `Delete` event. The default
+    /// refuses, as for [`Model::__djogi_update_emitting_events`].
+    #[doc(hidden)]
+    fn __djogi_delete_emitting_events<'ctx>(
+        qs: crate::query::QuerySet<Self>,
+        ctx: &'ctx mut DjogiContext,
+    ) -> impl Future<Output = Result<u64, DjogiError>> + Send + 'ctx {
+        let _ = (qs, ctx);
+        async {
+            Err(DjogiError::event_write_unsupported(
+                ::core::any::type_name::<Self>(),
+                "queryset delete",
+            ))
+        }
     }
 
     /// Framework-internal cache invalidation hook for save-style writes.
@@ -671,9 +775,15 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     ///   self-FK edges to walk.
     /// - Any [`ClosureModel`] column-name accessor returns an invalid
     ///   identifier (non-ASCII, reserved keyword, > 63 bytes, etc.).
-    ///   Returns the underlying database error wrapped in
-    ///   [`DjogiError`] for query failures (typically a missing unique
-    ///   constraint surfaces as `42P10` here).
+    ///
+    /// Returns [`DjogiError::ProtectedOperand`] when a closure column is
+    /// encrypted at rest, and [`DjogiError::EventWriteUnsupported`] when
+    /// the closure table belongs to a model that publishes outbox events
+    /// (`#[model(events)]`): the closure rows are computed in SQL, so no
+    /// event could be built for them. Both are raised before any SQL, also
+    /// for empty `roots`. Returns the underlying database error wrapped in
+    /// [`DjogiError`] for query failures (typically a missing unique
+    /// constraint surfaces as `42P10` here).
     /// # Example
     /// ```ignore
     /// // Initial population — walk every row.

@@ -84,9 +84,93 @@ use syn::ItemStruct;
 
 use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
 use super::portable_field_emit::{PortableFieldEmitInfo, PortableFieldKind};
-use super::sql_bind::{
-    bind_kind, create_param_tokens, is_nullable, is_tracked_inner, push_bind_tokens,
-};
+use super::sql_bind::WrapperShape;
+use super::storage::{StorageField, StorageFields};
+
+/// The statement that enqueues an `on_commit` invalidation of the cached
+/// row whose primary key `id` borrows, with `reason` and the `failure`
+/// warning logged when the L2 backend rejects it.
+///
+/// Empty for a model that is not `cacheable`: Djogi does not cache a
+/// generated model that stores a field encrypted at rest, so it has no
+/// `Punnu` to invalidate (and `ctx.punnu::<Self>()` would not compile for it). Otherwise the
+/// `if let` skips a context with no registered `Punnu`, and L2 failures
+/// are logged at `warn!` by type only — L1 is still invalidated.
+fn cache_invalidation(
+    cacheable: bool,
+    id: &TokenStream,
+    reason: &TokenStream,
+    failure: &str,
+) -> TokenStream {
+    if !cacheable {
+        return TokenStream::new();
+    }
+    quote! {
+        if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
+            let __id_for_cache = ::core::clone::Clone::clone(#id);
+            ctx.on_commit(move || async move {
+                if let ::std::result::Result::Err(__e) = __punnu
+                    .invalidate(&__id_for_cache, #reason)
+                    .await
+                {
+                    ::djogi::__private::tracing::warn!(
+                        target: "djogi::cache",
+                        error_type = ::std::any::type_name_of_val(&__e),
+                        model = ::std::any::type_name::<Self>(),
+                        #failure,
+                    );
+                }
+                ::std::result::Result::Ok(())
+            });
+        }
+    }
+}
+
+/// The body of a write method, run inside the framework-owned event write
+/// scope when the model emits events.
+///
+/// `body` is a sequence of statements that uses `ctx` and ends in an
+/// expression of type `Result<T, DjogiError>`. For a `#[model(events)]`
+/// model it runs inside `::djogi::__private::EventWriteScope` — a
+/// transaction of its own on a pool-backed context, a savepoint inside an
+/// enclosing transaction — with `ctx` rebound to the scope's context, so
+/// the mutation, its outbox rows, its notifications and the statements its
+/// hooks issue commit together or not at all; a `return` or `?` inside the
+/// body ends the scoped block, which the scope then rolls back. Without
+/// events the body runs inline, unchanged.
+fn event_scoped(events: bool, body: TokenStream) -> TokenStream {
+    if !events {
+        return body;
+    }
+    quote! {
+        let mut __djogi_event_scope =
+            ::djogi::__private::EventWriteScope::open(ctx).await?;
+        let __djogi_event_outcome = ::djogi::__private::EventWriteScope::catch(async {
+            let ctx: &mut ::djogi::context::DjogiContext = __djogi_event_scope.context();
+            #body
+        })
+        .await;
+        __djogi_event_scope.finish(__djogi_event_outcome).await
+    }
+}
+
+/// The refusal every write method of a proxy runs first.
+///
+/// Event policy belongs to the table's storage owner, and a proxy cannot
+/// build the owner's event from its own columns, so a proxy of an owner
+/// that publishes events refuses every write with
+/// `DjogiError::ProxyEventWrite` — before any SQL, hook, tenant statement
+/// or empty-input short-circuit. Whether the owner publishes is the
+/// `StorageModel::STORAGE_EVENTS` constant the proxy inherits. Empty for a
+/// model that owns its table.
+fn proxy_write_guard(model_attrs: &ModelAttrs, operation: &str) -> TokenStream {
+    if model_attrs.proxy_for.is_none() {
+        return TokenStream::new();
+    }
+    quote! {
+        ::djogi::__private::outbox::refuse_proxy_write::<Self>(#operation)?;
+    }
+}
 
 fn old_new_returning_alias(prefix: &str, idx: usize, col: &str) -> String {
     match prefix {
@@ -132,6 +216,11 @@ fn build_old_new_returning_suffix(all_cols: &[&str], include_new: bool) -> Strin
 /// Called from `mod.rs` after `inject::expand` has mutated `struct_item`, so
 /// the field list already includes `id`, `created_at`, and `updated_at` at the
 /// front.
+/// `storage` holds the model's canonical per-field storage records (see
+/// [`super::storage`]); every SQL column name, bind, and decode below is
+/// derived from them so no write path can disagree with the row decoders.
+/// `field_attrs` is aligned with `storage.user()` (the records' builder
+/// checks the alignment).
 /// `portable_field_info` is the shared per-field metadata vector built by
 /// [`super::portable_field_emit::build`] in `mod.rs`. It is threaded
 /// through here so the emitted `Model::__djogi_emit_field_predicate`
@@ -144,6 +233,7 @@ pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
     field_attrs: &[FieldAttrs],
+    storage: &StorageFields,
     portable_field_info: &[PortableFieldEmitInfo],
 ) -> TokenStream {
     // pk = None skips Model impl in Task 8 adds a composite-PK-
@@ -156,7 +246,7 @@ pub fn expand(
     // `#[model(table = "...", events)]` opts the model
     // into transactional outbox emission. We inline the outbox call at
     // macro-expansion time (not via a runtime `if has_outbox` branch)
-    // so non-events models do not carry the `serde::Serialize` bound
+    // so non-events models do not carry the `EventPayload` bound
     // implied by `emit_event`. Non-events emits nothing here — the
     // `if` gate on `events` compiles away entirely for those models.
     let emit_outbox_create = if model_attrs.events {
@@ -170,29 +260,19 @@ pub fn expand(
     } else {
         quote! {}
     };
+    // `save` emits from the row its UPDATE returned; the caller's value is
+    // rehydrated from that row only after the whole write succeeded.
     let emit_outbox_save = if model_attrs.events {
         quote! {
             ::djogi::outbox::emit_event(
                 ctx,
-                &*self,
+                &row,
                 ::djogi::outbox::OutboxAction::Save,
             ).await?;
         }
     } else {
         quote! {}
     };
-    let emit_outbox_delete = if model_attrs.events {
-        quote! {
-            ::djogi::outbox::emit_event(
-                ctx,
-                &self,
-                ::djogi::outbox::OutboxAction::Delete,
-            ).await?;
-        }
-    } else {
-        quote! {}
-    };
-
     let emit_outbox_returning_save = quote! {
         <Self as ::djogi::model::Model>::__djogi_emit_save_outbox(
             ctx,
@@ -219,91 +299,156 @@ pub fn expand(
                 }
             }
 
-            fn __djogi_emit_save_outbox_batch<'ctx>(
+            fn __djogi_emit_outbox_batch<'ctx>(
                 ctx: &'ctx mut ::djogi::context::DjogiContext,
                 rows: &'ctx [&'ctx Self],
+                action: ::djogi::outbox::OutboxAction,
             ) -> impl ::std::future::Future<
                 Output = ::std::result::Result<(), ::djogi::DjogiError>,
             > + ::std::marker::Send {
-                async move { ::djogi::outbox::emit_save_events_batch(ctx, rows).await }
+                async move { ::djogi::outbox::emit_events_batch(ctx, rows, action).await }
+            }
+
+            // A count-only queryset update or delete of an events model
+            // returns every changed row instead, so each publishes its
+            // event; the returning terminals run in the event write scope.
+            fn __djogi_update_emitting_events<'ctx>(
+                stmt: ::djogi::query::UpdateStmt<Self>,
+                ctx: &'ctx mut ::djogi::context::DjogiContext,
+            ) -> impl ::std::future::Future<
+                Output = ::std::result::Result<u64, ::djogi::DjogiError>,
+            > + ::std::marker::Send + 'ctx {
+                async move {
+                    let __pairs = stmt.execute_returning_pairs(ctx).await?;
+                    ::std::result::Result::Ok(__pairs.len() as u64)
+                }
+            }
+
+            fn __djogi_delete_emitting_events<'ctx>(
+                qs: ::djogi::query::QuerySet<Self>,
+                ctx: &'ctx mut ::djogi::context::DjogiContext,
+            ) -> impl ::std::future::Future<
+                Output = ::std::result::Result<u64, ::djogi::DjogiError>,
+            > + ::std::marker::Send + 'ctx {
+                async move {
+                    let __deleted = qs.delete_returning(ctx).await?;
+                    ::std::result::Result::Ok(__deleted.len() as u64)
+                }
             }
         }
     } else {
         quote! {}
     };
 
-    let emit_on_save_cache_invalidation_override = quote! {
-        fn __djogi_enqueue_on_save_cache_invalidation<'ctx>(
-            ctx: &'ctx mut ::djogi::context::DjogiContext,
-            row: &'ctx Self,
-        ) -> ::std::result::Result<(), ::djogi::DjogiError> {
-            if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                let __id_for_cache = ::core::clone::Clone::clone(&row.id);
-                ctx.on_commit(move || async move {
-                    if let ::std::result::Result::Err(__e) = __punnu
-                        .invalidate(
-                            &__id_for_cache,
-                            ::djogi::cache::InvalidationReason::OnSave,
-                        )
-                        .await
-                    {
-                        ::djogi::__private::tracing::warn!(
-                            target: "djogi::cache",
-                            error = ?__e,
-                            model = ::std::any::type_name::<Self>(),
-                            "Punnu::invalidate L2 backend failed during on_commit drain",
-                        );
-                    }
-                    ::std::result::Result::Ok(())
-                });
+    // Djogi does not cache a model that maps a field encrypted at rest (its
+    // decoded rows hold the plaintext), so it has no `Punnu` to invalidate:
+    // every invalidation below — and the hook overrides generic bulk
+    // writes call — is emitted only for cacheable models.
+    let cacheable = !storage.has_encrypted();
+    let on_save = quote! { ::djogi::cache::InvalidationReason::OnSave };
+    let on_delete = quote! { ::djogi::cache::InvalidationReason::OnDelete };
+
+    let emit_on_save_cache_invalidation_override = if cacheable {
+        let invalidate_row = cache_invalidation(
+            cacheable,
+            &quote! { &row.id },
+            &on_save,
+            "Punnu::invalidate L2 backend failed during on_commit drain",
+        );
+        quote! {
+            fn __djogi_enqueue_on_save_cache_invalidation<'ctx>(
+                ctx: &'ctx mut ::djogi::context::DjogiContext,
+                row: &'ctx Self,
+            ) -> ::std::result::Result<(), ::djogi::DjogiError> {
+                #invalidate_row
+                ::std::result::Result::Ok(())
             }
-            ::std::result::Result::Ok(())
         }
+    } else {
+        TokenStream::new()
     };
 
-    let emit_bulk_on_save_cache_invalidation_override = quote! {
-        fn __djogi_should_collect_bulk_update_ids(
-            ctx: &::djogi::context::DjogiContext,
-        ) -> bool {
-            <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__djogi_is_transaction_backed_for_macros(
-                ctx,
-            )
-                && ctx.punnu::<Self>().is_some()
-        }
-
-        fn __djogi_enqueue_bulk_on_save_cache_invalidation(
-            ctx: &mut ::djogi::context::DjogiContext,
-            ids: ::std::vec::Vec<Self::Pk>,
-        ) -> ::std::result::Result<(), ::djogi::DjogiError> {
-            if ids.is_empty() {
-                return ::std::result::Result::Ok(());
+    let emit_bulk_on_save_cache_invalidation_override = if cacheable {
+        quote! {
+            fn __djogi_should_collect_bulk_update_ids(
+                ctx: &::djogi::context::DjogiContext,
+            ) -> bool {
+                <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__djogi_is_transaction_backed_for_macros(
+                    ctx,
+                )
+                    && ctx.punnu::<Self>().is_some()
             }
 
-            if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                ctx.on_commit(move || async move {
-                    for __id_for_cache in ids {
-                        if let ::std::result::Result::Err(__e) = __punnu
-                            .invalidate(
-                                &__id_for_cache,
-                                ::djogi::cache::InvalidationReason::OnSave,
-                            )
-                            .await
-                        {
-                            ::djogi::__private::tracing::warn!(
-                                target: "djogi::cache",
-                                error = ?__e,
-                                model = ::std::any::type_name::<Self>(),
-                                "Punnu::invalidate L2 backend failed during on_commit drain",
-                            );
+            fn __djogi_enqueue_bulk_on_save_cache_invalidation(
+                ctx: &mut ::djogi::context::DjogiContext,
+                ids: ::std::vec::Vec<Self::Pk>,
+            ) -> ::std::result::Result<(), ::djogi::DjogiError> {
+                if ids.is_empty() {
+                    return ::std::result::Result::Ok(());
+                }
+
+                if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
+                    ctx.on_commit(move || async move {
+                        for __id_for_cache in ids {
+                            if let ::std::result::Result::Err(__e) = __punnu
+                                .invalidate(
+                                    &__id_for_cache,
+                                    #on_save,
+                                )
+                                .await
+                            {
+                                ::djogi::__private::tracing::warn!(
+                                    target: "djogi::cache",
+                                    error_type = ::std::any::type_name_of_val(&__e),
+                                    model = ::std::any::type_name::<Self>(),
+                                    "Punnu::invalidate L2 backend failed during on_commit drain",
+                                );
+                            }
                         }
-                    }
-                    ::std::result::Result::Ok(())
-                });
-            }
+                        ::std::result::Result::Ok(())
+                    });
+                }
 
-            ::std::result::Result::Ok(())
+                ::std::result::Result::Ok(())
+            }
         }
+    } else {
+        TokenStream::new()
     };
+
+    // Per-write invalidations: the saved row (`save`), the deleted row
+    // (`delete`), a returning pair's new image and a `delete_returning`
+    // snapshot. Empty token streams for a model Djogi does not cache.
+    let invalidate_saved = cache_invalidation(
+        cacheable,
+        &quote! { &row.id },
+        &on_save,
+        "Punnu::invalidate L2 backend failed during on_commit drain",
+    );
+    let invalidate_deleted = cache_invalidation(
+        cacheable,
+        &quote! { &self.id },
+        &on_delete,
+        "Punnu::invalidate L2 backend failed during on_commit drain",
+    );
+    let invalidate_pair_new = cache_invalidation(
+        cacheable,
+        &quote! { &__pair.new.id },
+        &on_save,
+        "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair)",
+    );
+    let invalidate_pair_new_versioned = cache_invalidation(
+        cacheable,
+        &quote! { &__pair.new.id },
+        &on_save,
+        "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair versioned)",
+    );
+    let invalidate_deleted_snapshot = cache_invalidation(
+        cacheable,
+        &quote! { &__deleted.id },
+        &on_delete,
+        "Punnu::invalidate L2 backend failed during on_commit drain (delete_returning)",
+    );
 
     let name = &struct_item.ident;
     let fields_name = format_ident!("{}Fields", name);
@@ -329,43 +474,15 @@ pub fn expand(
     // For HeerId/RanjId/Serial: id + created_at + updated_at = 3 to skip.
     // For None: created_at + updated_at = 2 to skip.
     // -------------------------------------------------------------------------
-    // pk != "none" always injects 3 framework fields (id, created_at, updated_at).
-    let n_framework = 3;
-    let user_fields: Vec<_> = struct_item
-        .fields
-        .iter()
-        .skip(n_framework)
-        .filter_map(|f| f.ident.as_ref())
-        .cloned()
-        .collect();
+    // pk != "none" always injects 3 framework fields (id, created_at,
+    // updated_at); `storage.user()` holds the user-declared fields that
+    // follow them, aligned with `field_attrs`.
+    let user_storage: &[StorageField] = storage.user();
+    // Rust identifiers of the user fields (raw `r#` prefix kept) — member
+    // access only, never SQL text.
+    let user_fields: Vec<syn::Ident> = user_storage.iter().map(|f| f.ident.clone()).collect();
 
-    // Collect user field types in parallel with user_fields so we can identify
-    // which fields are Tracked<T>. The i-th entry in user_field_types corresponds
-    // to the i-th entry in user_fields.
-    let user_field_types: Vec<_> = struct_item
-        .fields
-        .iter()
-        .skip(n_framework)
-        .map(|f| f.ty.clone())
-        .collect();
-
-    // Returns true when a `syn::Type` is `Tracked<…>` (or any fully-qualified
-    // spelling: `djogi::Tracked<…>`, `::djogi::Tracked<…>`,
-    // `djogi::prelude::Tracked<…>`). Detection is by last-segment ident only
-    // the same approach used for `ForeignKey` detection in `attrs.rs`.
-    // A user-defined type literally named `Tracked` would shadow this; that
-    // trade-off matches the existing ForeignKey convention and is acceptable.
-    let is_tracked = |ty: &syn::Type| -> bool {
-        let syn::Type::Path(syn::TypePath { path, .. }) = ty else {
-            return false;
-        };
-        path.segments
-            .last()
-            .map(|seg| seg.ident == "Tracked")
-            .unwrap_or(false)
-    };
-
-    let n_user = user_fields.len();
+    let n_user = user_storage.len();
 
     // -------------------------------------------------------------------------
     // Canonical column list — the comma-joined sequence of column names in
@@ -379,15 +496,12 @@ pub fn expand(
     // mis-decode against migrations that happen to list user columns
     // before framework columns (the `accounts` fixture is the
     // canonical example).
-    // Strips raw-identifier prefixes (`r#type` -> `type`) to match the
-    // convention already used in `stubs.rs` / `descriptor.rs` /
-    // `from_row.rs`.
+    // Column names are the storage records' canonical SQL names, so a
+    // raw-identifier field (`r#type`) is the column `type` everywhere —
+    // matching `stubs.rs` / `descriptor.rs` / `from_row.rs`.
     // -------------------------------------------------------------------------
     let framework_cols: [&str; 3] = ["id", "created_at", "updated_at"];
-    let user_col_names: Vec<String> = user_fields
-        .iter()
-        .map(crate::syn_util::column_name_from_ident)
-        .collect();
+    let user_col_names: Vec<String> = user_storage.iter().map(|f| f.column.clone()).collect();
     let column_list: String = framework_cols
         .iter()
         .map(|s| (*s).to_string())
@@ -403,36 +517,36 @@ pub fn expand(
     // `()` are invalid SQL and `INSERT ... () VALUES ()` is rejected by
     // Postgres. `DEFAULT VALUES` is standard SQL and Postgres-supported.
     // -------------------------------------------------------------------------
+    // The user-column list shared by every INSERT below (create,
+    // create_with_id, create_or_find, bulk create / upsert): canonical
+    // column names in declaration order.
+    let user_col_list: String = user_col_names.join(", ");
     let insert_sql = if n_user == 0 {
         format!("INSERT INTO {table} DEFAULT VALUES RETURNING {column_list}")
     } else {
-        let insert_columns: Vec<String> = user_fields.iter().map(|i| i.to_string()).collect();
-        let insert_col_list = insert_columns.join(", ");
         let insert_placeholders: Vec<String> = (1..=n_user).map(|i| format!("${i}")).collect();
         let insert_placeholder_list = insert_placeholders.join(", ");
         format!(
-            "INSERT INTO {table} ({insert_col_list}) VALUES ({insert_placeholder_list}) RETURNING {column_list}"
+            "INSERT INTO {table} ({user_col_list}) VALUES ({insert_placeholder_list}) RETURNING {column_list}"
         )
     };
+
     // Create params: one &(dyn ToSql + Sync) per user field, in order.
     // Used to build the __params vec in the create body.
-    // For widened types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal),
-    // `create_param_tokens` returns a pre-declaration (`let __bind_N: WideType
-    // = widen(value.field)`) and a slice entry (`&__bind_N as …`). The
-    // declarations must appear before the slice literal so the borrows are
-    // valid. For direct types, the pre-declaration is empty and the entry is
-    // `&value.field as …`.
+    // Widened types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal) and
+    // encrypted fields get a pre-declaration (`let __bind_N = widen_or_encode
+    // (value.field)`) and a slice entry (`&__bind_N as …`). The declarations
+    // must appear before the slice literal so the borrows are valid. For
+    // direct types, the pre-declaration is empty and the entry is
+    // `&value.field as …`. Every encrypted field is encoded here because the
+    // storage record carries its codec — there is no separate lookup to miss.
     let (create_param_pre_decls, create_param_entries): (Vec<TokenStream>, Vec<TokenStream>) =
-        user_fields
+        user_storage
             .iter()
-            .zip(user_field_types.iter())
             .enumerate()
-            .map(|(slot, (f, ty))| {
-                let kind = bind_kind(ty);
-                let nullable = is_nullable(ty);
-                let tracked = is_tracked_inner(ty);
-                let val_expr = quote! { value.#f };
-                create_param_tokens(&kind, nullable, tracked, val_expr, slot)
+            .map(|(slot, f)| {
+                let ident = &f.ident;
+                f.slice_param(quote! { value.#ident }, slot)
             })
             .unzip();
 
@@ -480,98 +594,50 @@ pub fn expand(
     // - Zero rows → `DjogiError::LockConflict`.
     // When absent (no version field): current behavior (no change).
     // -------------------------------------------------------------------------
-    let version_field_info: Option<(syn::Ident, String)> =
-        field_attrs.iter().enumerate().find_map(|(i, fa)| {
-            if fa.version {
-                let f = &user_fields[i];
-                let col_str = crate::syn_util::column_name_from_ident(f);
-                Some((f.clone(), col_str))
-            } else {
-                None
-            }
-        });
+    let version_field_info: Option<(syn::Ident, String)> = user_storage
+        .iter()
+        .zip(field_attrs.iter())
+        .find_map(|(f, fa)| fa.version.then(|| (f.ident.clone(), f.column.clone())));
 
     // Build per-field token fragments for the runtime accumulator loop.
     // Version field is excluded here — it gets its own special SET fragment.
-    let save_set_fragments: Vec<TokenStream> = user_fields
+    // The shape decides dirty gating:
+    // - `Tracked<T>` / `Tracked<Option<T>>`: the outer `Tracked` observes
+    //   every assignment (including `None` <-> `Some` for the nullable
+    //   form), so the column is written only when it is dirty.
+    // - `Option<Tracked<T>>`: written on every save. The inner `Tracked`
+    //   cannot see the `None` -> `Some(clean)` and `Some(_)` -> `None`
+    //   transitions, so gating on it would skip real changes. Prefer
+    //   `Tracked<Option<T>>` for full dirty tracking of an optional field.
+    // - Untracked fields: written on every save.
+    // `self.<field>` is only borrowed: the bind clones (direct), copies
+    // (widened) or encodes from a borrow (encrypted).
+    let save_set_fragments: Vec<TokenStream> = user_storage
         .iter()
-        .zip(user_field_types.iter())
         .zip(field_attrs.iter())
-        .filter_map(|((f, ty), fa)| {
+        .filter_map(|(f, fa)| {
             // Version field has its own SET emission: `col = col + 1`.
             // Exclude it from the dirty-aware user-field loop.
             if fa.version {
                 return None;
             }
-            let col_str = crate::syn_util::column_name_from_ident(f);
-            let col_eq = format!("{col_str} = ");
-            let kind = bind_kind(ty);
-            let nullable = is_nullable(ty);
-            let codec = fa
-                .protected
-                .as_ref()
-                .and_then(|p| p.codec.clone())
-                .map(|codec_id| (codec_id, name.to_string(), col_str.clone()));
-            if is_tracked(ty) {
-                // Tracked<T>: emit only when dirty.
-                // `(*self.<f>).clone()` gives the inner `T` via Deref.
-                // Pass tracked=false because we've already extracted T;
-                // `push_bind_tokens` sees T, not Tracked<T>.
-                let inner_expr = quote! { (*self.#f).clone() };
-                let push_stmt = push_bind_tokens(&kind, nullable, false, inner_expr, codec);
-                Some(quote! {
-                    if self.#f.is_dirty() {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(#col_eq);
-                        #push_stmt;
+            let ident = &f.ident;
+            let col_eq = format!("{} = ", f.column);
+            let push_stmt = f.push_bind(quote! { self.#ident }, false);
+            let assignment = quote! {
+                if __first { __first = false; } else { __acc.push_sql(", "); }
+                __acc.push_sql(#col_eq);
+                #push_stmt;
+            };
+            Some(if f.shape.is_outer_tracked() {
+                quote! {
+                    if self.#ident.is_dirty() {
+                        #assignment
                     }
-                })
-            } else if is_tracked_inner(ty) {
-                // Option<Tracked<T>>: emitted unconditionally on every save.
-                // `is_tracked(ty)` is false (the outermost type is `Option`,
-                // not `Tracked`), but `is_tracked_inner(ty)` is true because
-                // the inner type after Option-stripping is `Tracked<T>`.
-                // **Why unconditional**: checking `is_dirty()` on the inner
-                // Tracked<T> misses two transitions that change the field value:
-                // 1. None → Some(clean_value) — inner is not dirty, but the
-                // column must change from NULL to the new value.
-                // 2. Some(_) → None — the Option evaluates to None
-                // so `as_ref().map(|t| t.is_dirty()).unwrap_or(false)`
-                // returns false, but the column must be NULLed.
-                // Emitting unconditionally is always correct at the cost of one
-                // extra bind slot when neither transition has occurred. For full
-                // dirty-tracking of optional fields, prefer `Tracked<Option<T>>`
-                // (Tracked is the outer wrapper; it detects any assignment to the
-                // field, including None ↔ Some transitions).
-                // Inner expr: `as_ref().map(|__t| (**__t).clone())` → `Option<T>`.
-                // Two dereferences in `(**__t).clone()`:
-                // - First `*`: `&Tracked<T>` → `Tracked<T>` (reference deref)
-                // - Second `*`: `Tracked<T>` → `T` (via `Tracked: Deref<Target=T>`)
-                // `push_bind_tokens` receives `Option<T>` (nullable=true,
-                // tracked=false), correctly applying widening (if any).
-                let inner_expr = quote! { self.#f.as_ref().map(|__t| (**__t).clone()) };
-                let push_stmt = push_bind_tokens(&kind, nullable, false, inner_expr, codec);
-                Some(quote! {
-                    {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(#col_eq);
-                        #push_stmt;
-                    }
-                })
+                }
             } else {
-                // Non-Tracked: unconditional — behavioral regression guard for
-                // models that do not opt into dirty tracking.
-                // `self.#f.clone()` may be T or Option<T>; tracked=false.
-                let field_expr = quote! { self.#f.clone() };
-                let push_stmt = push_bind_tokens(&kind, nullable, false, field_expr, codec);
-                Some(quote! {
-                    {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(#col_eq);
-                        #push_stmt;
-                    }
-                })
-            }
+                quote! { { #assignment } }
+            })
         })
         .collect();
 
@@ -579,26 +645,25 @@ pub fn expand(
     // and call mark_clean(). `Tracked::new(T)` already constructs with dirty=false
     // so this is defensive — but required by the Task 2 contract so that future
     // in-place rehydration changes cannot silently break the invariant.
-    // Two shapes:
-    // - `Tracked<T>`: `self.#f.mark_clean()`
-    // - `Option<Tracked<T>>`: `if let Some(ref mut __t) = self.#f { __t.mark_clean(); }`
-    let mark_clean_fragments: Vec<TokenStream> = user_fields
+    // Shapes:
+    // - `Tracked<T>` / `Tracked<Option<T>>`: `self.#f.mark_clean()`
+    // - `Option<Tracked<T>>`: mark the inner `Tracked` clean when `Some`.
+    let mark_clean_fragments: Vec<TokenStream> = user_storage
         .iter()
-        .zip(user_field_types.iter())
-        .filter_map(|(f, ty)| {
-            if is_tracked(ty) {
-                Some(quote! { self.#f.mark_clean(); })
-            } else if is_tracked_inner(ty) {
-                // Option<Tracked<T>>: mark clean if Some.
+        .filter_map(|f| {
+            let ident = &f.ident;
+            match f.shape {
+                WrapperShape::Tracked | WrapperShape::TrackedNullable => {
+                    Some(quote! { self.#ident.mark_clean(); })
+                }
                 // `ref mut __t` borrows the inner Tracked<T> in place;
                 // `mark_clean()` takes `&mut self`.
-                Some(quote! {
-                    if let ::std::option::Option::Some(ref mut __t) = self.#f {
+                WrapperShape::NullableTracked => Some(quote! {
+                    if let ::std::option::Option::Some(ref mut __t) = self.#ident {
                         __t.mark_clean();
                     }
-                })
-            } else {
-                None
+                }),
+                WrapperShape::Bare | WrapperShape::Nullable => None,
             }
         })
         .collect();
@@ -621,7 +686,7 @@ pub fn expand(
         | PkStrategy::RanjIdDesc
         | PkStrategy::Serial
         | PkStrategy::Custom(_) => {
-            quote! { &id as &(dyn ::djogi::__private::postgres_types::ToSql + Sync) }
+            quote! { &id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync) }
         }
         PkStrategy::None => unreachable!("handled by early return"),
     };
@@ -637,7 +702,7 @@ pub fn expand(
         | PkStrategy::RanjIdDesc
         | PkStrategy::Serial
         | PkStrategy::Custom(_) => {
-            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + Sync) }
+            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync) }
         }
         PkStrategy::None => unreachable!("handled by early return"),
     };
@@ -646,6 +711,11 @@ pub fn expand(
     // `delete` SQL: DELETE WHERE id = $1. `self` is consumed (moved in).
     // -------------------------------------------------------------------------
     let delete_sql = format!("DELETE FROM {table} WHERE id = $1");
+    // An events model's `delete` publishes the row the database removed —
+    // never the caller's possibly stale copy — and nothing when no row
+    // matched, so its DELETE returns the row.
+    let delete_returning_row_sql =
+        format!("DELETE FROM {table} WHERE id = $1 RETURNING {column_list}");
 
     let owned_pk_param = match &model_attrs.pk {
         PkStrategy::HeerId
@@ -654,27 +724,41 @@ pub fn expand(
         | PkStrategy::RanjIdDesc
         | PkStrategy::Serial
         | PkStrategy::Custom(_) => {
-            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + Sync) }
+            quote! { &self.id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync) }
         }
         PkStrategy::None => unreachable!("handled by early return"),
     };
 
     // -------------------------------------------------------------------------
-    // `descriptor()` — looks up the ModelDescriptor emitted by descriptor.rs.
-    // `inventory::iter::<T>` is a ZST implementing IntoIterator — no parens.
-    // Keyed on `type_name` (the struct ident string), NOT `table_name`.
-    // Proxy and parent models share a `table_name` by definition, so a
-    // `table_name`-keyed find is non-deterministic when both are registered.
-    // `type_name` is unique across all registered models — `DuplicateModelTypeName`
-    // validation in projection.rs enforces this invariant.
+    // `descriptor()` — this model's own descriptor, from the associated
+    // constant `descriptor.rs` emits. No inventory search: a lookup keyed on
+    // the bare type name returns whichever registration comes first when
+    // two models share a name, which would hand one model another's
+    // protection metadata. The function-local static gives the descriptor a
+    // single address for the life of the process.
     // -------------------------------------------------------------------------
-    let name_str = name.to_string();
+    // `__djogi_table_storage()` hands query validation the at-rest
+    // classification of every column of the model's table — for a proxy,
+    // its storage owner's full column set — so a query value naming an
+    // encrypted column is refused before SQL is built.
+    let type_name_lit = name.to_string();
     let descriptor_impl = quote! {
         fn descriptor() -> &'static ::djogi::ModelDescriptor {
-            ::djogi::__private::inventory::iter::<::djogi::ModelDescriptor>
-                .into_iter()
-                .find(|d| d.type_name == #name_str)
-                .expect("ModelDescriptor not registered — did #[model] run?")
+            static __DJOGI_DESCRIPTOR: ::djogi::ModelDescriptor =
+                <#name>::__DJOGI_MODEL_DESCRIPTOR;
+            &__DJOGI_DESCRIPTOR
+        }
+
+        fn __djogi_table_storage() -> ::djogi::__private::TableStorage {
+            ::djogi::__private::TableStorage::new(
+                #type_name_lit,
+                <Self as ::djogi::__private::StorageModel>::STORAGE_TABLE,
+                <Self as ::djogi::__private::StorageModel>::TABLE_COLUMNS,
+            )
+            .owned_by(
+                <Self as ::djogi::__private::StorageModel>::STORAGE_OWNER,
+                <Self as ::djogi::__private::StorageModel>::STORAGE_EVENTS,
+            )
         }
     };
 
@@ -797,7 +881,9 @@ pub fn expand(
             .proxy_default_order
             .iter()
             .map(|(field_ident, dir)| {
-                let column_lit = field_ident.to_string();
+                // Canonical SQL column — a raw identifier (`r#type`) orders
+                // by the column `type`.
+                let column_lit = crate::syn_util::column_name_from_ident(field_ident);
                 let dir_tokens = match dir {
                     crate::model::proxy::OrderDir::Asc => {
                         quote! { ::djogi::query::Direction::Asc }
@@ -1010,7 +1096,7 @@ pub fn expand(
     let get_body = quote! {
         async move {
             #auto_set_tenant
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #id_param_for_get,
             ];
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
@@ -1076,7 +1162,16 @@ pub fn expand(
             )
         } else if let Some(&(seq_idx, parent_col)) = seq_within_fields.first() {
             let seq_field_ident = &user_fields[seq_idx];
-            let parent_col_ident = format_ident!("{}", parent_col);
+            // The parent is named by its SQL column; member access needs the
+            // field's Rust identifier, which keeps any raw `r#` prefix.
+            let Some(parent_field) = storage.user_column(parent_col) else {
+                let msg = format!(
+                    "`sequence_within = \"{parent_col}\"` does not name a field of this model"
+                );
+                return syn::Error::new_spanned(seq_field_ident, msg).to_compile_error();
+            };
+            let parent_col_ident = &parent_field.ident;
+            let parent_col = parent_field.column.as_str();
             let seq_table = format!("{table}_seq_{parent_col}");
             let upsert_sql = format!(
                 "INSERT INTO {seq_table} (parent_id, last_seq) VALUES ($1, 1) \
@@ -1094,7 +1189,7 @@ pub fn expand(
                 // or Transaction variants without reaching into the
                 // crate-private ContextInner.
                 let __seq_parent_id: i64 = value.#parent_col_ident.key().as_i64();
-                let __seq_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] =
+                let __seq_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] =
                     &[&__seq_parent_id];
                 let __seq_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
                     ctx, #upsert_sql, __seq_params,
@@ -1103,9 +1198,7 @@ pub fn expand(
                 let __seq_val: i64 = ::djogi::__private::tokio_postgres::Row::try_get(
                     &__seq_row,
                     "last_seq",
-                ).map_err(|e| ::djogi::DjogiError::Decode(
-                    ::std::format!("sequence_within: failed to decode last_seq: {}", e)
-                ))?;
+                ).map_err(|e| ::djogi::__private::pg::decode_failure("last_seq", &e))?;
                 value.#seq_field_ident = __seq_val;
             };
             // `value` is already mutable via `create_value_binding_default`
@@ -1188,8 +1281,7 @@ pub fn expand(
         TokenStream::new()
     };
 
-    let create_body = quote! {
-        async move {
+    let create_body_statements = quote! {
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
             #create_value_binding
@@ -1226,7 +1318,7 @@ pub fn expand(
             // Must be declared before the slice literal so the borrows live
             // long enough.
             #(#create_param_pre_decls)*
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #(#create_param_entries,)*
             ];
             let __raw_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
@@ -1234,9 +1326,9 @@ pub fn expand(
             )
             .await?;
             let row = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_row)?;
-            // outbox emission (no-op for non-events models).
-            // Runs in the same ctx so a transactional caller gets the
-            // outbox row committed/rolled back atomically with `row`.
+            // outbox emission (no-op for non-events models). An events
+            // model runs this whole body inside its event write scope, so
+            // the outbox row commits or rolls back with `row`.
             #emit_outbox_create
             // after_create runs AFTER the outbox emission
             // per the hook sequence: "after_create … can read the just-inserted
@@ -1244,6 +1336,13 @@ pub fn expand(
             // bearing.
             #after_create_call
             ::std::result::Result::Ok(row)
+    };
+    let create_scoped = event_scoped(model_attrs.events, create_body_statements);
+    let create_guard = proxy_write_guard(model_attrs, "create");
+    let create_body = quote! {
+        async move {
+            #create_guard
+            #create_scoped
         }
     };
 
@@ -1313,9 +1412,11 @@ pub fn expand(
         };
         (
             before_save_call,
+            // `row` is the UPDATE's returned row — the values `self` is
+            // rehydrated to once the write has succeeded.
             quote! {
                 <Self as ::djogi::__private::hooks::ModelHooks>::after_save(
-                    &*self,
+                    &row,
                     ctx,
                 ).await?;
             },
@@ -1324,22 +1425,19 @@ pub fn expand(
         (TokenStream::new(), TokenStream::new())
     };
 
-    let save_body = if let Some((ver_ident, ver_col)) = &version_field_info {
+    let save_body_statements = if let Some((ver_ident, ver_col)) = &version_field_info {
         // Shape B — version-aware save.
         let ver_set = format!(", {ver_col} = {ver_col} + 1");
         let ver_where = format!(" AND {ver_col} = ");
         let ver_conflict_msg =
             format!("optimistic lock conflict: {ver_col} mismatch in table {table}");
         quote! {
-            async move {
                 #snapshot_auth_state_before_auto_set
                 #auto_set_tenant
                 // before_save fires after auto_set_tenant
                 // is in scope (so the hook can read tenant context) but
                 // before the UPDATE composes its SET clause. Returning Err
-                // short-circuits via `?` — no UPDATE, no outbox row,
-                // surrounding atomic() rolls back via standard error
-                // propagation.
+                // short-circuits — no UPDATE, no outbox row.
                 #before_save_call
                 // Build the SET clause dynamically. Tracked<T> fields are only
                 // included when dirty; non-Tracked fields are always included.
@@ -1366,8 +1464,8 @@ pub fn expand(
                 __acc.push_bind(__ver_val);
                 __acc.push_sql(::std::concat!(" RETURNING ", #column_list));
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 // Use query_opt: a zero-row UPDATE is not a driver error — Postgres
                 // returns no rows silently when the WHERE predicate matches nothing.
                 // We map None → LockConflict so the caller can branch on it.
@@ -1377,68 +1475,32 @@ pub fn expand(
                 .await? {
                     ::std::option::Option::Some(__raw_row) => {
                         let row: Self = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_row)?;
-                        *self = row;
-                        // After `*self = row`, mark every Tracked field clean.
-                        // from_pg_row already constructs Tracked::new (dirty=false),
-                        // but the explicit walk is required by the Task 2 contract.
-                        #(#mark_clean_fragments)*
-                        // outbox after DB-refreshed rehydration.
+                        // The outbox payload and after_save read the returned
+                        // row: server-side defaults, triggers and the bumped
+                        // version counter (hook sequence: "after_save … reads
+                        // DB truth, not pre-call value"). MUST stay inside the
+                        // success arm — the None branch (LockConflict) skips
+                        // both.
                         #emit_outbox_save
-                        // after_save runs AFTER the outbox
-                        // emission AND after `*self = row` rehydration so
-                        // the hook observes server-side defaults, triggers,
-                        // and the bumped version counter (hook sequence:
-                        // "after_save … reads DB truth, not pre-call
-                        // value"). MUST stay inside the success arm — the
-                        // None branch (LockConflict) skips after_save.
                         #after_save_call
-                        // 5 — enqueue on_commit cache
-                        // invalidation. The callback is captured by value
-                        // so it does not need to borrow ctx after the SQL
-                        // completes. The `if let Some(...)` gate skips
-                        // models without a registered Punnu (pk=None or
-                        // no-cache context). Pool-backed contexts log a
+                        // Enqueue on_commit cache invalidation. The
+                        // callback is captured by value so it does not
+                        // need to borrow ctx after the SQL completes. A
+                        // model that stores a field encrypted at rest is
+                        // not cached by Djogi and emits nothing here; otherwise
+                        // the `if let Some(...)` gate skips a context with
+                        // no registered Punnu. Pool-backed contexts log a
                         // warn and drop the callback — no special-case
-                        // needed here.
-                        // L2 backend errors are logged explicitly at
-                        // `warn!` level (not `error!`): L1 is still
-                        // correctly invalidated; only L2 distribution
-                        // failed. Returning Ok(()) keeps the substrate
-                        // from treating this as a transaction-level
-                        // failure.
-                        if let ::std::option::Option::Some(__punnu) =
-                            ctx.punnu::<Self>()
-                        {
-                            let __id_for_cache =
-                                ::core::clone::Clone::clone(&self.id);
-                            ctx.on_commit(move || async move {
-                                if let ::std::result::Result::Err(__e) = __punnu
-                                    .invalidate(
-                                        &__id_for_cache,
-                                        ::djogi::cache::InvalidationReason::OnSave,
-                                    )
-                                    .await
-                                {
-                                    ::djogi::__private::tracing::warn!(
-                                        target: "djogi::cache",
-                                        error = ?__e,
-                                        model = ::std::any::type_name::<Self>(),
-                                        "Punnu::invalidate L2 backend failed during on_commit drain",
-                                    );
-                                }
-                                ::std::result::Result::Ok(())
-                            });
-                        }
-                        ::std::result::Result::Ok(())
+                        // needed here. L2 backend errors are logged at
+                        // `warn!` level: L1 is still correctly invalidated.
+                        #invalidate_saved
+                        ::std::result::Result::Ok(row)
                     }
                     ::std::option::Option::None => {
                         // Zero rows updated — DB version has moved ahead of our
                         // in-memory version. Signal optimistic lock conflict.
-                        // after_save deliberately NOT
-                        // dispatched here: the UPDATE didn't actually
-                        // mutate the row, so observing stale in-memory
-                        // state would violate the hook sequence guarantee
-                        // that after_save sees DB truth.
+                        // after_save deliberately NOT dispatched here: the
+                        // UPDATE didn't mutate the row.
                         ::std::result::Result::Err(
                             ::djogi::DjogiError::LockConflict(
                                 ::djogi::DbError::other(#ver_conflict_msg)
@@ -1446,20 +1508,16 @@ pub fn expand(
                         )
                     }
                 }
-            }
         }
     } else {
-        // Shape A — no version field: existing behavior.
+        // Shape A — no version field.
         quote! {
-            async move {
                 #snapshot_auth_state_before_auto_set
                 #auto_set_tenant
                 // before_save fires after auto_set_tenant
                 // is in scope (so the hook can read tenant context) but
                 // before the UPDATE composes its SET clause. Returning Err
-                // short-circuits via `?` — no UPDATE, no outbox row,
-                // surrounding atomic() rolls back via standard error
-                // propagation.
+                // short-circuits — no UPDATE, no outbox row.
                 #before_save_call
                 // Build the SET clause dynamically. Tracked<T> fields are only
                 // included when dirty; non-Tracked fields are always included.
@@ -1486,54 +1544,48 @@ pub fn expand(
                 __acc.push_bind(__id_val);
                 __acc.push_sql(::std::concat!(" RETURNING ", #column_list));
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 let __raw_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
                     ctx, &__sql, &__params,
                 )
                 .await?;
                 let row: Self = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_row)?;
-                *self = row;
-                // After `*self = row`, walk every Tracked field and call mark_clean().
-                // `from_pg_row` uses `Tracked::new(T)` which already starts clean,
-                // so this is defensive — but required by the Task 2 contract.
-                #(#mark_clean_fragments)*
-                // outbox payload must reflect the DB-refreshed
-                // values (triggers, column defaults), so emission runs AFTER the
-                // `*self = row` rehydration. No-op for non-events models.
+                // The outbox payload reflects the DB-refreshed values
+                // (triggers, column defaults) of the returned row. No-op for
+                // non-events models.
                 #emit_outbox_save
-                // after_save runs AFTER the outbox emission
-                // AND after `*self = row` rehydration so the hook observes
-                // server-side defaults, triggers, and any DB-bumped column
-                // values (hook sequence).
+                // after_save runs AFTER the outbox emission and observes the
+                // returned row: server-side defaults, triggers, and any
+                // DB-bumped column values (hook sequence).
                 #after_save_call
-                // 5 — enqueue on_commit cache invalidation.
-                // Captured by value; pool-backed contexts warn + drop.
-                // L2 backend errors are logged at `warn!` level — L1 is
-                // still correctly invalidated; only L2 distribution
-                // failed.
-                if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                    let __id_for_cache = ::core::clone::Clone::clone(&self.id);
-                    ctx.on_commit(move || async move {
-                        if let ::std::result::Result::Err(__e) = __punnu
-                            .invalidate(
-                                &__id_for_cache,
-                                ::djogi::cache::InvalidationReason::OnSave,
-                            )
-                            .await
-                        {
-                            ::djogi::__private::tracing::warn!(
-                                target: "djogi::cache",
-                                error = ?__e,
-                                model = ::std::any::type_name::<Self>(),
-                                "Punnu::invalidate L2 backend failed during on_commit drain",
-                            );
-                        }
-                        ::std::result::Result::Ok(())
-                    });
-                }
-                ::std::result::Result::Ok(())
-            }
+                // Enqueue on_commit cache invalidation. Captured by value;
+                // pool-backed contexts warn + drop. L2 backend errors are
+                // logged at `warn!` level — L1 is still correctly
+                // invalidated; only L2 distribution failed.
+                #invalidate_saved
+                ::std::result::Result::Ok(row)
+        }
+    };
+    let save_scoped = event_scoped(model_attrs.events, save_body_statements);
+    // `self` is rehydrated from the returned row — and its Tracked fields
+    // marked clean — only once every statement of the save has succeeded
+    // (and, for an events model, its scope committed). A failed save leaves
+    // the caller's value as it was, dirty flags included, so a retry sends
+    // the same changes again.
+    let save_guard = proxy_write_guard(model_attrs, "save");
+    let save_body = quote! {
+        async move {
+            #save_guard
+            let __djogi_saved: ::std::result::Result<Self, ::djogi::DjogiError> = {
+                #save_scoped
+            };
+            let row = __djogi_saved?;
+            *self = row;
+            // `from_pg_row` builds Tracked fields clean already; the explicit
+            // walk keeps the invariant if rehydration ever changes.
+            #(#mark_clean_fragments)*
+            ::std::result::Result::Ok(())
         }
     };
 
@@ -1612,60 +1664,66 @@ pub fn expand(
         quote! { self }
     };
 
-    let delete_body = quote! {
-        async move {
-            #snapshot_auth_state_before_auto_set
-            #auto_set_tenant
-            // D3 step 1: before_delete fires before the
-            // DELETE composes its parameter slice. Returning Err short-
-            // circuits via `?` — no DELETE, no outbox row, surrounding
-            // atomic() rolls back through standard error propagation.
-            #before_delete_call
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
-                #owned_pk_param,
-            ];
-            // D3 step 2 — DELETE.
+    let delete_statement = if model_attrs.events {
+        quote! {
+            // Zero rows deleted — the row was already gone — publishes no
+            // event.
+            if let ::std::option::Option::Some(__raw_deleted) =
+                <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
+                    ctx, #delete_returning_row_sql, __params,
+                )
+                .await?
+            {
+                let __deleted =
+                    <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw_deleted)?;
+                ::djogi::outbox::emit_event(
+                    ctx,
+                    &__deleted,
+                    ::djogi::outbox::OutboxAction::Delete,
+                )
+                .await?;
+            }
+        }
+    } else {
+        quote! {
             <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__execute_for_macros(
                 ctx, #delete_sql, __params,
             )
             .await?;
-            // D3 step 3 — outbox carries the pre-delete snapshot
-            // (reads `self` before it drops at function scope end).
-            // No-op for non-events models.
-            #emit_outbox_delete
-            // D3 step 4: after_delete observes the
-            // consumed-but-still-in-scope `self` (last valid read of the
-            // pre-delete snapshot — the DB row is gone, but the outbox
-            // row carries the canonical payload by the time after_delete
-            // fires). Order is load-bearing: an audit sink consuming
-            // outbox sees the row before after_delete's body runs.
+        }
+    };
+    let delete_body_statements = quote! {
+            #snapshot_auth_state_before_auto_set
+            #auto_set_tenant
+            // before_delete fires before the DELETE composes its parameter
+            // slice. Returning Err short-circuits — no DELETE, no outbox row.
+            #before_delete_call
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                #owned_pk_param,
+            ];
+            // The DELETE, and for an events model the outbox row carrying
+            // the row the DELETE removed.
+            #delete_statement
+            // after_delete observes the consumed-but-still-in-scope `self`
+            // (the DB row is gone; the outbox row carries the deleted
+            // row by the time after_delete fires). Order is load-bearing:
+            // an audit sink consuming the outbox sees the row before
+            // after_delete's body runs.
             #after_delete_call
-            // 5 — enqueue on_commit cache invalidation.
+            // Enqueue on_commit cache invalidation.
             // Captured by value; pool-backed contexts warn + drop.
             // L2 backend errors are logged at `warn!` level — L1 is
             // still correctly invalidated; only L2 distribution
             // failed.
-            if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                let __id_for_cache = ::core::clone::Clone::clone(&self.id);
-                ctx.on_commit(move || async move {
-                    if let ::std::result::Result::Err(__e) = __punnu
-                        .invalidate(
-                            &__id_for_cache,
-                            ::djogi::cache::InvalidationReason::OnDelete,
-                        )
-                        .await
-                    {
-                        ::djogi::__private::tracing::warn!(
-                            target: "djogi::cache",
-                            error = ?__e,
-                            model = ::std::any::type_name::<Self>(),
-                            "Punnu::invalidate L2 backend failed during on_commit drain",
-                        );
-                    }
-                    ::std::result::Result::Ok(())
-                });
-            }
+            #invalidate_deleted
             ::std::result::Result::Ok(())
+    };
+    let delete_scoped = event_scoped(model_attrs.events, delete_body_statements);
+    let delete_guard = proxy_write_guard(model_attrs, "delete");
+    let delete_body = quote! {
+        async move {
+            #delete_guard
+            #delete_scoped
         }
     };
 
@@ -1793,13 +1851,15 @@ pub fn expand(
         (TokenStream::new(), TokenStream::new())
     };
 
-    // Outbox for delete_returning: emit Delete from `self` so hook-time
-    // mutations are preserved.
+    // Outbox for delete_returning: emit Delete from the snapshot the
+    // DELETE returned. A `before_delete` hook may mutate the in-memory
+    // `self`, but those changes never reached the database, so they are not
+    // part of the event.
     let emit_outbox_drp_delete = if model_attrs.events {
         quote! {
             ::djogi::outbox::emit_event(
                 ctx,
-                &self,
+                &__deleted,
                 ::djogi::outbox::OutboxAction::Delete,
             ).await?;
         }
@@ -1817,7 +1877,6 @@ pub fn expand(
     // update_returning_pair body — non-versioned shape (Shape A).
     // Mirrors save() Shape A but decodes pair instead of rehydrating self.
     let update_returning_pair_body_shape_a = quote! {
-        async move {
             // `mut self` so before_save can take `&mut self`.
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
@@ -1835,8 +1894,8 @@ pub fn expand(
             __acc.push_bind(__id_val);
             __acc.push_sql(#update_returning_suffix);
             let (__sql, __binds) = __acc.into_parts();
-            let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+            let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
                 ctx, &__sql, &__params,
             )
@@ -1854,44 +1913,25 @@ pub fn expand(
                     // Hooks: after_save receives pair.new (DB truth, not stale self).
                     #after_urp_call
                     // Cache invalidation: invalidate pair.new.id (same as save()).
-                    if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                        let __id_for_cache = ::core::clone::Clone::clone(&__pair.new.id);
-                        ctx.on_commit(move || async move {
-                            if let ::std::result::Result::Err(__e) = __punnu
-                                .invalidate(
-                                    &__id_for_cache,
-                                    ::djogi::cache::InvalidationReason::OnSave,
-                                )
-                                .await
-                            {
-                                ::djogi::__private::tracing::warn!(
-                                    target: "djogi::cache",
-                                    error = ?__e,
-                                    model = ::std::any::type_name::<Self>(),
-                                    "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair)",
-                                );
-                            }
-                            ::std::result::Result::Ok(())
-                        });
-                    }
+                    #invalidate_pair_new
                     ::std::result::Result::Ok(__pair)
                 }
                 ::std::option::Option::None => {
                     ::std::result::Result::Err(::djogi::DjogiError::not_found(#table))
                 }
             }
-        }
     };
 
     // update_returning_pair body — versioned shape (Shape B).
     // Mirrors save() Shape B: version predicate in WHERE, query_opt, LockConflict.
-    let update_returning_pair_body = if let Some((ver_ident, ver_col)) = &version_field_info {
+    let update_returning_pair_body_statements = if let Some((ver_ident, ver_col)) =
+        &version_field_info
+    {
         let ver_set = format!(", {ver_col} = {ver_col} + 1");
         let ver_where = format!(" AND {ver_col} = ");
         let ver_conflict_msg =
             format!("optimistic lock conflict: {ver_col} mismatch in table {table}");
         quote! {
-            async move {
                 #snapshot_auth_state_before_auto_set
                 #auto_set_tenant
                 #before_urp_call
@@ -1911,8 +1951,8 @@ pub fn expand(
                 __acc.push_bind(__ver_val);
                 __acc.push_sql(#update_returning_suffix);
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
                     ctx, &__sql, &__params,
                 )
@@ -1927,26 +1967,7 @@ pub fn expand(
                         let __pair = ::djogi::query::ReturningPair { old: __old, new: __new };
                         #emit_outbox_returning_save?;
                         #after_urp_call
-                        if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                            let __id_for_cache = ::core::clone::Clone::clone(&__pair.new.id);
-                            ctx.on_commit(move || async move {
-                                if let ::std::result::Result::Err(__e) = __punnu
-                                    .invalidate(
-                                        &__id_for_cache,
-                                        ::djogi::cache::InvalidationReason::OnSave,
-                                    )
-                                    .await
-                                {
-                                    ::djogi::__private::tracing::warn!(
-                                        target: "djogi::cache",
-                                        error = ?__e,
-                                        model = ::std::any::type_name::<Self>(),
-                                        "Punnu::invalidate L2 backend failed during on_commit drain (update_returning_pair versioned)",
-                                    );
-                                }
-                                ::std::result::Result::Ok(())
-                            });
-                        }
+                        #invalidate_pair_new_versioned
                         ::std::result::Result::Ok(__pair)
                     }
                     ::std::option::Option::None => {
@@ -1970,21 +1991,28 @@ pub fn expand(
                         }
                     }
                 }
-            }
         }
     } else {
         update_returning_pair_body_shape_a
+    };
+    let update_returning_pair_scoped =
+        event_scoped(model_attrs.events, update_returning_pair_body_statements);
+    let update_returning_pair_guard = proxy_write_guard(model_attrs, "update_returning_pair");
+    let update_returning_pair_body = quote! {
+        async move {
+            #update_returning_pair_guard
+            #update_returning_pair_scoped
+        }
     };
 
     // delete_returning body.
     // Mirrors delete() but adds RETURNING WITH (OLD AS __djogi_old) and
     // returns the DB-returned snapshot instead of ().
-    let delete_returning_body = quote! {
-        async move {
+    let delete_returning_body_statements = quote! {
             #snapshot_auth_state_before_auto_set
             #auto_set_tenant
             #before_drp_call
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #owned_pk_param,
             ];
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
@@ -1995,44 +2023,33 @@ pub fn expand(
                     let __deleted = <Self as ::djogi::__private::pg::FromJoinedPgRow>::from_joined_pg_row(
                         &__raw_row, "__djogi_old__",
                     )?;
-                    // Outbox: emit from `self` so `before_delete` mutations are included.
+                    // Outbox: emit the DB snapshot the DELETE returned.
                     #emit_outbox_drp_delete
                     // Hooks: after_delete receives `self` (after outbox emission).
                     #after_drp_call
                     // Cache invalidation: invalidate the deleted row's id.
-                    if let ::std::option::Option::Some(__punnu) = ctx.punnu::<Self>() {
-                        let __id_for_cache = ::core::clone::Clone::clone(&__deleted.id);
-                        ctx.on_commit(move || async move {
-                            if let ::std::result::Result::Err(__e) = __punnu
-                                .invalidate(
-                                    &__id_for_cache,
-                                    ::djogi::cache::InvalidationReason::OnDelete,
-                                )
-                                .await
-                            {
-                                ::djogi::__private::tracing::warn!(
-                                    target: "djogi::cache",
-                                    error = ?__e,
-                                    model = ::std::any::type_name::<Self>(),
-                                    "Punnu::invalidate L2 backend failed during on_commit drain (delete_returning)",
-                                );
-                            }
-                            ::std::result::Result::Ok(())
-                        });
-                    }
+                    #invalidate_deleted_snapshot
                     ::std::result::Result::Ok(__deleted)
                 }
                 ::std::option::Option::None => {
                     ::std::result::Result::Err(::djogi::DjogiError::not_found(#table))
                 }
             }
+    };
+    let delete_returning_scoped =
+        event_scoped(model_attrs.events, delete_returning_body_statements);
+    let delete_returning_guard = proxy_write_guard(model_attrs, "delete_returning");
+    let delete_returning_body = quote! {
+        async move {
+            #delete_returning_guard
+            #delete_returning_scoped
         }
     };
 
     let refresh_body = quote! {
         async move {
             #auto_set_tenant
-            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
                 #refresh_id_param,
             ];
             match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
@@ -2056,16 +2073,12 @@ pub fn expand(
     // no `impl Future + Send` RPITIT wrapper is needed; the compiler infers
     // `+ Send` from the executor's bound.
     // SQL: INSERT INTO {table} (id, {user_cols}) VALUES ($1, $2..$n+1)
-    // ON CONFLICT (id) DO NOTHING RETURNING *
-    // DONE_WITH_CONCERNS (limitation): when the conflict fires,
-    // `ON CONFLICT DO NOTHING` suppresses the INSERT and RETURNING * returns
-    // no rows. Rather than issue a follow-up SELECT (which would consume the
-    // executor, making transaction callers awkward), the method returns the
-    // caller-supplied `value` with `id` overwritten to the pre-generated id.
-    // The id is guaranteed correct; other fields reflect the *second* caller's
-    // input rather than the first-inserted row. A later phase will add a
-    // `get_or_create` helper that does a proper fetch-on-conflict under an
-    // explicit transaction boundary.
+    // ON CONFLICT (id) DO NOTHING RETURNING {column_list}
+    // When the conflict fires nothing is written and RETURNING yields no
+    // row; the method then reads the stored row the way `get` reads it and
+    // returns that — never the caller's value, whose fields were not
+    // written. An events model publishes its `Create` event only for the
+    // insert; the conflict changes nothing and publishes nothing.
     // -------------------------------------------------------------------------
     let create_with_id_impl = if matches!(model_attrs.pk, PkStrategy::HeerId) {
         let insert_with_id_sql = if n_user == 0 {
@@ -2073,15 +2086,62 @@ pub fn expand(
                 "INSERT INTO {table} (id) VALUES ($1) ON CONFLICT (id) DO NOTHING RETURNING {column_list}"
             )
         } else {
-            let cols: Vec<String> = user_fields.iter().map(|i| i.to_string()).collect();
-            let col_list = cols.join(", ");
             // id binds to $1; user fields shift by 1 → $2..$n_user+1
             let vals: Vec<String> = (2..=n_user + 1).map(|n| format!("${n}")).collect();
             let val_list = vals.join(", ");
             format!(
-                "INSERT INTO {table} (id, {col_list}) VALUES ($1, {val_list}) ON CONFLICT (id) DO NOTHING RETURNING {column_list}"
+                "INSERT INTO {table} (id, {user_col_list}) VALUES ($1, {val_list}) ON CONFLICT (id) DO NOTHING RETURNING {column_list}"
             )
         };
+        // A model without user fields binds nothing from `value`: the
+        // database fills every column, so the value carries no data.
+        let consume_fieldless_value = if n_user == 0 {
+            quote! { let _ = value; }
+        } else {
+            TokenStream::new()
+        };
+        let create_with_id_statements = quote! {
+            #consume_fieldless_value
+            #auto_set_tenant
+            let __id_i64: i64 = id.as_i64();
+            // Widened-type temporaries (empty for direct-mapped types).
+            #(#create_param_pre_decls)*
+            let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                &__id_i64,
+                #(#create_param_entries,)*
+            ];
+            let __maybe_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
+                ctx, #insert_with_id_sql, __params,
+            )
+            .await?;
+            match __maybe_row {
+                ::std::option::Option::Some(__raw) => {
+                    let row = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)?;
+                    #emit_outbox_create
+                    ::std::result::Result::Ok(row)
+                }
+                ::std::option::Option::None => {
+                    // The id is taken: return the stored row, read as
+                    // `get` reads it. No event — nothing changed.
+                    let __existing_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                        &id as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync),
+                    ];
+                    match <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
+                        ctx, #get_sql, __existing_params,
+                    )
+                    .await? {
+                        ::std::option::Option::Some(__raw) => {
+                            <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)
+                        }
+                        ::std::option::Option::None => {
+                            ::std::result::Result::Err(::djogi::DjogiError::not_found(#table))
+                        }
+                    }
+                }
+            }
+        };
+        let create_with_id_scoped = event_scoped(model_attrs.events, create_with_id_statements);
+        let create_with_id_guard = proxy_write_guard(model_attrs, "create_with_id");
 
         quote! {
             impl #impl_generics #name #ty_generics #where_clause {
@@ -2091,40 +2151,29 @@ pub fn expand(
                 /// a URL), then passes that same ID on submit. The underlying SQL uses
                 /// `ON CONFLICT (id) DO NOTHING` so that duplicate submits do not
                 /// produce a constraint-violation error.
-                /// **limitation** — on conflict (the row already exists) the
-                /// `RETURNING *` clause returns no rows and this method falls back to
-                /// returning the caller-supplied `value` with its `id` field set to the
-                /// pre-generated id. The id is correct; other fields reflect the
-                /// second caller's input rather than the originally-inserted data. A
-                /// later phase will add a proper `get_or_create` helper that fetches the
-                /// existing row when a conflict fires.
+                ///
+                /// On conflict — a row with this id already exists, such as a
+                /// resubmitted form — nothing is written and the method returns the
+                /// **stored** row, read the way [`get`](::djogi::model::Model::get)
+                /// reads it, rather than `value`: the second submission's fields were
+                /// not written, so returning them would misreport what the database
+                /// holds.
+                ///
+                /// For a `#[model(events)]` model the insert publishes exactly one
+                /// `Create` event; a conflicting call publishes none.
+                ///
+                /// # Errors
+                /// [`DjogiError::NotFound`](::djogi::DjogiError::NotFound) when the id
+                /// is taken by a row this context cannot read — row-level security
+                /// hides it, or it was deleted after the conflict. Database and codec
+                /// errors from the insert or the read.
                 pub async fn create_with_id(
                     ctx: &mut ::djogi::context::DjogiContext,
                     id: ::djogi::types::HeerId,
                     value: Self,
                 ) -> ::std::result::Result<Self, ::djogi::DjogiError> {
-                    #auto_set_tenant
-                    let __id_i64: i64 = id.as_i64();
-                    // Widened-type temporaries (empty for direct-mapped types).
-                    #(#create_param_pre_decls)*
-                    let __params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
-                        &__id_i64,
-                        #(#create_param_entries,)*
-                    ];
-                    let __maybe_row = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
-                        ctx, #insert_with_id_sql, __params,
-                    )
-                    .await?;
-                    match __maybe_row {
-                        ::std::option::Option::Some(__raw) => {
-                            <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)
-                        }
-                        ::std::option::Option::None => {
-                            let mut v = value;
-                            v.id = id;
-                            ::std::result::Result::Ok(v)
-                        }
-                    }
+                    #create_with_id_guard
+                    #create_with_id_scoped
                 }
             }
         }
@@ -2145,15 +2194,7 @@ pub fn expand(
     // emit a compile-time `unimplemented!` body for those models
     // callers can still use `create()` row-by-row.
     // -------------------------------------------------------------------------
-    let bulk_insert_col_list = if n_user == 0 {
-        String::new()
-    } else {
-        user_fields
-            .iter()
-            .map(|f| f.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let bulk_insert_col_list = user_col_list.clone();
 
     // For `bulk_upsert`'s ON CONFLICT DO UPDATE SET — every user col
     // plus `updated_at = now()`. If the conflict key is itself a user
@@ -2162,29 +2203,13 @@ pub fn expand(
     let bulk_upsert_set_list = if n_user == 0 {
         "updated_at = now()".to_string()
     } else {
-        let mut parts: Vec<String> = user_fields
+        let mut parts: Vec<String> = user_col_names
             .iter()
-            .map(|f| format!("{f} = EXCLUDED.{f}"))
+            .map(|c| format!("{c} = EXCLUDED.{c}"))
             .collect();
         parts.push("updated_at = now()".to_string());
         parts.join(", ")
     };
-
-    // Valid-column set for runtime validation of bulk_upsert's
-    // `conflict_cols` argument. Include the three framework columns
-    // (id / created_at / updated_at) so upserts on `id` (the common
-    // case) validate, as well as every user field. This closes the
-    // "user passes arbitrary string — gets SQL-injected" vector.
-    let bulk_valid_columns: Vec<String> = {
-        let mut v: Vec<String> = vec![
-            "id".to_string(),
-            "created_at".to_string(),
-            "updated_at".to_string(),
-        ];
-        v.extend(user_fields.iter().map(|f| f.to_string()));
-        v
-    };
-    let bulk_valid_columns_lit = bulk_valid_columns.iter().map(|s| quote! { #s });
 
     // Per-row bind tokens for bulk_create / bulk_upsert's VALUES tail.
     // Uses SqlAccumulator::push_bind for each field — emits a positional
@@ -2202,23 +2227,12 @@ pub fn expand(
     let per_row_binds: TokenStream = if n_user == 0 {
         quote! {}
     } else {
-        let field_bind_stmts: Vec<TokenStream> = user_fields
+        let field_bind_stmts: Vec<TokenStream> = user_storage
             .iter()
-            .zip(user_field_types.iter())
-            .zip(field_attrs.iter())
             .enumerate()
-            .map(|(i, ((f, ty), fa))| {
-                let kind = bind_kind(ty);
-                let nullable = is_nullable(ty);
-                let tracked = is_tracked_inner(ty);
-                let field_expr = quote! { row.#f };
-                let col_str = crate::syn_util::column_name_from_ident(f);
-                let codec = fa
-                    .protected
-                    .as_ref()
-                    .and_then(|p| p.codec.clone())
-                    .map(|codec_id| (codec_id, name.to_string(), col_str));
-                let push_stmt = push_bind_tokens(&kind, nullable, tracked, field_expr, codec);
+            .map(|(i, f)| {
+                let ident = &f.ident;
+                let push_stmt = f.push_bind(quote! { row.#ident }, true);
                 if i == 0 {
                     quote! {
                         __acc.push_sql("(");
@@ -2238,35 +2252,25 @@ pub fn expand(
         }
     };
 
-    // Outbox-per-row emission for bulk_create / bulk_upsert's
-    // rehydrated result rows. Iterate `&created` so outbox sees the
-    // DB-truth snapshot (post-RETURNING). No-op for non-events models.
-    let emit_outbox_bulk_create = if model_attrs.events {
-        quote! {
-            for __row in &created {
-                ::djogi::outbox::emit_event(
-                    ctx,
-                    __row,
-                    ::djogi::outbox::OutboxAction::Create,
-                ).await?;
+    // Outbox emission for the bulk writes' rehydrated result rows: one event
+    // per returned row, built from `&created` so the payloads are the
+    // DB-truth snapshots (post-RETURNING), and written in batches. No-op for
+    // non-events models.
+    let emit_outbox_bulk = |action: TokenStream| {
+        if model_attrs.events {
+            quote! {
+                {
+                    let __event_rows: ::std::vec::Vec<&Self> = created.iter().collect();
+                    ::djogi::outbox::emit_events_batch(ctx, &__event_rows, #action).await?;
+                }
             }
+        } else {
+            TokenStream::new()
         }
-    } else {
-        quote! {}
     };
-    let emit_outbox_bulk_save = if model_attrs.events {
-        quote! {
-            for __row in &created {
-                ::djogi::outbox::emit_event(
-                    ctx,
-                    __row,
-                    ::djogi::outbox::OutboxAction::Save,
-                ).await?;
-            }
-        }
-    } else {
-        quote! {}
-    };
+    let emit_outbox_bulk_create =
+        emit_outbox_bulk(quote! { ::djogi::outbox::OutboxAction::Create });
+    let emit_outbox_bulk_save = emit_outbox_bulk(quote! { ::djogi::outbox::OutboxAction::Save });
 
     // bulk_update's id bind — HeerId needs `.as_i64()` on each element,
     // RanjId / Serial bind directly. We route through `DjogiField::in_`
@@ -2281,6 +2285,9 @@ pub fn expand(
     // `Self::Pk` is already the right type at macro expansion time
     // (see `pk_type_tokens` above), so we can forward `ids` verbatim
     // into `.in_(ids)`.
+    let bulk_update_guard = proxy_write_guard(model_attrs, "bulk_update");
+    let bulk_create_guard = proxy_write_guard(model_attrs, "bulk_create");
+    let bulk_upsert_guard = proxy_write_guard(model_attrs, "bulk_upsert");
     let bulk_update_impl = if n_user == 0 {
         // Pathological case: no user fields to update + `updated_at`
         // bumped via the existing `.update` emitter's implicit
@@ -2301,14 +2308,18 @@ pub fn expand(
             ) -> ::std::result::Result<u64, ::djogi::DjogiError>
             where
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
-                A: ::djogi::query::IntoAssignments,
+                A: ::djogi::query::IntoAssignments<Self>,
             {
-                if ids.is_empty() { return ::std::result::Result::Ok(0); }
-                <Self as ::djogi::model::Model>::objects()
+                #bulk_update_guard
+                // Build and validate the statement before the empty-input
+                // return, so a refused assignment fails for every input.
+                let __empty = ids.is_empty();
+                let __stmt = <Self as ::djogi::model::Model>::objects()
                     .filter(|f| f.id().in_(ids))
-                    .update(closure)
-                    .execute(ctx)
-                    .await
+                    .update(closure);
+                __stmt.__validate("bulk_update")?;
+                if __empty { return ::std::result::Result::Ok(0); }
+                __stmt.execute(ctx).await
             }
         }
     } else {
@@ -2328,14 +2339,18 @@ pub fn expand(
             ) -> ::std::result::Result<u64, ::djogi::DjogiError>
             where
                 F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A,
-                A: ::djogi::query::IntoAssignments,
+                A: ::djogi::query::IntoAssignments<Self>,
             {
-                if ids.is_empty() { return ::std::result::Result::Ok(0); }
-                <Self as ::djogi::model::Model>::objects()
+                #bulk_update_guard
+                // Build and validate the statement before the empty-input
+                // return, so a refused assignment fails for every input.
+                let __empty = ids.is_empty();
+                let __stmt = <Self as ::djogi::model::Model>::objects()
                     .filter(|f| f.id().in_(ids))
-                    .update(closure)
-                    .execute(ctx)
-                    .await
+                    .update(closure);
+                __stmt.__validate("bulk_update")?;
+                if __empty { return ::std::result::Result::Ok(0); }
+                __stmt.execute(ctx).await
             }
         }
     };
@@ -2370,22 +2385,11 @@ pub fn expand(
         // Like `per_row_binds` but with the PK bound first (`id` column).
         // Uses `push_bind_tokens` for each user field so widened types get
         // the appropriate shim.
-        let user_field_bind_stmts: Vec<TokenStream> = user_fields
+        let user_field_bind_stmts: Vec<TokenStream> = user_storage
             .iter()
-            .zip(user_field_types.iter())
-            .zip(field_attrs.iter())
-            .map(|((f, ty), fa)| {
-                let kind = bind_kind(ty);
-                let nullable = is_nullable(ty);
-                let tracked = is_tracked_inner(ty);
-                let field_expr = quote! { row.#f };
-                let col_str = crate::syn_util::column_name_from_ident(f);
-                let codec = fa
-                    .protected
-                    .as_ref()
-                    .and_then(|p| p.codec.clone())
-                    .map(|codec_id| (codec_id, name.to_string(), col_str));
-                let push_stmt = push_bind_tokens(&kind, nullable, tracked, field_expr, codec);
+            .map(|f| {
+                let ident = &f.ident;
+                let push_stmt = f.push_bind(quote! { row.#ident }, true);
                 quote! {
                     __acc.push_sql(", ");
                     #push_stmt;
@@ -2445,6 +2449,33 @@ pub fn expand(
         // `i32` deliberately does not implement `PrimaryKeyDbGen`.
         let insert_prefix = format!("INSERT INTO {table} ({bulk_insert_col_list}) VALUES ");
         let bulk_returning_suffix = format!(" RETURNING {column_list}");
+        let serial_bulk_create_statements = quote! {
+                #auto_set_tenant
+                let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
+                {
+                    let mut __first = true;
+                    for row in rows.into_iter() {
+                        if __first { __first = false; } else { __acc.push_sql(", "); }
+                        #per_row_binds
+                    }
+                }
+                __acc.push_sql(#bulk_returning_suffix);
+                let (__sql, __binds) = __acc.into_parts();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
+                let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
+                    ctx, &__sql, &__params,
+                )
+                .await?;
+                let created: ::std::vec::Vec<Self> = __raw_rows
+                    .iter()
+                    .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
+                    .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
+                #emit_outbox_bulk_create
+                ::std::result::Result::Ok(created)
+        };
+        let serial_bulk_create_scoped =
+            event_scoped(model_attrs.events, serial_bulk_create_statements);
         quote! {
             /// Bulk-insert every row in `rows` and return the rehydrated
             /// results.
@@ -2460,32 +2491,11 @@ pub fn expand(
                 ctx: &mut ::djogi::context::DjogiContext,
                 rows: ::std::vec::Vec<Self>,
             ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                #bulk_create_guard
                 if rows.is_empty() {
                     return ::std::result::Result::Ok(::std::vec::Vec::new());
                 }
-                #auto_set_tenant
-                let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
-                {
-                    let mut __first = true;
-                    for row in rows.into_iter() {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        #per_row_binds
-                    }
-                }
-                __acc.push_sql(#bulk_returning_suffix);
-                let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
-                let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
-                    ctx, &__sql, &__params,
-                )
-                .await?;
-                let created: ::std::vec::Vec<Self> = __raw_rows
-                    .iter()
-                    .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
-                    .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
-                #emit_outbox_bulk_create
-                ::std::result::Result::Ok(created)
+                #serial_bulk_create_scoped
             }
         }
     } else {
@@ -2496,42 +2506,7 @@ pub fn expand(
         let insert_prefix_with_id =
             format!("INSERT INTO {table} (id, {bulk_insert_col_list}) VALUES ");
         let bulk_returning_suffix = format!(" RETURNING {column_list}");
-        quote! {
-            /// Bulk-insert every row in `rows` and return the rehydrated
-            /// results.
-            /// Two round trips per call: one
-            /// `<Self::Pk as PrimaryKeyDbGen>::generate_many(ctx, n)`
-            /// to pre-allocate every row's primary key, followed by the
-            /// main
-            /// `INSERT INTO <table> (id, <user-cols>) VALUES (...) RETURNING <column_list>`.
-            /// The pre-allocation round trip replaces N separate
-            /// per-row `DEFAULT` calls with a single batched
-            /// `generate_ids` / `generate_ranjids` / custom `bulk_sql`
-            /// invocation — a hard scalability win on tables larger
-            /// than a few hundred rows.
-            /// Caller-supplied `row.id` values are overwritten by the
-            /// pre-allocated ids. Row-by-row [`create`] is the
-            /// escape hatch when a specific id must be preserved;
-            /// [`bulk_upsert`] also preserves caller-supplied ids by
-            /// construction.
-            /// Empty `rows` short-circuits to `Ok(Vec::new())` without
-            /// SQL — an empty `VALUES ()` clause is invalid Postgres.
-            /// Postgres caps bound parameters at 65_535. With `N` user
-            /// columns per model plus the `id` column, the effective
-            /// cap is `65_535 / (N + 1)` rows per call. Chunk larger
-            /// batches at the call site.
-            /// When the model has `#[model(events)]`, outbox rows are
-            /// written per inserted row **after** rehydration (so the
-            /// outbox payload reflects DB-truth column defaults and
-            /// trigger mutations). Runs inside the caller's
-            /// transaction / atomic scope when `ctx` holds one.
-            pub async fn bulk_create(
-                ctx: &mut ::djogi::context::DjogiContext,
-                mut rows: ::std::vec::Vec<Self>,
-            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
-                if rows.is_empty() {
-                    return ::std::result::Result::Ok(::std::vec::Vec::new());
-                }
+        let prealloc_bulk_create_statements = quote! {
                 #auto_set_tenant
                 // Pre-allocate N ids in one round trip. The allocated
                 // ids are written onto each row's `id` field in order,
@@ -2572,8 +2547,8 @@ pub fn expand(
                 }
                 __acc.push_sql(#bulk_returning_suffix);
                 let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
                 let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
                     ctx, &__sql, &__params,
                 )
@@ -2584,6 +2559,47 @@ pub fn expand(
                     .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
                 #emit_outbox_bulk_create
                 ::std::result::Result::Ok(created)
+        };
+        let prealloc_bulk_create_scoped =
+            event_scoped(model_attrs.events, prealloc_bulk_create_statements);
+        quote! {
+            /// Bulk-insert every row in `rows` and return the rehydrated
+            /// results.
+            /// Two round trips per call: one
+            /// `<Self::Pk as PrimaryKeyDbGen>::generate_many(ctx, n)`
+            /// to pre-allocate every row's primary key, followed by the
+            /// main
+            /// `INSERT INTO <table> (id, <user-cols>) VALUES (...) RETURNING <column_list>`.
+            /// The pre-allocation round trip replaces N separate
+            /// per-row `DEFAULT` calls with a single batched
+            /// `generate_ids` / `generate_ranjids` / custom `bulk_sql`
+            /// invocation — a hard scalability win on tables larger
+            /// than a few hundred rows.
+            /// Caller-supplied `row.id` values are overwritten by the
+            /// pre-allocated ids. Row-by-row [`create`] is the
+            /// escape hatch when a specific id must be preserved;
+            /// [`bulk_upsert`] also preserves caller-supplied ids by
+            /// construction.
+            /// Empty `rows` short-circuits to `Ok(Vec::new())` without
+            /// SQL — an empty `VALUES ()` clause is invalid Postgres.
+            /// Postgres caps bound parameters at 65_535. With `N` user
+            /// columns per model plus the `id` column, the effective
+            /// cap is `65_535 / (N + 1)` rows per call. Chunk larger
+            /// batches at the call site.
+            /// When the model has `#[model(events)]`, outbox rows are
+            /// written per inserted row **after** rehydration (so the
+            /// outbox payload reflects DB-truth column defaults and
+            /// trigger mutations). Runs inside the caller's
+            /// transaction / atomic scope when `ctx` holds one.
+            pub async fn bulk_create(
+                ctx: &mut ::djogi::context::DjogiContext,
+                mut rows: ::std::vec::Vec<Self>,
+            ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                #bulk_create_guard
+                if rows.is_empty() {
+                    return ::std::result::Result::Ok(::std::vec::Vec::new());
+                }
+                #prealloc_bulk_create_scoped
             }
         }
     };
@@ -2610,6 +2626,48 @@ pub fn expand(
         let insert_prefix = format!("INSERT INTO {table} (id, {bulk_insert_col_list}) VALUES ");
         let do_update_set_clause =
             format!(" DO UPDATE SET {bulk_upsert_set_list} RETURNING {column_list}");
+        let bulk_upsert_statements = quote! {
+                #auto_set_tenant
+
+                let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
+                {
+                    let mut __first = true;
+                    for row in rows.into_iter() {
+                        if __first { __first = false; } else { __acc.push_sql(", "); }
+                        #id_first_per_row_binds
+                    }
+                }
+                __acc.push_sql(" ON CONFLICT (");
+                {
+                    let mut __first = true;
+                    for col in conflict_cols {
+                        if __first { __first = false; } else { __acc.push_sql(", "); }
+                        __acc.push_sql(*col);
+                    }
+                }
+                __acc.push_sql(")");
+                __acc.push_sql(#do_update_set_clause);
+                let (__sql, __binds) = __acc.into_parts();
+                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
+                let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
+                    ctx, &__sql, &__params,
+                )
+                .await?;
+                let created: ::std::vec::Vec<Self> = __raw_rows
+                    .iter()
+                    .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
+                    .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
+                // Upsert outbox policy: emit a Save event per returned
+                // row — the caller does not tell us whether each row
+                // was inserted or updated, and "Save" is the
+                // action-agnostic variant. Consumers that need
+                // fine-grained distinction can read the row's
+                // `created_at == updated_at` tautology from the payload.
+                #emit_outbox_bulk_save
+                ::std::result::Result::Ok(created)
+        };
+        let bulk_upsert_scoped = event_scoped(model_attrs.events, bulk_upsert_statements);
 
         // `id_first_per_row_binds` (hoisted above `bulk_create_impl`)
         // emits the id-first per-row tuple bindings — same shape
@@ -2640,68 +2698,20 @@ pub fn expand(
                 rows: ::std::vec::Vec<Self>,
                 conflict_cols: &[&'static str],
             ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
+                // One preflight for every bulk upsert: a non-empty
+                // conflict target naming only declared, non-encrypted
+                // columns. Runs before the empty-input return and the
+                // tenant statement, and closes the arbitrary-string
+                // SQL-injection path for `conflict_cols`.
+                #bulk_upsert_guard
+                ::djogi::__private::query::__bulk_upsert_preflight::<Self>(
+                    "bulk_upsert",
+                    conflict_cols,
+                )?;
                 if rows.is_empty() {
                     return ::std::result::Result::Ok(::std::vec::Vec::new());
                 }
-                if conflict_cols.is_empty() {
-                    return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                        "bulk_upsert requires at least one conflict column".to_string()
-                    ));
-                }
-                #auto_set_tenant
-                // Validate every conflict column against the macro-
-                // emitted allow-list of real columns. Rejects typos
-                // and closes the arbitrary-string SQL-injection path.
-                const __VALID_COLS: &[&str] = &[ #(#bulk_valid_columns_lit),* ];
-                for col in conflict_cols {
-                    if !__VALID_COLS.contains(col) {
-                        return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                            ::std::format!(
-                                "unknown conflict column '{}' for table {}",
-                                col,
-                                #table,
-                            )
-                        ));
-                    }
-                }
-
-                let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insert_prefix);
-                {
-                    let mut __first = true;
-                    for row in rows.into_iter() {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        #id_first_per_row_binds
-                    }
-                }
-                __acc.push_sql(" ON CONFLICT (");
-                {
-                    let mut __first = true;
-                    for col in conflict_cols {
-                        if __first { __first = false; } else { __acc.push_sql(", "); }
-                        __acc.push_sql(*col);
-                    }
-                }
-                __acc.push_sql(")");
-                __acc.push_sql(#do_update_set_clause);
-                let (__sql, __binds) = __acc.into_parts();
-                let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                    __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
-                let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
-                    ctx, &__sql, &__params,
-                )
-                .await?;
-                let created: ::std::vec::Vec<Self> = __raw_rows
-                    .iter()
-                    .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
-                    .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
-                // Upsert outbox policy: emit a Save event per returned
-                // row — the caller does not tell us whether each row
-                // was inserted or updated, and "Save" is the
-                // action-agnostic variant. Consumers that need
-                // fine-grained distinction can read the row's
-                // `created_at == updated_at` tautology from the payload.
-                #emit_outbox_bulk_save
-                ::std::result::Result::Ok(created)
+                #bulk_upsert_scoped
             }
         }
     };
@@ -2726,19 +2736,27 @@ pub fn expand(
     let idempotency_methods_impl = match (&model_attrs.idempotency_key, n_user) {
         // Attribute set + at least one user column: real methods.
         (Some(key_str), n) if n > 0 => {
-            let key_ident = format_ident!("{}", key_str);
+            // The key names a column; member access needs the field's Rust
+            // identifier (raw `r#` prefix kept) and SQL needs its canonical
+            // column name.
+            let Some(key_field) = storage.user_column(key_str) else {
+                let msg = format!(
+                    "`idempotency_key = \"{key_str}\"` does not name a field of this model"
+                );
+                return syn::Error::new_spanned(name, msg).to_compile_error();
+            };
+            let key_ident = &key_field.ident;
+            let key_col = key_field.column.as_str();
             let insert_or_nothing_sql = {
-                let cols: Vec<String> = user_fields.iter().map(|i| i.to_string()).collect();
-                let col_list = cols.join(", ");
                 let placeholders: Vec<String> = (1..=n_user).map(|i| format!("${i}")).collect();
                 let ph_list = placeholders.join(", ");
                 format!(
-                    "INSERT INTO {table} ({col_list}) VALUES ({ph_list}) \
-                     ON CONFLICT ({key_str}) DO NOTHING RETURNING {column_list}"
+                    "INSERT INTO {table} ({user_col_list}) VALUES ({ph_list}) \
+                     ON CONFLICT ({key_col}) DO NOTHING RETURNING {column_list}"
                 )
             };
             let select_by_key_sql =
-                format!("SELECT {column_list} FROM {table} WHERE {key_str} = $1 LIMIT 1");
+                format!("SELECT {column_list} FROM {table} WHERE {key_col} = $1 LIMIT 1");
 
             // The `create_or_find` outbox emission policy — fire the
             // Create event only when the insert actually inserted a
@@ -2760,59 +2778,79 @@ pub fn expand(
             // ── Bind shims for the INSERT params ────────────────────────────
             // Route every user field through `create_param_tokens` so widened
             // types (i8/u8 → i16, u16 → i32, u32 → i64, u64 → Decimal) get
-            // the correct SQL wire type. Previously the insert params were
-            // built as a direct `&[&(dyn ToSql + Sync)]` slice, bypassing the
-            // shims that `create` / `create_with_id` / bulk paths use — this
-            // caused silent type-mismatch failures for models with narrow or
-            // unsigned integer fields (djogi#.
+            // the correct SQL wire type and encrypted-at-rest fields bind
+            // their codec-encoded value — the same shims `create` /
+            // `create_with_id` use. Binding the raw field values directly
+            // sends the wrong wire type for narrow or unsigned integer fields
+            // and the plaintext for encrypted fields.
             // Mirrors the pattern in the `create_body` section above: each
-            // widened field gets a named `let __bind_N: WideType = …` pre-
+            // widened or encoded field gets a named `let __bind_N = …` pre-
             // declaration, and the slice entry references that binding. Direct
             // types emit an empty pre-declaration and bind the field value
             // inline.
             let (cof_insert_pre_decls, cof_insert_entries): (Vec<TokenStream>, Vec<TokenStream>) =
-                user_fields
+                user_storage
                     .iter()
-                    .zip(user_field_types.iter())
                     .enumerate()
-                    .map(|(slot, (f, ty))| {
-                        let kind = bind_kind(ty);
-                        let nullable = is_nullable(ty);
-                        let tracked = is_tracked_inner(ty);
-                        let val_expr = quote! { row.#f };
-                        create_param_tokens(&kind, nullable, tracked, val_expr, slot)
+                    .map(|(slot, f)| {
+                        let ident = &f.ident;
+                        f.slice_param(quote! { row.#ident }, slot)
                     })
                     .unzip();
 
             // ── Bind shim for the fallback SELECT key param ──────────────────
-            // The fallback SELECT after an ON CONFLICT hit binds the idempotency
-            // key value as `$1`. If the key field is a widened type, the old
-            // direct `&row.#key_ident as &(dyn ToSql + Sync)` would fail or
-            // send the wrong wire type. Look up the key field's type in the
-            // user-field list and apply `create_param_tokens` on slot 0.
+            // The fallback SELECT after an ON CONFLICT hit binds the
+            // idempotency key value as `$1`, through the key field's own
+            // storage record so a widened key type binds its wire type. An
+            // encrypted-at-rest field cannot be the idempotency key (rejected
+            // at expansion by `protected::validate_encrypted_field_roles` —
+            // randomized ciphertext never matches the `ON CONFLICT` target or
+            // this equality lookup), so the key always binds its plain value.
             let (cof_key_pre_decl, cof_key_entry) =
-                if let Some(idx) = user_fields.iter().position(|f| f == &key_ident) {
-                    let key_ty = &user_field_types[idx];
-                    create_param_tokens(
-                        &bind_kind(key_ty),
-                        is_nullable(key_ty),
-                        is_tracked_inner(key_ty),
-                        quote! { row.#key_ident },
-                        0,
+                key_field.slice_param(quote! { row.#key_ident }, 0);
+
+            let create_or_find_statements = quote! {
+                    #auto_set_tenant
+                    // Widened-type temporaries (empty for direct-mapped types).
+                    // Must be declared before the slice literal so the borrows
+                    // live long enough.
+                    #(#cof_insert_pre_decls)*
+                    let __insert_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                        #(#cof_insert_entries,)*
+                    ];
+                    let __maybe_inserted = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
+                        ctx, #insert_or_nothing_sql, __insert_params,
                     )
-                } else {
-                    // Key field not found — this is unreachable when the macro
-                    // attribute is validated correctly (the key must be an
-                    // existing field). Fallback to direct bind so downstream
-                    // compilation surfaces the name-resolution error naturally.
-                    (
-                        TokenStream::new(),
-                        quote! {
-                            &row.#key_ident
-                                as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)
-                        },
-                    )
-                };
+                    .await?;
+                    match __maybe_inserted {
+                        ::std::option::Option::Some(__raw) => {
+                            let __row = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)?;
+                            #create_or_find_outbox
+                            ::std::result::Result::Ok((__row, true))
+                        }
+                        ::std::option::Option::None => {
+                            // Conflict fired — re-SELECT the
+                            // existing row by the idempotency key.
+                            // The key-field value comes from the
+                            // caller's `row` input (unchanged across
+                            // the insert attempt). Widened-type
+                            // temporary for the key field (empty for
+                            // direct-mapped key types).
+                            #cof_key_pre_decl
+                            let __select_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)] = &[
+                                #cof_key_entry,
+                            ];
+                            let __raw = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
+                                ctx, #select_by_key_sql, __select_params,
+                            )
+                            .await?;
+                            let existing = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)?;
+                            ::std::result::Result::Ok((existing, false))
+                        }
+                    }
+            };
+            let create_or_find_scoped = event_scoped(model_attrs.events, create_or_find_statements);
+            let create_or_find_guard = proxy_write_guard(model_attrs, "create_or_find");
 
             quote! {
                 /// Idempotent create — insert a row keyed off the
@@ -2841,44 +2879,8 @@ pub fn expand(
                     ctx: &mut ::djogi::context::DjogiContext,
                     row: Self,
                 ) -> ::std::result::Result<(Self, bool), ::djogi::DjogiError> {
-                    #auto_set_tenant
-                    // Widened-type temporaries (empty for direct-mapped types).
-                    // Must be declared before the slice literal so the borrows
-                    // live long enough.
-                    #(#cof_insert_pre_decls)*
-                    let __insert_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
-                        #(#cof_insert_entries,)*
-                    ];
-                    let __maybe_inserted = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_opt_for_macros(
-                        ctx, #insert_or_nothing_sql, __insert_params,
-                    )
-                    .await?;
-                    match __maybe_inserted {
-                        ::std::option::Option::Some(__raw) => {
-                            let __row = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)?;
-                            #create_or_find_outbox
-                            ::std::result::Result::Ok((__row, true))
-                        }
-                        ::std::option::Option::None => {
-                            // Conflict fired — re-SELECT the
-                            // existing row by the idempotency key.
-                            // The key-field value comes from the
-                            // caller's `row` input (unchanged across
-                            // the insert attempt). Widened-type
-                            // temporary for the key field (empty for
-                            // direct-mapped key types).
-                            #cof_key_pre_decl
-                            let __select_params: &[&(dyn ::djogi::__private::postgres_types::ToSql + Sync)] = &[
-                                #cof_key_entry,
-                            ];
-                            let __raw = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_one_for_macros(
-                                ctx, #select_by_key_sql, __select_params,
-                            )
-                            .await?;
-                            let existing = <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(&__raw)?;
-                            ::std::result::Result::Ok((existing, false))
-                        }
-                    }
+                    #create_or_find_guard
+                    #create_or_find_scoped
                 }
 
                 /// Bulk-upsert keyed off the descriptor's
@@ -2892,7 +2894,7 @@ pub fn expand(
                     ctx: &mut ::djogi::context::DjogiContext,
                     rows: ::std::vec::Vec<Self>,
                 ) -> ::std::result::Result<::std::vec::Vec<Self>, ::djogi::DjogiError> {
-                    Self::bulk_upsert(ctx, rows, &[#key_str]).await
+                    Self::bulk_upsert(ctx, rows, &[#key_col]).await
                 }
             }
         }
@@ -2992,11 +2994,50 @@ pub fn expand(
     // call site can see why the two methods diverge.
     // -------------------------------------------------------------------------
     let model_name_str = name.to_string();
+    let bulk_create_insecurely_guard = proxy_write_guard(model_attrs, "bulk_create_insecurely");
+    let bulk_upsert_insecurely_guard = proxy_write_guard(model_attrs, "bulk_upsert_insecurely");
+    let create_insecurely_guard = proxy_write_guard(model_attrs, "create_insecurely");
+    let save_insecurely_guard = proxy_write_guard(model_attrs, "save_insecurely");
+    let delete_insecurely_guard = proxy_write_guard(model_attrs, "delete_insecurely");
+    let delete_returning_insecurely_guard =
+        proxy_write_guard(model_attrs, "delete_returning_insecurely");
+    let update_returning_pair_insecurely_guard =
+        proxy_write_guard(model_attrs, "update_returning_pair_insecurely");
+    let bulk_update_insecurely_guard = proxy_write_guard(model_attrs, "bulk_update_insecurely");
     let insecurely_impl = if model_attrs.tenant_key.is_some() {
         // Bulk insert prefix / returning suffix reuse the values already computed.
         let insecure_bulk_insert_prefix =
             format!("INSERT INTO {table} ({bulk_insert_col_list}) VALUES ");
         let insecure_bulk_returning_suffix = format!(" RETURNING {column_list}");
+
+        // The insecure bulk writes publish the same events as their ordinary
+        // counterparts, inside the same event scope.
+        let insecure_bulk_create_statements = quote! {
+                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_bulk_insert_prefix);
+                        {
+                            let mut __first = true;
+                            for row in rows.into_iter() {
+                                if __first { __first = false; } else { __acc.push_sql(", "); }
+                                #per_row_binds
+                            }
+                        }
+                        __acc.push_sql(#insecure_bulk_returning_suffix);
+                        let (__sql, __binds) = __acc.into_parts();
+                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
+                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
+                            ctx, &__sql, &__params,
+                        )
+                        .await?;
+                        let created: ::std::vec::Vec<Self> = __raw_rows
+                            .iter()
+                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
+                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
+                        #emit_outbox_bulk_create
+                        ::std::result::Result::Ok(created)
+        };
+        let insecure_bulk_create_scoped =
+            event_scoped(model_attrs.events, insecure_bulk_create_statements);
 
         // --- bulk_create_insecurely (n_user == 0: error; n_user > 0: real body) ---
         let bulk_create_insecurely_body = if n_user == 0 {
@@ -3024,6 +3065,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_create_insecurely_guard
                         ::std::result::Result::Err(::djogi::DjogiError::Validation(
                             "bulk_create_insecurely requires at least one non-framework column".to_string()
                         ))
@@ -3036,6 +3078,8 @@ pub fn expand(
                 /// One `INSERT` round trip; framework columns are populated
                 /// by column defaults. The RLS bypass is issued via
                 /// `SET LOCAL row_security = off` before the insert.
+                /// For a `#[model(events)]` model, publishes one `Create`
+                /// event per inserted row, exactly as `bulk_create` does.
                 /// **Bypass only takes effect inside
                 /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
                 /// context the statement still executes but RLS remains active
@@ -3058,31 +3102,12 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_create_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         if rows.is_empty() {
                             return ::std::result::Result::Ok(::std::vec::Vec::new());
                         }
-                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_bulk_insert_prefix);
-                        {
-                            let mut __first = true;
-                            for row in rows.into_iter() {
-                                if __first { __first = false; } else { __acc.push_sql(", "); }
-                                #per_row_binds
-                            }
-                        }
-                        __acc.push_sql(#insecure_bulk_returning_suffix);
-                        let (__sql, __binds) = __acc.into_parts();
-                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
-                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
-                            ctx, &__sql, &__params,
-                        )
-                        .await?;
-                        let created: ::std::vec::Vec<Self> = __raw_rows
-                            .iter()
-                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
-                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
-                        ::std::result::Result::Ok(created)
+                        #insecure_bulk_create_scoped
                     }
                 }
             }
@@ -3114,6 +3139,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_upsert_insecurely_guard
                         ::std::result::Result::Err(::djogi::DjogiError::Validation(
                             "bulk_upsert_insecurely requires at least one non-framework column".to_string()
                         ))
@@ -3125,7 +3151,6 @@ pub fn expand(
                 format!("INSERT INTO {table} (id, {bulk_insert_col_list}) VALUES ");
             let insecure_do_update =
                 format!(" DO UPDATE SET {bulk_upsert_set_list} RETURNING {column_list}");
-            let insecure_valid_cols_lit = bulk_valid_columns.iter().map(|s| quote! { #s });
 
             // Per-row binds for the upsert path (same shape as
             // `id_first_per_row_binds`). Uses `push_bind_tokens` for
@@ -3140,23 +3165,11 @@ pub fn expand(
                     PkStrategy::None => unreachable!("handled by early return"),
                     PkStrategy::Custom(_) => quote! { __acc.push_bind(row.id); },
                 };
-                let uf_bind_stmts: Vec<TokenStream> = user_fields
+                let uf_bind_stmts: Vec<TokenStream> = user_storage
                     .iter()
-                    .zip(user_field_types.iter())
-                    .zip(field_attrs.iter())
-                    .map(|((f, ty), fa)| {
-                        let kind = bind_kind(ty);
-                        let nullable = is_nullable(ty);
-                        let tracked = is_tracked_inner(ty);
-                        let field_expr = quote! { row.#f };
-                        let col_str = crate::syn_util::column_name_from_ident(f);
-                        let codec = fa
-                            .protected
-                            .as_ref()
-                            .and_then(|p| p.codec.clone())
-                            .map(|codec_id| (codec_id, name.to_string(), col_str));
-                        let push_stmt =
-                            push_bind_tokens(&kind, nullable, tracked, field_expr, codec);
+                    .map(|f| {
+                        let ident = &f.ident;
+                        let push_stmt = f.push_bind(quote! { row.#ident }, true);
                         quote! {
                             __acc.push_sql(", ");
                             #push_stmt;
@@ -3171,10 +3184,48 @@ pub fn expand(
                 }
             };
 
+            let insecure_bulk_upsert_statements = quote! {
+                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_upsert_prefix);
+                        {
+                            let mut __first = true;
+                            for row in rows.into_iter() {
+                                if __first { __first = false; } else { __acc.push_sql(", "); }
+                                #insecure_upsert_per_row_binds
+                            }
+                        }
+                        __acc.push_sql(" ON CONFLICT (");
+                        {
+                            let mut __first = true;
+                            for col in conflict_cols {
+                                if __first { __first = false; } else { __acc.push_sql(", "); }
+                                __acc.push_sql(*col);
+                            }
+                        }
+                        __acc.push_sql(")");
+                        __acc.push_sql(#insecure_do_update);
+                        let (__sql, __binds) = __acc.into_parts();
+                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)> =
+                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + ::core::marker::Sync)).collect();
+                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
+                            ctx, &__sql, &__params,
+                        )
+                        .await?;
+                        let created: ::std::vec::Vec<Self> = __raw_rows
+                            .iter()
+                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
+                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
+                        #emit_outbox_bulk_save
+                        ::std::result::Result::Ok(created)
+            };
+            let insecure_bulk_upsert_scoped =
+                event_scoped(model_attrs.events, insecure_bulk_upsert_statements);
+
             quote! {
                 /// Bulk-upsert rows, bypassing the RLS tenant predicate.
-                /// Identical to [`bulk_upsert`] but issues
-                /// `SET LOCAL row_security = off` before the statement.
+                /// Identical to [`bulk_upsert`] — including its `Save`
+                /// event per returned row on a `#[model(events)]` model —
+                /// but issues `SET LOCAL row_security = off` before the
+                /// statement.
                 /// **Bypass only takes effect inside
                 /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
                 /// context the statement still executes but RLS remains active.
@@ -3197,57 +3248,18 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_upsert_insecurely_guard
+                        // Validate the conflict target before row security
+                        // is lifted or any row is considered.
+                        ::djogi::__private::query::__bulk_upsert_preflight::<Self>(
+                            "bulk_upsert_insecurely",
+                            conflict_cols,
+                        )?;
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         if rows.is_empty() {
                             return ::std::result::Result::Ok(::std::vec::Vec::new());
                         }
-                        if conflict_cols.is_empty() {
-                            return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                                "bulk_upsert_insecurely requires at least one conflict column".to_string()
-                            ));
-                        }
-                        const __VALID_COLS: &[&str] = &[ #(#insecure_valid_cols_lit),* ];
-                        for col in conflict_cols {
-                            if !__VALID_COLS.contains(col) {
-                                return ::std::result::Result::Err(::djogi::DjogiError::Validation(
-                                    ::std::format!(
-                                        "unknown conflict column '{}' for table {}",
-                                        col,
-                                        #table,
-                                    )
-                                ));
-                            }
-                        }
-                        let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_upsert_prefix);
-                        {
-                            let mut __first = true;
-                            for row in rows.into_iter() {
-                                if __first { __first = false; } else { __acc.push_sql(", "); }
-                                #insecure_upsert_per_row_binds
-                            }
-                        }
-                        __acc.push_sql(" ON CONFLICT (");
-                        {
-                            let mut __first = true;
-                            for col in conflict_cols {
-                                if __first { __first = false; } else { __acc.push_sql(", "); }
-                                __acc.push_sql(*col);
-                            }
-                        }
-                        __acc.push_sql(")");
-                        __acc.push_sql(#insecure_do_update);
-                        let (__sql, __binds) = __acc.into_parts();
-                        let __params: ::std::vec::Vec<&(dyn ::djogi::__private::postgres_types::ToSql + Sync)> =
-                            __binds.iter().map(|b| b.as_ref() as &(dyn ::djogi::__private::postgres_types::ToSql + Sync)).collect();
-                        let __raw_rows = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__query_all_for_macros(
-                            ctx, &__sql, &__params,
-                        )
-                        .await?;
-                        let created: ::std::vec::Vec<Self> = __raw_rows
-                            .iter()
-                            .map(|r| <Self as ::djogi::__private::pg::FromPgRow>::from_pg_row(r))
-                            .collect::<::std::result::Result<::std::vec::Vec<Self>, _>>()?;
-                        ::std::result::Result::Ok(created)
+                        #insecure_bulk_upsert_scoped
                     }
                 }
             }
@@ -3311,6 +3323,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #create_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         <Self as ::djogi::model::Model>::create(ctx, value).await
                     }
@@ -3341,6 +3354,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #save_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         <Self as ::djogi::model::Model>::save(self, ctx).await
                     }
@@ -3370,6 +3384,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #delete_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
                         <Self as ::djogi::model::Model>::delete(self, ctx).await
                     }
@@ -3400,6 +3415,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #delete_returning_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(
                             ctx,
                             "SET LOCAL row_security = off",
@@ -3439,6 +3455,7 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #update_returning_pair_insecurely_guard
                         ::djogi::__bypass::RawAccessExt::raw_execute(
                             ctx,
                             "SET LOCAL row_security = off",
@@ -3502,7 +3519,7 @@ pub fn expand(
                 where
                     F: ::std::ops::FnOnce(<Self as ::djogi::model::Model>::Fields) -> A
                         + ::std::marker::Send + 'ctx,
-                    A: ::djogi::query::IntoAssignments,
+                    A: ::djogi::query::IntoAssignments<Self>,
                 {
                     let __caller = ::std::panic::Location::caller();
                     async move {
@@ -3512,8 +3529,17 @@ pub fn expand(
                             caller = %__caller,
                             "insecure method bypasses tenant scope",
                         );
+                        #bulk_update_insecurely_guard
+                        // Validate the statement before row security is
+                        // lifted or the empty-input return.
+                        let __empty = ids.is_empty();
+                        let __stmt = <Self as ::djogi::model::Model>::objects()
+                            .filter(|f| f.id().in_(ids))
+                            .update(closure);
+                        __stmt.__validate("bulk_update_insecurely")?;
                         ::djogi::__bypass::RawAccessExt::raw_execute(ctx, "SET LOCAL row_security = off", &[]).await?;
-                        Self::bulk_update(ctx, ids, closure).await
+                        if __empty { return ::std::result::Result::Ok(0); }
+                        __stmt.execute(ctx).await
                     }
                 }
 
@@ -3610,14 +3636,14 @@ pub fn expand(
         #insecurely_impl
         #soft_deletable_bypass_impl
 
-        // Satisfy the `Model: __sealed::Sealed` supertrait. The sealed
-        // module is `#[doc(hidden)] pub`, so downstream hand-rolled
-        // `impl Model for T` without an accompanying `impl Sealed`
-        // fails to compile — closing the hostile-Model vector
-        // flagged on de42874 (malicious `table_name()` /
-        // `descriptor().fields[].name` strings flowing into the SQL
-        // emitter). The macro is the only supported emitter of both
-        // impls.
+        // Satisfy the `Model: __sealed::Sealed` supertrait. The marker is
+        // `#[doc(hidden)] pub` so this expansion can name it, which keeps
+        // an accidental hand-rolled `impl Model for T` from compiling; a
+        // deliberate one that also implements the marker is outside the
+        // supported surface. Djogi trusts the `table_name()` and
+        // `descriptor().fields[].name` strings a model supplies (its
+        // identifier validators check spelling, not provenance), and the
+        // macro is the supported emitter of both impls.
         impl #impl_generics ::djogi::model::__sealed::Sealed for #name #ty_generics #where_clause {}
 
         impl #impl_generics ::djogi::model::Model for #name #ty_generics #where_clause {
@@ -4513,6 +4539,363 @@ fn option_arms(
 #[cfg(test)]
 mod tests {
     use super::{build_old_new_returning_suffix, old_new_returning_alias};
+    use proc_macro2::TokenStream;
+    use quote::{ToTokens, quote};
+
+    /// Expand `#[model(#attr)] #item` through the full model pipeline and
+    /// parse the output back into items.
+    fn expand_model(attr: TokenStream, item: TokenStream) -> syn::File {
+        let expanded = crate::model::expand(attr, item);
+        syn::parse2(expanded).expect("model expansion parses as Rust items")
+    }
+
+    /// Whitespace-free text of a method body, located by method name across
+    /// every `impl` block of the expansion.
+    fn method_body(file: &syn::File, name: &str) -> String {
+        let block = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item_impl) => Some(item_impl),
+                _ => None,
+            })
+            .flat_map(|item_impl| item_impl.items.iter())
+            .find_map(|impl_item| match impl_item {
+                syn::ImplItem::Fn(f) if f.sig.ident == name => Some(&f.block),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expansion must define method `{name}`"));
+        block
+            .to_token_stream()
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    /// The codec call for `field`, authenticated under the model's storage
+    /// owner rather than a literal struct name.
+    fn encode_call(field: &str) -> String {
+        format!(
+            "<::djogi::__private::field_codec_aes::Aes256GcmV1as::djogi::field_codec::FieldCodec>::encode(<Selfas::djogi::__private::StorageModel>::STORAGE_OWNER,\"{field}\","
+        )
+    }
+
+    fn encrypted_model() -> syn::File {
+        expand_model(
+            quote! { table = "secret_box_emit", pk = HeerId, idempotency_key = "request_key" },
+            quote! {
+                #[derive(Clone)]
+                pub struct SecretBox {
+                    pub request_key: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted token",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted recovery value",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub recovery: Option<String>,
+                }
+            },
+        )
+    }
+
+    #[test]
+    fn create_paths_encode_every_encrypted_field() {
+        let file = encrypted_model();
+        // `create` binds `value.<field>`; `create_with_id` reuses the same
+        // param tokens; `create_or_find` binds `row.<field>`.
+        for (method, receiver) in [
+            ("create", "value"),
+            ("create_with_id", "value"),
+            ("create_or_find", "row"),
+        ] {
+            let body = method_body(&file, method);
+            assert!(
+                body.contains(&format!("{}(&{receiver}.token)", encode_call("token"))),
+                "`{method}` must encode `token`: {body}"
+            );
+            assert!(
+                body.contains(&format!(
+                    "::core::option::Option::as_ref(&{receiver}.recovery)"
+                )),
+                "`{method}` must encode `recovery` through Option::as_ref: {body}"
+            );
+            assert!(
+                body.contains(&format!("{}__v", encode_call("recovery"))),
+                "`{method}` must encode `recovery`: {body}"
+            );
+            assert_eq!(
+                body.matches("::djogi::DjogiError::field_codec_encode(")
+                    .count(),
+                2,
+                "`{method}` must map encode errors for both encrypted fields: {body}"
+            );
+            for field in ["token", "recovery"] {
+                assert!(
+                    !body.contains(&format!(
+                        "&{receiver}.{field}as&(dyn::djogi::__private::postgres_types::ToSql+::core::marker::Sync)"
+                    )),
+                    "`{method}` must never bind the plaintext of `{field}`: {body}"
+                );
+            }
+            // The plaintext idempotency key still binds directly.
+            assert!(
+                body.contains(&format!(
+                    "&{receiver}.request_keyas&(dyn::djogi::__private::postgres_types::ToSql+::core::marker::Sync)"
+                )),
+                "`{method}` binds the plain column directly: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn accumulator_write_paths_encode_every_encrypted_field() {
+        let file = encrypted_model();
+        for method in ["bulk_create", "bulk_upsert"] {
+            let body = method_body(&file, method);
+            assert!(
+                body.contains(&format!("{}(&row.token)", encode_call("token"))),
+                "`{method}` must encode `token`: {body}"
+            );
+            assert!(
+                body.contains(&format!("{}__v", encode_call("recovery"))),
+                "`{method}` must encode `recovery`: {body}"
+            );
+        }
+        let save = method_body(&file, "save");
+        assert!(save.contains(&encode_call("token")), "{save}");
+        assert!(save.contains(&encode_call("recovery")), "{save}");
+    }
+
+    /// Every bulk write validates before it can succeed on empty input:
+    /// the upsert's conflict target goes through the shared preflight, and
+    /// `bulk_update` validates its statement, ahead of the empty-input
+    /// return.
+    #[test]
+    fn bulk_writes_validate_before_the_empty_input_return() {
+        let file = encrypted_model();
+        let upsert = method_body(&file, "bulk_upsert");
+        let preflight = upsert
+            .find("__bulk_upsert_preflight::<Self>(\"bulk_upsert\",conflict_cols,)?")
+            .unwrap_or_else(|| panic!("bulk_upsert must call the preflight: {upsert}"));
+        let empty = upsert
+            .find("ifrows.is_empty()")
+            .expect("empty-input return");
+        assert!(preflight < empty, "{upsert}");
+        let update = method_body(&file, "bulk_update");
+        let check = update
+            .find("__stmt.__validate(\"bulk_update\")?")
+            .unwrap_or_else(|| panic!("bulk_update must validate: {update}"));
+        let empty = update.find("if__empty{").expect("empty-input return");
+        assert!(check < empty, "{update}");
+    }
+
+    /// The insecure tenant variants validate before they lift row security,
+    /// so a refused operation never leaves `row_security = off` behind in
+    /// the caller's transaction.
+    #[test]
+    fn insecure_bulk_writes_validate_before_lifting_row_security() {
+        let file = expand_model(
+            quote! { table = "tenant_secret_emit", pk = HeerId, tenant_key = "org_id" },
+            quote! {
+                #[derive(Clone)]
+                pub struct TenantSecret {
+                    pub org_id: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted token",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: String,
+                }
+            },
+        );
+        let lift = "SETLOCALrow_security=off";
+        let upsert = method_body(&file, "bulk_upsert_insecurely");
+        let preflight = upsert
+            .find("__bulk_upsert_preflight::<Self>(\"bulk_upsert_insecurely\",conflict_cols,)?")
+            .unwrap_or_else(|| panic!("must call the preflight: {upsert}"));
+        assert!(
+            preflight < upsert.find(lift).expect("row-security lift"),
+            "{upsert}"
+        );
+        let update = method_body(&file, "bulk_update_insecurely");
+        let check = update
+            .find("__stmt.__validate(\"bulk_update_insecurely\")?")
+            .unwrap_or_else(|| panic!("must validate: {update}"));
+        assert!(
+            check < update.find(lift).expect("row-security lift"),
+            "{update}"
+        );
+    }
+
+    /// Every write method of a proxy refuses first — before any SQL, the
+    /// row-security lift, a preflight or the empty-input return — when the
+    /// table's storage owner publishes events; a model that owns its table
+    /// carries no such refusal.
+    #[test]
+    fn every_write_of_a_proxy_refuses_first_when_its_owner_publishes_events() {
+        let item = quote! {
+            #[derive(Clone)]
+            pub struct TenantView {
+                pub org_id: String,
+                pub label: String,
+            }
+        };
+        let proxy = expand_model(
+            quote! {
+                table = "tenant_rows", pk = HeerId, tenant_key = "org_id",
+                proxy_for = TenantRow
+            },
+            item.clone(),
+        );
+        for method in [
+            "create",
+            "save",
+            "delete",
+            "update_returning_pair",
+            "delete_returning",
+            "create_with_id",
+            "bulk_create",
+            "bulk_upsert",
+            "bulk_update",
+            "create_insecurely",
+            "save_insecurely",
+            "delete_insecurely",
+            "delete_returning_insecurely",
+            "update_returning_pair_insecurely",
+            "bulk_create_insecurely",
+            "bulk_upsert_insecurely",
+            "bulk_update_insecurely",
+        ] {
+            let body = method_body(&proxy, method);
+            let guard =
+                format!("::djogi::__private::outbox::refuse_proxy_write::<Self>(\"{method}\")?;");
+            let at = body
+                .find(&guard)
+                .unwrap_or_else(|| panic!("`{method}` must refuse first: {body}"));
+            for later in [
+                "SETLOCALrow_security=off",
+                "__bulk_upsert_preflight",
+                "is_empty()",
+                "auto_set_tenant",
+                "EventWriteScope",
+            ] {
+                if let Some(other) = body.find(later) {
+                    assert!(
+                        at < other,
+                        "`{method}` runs `{later}` before refusing: {body}"
+                    );
+                }
+            }
+        }
+        let owner = expand_model(
+            quote! { table = "tenant_rows", pk = HeerId, tenant_key = "org_id" },
+            item,
+        );
+        let text = owner.to_token_stream().to_string();
+        assert!(!text.contains("refuse_proxy_write"), "{text}");
+    }
+
+    /// Every string literal in `tokens`, in emission order.
+    fn string_literals(tokens: TokenStream, out: &mut Vec<String>) {
+        for tree in tokens {
+            match tree {
+                proc_macro2::TokenTree::Group(group) => string_literals(group.stream(), out),
+                proc_macro2::TokenTree::Literal(lit) => {
+                    if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&lit.to_string()) {
+                        out.push(s.value());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn raw_identifier_fields_never_reach_generated_sql() {
+        let expanded = crate::model::expand(
+            quote! { table = "raw_ident_emit", pk = HeerId, idempotency_key = "type" },
+            quote! {
+                #[derive(Clone)]
+                pub struct RawIdentEmit {
+                    #[field(unique)]
+                    pub r#type: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted raw-identifier field",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub r#ref: Option<String>,
+                    pub r#move: djogi::Tracked<u8>,
+                }
+            },
+        );
+        let rendered = expanded.to_string();
+        assert!(!rendered.contains("compile_error"), "{rendered}");
+        let mut literals = Vec::new();
+        string_literals(expanded, &mut literals);
+        let sql: Vec<&String> = literals
+            .iter()
+            .filter(|l| l.contains("INSERT INTO") || l.contains("UPDATE") || l.contains("SELECT"))
+            .collect();
+        assert!(!sql.is_empty(), "expansion must contain SQL literals");
+        for literal in &literals {
+            assert!(
+                !literal.contains("r#"),
+                "a generated string literal carries a raw-identifier prefix: {literal:?}"
+            );
+        }
+        assert!(
+            literals.iter().any(|l| l
+                == "INSERT INTO raw_ident_emit (type, ref, move) VALUES ($1, $2, $3) \
+                    RETURNING id, created_at, updated_at, type, ref, move"),
+            "{literals:#?}"
+        );
+        assert!(
+            literals
+                .iter()
+                .any(|l| l.contains("ON CONFLICT (type) DO NOTHING")),
+            "{literals:#?}"
+        );
+        assert!(
+            literals
+                .iter()
+                .any(|l| l.contains("type = EXCLUDED.type, ref = EXCLUDED.ref")),
+            "{literals:#?}"
+        );
+    }
+
+    #[test]
+    fn models_without_encrypted_fields_emit_no_codec_code() {
+        let file = expand_model(
+            quote! { table = "plain_box_emit", pk = HeerId },
+            quote! {
+                #[derive(Debug, Clone)]
+                pub struct PlainBox {
+                    pub title: String,
+                    pub note: Option<String>,
+                }
+            },
+        );
+        for method in [
+            "create",
+            "create_with_id",
+            "save",
+            "bulk_create",
+            "bulk_upsert",
+        ] {
+            let body = method_body(&file, method);
+            assert!(!body.contains("FieldCodec"), "`{method}`: {body}");
+            assert!(!body.contains("__ENCRYPTED_COLS"), "`{method}`: {body}");
+        }
+    }
 
     #[test]
     fn old_new_returning_alias_matches_runtime_prefix_contract() {

@@ -1,0 +1,7 @@
+error: field `token` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be a model-level index or unique constraint key: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. No query can compare, order, or search the ciphertext, and a unique constraint over it would never reject a duplicate value.
+  --> $DIR/encrypted_field_model_index.rs:12:30
+   |
+12 |     indexes(unique(fields = [token]))
+   |                              ^^^^^
+
+error: aborting due to 1 previous error

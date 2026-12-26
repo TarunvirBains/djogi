@@ -144,6 +144,27 @@ write that hook gates, not for writes that already committed. When you need
 all-or-nothing semantics across multiple writes, wrap the entire operation
 in `djogi::transaction::atomic(...)`.
 
+### Models with `#[model(events)]`
+
+A write to a model that also declares `events` runs the whole sequence
+above — tenant setup, hooks, the SQL write, the outbox insert — in a
+framework-owned scope: a transaction of its own on a pool-backed context,
+a savepoint inside `atomic()`. An `Err` (or a panic) from any hook rolls
+back the write, its outbox row and every statement the hooks issued
+through `ctx`, also outside `atomic()`; inside `atomic()` the rollback
+stops at the write's savepoint, so the caller may catch the error and
+commit its other writes. The `on_commit` callbacks a hook registers run
+when the write's own transaction commits on a pool-backed context — they
+are not dropped — and are discarded with a rolled-back write. See the
+[outbox guide](./outbox.md#every-write-commits-with-its-events).
+
+A hook that runs a statement which fails and handles the error does not
+save the write: PostgreSQL aborted its transaction at that statement, so
+the write fails with SQLSTATE `25P02` (and, inside `atomic()`, so does the
+enclosing transaction). Run such a statement in a nested `atomic()` inside
+the hook, whose savepoint rolls back the failure alone; see
+[transactions](./transactions.md#a-failed-statement-aborts-the-transaction).
+
 ---
 
 ## `#[model(auditable)]` — who-created-this
@@ -309,8 +330,8 @@ domain fields, so generated reference pages can annotate the provenance
 correctly.
 
 **Hooks presence is not recorded in the descriptor.** Whether a model
-implements `ModelHooks` is witnessed at compile time by the sealed `HasHooks`
-marker trait — the framework does not expose a runtime `bool` flag for hook
+implements `ModelHooks` is witnessed at compile time by the macro-emitted
+`HasHooks` marker trait — the framework does not expose a runtime `bool` flag for hook
 registration, because hook dispatch is monomorphised away entirely at link
 time for models without `#[model(hooks)]`.
 

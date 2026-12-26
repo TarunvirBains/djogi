@@ -134,6 +134,8 @@ djogi migrations compose --name "backfill_nulls"  # custom migration name
 |---|---|
 | `--allow-destructive` | Permit destructive operations (DROP COLUMN, DROP TABLE) in the generated SQL |
 | `--name TEXT` | Use a custom description in the migration filename |
+| `--force-overwrite` | Discard hand-edits to existing migration files |
+| `--adopt-codec-identities` | Record the storage identity of every encrypted column whose snapshot predates recorded identities, as the current models bind it, before composing; see [Encrypted at Rest](../guide/encrypted-at-rest.md#renaming-a-model-or-an-encrypted-column) |
 
 ---
 

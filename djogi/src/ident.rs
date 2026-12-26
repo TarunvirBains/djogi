@@ -497,11 +497,11 @@ pub(crate) fn assert_user_supplied_ident(value: &'static str, role: &'static str
 /// Intended for hot paths that accept a `&'static str` from a source
 /// the compiler cannot structurally seal — notably the per-row loops
 /// in `relation::prefetch` and `relation::select_related` that read
-/// `descriptor().fields[].name`. Sealing the `Model` trait stops a
-/// hand-rolled `impl Model` from reaching that code, but a hostile
-/// `#[derive(Model)]`-equivalent macro in a downstream crate could
-/// still feed the framework a malformed field name; the debug assert
-/// turns that into a loud framework-bug panic in CI.
+/// `descriptor().fields[].name`. The `Model` trait's macro-support
+/// supertrait keeps an accidental hand-rolled `impl Model` from
+/// reaching that code, but a deliberate one — outside the supported
+/// surface — could still feed the framework a malformed field name;
+/// the debug assert turns that into a loud panic in CI.
 macro_rules! debug_assert_ident {
     ($value:expr, $role:literal) => {{
         #[cfg(debug_assertions)]
@@ -521,6 +521,48 @@ pub(crate) fn unquoted_key(name: &str) -> std::borrow::Cow<'_, str> {
     } else {
         std::borrow::Cow::Borrowed(name)
     }
+}
+
+/// Whether `name` is an unquoted identifier as PostgreSQL's lexer reads
+/// one: it starts with an ASCII letter, an underscore or a non-ASCII
+/// character, and every later character is one of those, an ASCII digit or
+/// a dollar sign. Used to read the column references adopters write, which
+/// PostgreSQL accepts with those characters; the names Djogi generates
+/// follow the narrower rule of [`check_plain_ident`].
+///
+/// Keywords are not refused here: the server parses the statement, and a
+/// keyword cannot read a table. A name longer than 63 bytes is refused
+/// rather than truncated, as PostgreSQL would truncate it to a name the
+/// reference did not spell.
+pub(crate) fn is_unquoted_sql_identifier(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let starts = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_' || !byte.is_ascii();
+    match bytes.split_first() {
+        None => false,
+        Some((&first, rest)) => {
+            bytes.len() <= MAX_IDENT_LEN
+                && starts(first)
+                && rest
+                    .iter()
+                    .all(|&byte| starts(byte) || byte.is_ascii_digit() || byte == b'$')
+        }
+    }
+}
+
+/// `name` as PostgreSQL reads an identifier: its longest prefix of at most
+/// 63 bytes that ends on a character boundary. PostgreSQL truncates a
+/// longer identifier the same way (with a notice), so two names that agree
+/// on that prefix name the same relation or column.
+pub(crate) fn as_postgres_reads(name: &str) -> &str {
+    if name.len() <= MAX_IDENT_LEN {
+        return name;
+    }
+    let mut end = MAX_IDENT_LEN;
+    // Index 0 is always a character boundary, so this stops.
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
 }
 
 #[cfg(test)]
@@ -615,6 +657,22 @@ mod tests {
         // confusable" attack surface.
         assert!(try_assert("café").is_err());
         assert!(try_assert("naïve").is_err());
+    }
+
+    /// PostgreSQL keeps the longest prefix of an identifier that fits in
+    /// 63 bytes and ends on a character boundary.
+    #[test]
+    fn as_postgres_reads_truncates_on_a_character_boundary() {
+        let fits = format!("{}é", "a".repeat(61));
+        assert_eq!(fits.len(), 63);
+        assert_eq!(as_postgres_reads(&fits), fits);
+        let split = format!("{}é", "a".repeat(62));
+        assert_eq!(as_postgres_reads(&split), "a".repeat(62));
+        let exact = "b".repeat(63);
+        assert_eq!(as_postgres_reads(&exact), exact);
+        let long = "c".repeat(70);
+        assert_eq!(as_postgres_reads(&long), "c".repeat(63));
+        assert_eq!(as_postgres_reads(""), "");
     }
 
     #[test]

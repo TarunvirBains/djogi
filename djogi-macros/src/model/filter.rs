@@ -138,8 +138,9 @@
 //! [`QuerySet`]: ::djogi::QuerySet
 //! [`unwrap_option`]: crate::model::attrs::unwrap_option
 
-use crate::model::attrs::{FieldAttrs, ModelAttrs, PkStrategy, unwrap_option};
+use crate::model::attrs::{ModelAttrs, PkStrategy, unwrap_option};
 use crate::model::portable_field_emit::{PortableFieldEmitInfo, PortableFieldKind};
+use crate::model::storage::StorageFields;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::HashSet;
@@ -154,13 +155,14 @@ use syn::ItemStruct;
 /// fields in source order. Skip count is keyed off `model_attrs.pk` the
 /// same way `descriptor::expand` does it, keeping the single
 /// framework-field contract consistent across generated code.
-/// `_field_attrs` is threaded through for forward compatibility
-/// per-field rename hints, validation, or column-override keys may alter
-/// the emitted setter names in a later phase. Unused today.
+/// A field encrypted at rest (per its `storage` record) gets a setter
+/// taking `NullLookup` when it is nullable and no setter otherwise: the
+/// stored ciphertext cannot be compared with a value, so a null test is the
+/// only filter that applies to it.
 pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
-    _field_attrs: &[FieldAttrs],
+    storage: &StorageFields,
     portable_field_info: &[PortableFieldEmitInfo],
 ) -> TokenStream {
     let name = &struct_item.ident;
@@ -234,6 +236,64 @@ pub fn expand(
         .map(crate::syn_util::column_name_from_ident)
         .collect();
 
+    // The value-free `<field>_is_null()` / `<field>_is_not_null()` setters
+    // for a nullable column (issue #318), backed by the hidden
+    // `filter_clause_is_null` / `filter_clause_is_not_null` helpers: no
+    // value, no `IntoFilterValue` bound. A column encrypted at rest gets
+    // them too — a null test is the one filter it accepts — and its docs
+    // point at the restricted handle's `is_null()` rather than the plain
+    // column's `explicit_pg_predicate()`. A helper whose name collides with
+    // a user-field setter is skipped.
+    let null_helpers = |column: &str, encrypted: bool| -> Vec<TokenStream> {
+        // Named by the column, never the Rust identifier: a raw identifier
+        // (`r#ref`) must not reach a generated string.
+        let closure_form = |test: &str| {
+            if encrypted {
+                format!("`{test}()` on the `{column}` field's restricted handle")
+            } else {
+                format!("`explicit_pg_predicate().{test}()` on the `{column}` field's handle")
+            }
+        };
+        let mut methods = Vec::new();
+        for (test, sql, helper) in [
+            ("is_null", "IS NULL", quote!(filter_clause_is_null)),
+            (
+                "is_not_null",
+                "IS NOT NULL",
+                quote!(filter_clause_is_not_null),
+            ),
+        ] {
+            let name = format!("{column}_{test}");
+            if user_method_names.contains(&name) {
+                continue;
+            }
+            let method = format_ident!("{}", name);
+            let doc = format!(
+                "Append a `{column} {sql}` check to the filter. Value-free — \
+                 requires no `IntoFilterValue` impl on the column's inner type, \
+                 so it works on every nullable column. Selects the same rows as \
+                 {closure} in the closure API.\n\n\
+                 This is a generated inherent method on the filter struct. If \
+                 your crate already defines a method of this name in its own \
+                 `impl` block for this filter, the two collide \
+                 (`error[E0592]: duplicate definitions`); rename your method to \
+                 resolve it.",
+                closure = closure_form(test),
+            );
+            methods.push(quote! {
+                #[doc = #doc]
+                #[inline]
+                pub fn #method(mut self) -> Self {
+                    self.clauses.push(
+                        ::djogi::__private::query::#helper(#column)
+                    );
+                    self
+                }
+            });
+        }
+        methods
+    };
+
     let setters: Vec<TokenStream> = struct_item
         .fields
         .iter()
@@ -244,6 +304,32 @@ pub fn expand(
             // the raw ident for the method name so users can still call
             // `.r#type(...)` on the filter struct.
             let column = crate::syn_util::column_name_from_ident(ident);
+            // A field without a storage record would be an internal
+            // mismatch; treat it as encrypted rather than accept values.
+            let record = storage.all().iter().find(|record| &record.ident == ident);
+            if record.is_none_or(|record| record.codec().is_some()) {
+                let nullable = record.is_some_and(|record| record.shape.is_nullable());
+                if !nullable {
+                    return None;
+                }
+                let doc = format!(
+                    "Append a null test on `{column}`, which is encrypted at rest. The stored \
+                     ciphertext cannot be compared with a value, so `IS NULL` / `IS NOT NULL` \
+                     are the only filters this column accepts."
+                );
+                let helpers = null_helpers(&column, true);
+                return Some(quote! {
+                    #[doc = #doc]
+                    #[inline]
+                    pub fn #ident(mut self, lookup: ::djogi::NullLookup) -> Self {
+                        self.clauses.push(
+                            ::djogi::__private::query::__encrypted_null_clause(#column, lookup),
+                        );
+                        self
+                    }
+                    #(#helpers)*
+                });
+            }
             // Read the field type verbatim — `Option<T>` / `Jsonb<T>` /
             // user newtypes propagate without a translation table,
             // same as `stubs.rs` emits into `FieldRef<M, V>`.
@@ -280,62 +366,9 @@ pub fn expand(
             }
 
             let mut methods = vec![generic_setter];
-
             // Method names derive from the stripped column base so they line
             // up with the SQL column literal and the collision set.
-            let is_null_name = format!("{column}_is_null");
-            if !user_method_names.contains(&is_null_name) {
-                let is_null_ident = format_ident!("{}", is_null_name);
-                let null_doc = format!(
-                    "Append a `{column} IS NULL` check to the filter. Value-free — \
-                     requires no `IntoFilterValue` impl on the column's inner type, \
-                     so it works on every nullable column. Selects the same rows as \
-                     `f.{ident}().explicit_pg_predicate().is_null()` in the closure \
-                     API.\n\n\
-                     This is a generated inherent method on the filter struct. If \
-                     your crate already defines a method of this name in its own \
-                     `impl` block for this filter, the two collide \
-                     (`error[E0592]: duplicate definitions`); rename your method to \
-                     resolve it."
-                );
-                methods.push(quote! {
-                    #[doc = #null_doc]
-                    #[inline]
-                    pub fn #is_null_ident(mut self) -> Self {
-                        self.clauses.push(
-                            ::djogi::__private::query::filter_clause_is_null(#column)
-                        );
-                        self
-                    }
-                });
-            }
-
-            let is_not_null_name = format!("{column}_is_not_null");
-            if !user_method_names.contains(&is_not_null_name) {
-                let is_not_null_ident = format_ident!("{}", is_not_null_name);
-                let not_null_doc = format!(
-                    "Append a `{column} IS NOT NULL` check to the filter. Value-free — \
-                     requires no `IntoFilterValue` impl on the column's inner type, \
-                     so it works on every nullable column. Selects the same rows as \
-                     `f.{ident}().explicit_pg_predicate().is_not_null()` in the closure \
-                     API.\n\n\
-                     This is a generated inherent method on the filter struct. If \
-                     your crate already defines a method of this name in its own \
-                     `impl` block for this filter, the two collide \
-                     (`error[E0592]: duplicate definitions`); rename your method to \
-                     resolve it."
-                );
-                methods.push(quote! {
-                    #[doc = #not_null_doc]
-                    #[inline]
-                    pub fn #is_not_null_ident(mut self) -> Self {
-                        self.clauses.push(
-                            ::djogi::__private::query::filter_clause_is_not_null(#column)
-                        );
-                        self
-                    }
-                });
-            }
+            methods.extend(null_helpers(&column, false));
 
             Some(quote! { #(#methods)* })
         })
@@ -469,7 +502,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::In,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::Bool(_)
                     )) => {
@@ -494,7 +527,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::NotIn,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::Bool(_)
                     )) => {
@@ -543,7 +576,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::In,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::String(_)
                     )) => {
@@ -568,7 +601,7 @@ fn filter_clause_to_q_arms(
                         #column,
                         ::djogi::__private::query::LookupOp::NotIn,
                         ::djogi::__private::query::FilterValue::List(__djogi_values),
-                    ) if __djogi_values.iter().all(|__djogi_value| matches!(
+                    ) if __djogi_values.iter().all(|__djogi_value| ::core::matches!(
                         __djogi_value,
                         ::djogi::__private::query::FilterValue::String(_)
                     )) => {
@@ -679,6 +712,19 @@ mod tests {
         ModelAttrs::parse(quote::quote!(table = "probe")).expect("valid model attrs")
     }
 
+    /// The storage records `expand` reads for `item`, whose framework
+    /// fields are already in place.
+    fn probe_storage(item: &syn::ItemStruct) -> StorageFields {
+        let field_attrs: Vec<crate::model::attrs::FieldAttrs> = item
+            .fields
+            .iter()
+            .skip(probe_model_attrs().framework_field_count())
+            .map(crate::model::attrs::FieldAttrs::parse)
+            .collect::<syn::Result<_>>()
+            .expect("field attrs parse");
+        StorageFields::build(item, &probe_model_attrs(), &field_attrs).expect("storage records")
+    }
+
     #[test]
     fn expand_emits_null_helpers_for_option_fields() {
         // Three framework fields first (id/created_at/updated_at), then
@@ -695,7 +741,7 @@ mod tests {
             }
         };
 
-        let tokens = expand(&item, &probe_model_attrs(), &[], &[]).to_string();
+        let tokens = expand(&item, &probe_model_attrs(), &probe_storage(&item), &[]).to_string();
 
         assert!(tokens.contains("maybe_count_is_null"));
         assert!(tokens.contains("maybe_count_is_not_null"));
@@ -718,7 +764,7 @@ mod tests {
             }
         };
 
-        let tokens = expand(&item, &probe_model_attrs(), &[], &[]).to_string();
+        let tokens = expand(&item, &probe_model_attrs(), &probe_storage(&item), &[]).to_string();
 
         assert!(!tokens.contains("count_is_null"));
         assert!(!tokens.contains("metadata_is_null"));
@@ -744,7 +790,7 @@ mod tests {
             }
         };
 
-        let tokens = expand(&item, &probe_model_attrs(), &[], &[]).to_string();
+        let tokens = expand(&item, &probe_model_attrs(), &probe_storage(&item), &[]).to_string();
 
         // Exactly one `pub fn maybe_count_is_null` must exist (the user's bool
         // field generic setter). The null helper for the `Option<i32>` field is
@@ -752,5 +798,44 @@ mod tests {
         // `maybe_count_is_not_null`.
         assert_eq!(tokens.matches("pub fn maybe_count_is_null").count(), 1);
         assert_eq!(tokens.matches("pub fn maybe_count_is_not_null").count(), 1);
+    }
+
+    /// A nullable field encrypted at rest gets the generated null checks too
+    /// — they are null tests, the one filter such a column accepts — beside
+    /// its `NullLookup` setter, and never the value-taking setter. A
+    /// non-nullable encrypted field gets none of them.
+    #[test]
+    fn expand_emits_null_helpers_for_nullable_encrypted_fields() {
+        let item: syn::ItemStruct = parse_quote! {
+            pub struct Probe {
+                pub id: ::djogi::HeerId,
+                pub created_at: ::time::OffsetDateTime,
+                pub updated_at: ::time::OffsetDateTime,
+                #[field(protected(
+                    sensitivity = "secret",
+                    rationale = "probe",
+                    codec = "aes256_gcm_v1"
+                ))]
+                pub recovery: Option<String>,
+                #[field(protected(
+                    sensitivity = "secret",
+                    rationale = "probe",
+                    codec = "aes256_gcm_v1"
+                ))]
+                pub token: String,
+            }
+        };
+
+        let tokens = expand(&item, &probe_model_attrs(), &probe_storage(&item), &[]).to_string();
+
+        assert!(tokens.contains("pub fn recovery_is_null"), "{tokens}");
+        assert!(tokens.contains("pub fn recovery_is_not_null"), "{tokens}");
+        assert!(tokens.contains("NullLookup"), "{tokens}");
+        assert!(
+            !tokens.contains("FilterClause :: from_lookup (\"recovery\""),
+            "{tokens}"
+        );
+        assert!(!tokens.contains("token_is_null"), "{tokens}");
+        assert!(!tokens.contains("pub fn token"), "{tokens}");
     }
 }

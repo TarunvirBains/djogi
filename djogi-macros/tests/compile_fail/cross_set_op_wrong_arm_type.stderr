@@ -5,25 +5,25 @@ error[E0277]: the trait bound `SetOpQuerySet<Login>: IntoCrossArm<Activity>` is 
     |                                                   ^ the trait `IntoCrossArm<Activity>` is not implemented for `SetOpQuerySet<Login>`
     |
 help: the following other types implement trait `IntoCrossArm<R>`
-   --> djogi/src/query/cross_set_op.rs:211:1
+   --> djogi/src/query/cross_set_op.rs:244:1
     |
-211 | / impl<M, R> IntoCrossArm<R> for QuerySet<M>
-212 | | where
-213 | |     M: Model + FromPgRow + Send + Unpin + 'static,
-214 | |     R: FromPgRow + 'static,
+244 | / impl<M, R> IntoCrossArm<R> for QuerySet<M>
+245 | | where
+246 | |     M: Model + FromPgRow + Send + Unpin + 'static,
+247 | |     R: FromPgRow + 'static,
     | |___________________________^ `QuerySet<M>`
 ...
-224 | / impl<V, R> IntoCrossArm<R> for VisageQuerySet<V>
-225 | | where
-226 | |     V: DjogiVisage + FromPgRow + Send + Unpin + 'static,
-227 | |     R: FromPgRow + 'static,
+257 | / impl<V, R> IntoCrossArm<R> for VisageQuerySet<V>
+258 | | where
+259 | |     V: DjogiVisage + FromPgRow + Send + Unpin + 'static,
+260 | |     R: FromPgRow + 'static,
     | |___________________________^ `VisageQuerySet<V>`
 note: required by a bound in `union_as`
-   --> djogi/src/query/cross_set_op.rs:303:8
+   --> djogi/src/query/cross_set_op.rs:336:8
     |
-300 | pub fn union_as<R, A, B>(left: A, right: B) -> CrossModelSetOpQuerySet<R>
+333 | pub fn union_as<R, A, B>(left: A, right: B) -> CrossModelSetOpQuerySet<R>
 ...
-303 |     A: IntoCrossArm<R>,
+336 |     A: IntoCrossArm<R>,
     |        ^^^^^^^^^^^^^^^ required by this bound in `union_as`
 
 error: aborting due to 1 previous error

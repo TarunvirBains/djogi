@@ -6,6 +6,7 @@
 
 use crate::model::attrs::{FieldAttrs, ModelAttrs, RelationExposure, detect_relation};
 use crate::model::derived::DerivedAttr;
+use crate::model::storage::{StorageField, StorageFields};
 use quote::format_ident;
 use syn::{Ident, ItemStruct};
 
@@ -50,9 +51,24 @@ pub(crate) struct VisageEmitContext<'a> {
     /// struct fields, SELECT aliases, decode arms, and From/TryFrom
     /// init expressions.
     pub derived_attrs: &'a [DerivedAttr],
+    /// The model's canonical per-field storage records — the same records
+    /// the model's own row decoder reads. A visage decodes and classifies
+    /// its columns through them, so an encrypted field is never treated as
+    /// plain.
+    pub storage: &'a StorageFields,
 }
 
 impl<'a> VisageEmitContext<'a> {
+    /// The storage record of the user field `field`, when it is encrypted
+    /// at rest.
+    pub(crate) fn encrypted_field(&self, field: &syn::Ident) -> Option<&'a StorageField> {
+        self.storage
+            .user()
+            .iter()
+            .find(|record| record.ident == *field)
+            .filter(|record| record.codec().is_some())
+    }
+
     /// Iterate every parsed `#[derived(...)]` attribute whose
     /// `scopes = [...]` list contains the context's scope. The
     /// iteration order matches source-attribute order, which is the

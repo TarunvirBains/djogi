@@ -1,0 +1,7 @@
+error: `default_filter` cannot reference the raw-identifier field `r#type`; reference a field declared without `r#`, or apply this condition with `.filter(...)` where the queryset is built
+  --> $DIR/proxy_default_filter_raw_identifier.rs:18:28
+   |
+18 |     default_filter = |f| f.r#type.eq("x"),
+   |                            ^^^^^^
+
+error: aborting due to 1 previous error

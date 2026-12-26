@@ -69,7 +69,15 @@ pub enum OrderDir {
 ///    with the column / table validators.
 ///    Returns `Err` with a span-precise diagnostic on the offending span
 ///    when the identifier shape is wrong.
+///
+/// `Self` is refused too: a proxy maps another model's table, and the
+/// storage metadata it inherits from its parent would refer back to the
+/// proxy itself. [`validate_proxy_parent`] refuses the proxy's own type
+/// name the same way.
 pub fn validate_proxy_for_ident(ident: &syn::Ident) -> syn::Result<()> {
+    if ident == "Self" {
+        return Err(syn::Error::new_spanned(ident, PROXY_OF_ITSELF));
+    }
     let s = ident.to_string();
     let bytes = s.as_bytes();
 
@@ -116,6 +124,33 @@ pub fn validate_proxy_for_ident(ident: &syn::Ident) -> syn::Result<()> {
     }
 
     Ok(())
+}
+
+/// The diagnostic for a `proxy_for` that names the proxy itself.
+const PROXY_OF_ITSELF: &str =
+    "a proxy maps another model's table; name that model (or an alias of it) in `proxy_for`";
+
+/// Refuse a proxy whose `proxy_for` names the proxy's own type.
+///
+/// Its storage metadata, inherited from the parent, would refer back to
+/// itself, and the expansion would fail with const-evaluation cycles that
+/// name no attribute. [`validate_proxy_for_ident`] refuses `Self`; this
+/// refuses the struct's own name. An alias that resolves to the proxy
+/// cannot be recognised at expansion and still fails as a cycle.
+///
+/// # Errors
+/// A diagnostic on the `proxy_for` value when it names the struct itself.
+pub fn validate_proxy_parent(
+    struct_item: &syn::ItemStruct,
+    model_attrs: &crate::model::attrs::ModelAttrs,
+) -> syn::Result<()> {
+    use syn::ext::IdentExt as _;
+    match &model_attrs.proxy_for {
+        Some(parent) if parent.unraw() == struct_item.ident.unraw() => {
+            Err(syn::Error::new_spanned(parent, PROXY_OF_ITSELF))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Parse a `default_order = [(field, Asc), (field2, Desc), ...]` list.
@@ -263,6 +298,54 @@ mod tests {
     fn validates_simple_parent_ident() {
         let id: syn::Ident = parse2(quote! { Vehicle }).unwrap();
         assert!(validate_proxy_for_ident(&id).is_ok());
+    }
+
+    /// `proxy_for = Self` names the proxy itself, whose storage it would
+    /// have to inherit from itself: refused at the attribute.
+    #[test]
+    fn proxy_for_refuses_self() {
+        // `syn` parses `Self` only as a path segment, as the attribute
+        // parser receives it, so the token is built directly.
+        let id = syn::Ident::new("Self", proc_macro2::Span::call_site());
+        let err = validate_proxy_for_ident(&id).expect_err("`Self` is refused");
+        assert!(
+            err.to_string()
+                .contains("name that model (or an alias of it) in `proxy_for`"),
+            "{err}"
+        );
+        let attrs = crate::model::attrs::ModelAttrs::parse(quote! {
+            table = "items",
+            proxy_for = Self
+        });
+        assert!(attrs.is_err(), "the attribute parser refuses it too");
+    }
+
+    /// Naming the proxy's own type in `proxy_for` is refused like `Self`;
+    /// naming another model is not.
+    #[test]
+    fn proxy_for_refuses_the_proxys_own_type() {
+        let fleet: syn::ItemStruct =
+            parse2(quote! { pub struct Fleet { pub label: String } }).unwrap();
+        let own = crate::model::attrs::ModelAttrs::parse(quote! {
+            table = "fleets",
+            proxy_for = Fleet
+        })
+        .expect("the attribute parses");
+        let err = validate_proxy_parent(&fleet, &own).expect_err("the proxy's own type is refused");
+        assert!(
+            err.to_string()
+                .contains("name that model (or an alias of it) in `proxy_for`"),
+            "{err}"
+        );
+        let other = crate::model::attrs::ModelAttrs::parse(quote! {
+            table = "fleets",
+            proxy_for = Vehicle
+        })
+        .expect("the attribute parses");
+        assert!(validate_proxy_parent(&fleet, &other).is_ok());
+        let plain = crate::model::attrs::ModelAttrs::parse(quote! { table = "fleets" })
+            .expect("the attribute parses");
+        assert!(validate_proxy_parent(&fleet, &plain).is_ok());
     }
 
     /// Underscore start is permitted (mirrors Postgres unquoted-ident
@@ -449,6 +532,9 @@ mod tests {
 /// - An unrecognised method name appears in the predicate position.
 /// - A literal value type is outside the supported set
 ///   (`bool`/integer/float/string/`null`).
+/// - A field accessor names a Rust raw identifier (`f.r#type`): the
+///   fragment is SQL text the runtime's encrypted-column operand check
+///   does not read, so it names only fields declared without `r#`.
 pub fn lower_default_filter_to_sql(closure: &ExprClosure) -> syn::Result<String> {
     // The single input pattern must be a simple ident — the binding the
     // walker uses to recognise field-accessor expressions.
@@ -470,6 +556,221 @@ pub fn lower_default_filter_to_sql(closure: &ExprClosure) -> syn::Result<String>
         }
     };
     lower_pred_expr(&closure.body, &f_binding)
+}
+
+/// Columns a `default_filter` closure compares against a literal value
+/// (`eq` / `neq` / `gt` / `gte` / `lt` / `lte` / `between`), each paired with
+/// the predicate call so diagnostics can point at it.
+/// Null tests (`is_null` / `is_not_null`) are excluded: they only inspect
+/// NULL-ness, which every column preserves — including an encrypted one,
+/// whose `None` is stored as SQL `NULL`.
+/// Shapes outside the `default_filter` grammar are skipped rather than
+/// reported: [`lower_default_filter_to_sql`] owns grammar diagnostics.
+pub fn default_filter_value_comparisons(
+    closure: &ExprClosure,
+) -> Vec<(String, syn::ExprMethodCall)> {
+    let mut out = Vec::new();
+    if let Some(syn::Pat::Ident(binding)) = closure.inputs.first() {
+        collect_value_comparisons(&closure.body, &binding.ident, &mut out);
+    }
+    out
+}
+
+/// Every field accessor (`f.<column>`) a `default_filter` closure reads,
+/// in source order — value comparisons and null tests alike.
+/// Shapes outside the `default_filter` grammar are skipped:
+/// [`lower_default_filter_to_sql`] owns grammar diagnostics.
+fn default_filter_columns(closure: &ExprClosure) -> Vec<syn::Ident> {
+    fn walk(expr: &Expr, f_binding: &syn::Ident, out: &mut Vec<syn::Ident>) {
+        match expr {
+            Expr::Paren(p) => walk(&p.expr, f_binding, out),
+            Expr::MethodCall(mc) => {
+                if mc.method == "and_with" || mc.method == "or_with" {
+                    walk(&mc.receiver, f_binding, out);
+                    if let Some(rhs) = mc.args.first() {
+                        walk(rhs, f_binding, out);
+                    }
+                } else if let Expr::Field(fld) = &*mc.receiver
+                    && let Expr::Path(base) = &*fld.base
+                    && base.path.is_ident(f_binding)
+                    && let syn::Member::Named(column) = &fld.member
+                {
+                    out.push(column.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(syn::Pat::Ident(binding)) = closure.inputs.first() {
+        walk(&closure.body, &binding.ident, &mut out);
+    }
+    out
+}
+
+/// Check that every column a proxy's `default_order` and `default_filter`
+/// reference is a column the model declares, spelled exactly as declared.
+///
+/// Both attributes are lowered to SQL text at expansion — the closure is
+/// never compiled — so without this check a typo, or a column the proxy
+/// does not declare, reached the database unchecked, and a differently
+/// cased spelling of an encrypted column (`f.TOKEN`) escaped the
+/// encrypted-role checks while Postgres folded it onto the column. Only the
+/// model's own columns carry a verified at-rest classification (a proxy's
+/// declared columns are checked against its parent's at compile time), so
+/// references are restricted to them.
+///
+/// `struct_item` holds the user-declared fields (before framework-field
+/// injection); the framework columns `id` (unless `pk = None`),
+/// `created_at` and `updated_at` are accepted as well.
+///
+/// # Errors
+///
+/// Returns every unresolved reference at once, each spanned on the
+/// reference, suggesting the declared spelling when one differs only by
+/// case.
+pub fn validate_default_references(
+    struct_item: &syn::ItemStruct,
+    model_attrs: &crate::model::attrs::ModelAttrs,
+) -> syn::Result<()> {
+    let mut columns: Vec<String> = struct_item
+        .fields
+        .iter()
+        .filter_map(|f| f.ident.as_ref())
+        .map(crate::syn_util::column_name_from_ident)
+        .collect();
+    if !matches!(model_attrs.pk, crate::model::attrs::PkStrategy::None) {
+        columns.push("id".to_owned());
+    }
+    columns.push("created_at".to_owned());
+    columns.push("updated_at".to_owned());
+
+    let mut references: Vec<(&'static str, syn::Ident)> = model_attrs
+        .proxy_default_order
+        .iter()
+        .map(|(ident, _)| ("default_order", ident.clone()))
+        .collect();
+    if let Some(closure) = &model_attrs.proxy_default_filter {
+        references.extend(
+            default_filter_columns(closure)
+                .into_iter()
+                .map(|ident| ("default_filter", ident)),
+        );
+    }
+
+    let mut errors: Option<syn::Error> = None;
+    for (attribute, ident) in references {
+        let column = crate::syn_util::column_name_from_ident(&ident);
+        if columns.contains(&column) {
+            continue;
+        }
+        let message = match columns
+            .iter()
+            .find(|declared| declared.eq_ignore_ascii_case(&column))
+        {
+            Some(declared) => format!(
+                "`{attribute}` names `{column}`, but the column is declared as `{declared}`; \
+                 spell the column exactly as its field"
+            ),
+            None => format!(
+                "`{attribute}` names `{column}`, which is not a column of this model; \
+                 reference one of the model's own fields"
+            ),
+        };
+        let error = syn::Error::new_spanned(&ident, message);
+        match &mut errors {
+            Some(all) => all.combine(error),
+            None => errors = Some(error),
+        }
+    }
+    match errors {
+        Some(errors) => Err(errors),
+        None => Ok(()),
+    }
+}
+
+/// Reject `#[field(outbox = "...")]` on a proxy's fields.
+///
+/// A proxy never builds an outbox event: event policy, payload exclusions
+/// included, belongs to the table's storage owner, and a proxy of an owner
+/// that publishes events refuses writes altogether. An exclusion declared
+/// on a proxy would therefore never apply, and a reader would take it for
+/// the payload's shape; the owner's declaration is the only one.
+///
+/// # Errors
+///
+/// One error per offending field, spanned on its `outbox` value.
+pub fn validate_proxy_payload_attrs(
+    struct_item: &syn::ItemStruct,
+    model_attrs: &crate::model::attrs::ModelAttrs,
+) -> syn::Result<()> {
+    use syn::spanned::Spanned as _;
+    if model_attrs.proxy_for.is_none() {
+        return Ok(());
+    }
+    let mut errors: Option<syn::Error> = None;
+    for field in &struct_item.fields {
+        for attr in field
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("field"))
+        {
+            let Ok(metas) = attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                // `FieldAttrs::parse` already reported the malformed list.
+                continue;
+            };
+            for meta in metas.iter().filter(|meta| meta.path().is_ident("outbox")) {
+                let span = match meta {
+                    syn::Meta::NameValue(name_value) => name_value.value.span(),
+                    other => other.span(),
+                };
+                let error = syn::Error::new(
+                    span,
+                    "`outbox` cannot be declared on a proxy's field: a proxy never builds an \
+                     outbox event — the table's storage owner decides what its events carry — \
+                     so declare the exclusion on the owner's field",
+                );
+                match &mut errors {
+                    Some(all) => all.combine(error),
+                    None => errors = Some(error),
+                }
+            }
+        }
+    }
+    match errors {
+        Some(errors) => Err(errors),
+        None => Ok(()),
+    }
+}
+
+fn collect_value_comparisons(
+    expr: &Expr,
+    f_binding: &syn::Ident,
+    out: &mut Vec<(String, syn::ExprMethodCall)>,
+) {
+    match expr {
+        Expr::Paren(p) => collect_value_comparisons(&p.expr, f_binding, out),
+        Expr::MethodCall(mc) => {
+            let method = mc.method.to_string();
+            match method.as_str() {
+                "and_with" | "or_with" => {
+                    collect_value_comparisons(&mc.receiver, f_binding, out);
+                    if let Some(rhs) = mc.args.first() {
+                        collect_value_comparisons(rhs, f_binding, out);
+                    }
+                }
+                "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "between" => {
+                    if let Ok(column) = lower_field_accessor(&mc.receiver, f_binding) {
+                        out.push((column, mc.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Lower a single predicate expression — recurses through `and_with` /
@@ -585,6 +886,12 @@ fn lower_method_call(mc: &syn::ExprMethodCall, f_binding: &syn::Ident) -> syn::R
 /// Walk a field-accessor expression `f.<column_ident>` and return the
 /// column name. Rejects anything else (chained accessors, non-`f` bindings,
 /// computed paths) with a span-precise diagnostic.
+///
+/// A Rust raw identifier (`f.r#type`) is refused too. The filter is
+/// lowered to SQL text that the runtime's encrypted-column operand check
+/// does not read, so it names only fields declared without `r#`; a
+/// condition on such a field belongs in `.filter(...)`, where the
+/// queryset is built and every operand is classified.
 fn lower_field_accessor(expr: &Expr, f_binding: &syn::Ident) -> syn::Result<String> {
     match expr {
         Expr::Field(fld) => {
@@ -624,13 +931,24 @@ fn lower_field_accessor(expr: &Expr, f_binding: &syn::Ident) -> syn::Result<Stri
                     ));
                 }
             };
+            let col = col_ident.to_string();
+            if col.starts_with("r#") {
+                return Err(syn::Error::new_spanned(
+                    &col_ident,
+                    format!(
+                        "`default_filter` cannot reference the raw-identifier \
+                         field `{col}`; reference a field declared without \
+                         `r#`, or apply this condition with `.filter(...)` \
+                         where the queryset is built",
+                    ),
+                ));
+            }
             // Validate the column name byte-level — same rule as
             // `validate_proxy_for_ident`. Unquoted Postgres identifier:
             // ASCII letter or underscore, alphanumerics or underscores,
             // ≤ 63 bytes. The macro never quotes the column at emission
             // time, so an out-of-grammar name would be a SQL injection
             // surface if it ever reached here. Defense in depth.
-            let col = col_ident.to_string();
             let bytes = col.as_bytes();
             if bytes.is_empty() || bytes.len() > 63 {
                 return Err(syn::Error::new_spanned(
@@ -779,6 +1097,32 @@ mod sql_lowering_tests {
         match expr {
             Expr::Closure(c) => c,
             other => panic!("expected closure, got {other:?}"),
+        }
+    }
+
+    /// A raw-identifier field is refused, whatever the predicate: the
+    /// lowered filter is SQL text that operand validation does not read.
+    /// The encrypted-comparison collector skips it, so the lowering
+    /// reports it once.
+    #[test]
+    fn default_filter_refuses_a_raw_identifier_field() {
+        for c in [
+            parse_closure(quote! { |f| f.r#type.eq("x") }),
+            parse_closure(quote! { |f| f.r#type.is_null() }),
+            parse_closure(quote! { |f| f.active.eq(true).and_with(f.r#type.neq("x")) }),
+        ] {
+            let err = lower_default_filter_to_sql(&c).expect_err("a raw identifier is refused");
+            assert!(
+                err.to_string()
+                    .contains("cannot reference the raw-identifier field `r#type`"),
+                "{err}"
+            );
+            assert!(
+                default_filter_value_comparisons(&c)
+                    .iter()
+                    .all(|(column, _)| column != "type"),
+                "the collector read the raw-identifier field"
+            );
         }
     }
 

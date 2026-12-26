@@ -180,15 +180,31 @@ pub mod __macro_support {
         prefix: Option<&'static str>,
         column: &'static str,
     ) -> FieldRef<M, V> {
+        FieldRef::new(resolve_column_path(prefix, column))
+    }
+
+    /// Validate `column` (and `prefix`, when `Some`) with
+    /// [`assert_plain_ident`] and return the column reference SQL emits:
+    /// the bare column, or the interned `"{prefix}.{column}"` path.
+    /// Shared by every macro-only handle constructor so ordinary and
+    /// restricted handles resolve a path identically.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `column` or `prefix` violates
+    /// [`assert_plain_ident`].
+    pub(crate) fn resolve_column_path(
+        prefix: Option<&'static str>,
+        column: &'static str,
+    ) -> &'static str {
         assert_plain_ident(column, "field_column");
-        let resolved = match prefix {
+        match prefix {
             Some(p) => {
                 assert_plain_ident(p, "field_path_prefix");
                 intern_composed_path(p, column)
             }
             None => column,
-        };
-        FieldRef::new(resolved)
+        }
     }
 
     /// Intern a freshly-composed `"{prefix}.{column}"` path and return
@@ -929,13 +945,13 @@ impl<M: Model, V> DjogiField<M, V> {
 impl<M: Model, V: IntoFilterValue> DjogiField<M, V> {
     /// Build a typed `SET column = value` assignment.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set(self, value: V) -> crate::query::update::UpdateAssignment {
+    pub fn set(self, value: V) -> crate::query::update::UpdateAssignment<M> {
         self.sql.set(value)
     }
 
     /// Build an expression-backed `SET column = <expr>` assignment.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> crate::query::update::UpdateAssignment {
+    pub fn set_expr(self, expr: crate::expr::Expr<V>) -> crate::query::update::UpdateAssignment<M> {
         self.sql.set_expr(expr)
     }
 
@@ -945,7 +961,7 @@ impl<M: Model, V: IntoFilterValue> DjogiField<M, V> {
     /// callers can pass any supported SQL-handle type (`FieldRef`
     /// or `DjogiField`) without manually extracting raw handles.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn set_field<T>(self, other: T) -> crate::query::update::UpdateAssignment
+    pub fn set_field<T>(self, other: T) -> crate::query::update::UpdateAssignment<M>
     where
         T: IntoSqlField<M, V>,
     {
@@ -960,14 +976,14 @@ where
     /// Forwarded arithmetic assignment: `SET col = col + amount`.
     /// See [`FieldRef::increment`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: V) -> crate::query::update::UpdateAssignment {
+    pub fn increment(self, amount: V) -> crate::query::update::UpdateAssignment<M> {
         self.sql.increment(amount)
     }
 
     /// Forwarded arithmetic assignment: `SET col = col - amount`.
     /// See [`FieldRef::decrement`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: V) -> crate::query::update::UpdateAssignment {
+    pub fn decrement(self, amount: V) -> crate::query::update::UpdateAssignment<M> {
         self.sql.decrement(amount)
     }
 }
@@ -1746,14 +1762,14 @@ impl<M: Model> DjogiField<M, crate::Interval> {
     /// Forwarded arithmetic assignment: `SET col = col + amount`.
     /// See [`FieldRef::increment`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn increment(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment {
+    pub fn increment(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment<M> {
         self.sql.increment(amount)
     }
 
     /// Forwarded arithmetic assignment: `SET col = col - amount`.
     /// See [`FieldRef::decrement`] for semantics.
     #[must_use = "assignments are lazy — drop one and the SET clause is silently omitted"]
-    pub fn decrement(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment {
+    pub fn decrement(self, amount: crate::Interval) -> crate::query::update::UpdateAssignment<M> {
         self.sql.decrement(amount)
     }
 
@@ -7073,7 +7089,12 @@ mod tests {
 
         let direct_empty_not_in: Condition = f.not_in(Vec::<crate::Interval>::new());
         let mut acc = SqlAccumulator::new("");
-        crate::query::sql::emit_condition(&mut acc, &direct_empty_not_in, None).unwrap();
+        crate::query::sql::emit_condition(
+            &mut acc,
+            &direct_empty_not_in,
+            crate::query::SqlEmitContext::root(),
+        )
+        .unwrap();
         assert_eq!(
             acc.sql(),
             "TRUE",
@@ -7082,7 +7103,12 @@ mod tests {
 
         let present_empty_not_in: Condition = f.some().not_in(Vec::<crate::Interval>::new());
         let mut acc = SqlAccumulator::new("");
-        crate::query::sql::emit_condition(&mut acc, &present_empty_not_in, None).unwrap();
+        crate::query::sql::emit_condition(
+            &mut acc,
+            &present_empty_not_in,
+            crate::query::SqlEmitContext::root(),
+        )
+        .unwrap();
         assert_eq!(
             acc.sql(),
             "maybe_duration IS NOT NULL",
@@ -7140,7 +7166,8 @@ mod tests {
         );
         let empty: Condition = f.some().not_in(Vec::<Vec<u8>>::new());
         let mut acc = SqlAccumulator::new("");
-        crate::query::sql::emit_condition(&mut acc, &empty, None).unwrap();
+        crate::query::sql::emit_condition(&mut acc, &empty, crate::query::SqlEmitContext::root())
+            .unwrap();
         assert_eq!(
             acc.sql(),
             "maybe_payload IS NOT NULL",

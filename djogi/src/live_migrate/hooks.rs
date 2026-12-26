@@ -119,15 +119,14 @@ pub struct ActiveHooks {
     pub dual_write: Vec<DualWriteHook>,
     /// `true` while a [`StepKind::BackfillChunked`] step is currently
     /// the active step. The flag is stepwise: it goes back to `false`
-    /// at the next step boundary. Consumers use this to short-circuit
-    /// outbox / event emission for rows the backfill itself touched
-    /// those events would otherwise duplicate the original write.
-    /// Note: this is the same intent as the per-chunk transaction's
-    /// session GUC ([`SIDE_EFFECT_SUPPRESSION_TXN_LOCAL`]) but operates
-    /// at plan granularity rather than transaction granularity. The
-    /// per-chunk GUC is the load-bearing one for write-time
-    /// suppression; this flag exists so the visage projection layer
-    /// can also short-circuit its read-time fan-out during backfill.
+    /// at the next step boundary. It marks the backfill window at plan
+    /// granularity, as the per-chunk transaction-local setting
+    /// `djogi.live_migrate.suppress_events` does at transaction
+    /// granularity. Neither is needed to keep a backfill's own rows out
+    /// of the outbox — its `UPDATE` runs no model write method, so it
+    /// publishes no events — and no write path consults this flag; it
+    /// exists for read-side consumers such as the visage projection
+    /// layer's fan-out.
     pub side_effects_suppressed: bool,
 }
 
@@ -295,9 +294,11 @@ pub fn active_hooks_at_step(plan: &LivePlan, step_ordinal: u32) -> Result<Active
 /// it back via `current_setting('<name>', true)` (the second argument
 /// `true` is `missing_ok` — Postgres returns NULL rather than erroring
 /// when the GUC is unset).
-/// Used by `#[model(events)]` emitters and the visage projection
-/// fan-out to short-circuit work that would duplicate or contradict
-/// the backfill itself.
+/// No framework write path consults it: a backfill chunk's `UPDATE`
+/// runs no model write method, so it publishes no `#[model(events)]`
+/// outbox rows regardless. It serves code that runs inside a
+/// transaction carrying the marker and must skip work that would
+/// duplicate or contradict the backfill.
 /// The GUC name is shared with [`SIDE_EFFECT_SUPPRESSION_TXN_LOCAL`]
 /// so the setter and this reader cannot drift.
 pub async fn side_effects_suppressed(ctx: &mut DjogiContext) -> Result<bool, HookError> {

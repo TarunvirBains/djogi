@@ -70,7 +70,8 @@ use crate::query::q::{CompoundOp, Q};
 /// trigram search) extend this set, and downstream exhaustive matches
 /// would break on every such addition.
 /// [`FieldRef`]: crate::query::FieldRef
-#[derive(Debug, Clone)]
+/// `Debug` names the operator and redacts every operand value.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum Lookup<V> {
     /// `column = value`.
@@ -120,6 +121,29 @@ pub enum Lookup<V> {
     /// predicate (which would require a Rust regex engine); it stays on
     /// the djogi side as a `Q::Condition` leaf.
     IRegex(String),
+}
+
+impl<V> std::fmt::Debug for Lookup<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Lookup::Eq(_) => "Eq(..)",
+            Lookup::Neq(_) => "Neq(..)",
+            Lookup::Gt(_) => "Gt(..)",
+            Lookup::Gte(_) => "Gte(..)",
+            Lookup::Lt(_) => "Lt(..)",
+            Lookup::Lte(_) => "Lte(..)",
+            Lookup::In(_) => "In(..)",
+            Lookup::NotIn(_) => "NotIn(..)",
+            Lookup::IsNull => "IsNull",
+            Lookup::IsNotNull => "IsNotNull",
+            Lookup::Contains(_) => "Contains(..)",
+            Lookup::StartsWith(_) => "StartsWith(..)",
+            Lookup::EndsWith(_) => "EndsWith(..)",
+            Lookup::Between(_, _) => "Between(.., ..)",
+            Lookup::Regex(_) => "Regex(..)",
+            Lookup::IRegex(_) => "IRegex(..)",
+        })
+    }
 }
 
 impl<V: IntoFilterValue> Lookup<V> {
@@ -244,8 +268,15 @@ pub struct FilterClauseParts {
 impl FilterClauseParts {
     /// Fall back to the legacy condition leaf for clauses that cannot be
     /// safely reconstructed as portable `Q` leaves.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `column` is not a plain identifier, as
+    /// [`FilterClause::from_lookup`] does: the parts are public fields, and
+    /// the column is emitted into SQL text.
     #[doc(hidden)]
     pub fn into_condition(self) -> Condition {
+        crate::ident::assert_plain_ident(self.column, "filter column");
         Condition::Leaf(Leaf::new(self.column, self.op, self.value))
     }
 }
@@ -264,9 +295,19 @@ impl FilterClause {
     /// The `V: IntoFilterValue` bound is the same one the typed
     /// [`FieldRef`] lookup methods use, so newtype columns and
     /// string-like types compose identically in both surfaces.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `column` is not a plain SQL identifier — empty, longer
+    /// than 63 bytes, starting with a digit, containing anything but ASCII
+    /// letters, digits and underscores, or a reserved keyword. The column
+    /// is emitted into SQL text unquoted, so the same contract applies as
+    /// for the generated field handles; the `{Model}Filter` setters always
+    /// pass a declared column.
     /// [`FieldRef`]: crate::query::FieldRef
     #[must_use]
     pub fn from_lookup<V: IntoFilterValue>(column: &'static str, lookup: Lookup<V>) -> Self {
+        crate::ident::assert_plain_ident(column, "filter column");
         let (op, value) = lookup.into_op_value();
         Self { column, op, value }
     }
@@ -400,10 +441,14 @@ where
 /// struct-filter path. Parity with the closure API's
 /// [`FieldRef`]`::is_null`.
 ///
-/// `column` is a macro-baked `&'static str` literal, never user input — the
-/// same contract every other `FilterClause` constructor upholds. The
-/// `(IsNull, Null)` pairing matches [`Lookup::into_op_value`], so the SQL
+/// `column` is a macro-baked `&'static str` literal, never user input, and
+/// it is checked as a plain identifier exactly as
+/// [`FilterClause::from_lookup`] checks it, since it lands in SQL unquoted.
+/// The `(IsNull, Null)` pairing matches [`Lookup::into_op_value`], so the SQL
 /// emitter's `unreachable!()` op/value guards stay unreachable.
+///
+/// # Panics
+/// When `column` is not a plain identifier.
 ///
 /// `pub(crate)` so this exact path (`djogi::query::filter::filter_clause_is_null`)
 /// is not an external surface; macro-emitted adopter code reaches the
@@ -414,6 +459,7 @@ where
 #[doc(hidden)]
 #[must_use]
 pub(crate) fn filter_clause_is_null(column: &'static str) -> FilterClause {
+    crate::ident::assert_plain_ident(column, "filter column");
     FilterClause {
         column,
         op: LookupOp::IsNull,
@@ -425,12 +471,16 @@ pub(crate) fn filter_clause_is_null(column: &'static str) -> FilterClause {
 ///
 /// Hidden macro support for the generated `<field>_is_not_null()` setters.
 /// Same value-free contract as [`filter_clause_is_null`] — no
-/// `IntoFilterValue` bound on the column's inner type, and reached from
-/// adopter code via the `::djogi::__private::query::filter_clause_is_not_null`
-/// forwarding wrapper.
+/// `IntoFilterValue` bound on the column's inner type, the same check of
+/// `column`, and reached from adopter code via the
+/// `::djogi::__private::query::filter_clause_is_not_null` forwarding wrapper.
+///
+/// # Panics
+/// When `column` is not a plain identifier.
 #[doc(hidden)]
 #[must_use]
 pub(crate) fn filter_clause_is_not_null(column: &'static str) -> FilterClause {
+    crate::ident::assert_plain_ident(column, "filter column");
     FilterClause {
         column,
         op: LookupOp::IsNotNull,
@@ -465,6 +515,34 @@ mod tests {
         assert_eq!(clause.column, "score");
         assert_eq!(clause.op, LookupOp::IsNotNull);
         assert!(matches!(clause.value, FilterValue::Null));
+    }
+
+    #[test]
+    fn clause_columns_must_be_plain_identifiers() {
+        // The column lands in SQL text unquoted; anything but a plain
+        // identifier is refused before a clause exists.
+        for column in ["token; DROP TABLE vaults", "a b", "", "select", "1st"] {
+            let built =
+                std::panic::catch_unwind(|| FilterClause::from_lookup(column, Lookup::Eq(1i32)));
+            assert!(built.is_err(), "{column:?} must be refused");
+            let parts = std::panic::catch_unwind(|| {
+                FilterClauseParts {
+                    column,
+                    op: LookupOp::IsNull,
+                    value: FilterValue::Null,
+                }
+                .into_condition()
+            });
+            assert!(
+                parts.is_err(),
+                "{column:?} must be refused by the parts path"
+            );
+            // The value-free null-test constructors check it too.
+            assert!(std::panic::catch_unwind(|| filter_clause_is_null(column)).is_err());
+            assert!(std::panic::catch_unwind(|| filter_clause_is_not_null(column)).is_err());
+        }
+        let fine = FilterClause::from_lookup("view_count", Lookup::Eq(1i32));
+        assert_eq!(fine.into_parts().column, "view_count");
     }
 
     #[test]

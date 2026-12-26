@@ -228,7 +228,9 @@ scope, file an issue — a later phase will add `#[model(expose_framework
 
 ## VisageError
 
-Relation-nesting `TryFrom` paths return this error:
+Relation-nesting `TryFrom` paths return this error (other variants cover
+derived fields and fallible presentation codecs, whose errors keep only a
+value-free `PresentationFailure`):
 
 ```rust
 #[non_exhaustive]
@@ -238,6 +240,7 @@ pub enum VisageError {
         field: &'static str,
         scope: &'static str,
     },
+    // ...
 }
 ```
 
@@ -470,6 +473,7 @@ Visages are the primary enforcement point for data governance. When a field is p
 
 - **Automatic Redaction:** If a field has `redaction = "mask"`, it will appear masked in any visage that exposes it, unless a specific `per_scope` codec overrides this behavior.
 - **Presentation Codecs:** Use `per_scope` within `protected(...)` to apply different transforms (e.g., hash in `Public`, plaintext in `Admin`).
+- **Fields encrypted at rest** (`protected(codec = "...")`) must name a presentation codec for every scope that exposes them — a masking codec, or `Identity` to reveal the plaintext deliberately; exposing one without a codec is a compile error. A queried visage reads the stored ciphertext, decodes it under the model's storage identity and presents it once, so it matches the in-memory `TryFrom<&Model>` conversion. The field's `{Visage}Fields` accessor returns the restricted `EncryptedField` handle (null tests only) whatever the codec, and the visage's `Debug` output prints the field as `<redacted>`.
 
 See the [Protected Fields Guide](./protected-fields.md) for the full grammar of redaction and presentation codecs.
 

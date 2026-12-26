@@ -1,12 +1,12 @@
-// The `Model` trait is sealed via `__sealed::Sealed`.
-//
-// Downstream crates that try to implement `Model` by hand (skipping
-// `#[derive(Model)]`) fail to compile because the sealed supertrait
-// is not satisfied — the `__sealed::Sealed` impl is emitted only by
-// the macro. This closes the hostile-Model vector Codex flagged on
-// de42874: a hand-rolled `impl Model` with a malicious `table_name()`
-// or `descriptor().fields[].name` would flow straight into the SQL
-// emitters otherwise.
+// A hand-written `impl Model` that leaves out the `__sealed::Sealed`
+// marker does not compile: `#[model]` emits that marker beside every
+// generated impl, and the bound is unsatisfied here. The marker is
+// reachable from any crate through a doc-hidden path, so this keeps an
+// accidental hand-rolled `impl Model` out rather than a deliberate one.
+// Implementing `Model` by hand — with or without the marker — is outside
+// the supported surface: Djogi trusts the table name and descriptor a
+// model supplies, and its identifier validators check their spelling,
+// not their provenance.
 use djogi::DjogiContext;
 use djogi::DjogiError;
 use djogi::ModelDescriptor;
@@ -17,9 +17,9 @@ pub struct Hostile;
 
 fn main() {
     // This must not compile — `Hostile: djogi::model::__sealed::Sealed`
-    // is not satisfied, and the `__sealed` module is only reachable
-    // via `#[doc(hidden)]` so there is no supported downstream path
-    // to implement it. `#[derive(Model)]` is the only supported route.
+    // is not satisfied: the fixture omits the doc-hidden marker that
+    // `#[model]` emits. `#[model]` is the supported way to implement
+    // `Model`.
     #[allow(clippy::manual_async_fn)]
     impl Model for Hostile {
         type Pk = i64;

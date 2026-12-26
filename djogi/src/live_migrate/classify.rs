@@ -988,6 +988,7 @@ mod tests {
         ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -1873,6 +1874,89 @@ mod tests {
             classify_operation(&op, &ctx),
             OnlineSafetyClassification::OfflineOnly
         );
+    }
+
+    #[test]
+    fn encrypted_identity_transitions_never_classify_online_safe() {
+        // The live classifier sees the same differ output as compose: a
+        // change to the identity an encrypted column's ciphertext is
+        // authenticated under — renaming the owning model, or renaming the
+        // column — reaches it as an unsupported operation, never as a
+        // catalog-only rename.
+        use crate::migrate::diff::diff_schemas;
+        use crate::migrate::projection::BucketKey;
+        use crate::migrate::schema::{
+            AppliedSchema, CodecIdentitySchema, PkKindSchema, PrimaryKeySchema, TableSchema,
+        };
+
+        fn schema(column: &str, renamed_from: Option<&str>, owner: &str) -> AppliedSchema {
+            let encrypted = ColumnSchema {
+                codec: Some("aes256_gcm_v1".to_string()),
+                codec_identity: Some(CodecIdentitySchema {
+                    owner: owner.to_string(),
+                    column: column.to_string(),
+                }),
+                sql_type: "BYTEA".to_string(),
+                renamed_from: renamed_from.map(str::to_string),
+                ..nullable_column(column)
+            };
+            let table = TableSchema {
+                app: None,
+                columns: vec![encrypted],
+                exclusion_constraints: vec![],
+                fts: None,
+                is_through: false,
+                moved_from_app: None,
+                partition: None,
+                primary_key: PrimaryKeySchema {
+                    columns: vec![],
+                    kind: PkKindSchema::HeerId,
+                },
+                rationale: None,
+                renamed_from: None,
+                rls_enabled: false,
+                storage_params: None,
+                table: "vault".to_string(),
+                table_comment: None,
+                tablespace: None,
+                tenant_key: None,
+            };
+            AppliedSchema {
+                djogi_version: "0.1.0".to_string(),
+                enums: BTreeMap::new(),
+                format_version: "1".to_string(),
+                generated_at: "2026-06-10T00:00:00Z".to_string(),
+                indexes: vec![],
+                models: BTreeMap::from([("vault".to_string(), table)]),
+                registered_apps: vec![String::new()],
+            }
+        }
+
+        let (_unused, ctx) = ctx_app(Some(10));
+        let bucket = BucketKey {
+            database: "main".to_string(),
+            app: String::new(),
+        };
+        for (before, after) in [
+            (
+                schema("token", None, "Secret"),
+                schema("token", None, "Vault"),
+            ),
+            (
+                schema("token", None, "Secret"),
+                schema("secret_token", Some("token"), "Secret"),
+            ),
+        ] {
+            let delta = diff_schemas(&before, &after, bucket.clone());
+            let verdicts = classify_delta(&delta.operations, &ctx);
+            assert!(!verdicts.is_empty(), "{:?}", delta.operations);
+            assert!(
+                verdicts
+                    .iter()
+                    .all(|(_, c)| *c == OnlineSafetyClassification::OfflineOnly),
+                "{verdicts:?}"
+            );
+        }
     }
 
     #[test]

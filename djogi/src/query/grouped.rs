@@ -34,6 +34,14 @@ pub trait IntoGroupKeyTuple: sealed::Sealed {
     type Decoded;
 
     /// Emit the column list for the `GROUP BY` clause onto `acc`.
+    /// Validate the grouping key columns against columns encrypted at
+    /// rest, in `scope`.
+    #[doc(hidden)]
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError>;
+
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator);
 
     /// Emit the same column list as the SELECT-list leading columns.
@@ -41,6 +49,15 @@ pub trait IntoGroupKeyTuple: sealed::Sealed {
 
     /// Decode the N leading columns of a grouped row into `Decoded`.
     fn decode_tuple(row: &tokio_postgres::Row) -> Result<Self::Decoded, tokio_postgres::Error>;
+
+    /// The aliases of the key values the select list computes — `geohash`,
+    /// a region key's `rk0` — which the statement's own `ORDER BY` reaches
+    /// before any input column. A key that passes an input column through
+    /// under its own name contributes none.
+    #[doc(hidden)]
+    fn __computed_outputs(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 // ── Arity 1: single FieldRef<M, V> ───────────────────────────────────────
@@ -52,6 +69,17 @@ where
     V: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static,
 {
     type Decoded = V;
+
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_column(
+            scope,
+            self.column(),
+            crate::query::OperandUse::Grouping,
+        )
+    }
 
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
         acc.push_sql(self.column());
@@ -80,6 +108,20 @@ macro_rules! impl_into_group_key_tuple {
             $( $ty: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static, )+
         {
             type Decoded = ( $($ty,)+ );
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                $(
+                    crate::query::protected::check_column(
+                        scope,
+                        self.$slot.column(),
+                        crate::query::OperandUse::Grouping,
+                    )?;
+                )+
+                Ok(())
+            }
 
             fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
                 let mut first = true;
@@ -133,6 +175,17 @@ where
 {
     type Decoded = V;
 
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_column(
+            scope,
+            self.column(),
+            crate::query::OperandUse::Grouping,
+        )
+    }
+
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
         acc.push_sql(self.column());
     }
@@ -163,6 +216,20 @@ macro_rules! impl_into_group_key_tuple_djogi {
             $( $ty: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static, )+
         {
             type Decoded = ( $($ty,)+ );
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                $(
+                    crate::query::protected::check_column(
+                        scope,
+                        self.$slot.column(),
+                        crate::query::OperandUse::Grouping,
+                    )?;
+                )+
+                Ok(())
+            }
 
             fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
                 let mut first = true;
@@ -224,6 +291,35 @@ pub(crate) enum SpatialGroupSource {
     Geohash(crate::query::spatial_grouping::GeohashSpec),
 }
 
+#[cfg(feature = "spatial")]
+impl SpatialGroupSource {
+    /// Validate the grouped model's geography column — which the statement
+    /// renders qualified by the data alias, `t.<column>` — and, for a
+    /// region join, the region model's columns.
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::OperandUse;
+        use crate::query::protected::{FieldNames, check_column};
+        let scope = &scope.rendering_fields(FieldNames::Qualified(
+            crate::query::spatial_grouping::DATA_ALIAS,
+        ));
+        match self {
+            SpatialGroupSource::Join(spec) => {
+                check_column(scope, spec.t_geo_col, OperandUse::Grouping)?;
+                spec.check_region_operands()
+            }
+            SpatialGroupSource::Cluster(spec) => {
+                check_column(scope, spec.t_geo_col, OperandUse::Grouping)
+            }
+            SpatialGroupSource::Geohash(spec) => {
+                check_column(scope, spec.t_geo_col, OperandUse::Grouping)
+            }
+        }
+    }
+}
+
 // `IntoGroupKeyTuple` impls for the spatial key types (`RegionKey<R>`,
 // `ClusterId`, `GeohashKey`) live alongside their definitions in
 // `spatial_grouping.rs`. The seal module above is `pub(crate)` so spatial
@@ -238,6 +334,13 @@ pub(crate) enum SpatialGroupSource {
 impl sealed::Sealed for () {}
 
 impl IntoGroupKeyTuple for () {
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        Ok(())
+    }
+
     type Decoded = ();
 
     fn push_group_by_columns(&self, _acc: &mut SqlAccumulator) {
@@ -275,9 +378,11 @@ pub enum GroupingMode {
     /// `GROUP BY CUBE (col [, col ...])`
     Cube,
     /// `GROUP BY GROUPING SETS ((col_a), (col_b), ...)`. Each inner
-    /// `Vec<&'static str>` is one grouping set's column list. Column names
-    /// are `&'static str` because they come from `FieldRef::column`
-    /// validated upstream by `assert_plain_ident`.
+    /// `Vec<&'static str>` is one grouping set's column list, rendered as
+    /// written: a field handle's column, or a column name spelled as
+    /// [`QuerySet::group_by_sets`](crate::query::QuerySet::group_by_sets)
+    /// describes, which the statement's operand check reads before any SQL
+    /// renders.
     Sets(Vec<Vec<&'static str>>),
 }
 
@@ -426,6 +531,117 @@ impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTup
 
 // ── GroupedAnnotatedQuerySet::fetch_all terminal ─────────────────────────
 
+/// The scopes a grouped statement renders its clauses in
+/// ([`GroupedAnnotatedQuerySet::clause_scopes`]).
+pub(crate) struct GroupedScopes {
+    /// The `WHERE` clause's scope, which is also the one a spatial
+    /// grouping's source column renders in.
+    pub(crate) filter: crate::query::protected::OperandScope,
+    /// The scope of the grouping keys and sets, aggregates, `HAVING` and
+    /// ordering, which render column names bare.
+    pub(crate) grouped: crate::query::protected::OperandScope,
+}
+
+impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTuple>
+    GroupedAnnotatedQuerySet<T, K, A>
+{
+    /// The scopes the grouped statement renders its clauses in:
+    /// - the filter's: the statement's `FROM` — the model's table (aliased
+    ///   `t` under a spatial grouping) and, under a region join, the region
+    ///   table `r` — with the model's column names qualified the way the
+    ///   `WHERE` renders them;
+    /// - the grouped clauses' (grouping keys and sets, aggregates,
+    ///   `HAVING`, ordering), which render column names bare over the same
+    ///   relations — except under DBSCAN clustering, whose outer query reads
+    ///   the derived table `t`: every column of the model's table plus the
+    ///   materialised `cluster_id`, which the filter, running before
+    ///   clustering, cannot see.
+    ///
+    /// The terminal validates each clause in its scope and the builders
+    /// render the filter from the first.
+    pub(crate) fn clause_scopes(&self) -> GroupedScopes {
+        use crate::query::protected::OperandScope;
+        #[cfg(feature = "spatial")]
+        if let Some(source) = &self.spatial_source {
+            use crate::query::protected::{FieldNames, Relation};
+            use crate::query::spatial_grouping::DATA_ALIAS;
+            let filter = match source {
+                SpatialGroupSource::Join(spec) => spec.filter_scope::<T>(),
+                SpatialGroupSource::Cluster(_) | SpatialGroupSource::Geohash(_) => {
+                    OperandScope::new(
+                        T::__djogi_table_storage(),
+                        vec![Relation::model_as::<T>(DATA_ALIAS)],
+                        FieldNames::Bare,
+                    )
+                }
+            };
+            let grouped = match source {
+                SpatialGroupSource::Cluster(_) => OperandScope::new(
+                    T::__djogi_table_storage(),
+                    vec![Relation::widened_table(
+                        DATA_ALIAS,
+                        T::__djogi_table_storage(),
+                        vec![crate::query::spatial_grouping::CLUSTER_ID_COLUMN],
+                    )],
+                    FieldNames::Bare,
+                ),
+                SpatialGroupSource::Join(_) | SpatialGroupSource::Geohash(_) => {
+                    filter.rendering_fields(FieldNames::Bare)
+                }
+            };
+            return GroupedScopes { filter, grouped };
+        }
+        GroupedScopes {
+            filter: OperandScope::of::<T>(),
+            grouped: OperandScope::of::<T>(),
+        }
+    }
+
+    /// Validate the grouped query's filter, grouping keys and sets,
+    /// aggregates, `HAVING`, ordering and spatial source column against
+    /// columns encrypted at rest, each in the scope its clause renders in
+    /// ([`Self::clause_scopes`]). The terminal runs this before any SQL,
+    /// and every grouped builder again before it renders a clause.
+    pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::OperandUse;
+        use crate::query::protected::{
+            check_column, check_expr, check_orderings, check_queryset_in,
+        };
+        let GroupedScopes {
+            filter: filter_scope,
+            grouped: scope,
+        } = self.clause_scopes();
+        check_queryset_in(&filter_scope, &self.qs)?;
+        self.keys.__check_operands(&scope)?;
+        if let GroupingMode::Sets(sets) = &self.grouping {
+            for column in sets.iter().flatten() {
+                check_column(&scope, column, OperandUse::Grouping)?;
+            }
+        }
+        self.aggregates.__check_operands(&scope)?;
+        if let Some(having) = &self.having {
+            check_expr(&scope, having, OperandUse::Predicate)?;
+        }
+        // The statement's `ORDER BY` may name a computed key or an
+        // aggregate's slot; `HAVING` above cannot.
+        let ordered = scope.with_outputs(
+            self.keys
+                .__computed_outputs()
+                .iter()
+                .copied()
+                .chain(self.aggregates.__output_names()),
+        );
+        check_orderings(&ordered, &self.order)?;
+        #[cfg(feature = "spatial")]
+        if let Some(source) = &self.spatial_source {
+            // The source column renders where the filter does: in the join
+            // condition, or the query clustering or bucketing the rows.
+            source.check_operands(&filter_scope)?;
+        }
+        Ok(())
+    }
+}
+
 impl<T: Model, K: IntoGroupKeyTuple + Send, A: crate::query::annotate::IntoAggregateTuple + Send>
     GroupedAnnotatedQuerySet<T, K, A>
 where
@@ -454,6 +670,7 @@ where
         A::Decoded: 'ctx,
     {
         async move {
+            self.check_operands()?;
             // Validate DISTINCT modifier combinations before building SQL
             // rejected combos surface as DjogiError::UnsupportedAggregate.
             self.aggregates.check_legality()?;
@@ -836,6 +1053,38 @@ mod tests {
         );
     }
 
+    /// A grouping-set key may be schema-qualified with any name PostgreSQL
+    /// reads unquoted: Djogi renders it as written and still classifies the
+    /// column it names.
+    #[test]
+    fn schema_qualified_grouping_keys_render_as_written() {
+        use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+        use crate::query::sql::build_grouped_annotated_select;
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        let vals: FieldRef<Fake, i64> = FieldRef::new("amount");
+        let gaq = QuerySet::<Fake>::new()
+            .group_by_sets(|_| ["tenant$1.fakes.org_id"])
+            .annotate(|_| vals.sum());
+        let acc = build_grouped_annotated_select(&gaq).expect("a schema-qualified key renders");
+        assert!(
+            acc.sql()
+                .contains("GROUPING SETS ((tenant$1.fakes.org_id))"),
+            "{}",
+            acc.sql()
+        );
+        let ids: FieldRef<Vault, i64> = FieldRef::new("id");
+        let encrypted = QuerySet::<Vault>::new()
+            .group_by_sets(|_| ["tenant$1.vaults.token"])
+            .annotate(|_| ids.count());
+        assert!(matches!(
+            encrypted.check_operands(),
+            Err(crate::query::ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                ..
+            })
+        ));
+    }
+
     // .grouping_sets entry point supports multi-column sets per
     // group AND the empty grand-total set.
 
@@ -930,5 +1179,238 @@ mod tests {
             .annotate(|_| vals.sum())
             .offset(u64::MAX);
         let _ = build_grouped_annotated_select(&gaq);
+    }
+}
+
+/// A region-grouped statement renders its `HAVING`, aggregates and ordering
+/// over the same join as its filter: `FROM <data> AS t LEFT JOIN <region>
+/// AS r`, with column names bare.
+#[cfg(all(test, feature = "spatial"))]
+mod region_namespace_tests {
+    use super::*;
+    use crate::expr::node::{CmpOp, ExprNode};
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::FilterValue;
+    use crate::query::field::FieldRef;
+    use crate::query::protected::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+    use crate::query::spatial_grouping::{RegionKey, SpatialJoinSpec};
+    use std::marker::PhantomData;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+    /// `entries` grouped by `vaults` regions, with `having` and the count
+    /// of `aggregated`.
+    fn grouped(
+        having: Option<ExprNode>,
+        aggregated: &'static str,
+    ) -> GroupedAnnotatedQuerySet<Entry, RegionKey<Vault>, crate::expr::AggregateExpr<i64>> {
+        GroupedAnnotatedQuerySet {
+            qs: QuerySet::new(),
+            keys: RegionKey::<Vault> {
+                region_pk: None,
+                r_pk_col: Some("id"),
+                _phantom: PhantomData,
+            },
+            grouping: GroupingMode::Plain,
+            aggregates: FieldRef::<Entry, i64>::new(aggregated).count(),
+            having,
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Join(SpatialJoinSpec {
+                t_geo_col: "note",
+                r_table: "vaults",
+                r_geo_col: "label",
+                r_pk_col: "id",
+                r_storage: <Vault as Model>::__djogi_table_storage(),
+            })),
+            _k: PhantomData,
+            _a: PhantomData,
+        }
+    }
+
+    /// `COUNT(<column>) > 0`.
+    fn count_positive(column: &'static str) -> ExprNode {
+        ExprNode::Cmp {
+            op: CmpOp::Gt,
+            lhs: Box::new(FieldRef::<Entry, i64>::new(column).count().node),
+            rhs: Box::new(ExprNode::Literal(FilterValue::I64(0))),
+        }
+    }
+
+    #[test]
+    fn having_and_aggregates_resolve_among_the_data_and_the_region() {
+        // `label` is a column only the region declares: plain there.
+        assert_eq!(
+            grouped(Some(count_positive("label")), "label").check_operands(),
+            Ok(())
+        );
+        // `note` is the data table's own.
+        assert_eq!(
+            grouped(Some(count_positive("note")), "note").check_operands(),
+            Ok(())
+        );
+        // `token` is the region's encrypted column, in `HAVING` or as the
+        // aggregated column.
+        assert!(matches!(
+            grouped(Some(count_positive("token")), "note").check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        assert!(matches!(
+            grouped(None, "token").check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        // `id` is declared by both, so the bare name is ambiguous there.
+        assert!(matches!(
+            grouped(Some(count_positive("id")), "note").check_operands(),
+            Err(ProtectedOperandError::AmbiguousColumn { .. })
+        ));
+    }
+}
+
+#[cfg(all(test, feature = "spatial"))]
+mod cluster_namespace_tests {
+    use super::*;
+    use crate::expr::Expr;
+    use crate::expr::subquery::__macro_support::__make_outer_ref;
+    use crate::query::ProtectedOperandError;
+    use crate::query::condition::Condition;
+    use crate::query::field::FieldRef;
+    use crate::query::protected::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+    use crate::query::spatial_grouping::{ClusterId, ClusterSpec};
+    use crate::storage_identity::StorageColumn;
+    use std::marker::PhantomData;
+
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+
+    /// `labels`: a table with a plain column named like DBSCAN's
+    /// `cluster_id`, the source of an outer reference to that name.
+    static LABEL_COLUMNS: [StorageColumn; 3] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("cluster_id", None, true),
+        StorageColumn::new("note", None, false),
+    ];
+    fake_storage_model!(Label, "labels", LABEL_COLUMNS);
+    /// `secret_labels`: the same, with a column encrypted at rest beside
+    /// them.
+    static SECRET_LABEL_COLUMNS: [StorageColumn; 4] = [
+        StorageColumn::new("id", None, false),
+        StorageColumn::new("cluster_id", None, true),
+        StorageColumn::new("note", None, false),
+        StorageColumn::new("secret", Some("aes256_gcm_v1"), true),
+    ];
+    fake_storage_model!(SecretLabel, "secret_labels", SECRET_LABEL_COLUMNS);
+
+    /// `cluster_id >= 0`, rendered bare from another model's outer reference.
+    fn cluster_id_nonnegative() -> Expr<bool> {
+        __make_outer_ref::<Label, i64>("cluster_id")
+            .as_expr()
+            .gte(Expr::literal(0_i64))
+    }
+
+    fn spec(geo: &'static str) -> ClusterSpec {
+        ClusterSpec {
+            t_geo_col: geo,
+            eps_degrees: 0.1,
+            minpoints: 3,
+        }
+    }
+
+    /// `T` clustered by DBSCAN over `geo`, filtered by `filter` before
+    /// clustering, its groups filtered by `having`.
+    fn clustered<T: Model>(
+        geo: &'static str,
+        filter: Option<Condition>,
+        having: Option<Expr<bool>>,
+    ) -> GroupedAnnotatedQuerySet<T, ClusterId, crate::expr::AggregateExpr<i64>> {
+        let qs = match filter {
+            Some(filter) => QuerySet::new().filter(move |_| filter),
+            None => QuerySet::new(),
+        };
+        GroupedAnnotatedQuerySet {
+            qs,
+            keys: ClusterId(None),
+            grouping: GroupingMode::Plain,
+            aggregates: FieldRef::<T, i64>::new("id").count(),
+            having: having.map(|having| having.node),
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            spatial_source: Some(SpatialGroupSource::Cluster(spec(geo))),
+            _k: PhantomData,
+            _a: PhantomData,
+        }
+    }
+
+    #[test]
+    fn a_clustered_having_sees_cluster_id_and_the_pre_cluster_filter_does_not() {
+        // `HAVING` renders over the derived table, which adds `cluster_id` to
+        // the data table's columns …
+        let grouped = clustered::<Entry>("note", None, Some(cluster_id_nonnegative()));
+        assert_eq!(grouped.check_operands(), Ok(()));
+        let (sql, _) = crate::query::sql::build_grouped_annotated_select(&grouped)
+            .expect("the statement renders")
+            .into_parts();
+        assert!(
+            sql.contains(") AS t GROUP BY cluster_id HAVING cluster_id >= $"),
+            "{sql}"
+        );
+        // … while the filter runs before clustering, over the physical table,
+        // which has no `cluster_id`: a table with an encrypted column refuses
+        // the name there, and a plain one leaves it to PostgreSQL.
+        let filtered = |geo| Some(Condition::Expr(cluster_id_nonnegative())).map(|f| (geo, f));
+        let (geo, filter) = filtered("label").expect("a filter");
+        let refused = clustered::<Vault>(geo, Some(filter), None);
+        assert!(
+            matches!(
+                refused.check_operands(),
+                Err(ProtectedOperandError::UnknownColumn {
+                    reference: "cluster_id",
+                    ..
+                })
+            ),
+            "{:?}",
+            refused.check_operands()
+        );
+        let (geo, filter) = filtered("note").expect("a filter");
+        assert_eq!(
+            clustered::<Entry>(geo, Some(filter), None).check_operands(),
+            Ok(())
+        );
+        // An encrypted data column stays refused in `HAVING`.
+        let encrypted = clustered::<Vault>(
+            "label",
+            None,
+            Some(
+                FieldRef::<Vault, String>::new("token")
+                    .as_expr()
+                    .eq(Expr::literal("x".to_string())),
+            ),
+        );
+        assert!(matches!(
+            encrypted.check_operands(),
+            Err(ProtectedOperandError::EncryptedColumn {
+                column: "token",
+                ..
+            })
+        ));
+        // A table with its own `cluster_id` beside DBSCAN's exposes the name
+        // twice, which PostgreSQL refuses as ambiguous: refused here too when
+        // the table holds an encrypted column, left to PostgreSQL when not.
+        let twice = clustered::<SecretLabel>("note", None, Some(cluster_id_nonnegative()));
+        assert!(
+            matches!(
+                twice.check_operands(),
+                Err(ProtectedOperandError::AmbiguousColumn { .. })
+            ),
+            "{:?}",
+            twice.check_operands()
+        );
+        assert_eq!(
+            clustered::<Label>("note", None, Some(cluster_id_nonnegative())).check_operands(),
+            Ok(())
+        );
     }
 }

@@ -47,7 +47,7 @@ use std::any::TypeId;
 /// future releases without forcing a downstream semver bump. `Condition::Expr`
 /// carries `Expr<bool>`, not `ExprNode`, so the typed seal stays intact at the
 /// public boundary.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub(crate) enum ExprNode {
     /// Bare column reference. The `column` string is a `&'static str`
@@ -411,6 +411,9 @@ pub(crate) enum ExprNode {
         /// construction time via
         /// [`crate::ident::assert_plain_ident`]; safe to push directly.
         column: &'static str,
+        /// Storage of the model the reference was built for; operand
+        /// validation classifies the column against it.
+        owner: crate::storage_identity::TableStorage,
     },
 
     /// Table-qualified outer-scope column reference inside a correlated
@@ -452,6 +455,9 @@ pub(crate) enum ExprNode {
         /// Source model diagnostic name (`type_name::<M>()`) for error
         /// messages when lateral scoping validation fails.
         model_name: &'static str,
+        /// Storage of the source model; operand validation classifies the
+        /// column against it.
+        owner: crate::storage_identity::TableStorage,
     },
 
     /// `<col> @@ to_tsquery('<dictionary>', $n)` — full-text search match.
@@ -558,12 +564,14 @@ pub(crate) enum ExprNode {
         pattern: String,
     },
 
-    /// A Postgres `INTERVAL` literal derived from a `time::Duration`.
-    /// Emitted as the raw SQL token `INTERVAL '{microseconds} microseconds'`
-    /// no bind parameter is used because `tokio-postgres` / `postgres-types`
-    /// does not ship a `ToSql` impl for `time::Duration` (the `time` crate's
-    /// native duration type). Microseconds are faithful to `Duration`'s
-    /// full sub-millisecond precision.
+    /// A Postgres `INTERVAL` value derived from a `time::Duration`.
+    /// `tokio-postgres` / `postgres-types` ship no `ToSql` impl for
+    /// `time::Duration`, so the emitter binds the microsecond count as a
+    /// [`crate::Interval`] (`months = 0`, `days = 0`) parameter cast to
+    /// `interval` — `$n::interval`, the same value the literal
+    /// `INTERVAL '{microseconds} microseconds'` denotes. The value stays out
+    /// of the SQL text, which drivers and servers log. Microseconds are
+    /// faithful to `Duration`'s full sub-millisecond precision.
     /// The microsecond count is saturating-clamped to `i64` range at
     /// construction time (via [`super::literal::saturating_micros`]);
     /// Durations outside that range encode as `i64::MAX` or `i64::MIN`
@@ -577,8 +585,7 @@ pub(crate) enum ExprNode {
     /// construction from outside the crate is possible.
     IntervalLiteral {
         /// Microseconds — the full precision of `time::Duration` expressed
-        /// as a `BIGINT`-compatible count, emitted as
-        /// `INTERVAL '{microseconds} microseconds'`.
+        /// as a `BIGINT`-compatible count, bound as an interval parameter.
         microseconds: i64,
     },
 
@@ -650,6 +657,184 @@ pub(crate) enum ExprNode {
     },
 }
 
+/// Structural `Debug`: variant names, column references and the shape of
+/// nested nodes, never a literal or bound value. Query values can carry
+/// application secrets, and debug output reaches logs and panic messages,
+/// so every payload that holds a value (literals, search text, patterns,
+/// interval lengths, spatial geometry, aggregate arguments such as a
+/// separator) prints as `..`.
+impl std::fmt::Debug for ExprNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const REDACTED: &str = "..";
+        struct Redacted;
+        impl std::fmt::Debug for Redacted {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(REDACTED)
+            }
+        }
+        match self {
+            ExprNode::Field { column } => f.debug_struct("Field").field("column", column).finish(),
+            ExprNode::RawSql(_) => f.debug_tuple("RawSql").field(&Redacted).finish(),
+            ExprNode::Literal(value) => f.debug_tuple("Literal").field(value).finish(),
+            ExprNode::Add(a, b) => f.debug_tuple("Add").field(a).field(b).finish(),
+            ExprNode::Sub(a, b) => f.debug_tuple("Sub").field(a).field(b).finish(),
+            ExprNode::Mul(a, b) => f.debug_tuple("Mul").field(a).field(b).finish(),
+            ExprNode::Div(a, b) => f.debug_tuple("Div").field(a).field(b).finish(),
+            ExprNode::And(a, b) => f.debug_tuple("And").field(a).field(b).finish(),
+            ExprNode::Or(a, b) => f.debug_tuple("Or").field(a).field(b).finish(),
+            ExprNode::Not(a) => f.debug_tuple("Not").field(a).finish(),
+            ExprNode::IsNull(a) => f.debug_tuple("IsNull").field(a).finish(),
+            ExprNode::IsNotNull(a) => f.debug_tuple("IsNotNull").field(a).finish(),
+            ExprNode::Coalesce(items) => f.debug_tuple("Coalesce").field(items).finish(),
+            ExprNode::Cmp { op, lhs, rhs } => f
+                .debug_struct("Cmp")
+                .field("op", op)
+                .field("lhs", lhs)
+                .field("rhs", rhs)
+                .finish(),
+            ExprNode::GroupingVariadic { args } => f
+                .debug_struct("GroupingVariadic")
+                .field("args", args)
+                .finish(),
+            ExprNode::Aggregate {
+                op,
+                arg,
+                arg2,
+                filter,
+                distinct,
+                window,
+                order_by,
+                within_group_order_by,
+                ..
+            } => {
+                let op_name: &dyn std::fmt::Debug = match op {
+                    AggOp::StringAgg(_) => &"StringAgg",
+                    #[cfg(feature = "spatial")]
+                    AggOp::SpatialClusterWithin(_) => &"SpatialClusterWithin",
+                    other => other,
+                };
+                f.debug_struct("Aggregate")
+                    .field("op", op_name)
+                    .field("arg", arg)
+                    .field("arg2", arg2)
+                    .field("filter", filter)
+                    .field("distinct", distinct)
+                    .field("window", window)
+                    .field("order_by", order_by)
+                    .field("within_group_order_by", within_group_order_by)
+                    .finish_non_exhaustive()
+            }
+            ExprNode::Case { arms, otherwise } => f
+                .debug_struct("Case")
+                .field("arms", arms)
+                .field("otherwise", otherwise)
+                .finish(),
+            ExprNode::Exists(sub) => f.debug_tuple("Exists").field(sub).finish(),
+            ExprNode::Subquery(sub) => f.debug_tuple("Subquery").field(sub).finish(),
+            ExprNode::InSubquery {
+                lhs,
+                negated,
+                subquery,
+            } => f
+                .debug_struct("InSubquery")
+                .field("lhs", lhs)
+                .field("negated", negated)
+                .field("subquery", subquery)
+                .finish(),
+            ExprNode::QuantifiedSubquery {
+                lhs,
+                op,
+                quantifier,
+                subquery,
+            } => f
+                .debug_struct("QuantifiedSubquery")
+                .field("lhs", lhs)
+                .field("op", op)
+                .field("quantifier", quantifier)
+                .field("subquery", subquery)
+                .finish(),
+            ExprNode::ArrayLength { column } => f
+                .debug_struct("ArrayLength")
+                .field("column", column)
+                .finish(),
+            ExprNode::CurrentYear => f.write_str("CurrentYear"),
+            ExprNode::OuterRef { column, .. } => f
+                .debug_struct("OuterRef")
+                .field("column", column)
+                .finish_non_exhaustive(),
+            ExprNode::OuterRefColumn { table, column } => f
+                .debug_struct("OuterRefColumn")
+                .field("table", table)
+                .field("column", column)
+                .finish(),
+            ExprNode::Excluded { column } => {
+                f.debug_struct("Excluded").field("column", column).finish()
+            }
+            ExprNode::OuterRefAlias {
+                alias,
+                column,
+                model_name,
+                ..
+            } => f
+                .debug_struct("OuterRefAlias")
+                .field("alias", alias)
+                .field("column", column)
+                .field("model_name", model_name)
+                .finish_non_exhaustive(),
+            ExprNode::TsMatch {
+                column, dictionary, ..
+            } => f
+                .debug_struct("TsMatch")
+                .field("column", column)
+                .field("dictionary", dictionary)
+                .field("query_text", &Redacted)
+                .finish(),
+            ExprNode::TsRank {
+                column, dictionary, ..
+            } => f
+                .debug_struct("TsRank")
+                .field("column", column)
+                .field("dictionary", dictionary)
+                .field("query_text", &Redacted)
+                .finish(),
+            ExprNode::TsRankCd {
+                column, dictionary, ..
+            } => f
+                .debug_struct("TsRankCd")
+                .field("column", column)
+                .field("dictionary", dictionary)
+                .field("query_text", &Redacted)
+                .finish(),
+            #[cfg(feature = "trgm")]
+            ExprNode::TrgmSimilarTo { column, .. } => f
+                .debug_struct("TrgmSimilarTo")
+                .field("column", column)
+                .field("pattern", &Redacted)
+                .finish(),
+            #[cfg(feature = "trgm")]
+            ExprNode::TrgmSimilarityScore { column, .. } => f
+                .debug_struct("TrgmSimilarityScore")
+                .field("column", column)
+                .field("pattern", &Redacted)
+                .finish(),
+            ExprNode::IntervalLiteral { .. } => f
+                .debug_struct("IntervalLiteral")
+                .field("microseconds", &Redacted)
+                .finish(),
+            #[cfg(feature = "spatial")]
+            ExprNode::Spatial(spatial) => f
+                .debug_struct("Spatial")
+                .field("column", &spatial.field_column())
+                .finish_non_exhaustive(),
+            #[cfg(feature = "spatial")]
+            ExprNode::RowAggregate { columns, .. } => f
+                .debug_struct("RowAggregate")
+                .field("columns", columns)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 /// Internal subquery payload — the untyped counterpart to the typed
 /// [`super::subquery::Subquery<T, V>`] / [`super::subquery::Exists`]
 /// wrappers.
@@ -674,6 +859,9 @@ pub(crate) struct SubqueryNode {
     /// Subquery's `FROM` table — `<T as Model>::table_name()` from the
     /// typed [`super::subquery::Subquery<T, V>`] surface.
     pub(crate) table: &'static str,
+    /// Storage of the subquery's model, the inner scope operand
+    /// validation resolves the subquery's column references in.
+    pub(crate) storage: crate::storage_identity::TableStorage,
     /// Scalar subqueries store `Some(col)`; the EXISTS path stores
     /// `None` and the emitter renders `SELECT 1`.
     pub(crate) select_column: Option<&'static str>,
@@ -702,7 +890,7 @@ pub(crate) struct ErasedSubqueryPredicate(std::sync::Arc<dyn SubqueryPredicateEm
 /// Internal trait the `ErasedSubqueryPredicate` dispatches through. Each
 /// concrete implementer carries a `Q<T>` for one specific `T: Model`
 /// and emits SQL through the direct walker
-/// (`crate::query::sql::emit_q::<T>`).
+/// (`crate::query::sql::emit_subquery_q::<T>`).
 /// Subquery emission threads the caller's `SqlEmitContext`. This keeps
 /// lateral-scope metadata alive for nested expression/subquery emission
 /// while preserving the existing column-qualification behavior: subquery
@@ -722,6 +910,12 @@ pub(crate) trait SubqueryPredicateEmitter: Send + Sync + 'static {
     /// `T: Debug`. Delegates to `Q<T>`'s manual `Debug` impl, which
     /// itself never reaches into model-parameter clone/debug bounds.
     fn fmt_debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result;
+    /// Validate the wrapped `Q<T>`'s column operands in `scope` (the
+    /// subquery's own scope, nested in the enclosing query's).
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError>;
 }
 
 /// Concrete implementer of [`SubqueryPredicateEmitter`]. Wraps a
@@ -737,13 +931,20 @@ impl<T: crate::model::Model> SubqueryPredicateEmitter for TypedSubqueryPredicate
         acc: &mut crate::pg::accumulator::SqlAccumulator,
         ctx: crate::query::portable::SqlEmitContext,
     ) -> Result<(), crate::query::portable::PortablePredicateError> {
-        crate::query::sql::emit_q::<T>(acc, &self.q, ctx)
+        crate::query::sql::emit_subquery_q::<T>(acc, &self.q, ctx)
     }
 
     fn fmt_debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("TypedSubqueryPredicate")
             .field(&self.q)
             .finish()
+    }
+
+    fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError> {
+        crate::query::protected::check_q::<T>(scope, &self.q)
     }
 }
 
@@ -754,6 +955,14 @@ impl ErasedSubqueryPredicate {
     /// times without re-allocating the predicate.
     pub(crate) fn from_q<T: crate::model::Model>(q: crate::query::q::Q<T>) -> Self {
         Self(std::sync::Arc::new(TypedSubqueryPredicate::<T> { q }))
+    }
+
+    /// Validate this subquery predicate's column operands in `scope`.
+    pub(crate) fn check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::protected::ProtectedOperandError> {
+        self.0.check_operands(scope)
     }
 
     /// Emit this subquery predicate into the outer accumulator.
@@ -1291,6 +1500,7 @@ mod tests {
     fn in_subquery_node_round_trips_through_clone_and_debug() {
         let inner = SubqueryNode {
             table: "authors",
+            storage: crate::storage_identity::TableStorage::new("Author", "authors", &[]),
             select_column: Some("id"),
             where_clause: None,
         };
@@ -1310,6 +1520,7 @@ mod tests {
     fn quantified_subquery_node_round_trips() {
         let inner = SubqueryNode {
             table: "authors",
+            storage: crate::storage_identity::TableStorage::new("Author", "authors", &[]),
             select_column: Some("follower_count"),
             where_clause: None,
         };

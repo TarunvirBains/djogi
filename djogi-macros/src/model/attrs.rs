@@ -213,6 +213,18 @@ pub struct ModelAttrs {
     /// `no_default` already follow.
     pub hooks: bool,
 
+    /// `#[model(serialize)]` — `#[model]` derives serde's `Serialize` for
+    /// the model itself, through `::djogi::__private::serde`, with every
+    /// field encrypted at rest skipped. The only way to serialize a model
+    /// that stores an encrypted field short of `serialize_insecurely`.
+    pub serialize: bool,
+
+    /// `#[model(serialize_insecurely)]` — lift the exclusion of independent
+    /// `Serialize` impls on a model that stores an encrypted field, for a
+    /// hand-written impl the adopter vouches for. Rejected on a model
+    /// without encrypted fields and together with `serialize`.
+    pub serialize_insecurely: bool,
+
     /// When `true`, this model opts into the [`Auditable`] composition
     /// 4.
     /// Set via `#[model(auditable)]`. The macro emits both:
@@ -715,6 +727,8 @@ impl ModelAttrs {
         let mut seen_hooks = false;
         let mut auditable = false;
         let mut seen_auditable = false;
+        let mut serialize: Option<proc_macro2::Span> = None;
+        let mut serialize_insecurely: Option<proc_macro2::Span> = None;
         let mut soft_deletable = false;
         let mut seen_soft_deletable = false;
         // `#[model(strict_ids)]` flag accumulator.
@@ -756,6 +770,8 @@ impl ModelAttrs {
         // `#[model(...)]` blob via `Span::call_site()`.
         let mut proxy_default_order_span: Option<proc_macro2::Span> = Option::None;
         let mut proxy_default_filter_span: Option<proc_macro2::Span> = Option::None;
+        // Span of the `events` flag, for the proxy event-policy guard.
+        let mut events_span: Option<proc_macro2::Span> = Option::None;
 
         for meta in &metas {
             match meta {
@@ -791,6 +807,7 @@ impl ModelAttrs {
                     }
                     seen_events = true;
                     events = true;
+                    events_span = Some(path.span());
                 }
                 // Flag-only attribute: `hooks` — 3.
                 // Standalone keyword only; the `hooks::expand` emitter
@@ -824,6 +841,25 @@ impl ModelAttrs {
                     }
                     seen_auditable = true;
                     auditable = true;
+                }
+                // Flag-only attributes: `serialize` / `serialize_insecurely`
+                // — serialization of a model that stores a field encrypted
+                // at rest (see `model::formatting`).
+                Meta::Path(path) if path.is_ident("serialize") => {
+                    if serialize.replace(path.span()).is_some() {
+                        return Err(syn::Error::new_spanned(
+                            path,
+                            "duplicate `serialize` flag in #[model(...)]",
+                        ));
+                    }
+                }
+                Meta::Path(path) if path.is_ident("serialize_insecurely") => {
+                    if serialize_insecurely.replace(path.span()).is_some() {
+                        return Err(syn::Error::new_spanned(
+                            path,
+                            "duplicate `serialize_insecurely` flag in #[model(...)]",
+                        ));
+                    }
                 }
                 // Flag-only attribute: `soft_deletable`.
                 // Standalone keyword only; supersedes the
@@ -989,7 +1025,7 @@ impl ModelAttrs {
                                 "duplicate `renamed_from` key in #[model(...)]",
                             ));
                         }
-                        crate::ident::check_table_name(&s.value(), s.span())?;
+                        crate::ident::check_quoted_object_name(&s.value(), s.span())?;
                         renamed_from = Some(s.value());
                     } else if path.is_ident("tree_edge") {
                         // `#[model(tree_edge = "parent_id")]` default
@@ -1112,7 +1148,7 @@ impl ModelAttrs {
                                 "duplicate `tablespace` key in #[model(...)]",
                             ));
                         }
-                        crate::ident::check_table_name(&s.value(), s.span())?;
+                        crate::ident::check_quoted_object_name(&s.value(), s.span())?;
                         tablespace = Some(s.value());
                     } else if path.is_ident("proxy_for") {
                         // 2 — string-literal form rejected
@@ -1140,7 +1176,8 @@ impl ModelAttrs {
                                  `table_comment`, \
                                  `storage_params`, `tablespace`, \
                                  `no_default`, `through`, `events`, `hooks`, `auditable`, \
-                                 `soft_deletable`, `strict_ids`, `proxy_for`, `default_order`, \
+                                 `soft_deletable`, `strict_ids`, `serialize`, \
+                                 `serialize_insecurely`, `proxy_for`, `default_order`, \
                                  `default_filter`, `visage_scopes`, or `visage_names`",
                                 path.get_ident().map(|i| i.to_string()).unwrap_or_default()
                             ),
@@ -1353,7 +1390,8 @@ impl ModelAttrs {
                         other,
                         "expected `key = \"value\"` or `key = TypePath` attribute, \
                          or bare flag (`no_default`, `through`, `events`, `hooks`, \
-                         `auditable`, `soft_deletable`); proxy keys take \
+                         `auditable`, `soft_deletable`, `serialize`, \
+                         `serialize_insecurely`); proxy keys take \
                          `proxy_for = TypePath`, `default_order = […]`, and \
                          `default_filter = |f| …`",
                     ));
@@ -1398,6 +1436,28 @@ impl ModelAttrs {
                  parent and can override filtering, but a non-proxy model \
                  owns its own storage and uses explicit `.filter(...)` calls \
                  instead",
+            ));
+        }
+        // Event policy belongs to the table's storage owner: a proxy shares
+        // the owner's table and outbox, and cannot build the owner's event
+        // from its own columns, so it neither declares events of its own
+        // nor writes the table of an owner that publishes them.
+        if let (Some(_), Some(span)) = (serialize, serialize_insecurely) {
+            return Err(syn::Error::new(
+                span,
+                "`serialize_insecurely` and `serialize` cannot both be declared: `serialize` \
+                 derives the model's `Serialize` impl, `serialize_insecurely` lets you write \
+                 your own — choose one",
+            ));
+        }
+        if proxy_for.is_some() && events {
+            return Err(syn::Error::new(
+                events_span.unwrap_or_else(proc_macro2::Span::call_site),
+                "`events` cannot be declared on a proxy model: the outbox belongs to the \
+                 table, so its storage owner (the root `proxy_for` model) decides whether \
+                 writes publish events — declare `events` on the owner; a proxy of an \
+                 owner that publishes events refuses writes, which must go through the \
+                 owner",
             ));
         }
         // 2 — proxy models share the parent's table by
@@ -1467,6 +1527,8 @@ impl ModelAttrs {
             renamed_from,
             tree_edge,
             hooks,
+            serialize: serialize.is_some(),
+            serialize_insecurely: serialize_insecurely.is_some(),
             auditable,
             soft_deletable,
             proxy_for,
@@ -3731,6 +3793,26 @@ fn find_named_int_lit_span(field: &syn::Field, key: &str) -> Option<proc_macro2:
     None
 }
 
+/// Rewrite the standard vector spelled through its full path
+/// (`std::vec::Vec<T>` / `alloc::vec::Vec<T>`, any leading `::` already
+/// stripped) to the bare `Vec<T>` spelling the [`rust_type_to_sql`] arms
+/// match, and drop a leading `::` from the element path so
+/// `Vec<::uuid::Uuid>` matches the `Vec<uuid::Uuid>` arm. A module that
+/// shadows `Vec` names the standard vector through its full path, so both
+/// spellings must lower identically. Any other type is returned unchanged.
+fn normalize_vec_spelling(s: &str) -> std::borrow::Cow<'_, str> {
+    let element = ["std::vec::Vec<", "alloc::vec::Vec<", "Vec<"]
+        .iter()
+        .find_map(|prefix| s.strip_prefix(prefix));
+    match element {
+        Some(element) => {
+            let element = element.strip_prefix("::").unwrap_or(element);
+            std::borrow::Cow::Owned(format!("Vec<{element}"))
+        }
+        None => std::borrow::Cow::Borrowed(s),
+    }
+}
+
 /// The SQL column type for a Rust type string.
 /// Returns `None` for `Option<T>` (handled by the caller via `unwrap_option`) and
 /// for unrecognized types (the caller should emit a compile error).
@@ -3829,7 +3911,8 @@ pub fn rust_type_to_sql(ty: &syn::Type) -> Option<&'static str> {
     // relative counterparts (`djogi::types::HeerId`).
     let s = quote::quote!(#ty).to_string().replace(' ', "");
     let s = s.strip_prefix("::").unwrap_or(&s);
-    match s {
+    let s = normalize_vec_spelling(s);
+    match s.as_ref() {
         "String" => Some("TEXT"),
         // Narrow / unsigned integer widening (+ ).
         // Postgres has no native unsigned integer types, and its `i8`
@@ -4920,6 +5003,24 @@ mod tests {
         assert!(err.to_string().contains("requires `proxy_for"));
     }
 
+    /// Event policy belongs to the storage owner: a proxy cannot declare
+    /// `events`, in either order of the keys.
+    #[test]
+    fn events_rejected_on_a_proxy() {
+        for attrs in [
+            r#"table = "vehicles", proxy_for = Vehicle, events"#,
+            r#"table = "vehicles", events, proxy_for = Vehicle"#,
+        ] {
+            let err = parse_attrs(attrs).expect_err("events on a proxy rejected");
+            assert!(
+                err.to_string()
+                    .contains("`events` cannot be declared on a proxy model"),
+                "{attrs}: {err}"
+            );
+        }
+        assert!(parse_attrs(r#"table = "vehicles", events"#).is_ok());
+    }
+
     /// Unknown-attribute diagnostic enumerates the proxy keys so adopters
     /// discover them naturally.
     #[test]
@@ -4976,6 +5077,37 @@ mod tests {
     fn vec_u8_lowers_to_bytea() {
         let ty: syn::Type = parse_quote!(Vec<u8>);
         assert_eq!(rust_type_to_sql(&ty), Some("BYTEA"));
+    }
+
+    /// A module that shadows `Vec` can still declare byte and array fields
+    /// by naming the standard vector through its full path — the same
+    /// spelling generated code uses. Every qualified form lowers exactly as
+    /// the bare `Vec<T>` does, including an absolute element path.
+    #[test]
+    fn qualified_vec_paths_lower_like_bare_vec() {
+        let cases: [(syn::Type, &str); 7] = [
+            (parse_quote!(std::vec::Vec<u8>), "BYTEA"),
+            (parse_quote!(::std::vec::Vec<u8>), "BYTEA"),
+            (parse_quote!(alloc::vec::Vec<String>), "TEXT[]"),
+            (parse_quote!(::alloc::vec::Vec<i64>), "BIGINT[]"),
+            (parse_quote!(::std::vec::Vec<djogi::HeerId>), "BIGINT[]"),
+            (
+                parse_quote!(::std::vec::Vec<::djogi::types::RanjId>),
+                "UUID[]",
+            ),
+            (parse_quote!(Vec<::uuid::Uuid>), "UUID[]"),
+        ];
+        for (ty, expected) in cases {
+            assert_eq!(
+                rust_type_to_sql(&ty),
+                Some(expected),
+                "{}",
+                quote::quote!(#ty)
+            );
+        }
+        // Lookalike containers are not the standard vector.
+        let lookalike: syn::Type = parse_quote!(my_crate::vec::Vec<u8>);
+        assert_eq!(rust_type_to_sql(&lookalike), None);
     }
 
     /// the byte-vector vs scalar-byte distinction must hold:

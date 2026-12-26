@@ -55,12 +55,8 @@ pub struct DerivedAttr {
     /// Span of the SQL string literal — used to anchor SQL-validation
     /// diagnostics (statement separator, leading DDL, `$N` reservation,
     /// aggregate-keyword detection) at the offending source text.
-    /// Captured at parse time for the Tier-2 predicate-rendering
-    /// path to anchor cross-attribute SQL-side diagnostics; the
-    /// current Tier-1 emission renders the SQL fragment into
-    /// `PROJECTION_LIST` directly without re-walking the captured
-    /// span.
-    #[allow(dead_code)]
+    /// The check that `sql` does not only name an encrypted column
+    /// (`super::sql_reference`) anchors here too.
     pub sql_span: Span,
     /// Rust expression as written in the attribute (verbatim).
     /// Spliced into the `From<&Model>` / `TryFrom<&Model>` init block
@@ -1022,7 +1018,7 @@ fn walk_unquoted_tokens(sql: &str) -> impl Iterator<Item = SqlTok> + '_ {
 /// Skip a single-quoted string starting at `bytes[start]` (the opening
 /// `'`). Returns the index past the closing quote. Honours Postgres's
 /// `''` embedded-quote escape.
-fn skip_single_quoted(bytes: &[u8], start: usize) -> usize {
+pub(super) fn skip_single_quoted(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     while i < bytes.len() {
         if bytes[i] == b'\'' {
@@ -1042,7 +1038,7 @@ fn skip_single_quoted(bytes: &[u8], start: usize) -> usize {
 /// Returns `(tag_len_including_dollars, body_start)` on success — the
 /// tag byte span is `bytes[start..start + tag_len_including_dollars]`.
 /// Returns `None` if the opener does not match (e.g. `$1`, lone `$`).
-fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+pub(super) fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
     // Bare `$$` opener — minimum two-byte tag.
     if start + 1 < bytes.len() && bytes[start + 1] == b'$' {
         return Some((2, start + 2));
@@ -1066,7 +1062,7 @@ fn parse_dollar_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
 /// just after the opening `$tag$`; `tag_bytes` is the full
 /// `$tag$` opener (including both `$` characters). Returns the index
 /// past the closing tag.
-fn skip_dollar_body(bytes: &[u8], body_start: usize, tag_bytes: &[u8]) -> usize {
+pub(super) fn skip_dollar_body(bytes: &[u8], body_start: usize, tag_bytes: &[u8]) -> usize {
     let mut i = body_start;
     while i + tag_bytes.len() <= bytes.len() {
         if &bytes[i..i + tag_bytes.len()] == tag_bytes {
@@ -1372,7 +1368,8 @@ impl ExprSpan for syn::Expr {
 ///
 /// Two spellings count as simple references, after trimming ASCII
 /// whitespace from both ends of `sql`:
-/// 1. the bare unquoted identifier byte-identical to `ident`;
+/// 1. the bare unquoted identifier, equal to `ident` ignoring ASCII case, as
+///    Postgres folds an unquoted name;
 /// 2. a simple double-quoted identifier — the trimmed literal begins and
 ///    ends with `"`, contains no embedded `"` between them, and the
 ///    unquoted body is byte-identical to `ident`.
@@ -1387,7 +1384,7 @@ impl ExprSpan for syn::Expr {
 fn sql_is_simple_reference_to(sql: &str, ident: &str) -> bool {
     let trimmed = sql.trim();
     // Spelling 1: bare unquoted ident.
-    if trimmed == ident {
+    if trimmed.eq_ignore_ascii_case(ident) {
         return true;
     }
     // Spelling 2: simple quoted ident. Must be at least `""` plus a body,
@@ -1547,6 +1544,26 @@ mod tests {
             struct M { f: i32 }
         });
         assert!(msg.contains("E_DJG_VDF_014"), "got: {msg}");
+    }
+
+    /// A derived name is an output label (`(<sql>) AS <name>`), where
+    /// PostgreSQL accepts a keyword reserved only as a function or type
+    /// name.
+    #[test]
+    fn derived_names_accept_function_and_type_name_keywords() {
+        for name in [quote! { left }, quote! { current_schema }] {
+            let s = parse_struct(quote! {
+                #[derived(
+                    name = #name,
+                    ty = i32,
+                    scopes = [public],
+                    sql = "1",
+                    rust = "1",
+                )]
+                struct M { f: i32 }
+            });
+            assert!(parse_derived_attrs(&s).is_ok(), "{name}");
+        }
     }
 
     #[test]
@@ -2084,6 +2101,10 @@ mod tests {
         // Simple quoted ident matches.
         assert!(sql_is_simple_reference_to("\"metadata\"", "metadata"));
         assert!(sql_is_simple_reference_to("  \"metadata\"  ", "metadata"));
+        // An unquoted name folds its ASCII case, a quoted one keeps it.
+        assert!(sql_is_simple_reference_to("METADATA", "metadata"));
+        assert!(sql_is_simple_reference_to(" MetaData ", "metadata"));
+        assert!(!sql_is_simple_reference_to("\"METADATA\"", "metadata"));
         // Wrong column name does not match.
         assert!(!sql_is_simple_reference_to("metadata", "other_col"));
         assert!(!sql_is_simple_reference_to("\"metadata\"", "other_col"));

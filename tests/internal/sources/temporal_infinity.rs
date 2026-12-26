@@ -69,6 +69,16 @@
 
 use djogi::prelude::*;
 
+/// The constraint a database error names. A database error's `Display`
+/// and `Debug` never show it — server-reported names are text a `RAISE`
+/// can set — so the tests read it through the accessor.
+fn violated_constraint(err: &DjogiError) -> Option<&str> {
+    match err {
+        DjogiError::Db(e) => e.constraint(),
+        _ => None,
+    }
+}
+
 // ── Test models ──────────────────────────────────────────────────────────────
 //
 // Field names are chosen to avoid PostgreSQL reserved keywords. `when` and
@@ -134,7 +144,7 @@ async fn scalar_date_check_rejects_positive_infinity(mut ctx: djogi::DjogiContex
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_date_scalar_event_on_check"),
+        violated_constraint(&err) == Some("temporal_inf_date_scalar_event_on_check"),
         "+infinity Date INSERT error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -152,7 +162,7 @@ async fn scalar_date_check_rejects_negative_infinity(mut ctx: djogi::DjogiContex
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_date_scalar_event_on_check"),
+        violated_constraint(&err) == Some("temporal_inf_date_scalar_event_on_check"),
         "-infinity Date INSERT error must reference the structural CHECK constraint name: {msg}"
     );
 }
@@ -199,7 +209,7 @@ async fn scalar_tstz_check_rejects_positive_infinity(mut ctx: djogi::DjogiContex
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_tstz_scalar_recorded_at_check"),
+        violated_constraint(&err) == Some("temporal_inf_tstz_scalar_recorded_at_check"),
         "+infinity Timestamptz INSERT error must reference the structural CHECK constraint \
          name: {msg}"
     );
@@ -218,7 +228,7 @@ async fn scalar_tstz_check_rejects_negative_infinity(mut ctx: djogi::DjogiContex
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_tstz_scalar_recorded_at_check"),
+        violated_constraint(&err) == Some("temporal_inf_tstz_scalar_recorded_at_check"),
         "-infinity Timestamptz INSERT error must reference the structural CHECK constraint \
          name: {msg}"
     );
@@ -272,7 +282,7 @@ async fn daterange_check_rejects_negative_infinity_in_lower_endpoint(
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_date_range_validity_check"),
+        violated_constraint(&err) == Some("temporal_inf_date_range_validity_check"),
         "-infinity lower-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -294,7 +304,7 @@ async fn daterange_check_rejects_positive_infinity_in_upper_endpoint(
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_date_range_validity_check"),
+        violated_constraint(&err) == Some("temporal_inf_date_range_validity_check"),
         "+infinity upper-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -370,7 +380,7 @@ async fn tstzrange_check_rejects_negative_infinity_in_lower_endpoint(
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_tstz_range_booking_check"),
+        violated_constraint(&err) == Some("temporal_inf_tstz_range_booking_check"),
         "-infinity lower-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -393,7 +403,7 @@ async fn tstzrange_check_rejects_positive_infinity_in_upper_endpoint(
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_tstz_range_booking_check"),
+        violated_constraint(&err) == Some("temporal_inf_tstz_range_booking_check"),
         "+infinity upper-endpoint error must reference the structural CHECK constraint name: \
          {msg}"
     );
@@ -477,7 +487,7 @@ async fn date_array_check_rejects_negative_infinity_element(mut ctx: djogi::Djog
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_date_array_dates_check"),
+        violated_constraint(&err) == Some("temporal_inf_date_array_dates_check"),
         "-infinity DATE element error must reference the structural CHECK: {msg}"
     );
 }
@@ -495,7 +505,7 @@ async fn date_array_check_rejects_positive_infinity_element(mut ctx: djogi::Djog
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_date_array_dates_check"),
+        violated_constraint(&err) == Some("temporal_inf_date_array_dates_check"),
         "+infinity DATE element error must reference the structural CHECK: {msg}"
     );
 }
@@ -575,7 +585,7 @@ async fn tstz_array_check_rejects_negative_infinity_element(mut ctx: djogi::Djog
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_tstz_array_timestamps_check"),
+        violated_constraint(&err) == Some("temporal_inf_tstz_array_timestamps_check"),
         "-infinity TIMESTAMPTZ element error must reference the structural CHECK: {msg}"
     );
 }
@@ -593,7 +603,7 @@ async fn tstz_array_check_rejects_positive_infinity_element(mut ctx: djogi::Djog
 
     let msg = format!("{err:?}");
     assert!(
-        msg.contains("temporal_inf_tstz_array_timestamps_check"),
+        violated_constraint(&err) == Some("temporal_inf_tstz_array_timestamps_check"),
         "+infinity TIMESTAMPTZ element error must reference the structural CHECK: {msg}"
     );
 }

@@ -1,0 +1,54 @@
+error[E0599]: no method named `set` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_assignments.rs:28:52
+   |
+28 |     let _ = Vault::objects().update(|f| f.secret().set("plain".to_string()));
+   |                                                    ^^^ method not found in `EncryptedField<Vault, std::string::String>`
+
+error[E0599]: no method named `set_expr` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_assignments.rs:29:51
+   |
+29 |     let _ = Vault::objects().update(|f| f.token().set_expr(f.label().as_expr()));
+   |                                                   ^^^^^^^^ method not found in `EncryptedField<Vault, Option<std::string::String>>`
+
+error[E0599]: no method named `set_optional` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_assignments.rs:30:51
+   |
+30 |     let _ = Vault::objects().update(|f| f.token().set_optional(Some("plain".to_string())));
+   |                                                   ^^^^^^^^^^^^ method not found in `EncryptedField<Vault, Option<std::string::String>>`
+
+error[E0599]: no method named `set_optional` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_assignments.rs:31:51
+   |
+31 |     let _ = Vault::objects().update(|f| f.token().set_optional(None));
+   |                                                   ^^^^^^^^^^^^ method not found in `EncryptedField<Vault, Option<std::string::String>>`
+
+error[E0277]: the trait bound `EncryptedField<Vault, std::string::String>: IntoSqlField<Vault, std::string::String>` is not satisfied
+    --> $DIR/encrypted_field_assignments.rs:32:61
+     |
+  32 |     let _ = Vault::objects().update(|f| f.label().set_field(f.secret()));
+     |                                                   --------- ^^^^^^^^^^ the trait `IntoSqlField<Vault, std::string::String>` is not implemented for `EncryptedField<Vault, std::string::String>`
+     |                                                   |
+     |                                                   required by a bound introduced by this call
+     |
+help: the following other types implement trait `IntoSqlField<M, V>`
+    --> djogi/src/query/field.rs:3905:1
+     |
+3905 | impl<M: Model, V> IntoSqlField<M, V> for FieldRef<M, V> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `FieldRef<M, V>`
+...
+3912 | impl<M: Model, V> IntoSqlField<M, V> for DjogiField<M, V> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DjogiField<M, V>`
+note: required by a bound in `DjogiField::<M, V>::set_field`
+    --> djogi/src/query/field.rs:966:12
+     |
+ 945 | impl<M: Model, V: IntoFilterValue> DjogiField<M, V> {
+...
+ 964 |     pub fn set_field<T>(self, other: T) -> crate::query::update::UpdateAssignment<M>
+ 965 |     where
+ 966 |         T: IntoSqlField<M, V>,
+     |            ^^^^^^^^^^^^^^^^^^ required by this bound in `DjogiField::<M, V>::set_field`
+
+error: aborting due to 5 previous errors
+
+Some errors have detailed explanations: E0277, E0599.
+For more information about an error, try `rustc --explain E0277`.

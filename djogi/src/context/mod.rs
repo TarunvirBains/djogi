@@ -235,6 +235,14 @@ impl DjogiContext {
     /// should prefer [`atomic()`](crate::transaction::atomic) so on-commit
     /// callbacks dispatch correctly; this constructor is the low-level escape
     /// hatch for callers who really do need to hand-manage a transaction.
+    ///
+    /// `conn` must have an open transaction (`BEGIN` issued). [`commit`]
+    /// detects a transaction a failed statement aborted, but it cannot tell
+    /// a connection with no transaction: there PostgreSQL accepts the
+    /// `COMMIT` with a warning, so [`commit`] returns `Ok` without having
+    /// committed anything.
+    ///
+    /// [`commit`]: Self::commit
     pub fn from_connection(conn: PgConnection) -> Self {
         Self::new(ContextInner::Transaction(conn), Self::build_sassi())
     }
@@ -434,12 +442,11 @@ impl DjogiContext {
     }
 
     /// Return the registered [`Punnu<T>`](sassi::Punnu) for `T`.
-    /// Returns `None` if:
-    /// - `T` is a `pk = None` model (no `Cacheable` impl is auto-emitted,
-    ///   so no boot hook ran for it), or
-    /// - no `#[model]`-derived boot hook registered a pool for `T` (hand-
-    ///   rolled `Cacheable` impls without an accompanying boot hook do not
-    ///   appear in the registry).
+    /// `T` must be [`CacheEligible`](crate::cache::CacheEligible), which no
+    /// generated model that stores a field encrypted at rest (or has
+    /// `pk = None`) is: Djogi registers no pool for one.
+    /// Returns `None` if no `#[model]`-derived boot hook registered a pool
+    /// for `T` in this context's registry.
     ///   The same `Arc<Punnu<T>>` is returned on every call for the same `T`
     ///   within one top-level `DjogiContext`. Contexts opened via `begin()` or
     ///   `atomic(&mut pool_ctx, ...)` share the parent's `Arc<Sassi>`, so they
@@ -455,7 +462,7 @@ impl DjogiContext {
     /// [`DjogiContext::use_punnu`].
     pub fn punnu<T>(&self) -> Option<Arc<sassi::Punnu<T>>>
     where
-        T: crate::types::Cacheable + 'static,
+        T: crate::cache::CacheEligible,
     {
         self.sassi.pool::<T>()
     }
@@ -515,7 +522,7 @@ impl DjogiContext {
     /// See `docs/spec/maahi/caching.md` — cross-context guard.
     pub fn use_punnu<T>(&self, p: &Arc<sassi::Punnu<T>>) -> Arc<sassi::Punnu<T>>
     where
-        T: crate::types::Cacheable + 'static,
+        T: crate::cache::CacheEligible,
     {
         let registered = self.sassi.pool::<T>();
         let same_context = registered
@@ -527,8 +534,8 @@ impl DjogiContext {
             if cfg!(debug_assertions) {
                 panic!(
                     "cross-context Punnu access: this Punnu<{}> was not registered \
-                     on this DjogiContext's Sassi. Each DjogiContext has its own \
-                     cache registry (Path X tenant boundary). \
+                     on this DjogiContext's Sassi. Each top-level DjogiContext has \
+                     its own cache registry and is its own tenant boundary. \
                      Acquire the Punnu via ctx.punnu::<T>() on this same context.",
                     std::any::type_name::<T>(),
                 );
@@ -539,11 +546,10 @@ impl DjogiContext {
                     "cross-context Punnu access — returning empty Punnu fallback. \
                      The passed Punnu<T> is not bound to this DjogiContext: \
                      either it was acquired from a different context, or T \
-                     was never registered on this context's boot inventory \
-                     (e.g. pk = None or no #[derive(Model)]). Reads return \
-                     None; writes go into the fallback's own L1 only. This \
-                     is a release-build fail-closed; the caller should use \
-                     ctx.punnu::<T>() on this context.",
+                     was never registered on this context's boot inventory. \
+                     Reads return None; writes go into the fallback's own L1 \
+                     only. This is a release-build fail-closed; the caller \
+                     should use ctx.punnu::<T>() on this context.",
                 );
                 return Arc::new(sassi::Punnu::<T>::builder().build());
             }
@@ -736,6 +742,10 @@ impl DjogiContext {
     /// succeeded. Returns `Err(DjogiError::Db(..))` if the commit failed or
     /// the context was pool-backed (pool contexts have no transaction to
     /// commit — calling `.commit()` on one is a caller error).
+    ///
+    /// The context must hold an open transaction — one from
+    /// [`begin`](Self::begin), or a connection passed to
+    /// [`from_connection`](Self::from_connection) after `BEGIN`.
     /// # On-commit callbacks
     /// After the commit returns `Ok(())`, every callback registered via
     /// [`on_commit`](Self::on_commit) fires in FIFO order.,
@@ -745,45 +755,111 @@ impl DjogiContext {
     /// If the underlying commit fails, the callbacks are dropped without
     /// running (the transaction did not commit, so post-commit side effects
     /// are inappropriate).
-    pub async fn commit(mut self) -> Result<(), DjogiError> {
-        if let Some(poison_err) = self.transaction_poison_error() {
-            if let Err(rb_err) = self.rollback_in_place().await {
-                tracing::error!(
-                    error = ?rb_err,
-                    "DjogiContext::commit: rollback of poisoned transaction failed; detaching connection",
-                );
-                self.detach_transaction_connection();
-            }
-            return Err(poison_err);
+    /// # Errors
+    /// - `DjogiError::Db` with SQLSTATE `25P02` (`in_failed_sql_transaction`)
+    ///   when a statement of the transaction failed and its error was
+    ///   handled: PostgreSQL aborted the transaction at that statement and
+    ///   would turn the `COMMIT` into a rollback, so the commit rolls it back
+    ///   instead, discards the callbacks and returns the server's error. Run
+    ///   a statement that may fail inside a nested
+    ///   [`atomic()`](crate::transaction::atomic), whose savepoint contains
+    ///   the failure.
+    /// - The poison error when the transaction was poisoned (a cancelled
+    ///   nested scope), after rolling it back.
+    /// - The database error when `COMMIT` itself fails.
+    ///
+    /// When the commit fails with the session's state unknown, or its future
+    /// is dropped before it completes, the connection is closed instead of
+    /// returned to the pool, so no other checkout can inherit the session.
+    pub async fn commit(self) -> Result<(), DjogiError> {
+        // Dirty by default: dropping the guard — on an error with the
+        // session's state unknown, or at any await if this future is
+        // dropped — closes the connection.
+        let mut guard = pinned_ctx::OwnedPinnedCtx::new(self);
+        let (result, closed) = guard.commit_in_place().await;
+        if closed {
+            guard.mark_clean();
         }
-
-        self.commit_in_place().await
+        result
     }
 
     /// Commit the underlying transaction without consuming the context.
     /// Crate-private so `transaction::atomic` can keep its dirty-drop
     /// guard armed across the awaited COMMIT and callback-drain lifecycle.
-    pub(crate) async fn commit_in_place(&mut self) -> Result<(), DjogiError> {
+    /// Fails like [`commit`](Self::commit), and also returns whether the
+    /// transaction is known to have ended — committed, or rolled back after
+    /// an abort or a poison — so that the caller's guard can return a clean
+    /// connection to the pool and close any other.
+    pub(crate) async fn commit_in_place(&mut self) -> (Result<(), DjogiError>, bool) {
         if let Some(poison_err) = self.transaction_poison_error() {
-            if let Err(rb_err) = self.rollback_in_place().await {
-                tracing::error!(
-                    error = ?rb_err,
-                    "DjogiContext::commit_in_place: rollback of poisoned transaction failed",
-                );
-            }
-            return Err(poison_err);
+            let closed = match self.rollback_in_place().await {
+                Ok(()) => true,
+                Err(rb_err) => {
+                    tracing::error!(
+                        error = %rb_err.diagnostic(),
+                        "transaction commit: rollback of a poisoned transaction failed",
+                    );
+                    false
+                }
+            };
+            return (Err(poison_err), closed);
         }
 
-        match &mut self.inner {
-            ContextInner::Pool(_) => Err(DjogiError::Db(DbError::other(
-                "DjogiContext::commit called on a pool-backed context",
-            ))),
-            ContextInner::Transaction(conn) => {
-                conn.batch_execute("COMMIT").await?;
+        self.commit_checked().await
+    }
+
+    /// One simple-query batch that commits only a transaction no failed
+    /// statement has aborted.
+    ///
+    /// PostgreSQL answers a `COMMIT` of an aborted transaction with a
+    /// rollback and no error, and the driver reports neither the command
+    /// tag nor the transaction status. In a batch, PostgreSQL abandons the
+    /// remaining statements at the first error, so in an aborted
+    /// transaction the probe fails with `25P02` and the `COMMIT` never runs;
+    /// a healthy transaction pays no extra round trip.
+    const CHECKED_COMMIT: &'static str = "SELECT 1; COMMIT";
+
+    /// Commit, then run the on-commit callbacks.
+    ///
+    /// Returns the outcome and whether the transaction is known to have
+    /// ended, so the session is clean: `true` after a commit, and after a
+    /// failed statement's abort was found — the transaction is rolled back
+    /// here, its callbacks discarded, and its `25P02` error returned
+    /// whatever the rollback did — when that rollback succeeded; `false`
+    /// when the session's state is unknown. (A pair rather than an error
+    /// struct: `DjogiError` alone is close to clippy's large-error limit.)
+    async fn commit_checked(&mut self) -> (Result<(), DjogiError>, bool) {
+        let committed = match &mut self.inner {
+            ContextInner::Pool(_) => {
+                return (
+                    Err(DjogiError::Db(DbError::other(
+                        "DjogiContext::commit called on a pool-backed context",
+                    ))),
+                    false,
+                );
+            }
+            ContextInner::Transaction(conn) => conn.batch_execute(Self::CHECKED_COMMIT).await,
+        };
+        match committed {
+            Ok(()) => {
                 let on_commit = std::mem::take(&mut self.on_commit);
                 drain_on_commit(on_commit).await;
-                Ok(())
+                (Ok(()), true)
             }
+            Err(error) if is_in_failed_transaction(&error) => {
+                let closed = match self.rollback_in_place().await {
+                    Ok(()) => true,
+                    Err(rb_err) => {
+                        tracing::error!(
+                            error = %rb_err.diagnostic(),
+                            "transaction commit: rollback of an aborted transaction failed",
+                        );
+                        false
+                    }
+                };
+                (Err(error), closed)
+            }
+            Err(error) => (Err(error), false),
         }
     }
 
@@ -1870,22 +1946,26 @@ pub(crate) async fn drain_on_commit(callbacks: Vec<OnCommitCallback>) {
         match result {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::error!(
-                error = ?e,
+                error = %e.diagnostic(),
                 "on_commit callback returned Err; continuing",
             ),
-            Err(panic_payload) => {
-                let msg = panic_payload
-                    .downcast_ref::<&'static str>()
-                    .copied()
-                    .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
-                    .unwrap_or("<non-string panic payload>");
-                tracing::error!(
-                    panic = %msg,
-                    "on_commit callback panicked; continuing",
-                );
+            // The panic payload is application text and can carry data;
+            // record only that the callback panicked.
+            Err(_panic_payload) => {
+                tracing::error!("on_commit callback panicked; continuing");
             }
         }
     }
+}
+
+/// `true` for the error a statement gets in a transaction an earlier
+/// failed statement aborted (SQLSTATE `25P02`).
+fn is_in_failed_transaction(error: &DjogiError) -> bool {
+    matches!(
+        error,
+        DjogiError::Db(db)
+            if db.code() == Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
+    )
 }
 
 #[cfg(test)]
@@ -2330,5 +2410,23 @@ mod tests {
         assert_eq!(first_field, "shared_col");
         assert_eq!(second_model, "Beta");
         assert_eq!(second_field, "shared_col");
+    }
+
+    /// A failing or panicking `on_commit` callback is logged by kind only:
+    /// neither the error's message nor the panic payload reaches tracing.
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn on_commit_failures_are_logged_without_their_payloads() {
+        let callbacks: Vec<OnCommitCallback> = vec![
+            Box::new(|| {
+                Box::pin(async { Err(DjogiError::Validation("callback-canary-error".to_owned())) })
+            }),
+            Box::new(|| Box::pin(async { panic!("callback-canary-panic") })),
+        ];
+        drain_on_commit(callbacks).await;
+        assert!(logs_contain("on_commit callback returned Err"));
+        assert!(logs_contain("Validation"));
+        assert!(logs_contain("on_commit callback panicked"));
+        assert!(!logs_contain("callback-canary"));
     }
 }

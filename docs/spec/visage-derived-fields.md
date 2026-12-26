@@ -1158,7 +1158,10 @@ would not prevent a hand-rolled `impl DjogiVisage for MyModel`.
 The metadata seal has no reflexive blanket. Every `impl DjogiVisage
 for V` therefore implicitly demands both supertraits (emitted by the
 same macro pass): `DjogiVisageOf<M>` says "V is a visage of M";
-`private::Sealed` says "V was registered by the macro".
+`private::Sealed` says "V was emitted by the macro". Both are macro
+support reachable through `::djogi::__private`, so they keep an
+accidental impl from compiling rather than proving where an impl came
+from; implementing them by hand is outside the supported surface.
 
 The reflexive `impl<M: Model> DjogiVisageOf<M> for M` blanket
 continues to hold for the marker trait; **no blanket
@@ -1484,9 +1487,10 @@ its scope:
    import required at the call site.
 2. **`impl djogi::testing::DerivedParity for {Visage}`** — same
    body, reachable from generic code that bounds
-   `where V: DerivedParity`. The trait is sealed
-   (`djogi::testing::private::DerivedParitySealed` is the empty
-   supertrait); only macro-emitted visages may satisfy it.
+   `where V: DerivedParity`. Its empty supertrait
+   (`djogi::testing::private::DerivedParitySealed`) is macro support:
+   macro-emitted visages satisfy it, and a hand-written impl is outside
+   the supported surface.
 
 Both surfaces share the same body and the same `where <Ty>: PartialEq`
 bound per distinct derived type. Method resolution prefers the
@@ -1717,7 +1721,8 @@ documentation reference; the user-facing diagnostic uses prose.
 | `E_DJG_VDF_014` | `name` is a Postgres reserved keyword (rejected at parse time using the sorted const slice in `djogi-macros/src/ident.rs::RESERVED_KEYWORDS`). Distinct from E_DJG_VDF_004 (general shape) so the diagnostic can point adopters at the keyword conflict rather than at a generic shape rule. | `name = <ident>` |
 | `E_DJG_VDF_015` | `#[derived(...)]` declared on a model with `#[model(pk = None)]`. Derived visages require a primary key for row hydration and for the documented parity-test workflow; the framework rejects the combination at parse time rather than silently emitting a broken visage surface. | `#[derived(...)]` attribute span |
 | `E_DJG_VDF_016` | A derived entry's `ty` does not implement `PartialEq`, surfaced via the macro-emitted `assert_derived_parity` inherent method's `!=` comparison. Macros operate in token space and cannot inspect trait impls; the rejection comes from rustc's E0277 check on the emitted impl block. The macro **must** emit a `where <Ty>: PartialEq` bound (one per distinct derived `ty`) on the inherent impl, so the diagnostic anchors at the `assert_derived_parity` impl site rather than at the inner `!=` token. | `ty = <type>` |
-| `E_DJG_VDF_017` | JSONB simple-column passthrough from a same-host `Jsonb` storage column: the trimmed `sql` literal is either byte-identical to the `ident` of a same-host model storage column (e.g. `metadata`) or a simple quoted spelling of that ident (e.g. `"metadata"`), and the matched column's declared Rust type, after stripping transparent `Option<_>` and `Tracked<_>` wrappers via `attrs::unwrap_schema_type`, has the rightmost identifier `Jsonb` followed by `<`. Stripping the transparent wrappers means `Tracked<Jsonb<T>>` (a `#[field(track)]` JSONB column), `Option<Jsonb<T>>`, `Option<Tracked<Jsonb<T>>>`, and `Tracked<Option<Jsonb<T>>>` all satisfy this condition. The derived `name` and derived `ty` alias spelling are **not** escape hatches — the guard fires for same-name, cross-name, quoted-identifier, and unresolved type-alias passthrough shapes. Rejected at parse time because a projected `Jsonb<NarrowSchema>` would deserialize admin-only keys into `extra` and `Jsonb<T>::Serialize` would merge them back on the wire regardless of the visage field alias. See [`docs/spec/jsonb-per-audience-schema.md §Error taxonomy extension`](./jsonb-per-audience-schema.md#error-taxonomy-extension) for the full condition pair and fixture corpus. | `sql = "..."` literal |
+| `E_DJG_VDF_017` | JSONB simple-column passthrough from a same-host `Jsonb` storage column: the trimmed `sql` literal is either the unquoted name of a same-host model storage column (e.g. `metadata`, or `METADATA`: an unquoted name matches ignoring ASCII case) or a simple quoted spelling of that ident (e.g. `"metadata"`), and the matched column's declared Rust type, after stripping transparent `Option<_>` and `Tracked<_>` wrappers via `attrs::unwrap_schema_type`, has the rightmost identifier `Jsonb` followed by `<`. Stripping the transparent wrappers means `Tracked<Jsonb<T>>` (a `#[field(track)]` JSONB column), `Option<Jsonb<T>>`, `Option<Tracked<Jsonb<T>>>`, and `Tracked<Option<Jsonb<T>>>` all satisfy this condition. The derived `name` and derived `ty` alias spelling are **not** escape hatches — the guard fires for same-name, cross-name, quoted-identifier, and unresolved type-alias passthrough shapes. Rejected at parse time because a projected `Jsonb<NarrowSchema>` would deserialize admin-only keys into `extra` and `Jsonb<T>::Serialize` would merge them back on the wire regardless of the visage field alias. See [`docs/spec/jsonb-per-audience-schema.md §Error taxonomy extension`](./jsonb-per-audience-schema.md#error-taxonomy-extension) for the full condition pair and fixture corpus. | `sql = "..."` literal |
+| `E_DJG_VDF_018` | `sql` only names data encrypted at rest: a column with an at-rest codec on the table's storage owner (which a proxy need not declare), or a whole row holding one. Names compare as PostgreSQL compares them (unquoted folds ASCII case, quoted is exact, 63 bytes), and comments, parentheses, qualifiers, casts, `COLLATE`, a one-argument `COALESCE` / `GREATEST` / `LEAST`, a bare `(SELECT <column>)` and the row forms `(row).column` and `column(row)` are looked through. An identifier with Unicode escapes is not decoded and is refused on any table that stores an encrypted column. Rejected because the entry would carry the ciphertext into the visage, and its `rust` expression the plaintext, without the presentation codec `expose(...)` requires. **Not covered:** any other `sql`, including one that still returns the stored value (`coalesce(<column>, <fallback>)`, `CASE`), and the `rust` expression; neither is classified in token space. Unlike the codes above, this is a constant-evaluation error (E0080), because a proxy's expansion cannot see its parent's columns. | `sql = "..."` literal |
 
 ### Runtime errors
 

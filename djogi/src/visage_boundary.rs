@@ -9,19 +9,19 @@
 //! source model at the type level — traversal combinators and filter entry
 //! points take `V: DjogiVisageOf<M>` bounds so a visage of `User` cannot
 //! accidentally plug into a query over `Post`.
-//! The seal prevents hostile downstream code from `impl`-ing
-//! `DjogiVisageOf<Post> for UserPublic` and smuggling a mismatched
-//! visage past the bound. The `private::Sealed<M>` supertrait is the
-//! closed-world gate: only the proc macro (via
-//! `::djogi::__private::Sealed`) and the reflexive blanket below reach
-//! into it.
+//! The `private::Sealed<M>` supertrait keeps an accidental
+//! `impl DjogiVisageOf<Post> for UserPublic` from compiling. It is macro
+//! support, re-exported through `::djogi::__private` for the proc macro
+//! alongside the reflexive blanket below, so it is not a visibility
+//! boundary: hand-implementing it to pair a visage with another model is
+//! outside the supported surface, and the framework trusts the pairing a
+//! visage states.
 //! # Path routing
 //! The sealed sub-trait is re-exported through `djogi::__private::Sealed`
 //! so the `#[model]` proc macro can emit the two impls (`Sealed<M>` +
 //! `DjogiVisageOf<M>`) without the user's crate needing a direct
-//! `djogi::visage_boundary` import. This matches the macro-path-routing
-//! convention (`feedback_macro_path_routing.md`): macro output goes
-//! through `::djogi::*` paths only.
+//! `djogi::visage_boundary` import: macro output goes through
+//! `::djogi::*` paths only.
 
 /// Sealed marker: `V` is a visage of model `M`.
 /// Implemented automatically by `#[model]`-generated code for every

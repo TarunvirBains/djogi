@@ -219,7 +219,7 @@ the original handwritten DDL in a few places; this is intentional:
   semantics of the original handwritten DDL.
 - **Outbox schema expansion** — `sightings_outbox` carries additional
   worker columns (`state`, `leased_until`, `retry_count`,
-  `failed_reason`) and a partial index on `state = 'pending'`
+  `failed_reason`, `payload_version`) and a partial index on `state = 'pending'`
   (`sightings_outbox_pending_idx`). These columns and the index are
   framework-generated affordances not present in the original
   handwritten DDL; they are intentional additions that the outbox

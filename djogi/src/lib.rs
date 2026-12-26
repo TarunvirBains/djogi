@@ -83,6 +83,7 @@ pub mod query;
 pub mod range;
 pub mod relation;
 pub mod snapshot;
+pub mod storage_identity;
 pub mod testing;
 pub mod tracked;
 pub mod trait_registry;
@@ -137,8 +138,27 @@ pub mod __private {
     /// `::djogi::*` only; the macro never names upstream crates directly.
     pub use rust_decimal;
     pub use serde;
+    /// `serde_json` re-export: the `EventPayload` impl `#[model(events)]`
+    /// emits returns a `serde_json::Value`.
+    pub use serde_json;
     pub use tokio;
     pub use tokio_postgres;
+
+    /// Payload helpers for the `EventPayload` impl `#[model(events)]`
+    /// emits — the column-by-column builder of a model with fields
+    /// encrypted at rest and the serialized-row payload of any other
+    /// model — and the refusal every write method of a proxy calls first
+    /// when its table's storage owner publishes events.
+    pub mod outbox {
+        pub use crate::outbox::__macro_support::{
+            EventColumns, refuse_proxy_write, serialized_row,
+        };
+    }
+
+    /// The framework-owned transaction or savepoint every write of a
+    /// `#[model(events)]` model runs in, so the mutation, its outbox rows
+    /// and its notifications commit together or not at all.
+    pub use crate::transaction::{EventWriteScope, WritePanic};
 
     /// New SQL substrate re-exports for macro-emitted code.
     /// Macro emission routes through `::djogi::__private::pg::*` rather than
@@ -148,6 +168,17 @@ pub mod __private {
     /// call sites. See `feedback_macro_path_routing.md` for the rationale.
     pub use bytes;
 
+    /// Storage-identity metadata emitted by `#[model]`: the
+    /// [`StorageModel`](crate::storage_identity::StorageModel) trait and the
+    /// const helpers a proxy's expansion uses to check mapping parity with
+    /// its parent, and a visage's to refuse embedding an encrypted model.
+    pub use crate::storage_identity::{
+        StorageColumn, StorageModel, StorageReference, TableStorage,
+        any_encrypted as storage_any_encrypted, codec_eq as storage_codec_eq,
+        find_column as storage_find_column, reads_encrypted as storage_reads_encrypted,
+        str_eq as storage_str_eq,
+    };
+
     pub mod pg {
         pub use crate::pg::accumulator::SqlAccumulator;
         pub use crate::pg::connection::PgConnection;
@@ -155,11 +186,11 @@ pub mod __private {
         /// `const COLUMNS`, `const COLUMN_LIST`, and an ordinal
         /// `from_pg_row` body guarded by per-column `debug_assert!`s.
         pub use crate::pg::decode::{
-            FromJoinedPgRow, FromPgRow, decode_at, decode_derived_at, decode_narrowed,
-            decode_narrowed_by_name, decode_narrowed_opt, decode_narrowed_opt_by_name,
-            decode_opt_u64_from_decimal, decode_opt_u64_from_decimal_by_name,
-            decode_u64_from_decimal, decode_u64_from_decimal_by_name, joined_alias_for_prefix,
-            try_get_scalar,
+            FromJoinedPgRow, FromPgRow, decode_at, decode_derived_at, decode_failure,
+            decode_narrowed, decode_narrowed_by_name, decode_narrowed_opt,
+            decode_narrowed_opt_by_name, decode_opt_u64_from_decimal,
+            decode_opt_u64_from_decimal_by_name, decode_u64_from_decimal,
+            decode_u64_from_decimal_by_name, joined_alias_for_prefix, try_get_scalar,
         };
         pub use ::postgres_types::{FromSql, ToSql, Type as PgType};
         pub use ::tokio_postgres::Row as PgRow;
@@ -177,18 +208,16 @@ pub mod __private {
     pub trait SameAs<T: ?Sized> {}
     impl<T: ?Sized> SameAs<T> for T {}
 
-    /// Visage boundary marker + its seal.
+    /// Visage boundary marker + its supertrait, both macro support.
     /// Proc-macro-emitted visages impl `Sealed<M>` and `DjogiVisageOf<M>`
-    /// for their source model `M`. Downstream code cannot satisfy the
-    /// sealed supertrait, so no hostile `impl DjogiVisageOf<OtherModel>`
-    /// can slip in. The re-export through `__private` keeps the macro
-    /// output routed through `::djogi::*` paths per
-    /// `feedback_macro_path_routing.md`.
+    /// for their source model `M`; the re-export through `__private` keeps
+    /// the macro output routed through `::djogi::*` paths. Hand-implementing
+    /// them to pair a visage with another model is outside the supported
+    /// surface.
     pub use crate::visage_boundary::DjogiVisageOf;
     pub use crate::visage_boundary::private::Sealed as VisageSealed;
 
-    /// Closed-world metadata seal for [`crate::DjogiVisage`]
-    /// issue #231 reconciliation.
+    /// Metadata marker for [`crate::DjogiVisage`] (issue #231).
     /// Distinct from `VisageSealed`: `VisageSealed<M>` carries a
     /// reflexive `impl<M: Model> VisageSealed<M> for M` blanket so
     /// `DjogiVisageOf<M>` accepts the model itself as a "degenerate
@@ -210,6 +239,49 @@ pub mod __private {
     /// reserve the right to break that code in any future release
     /// without notice.
     pub use crate::visage::private::Sealed as DjogiVisageSealed;
+
+    /// The cache classifications `#[model]` assigns through
+    /// `StorageModel::CacheClassification`;
+    /// [`CacheEligible`](crate::cache::CacheEligible) follows from them.
+    pub use crate::cache::classification as cache_classification;
+
+    /// The event classifications `#[model]` assigns through
+    /// `StorageModel::EventClassification`;
+    /// [`EventPayload`](crate::outbox::EventPayload) is implementable only
+    /// for a model whose storage classification publishes events. The
+    /// classifications are macro support; hand use is outside the
+    /// supported surface.
+    pub use crate::outbox::classification as event_classification;
+
+    /// Compile-time test for a `serde::Serialize` impl on a concrete type.
+    ///
+    /// `#[model]` evaluates `Probe::<Model>::IMPLEMENTS` in a constant for a
+    /// model that stores a field encrypted at rest and declares neither
+    /// `serialize` nor `serialize_insecurely`, and fails the build when it
+    /// is `true`: whatever derive (under any name, before or after
+    /// `#[model]`) or hand-written impl produced it, that `Serialize` impl
+    /// could write the decrypted values. Path resolution prefers the
+    /// inherent constant, which exists only when the type implements
+    /// `Serialize`; otherwise the [`Fallback`](serialize_probe::Fallback)
+    /// trait's `false` applies.
+    pub mod serialize_probe {
+        /// Carries the type under test.
+        pub struct Probe<T: ?Sized>(::core::marker::PhantomData<T>);
+
+        /// `IMPLEMENTS = false`, for a type without a `Serialize` impl.
+        /// Must be in scope where the constant is read.
+        pub trait Fallback {
+            /// `false`: the type does not implement `Serialize`.
+            const IMPLEMENTS: bool = false;
+        }
+
+        impl<T: ?Sized> Fallback for Probe<T> {}
+
+        impl<T: ?Sized + ::serde::Serialize> Probe<T> {
+            /// `true`: the type implements `Serialize`.
+            pub const IMPLEMENTS: bool = true;
+        }
+    }
 
     /// Seal for macro-emitted [`DerivedParity`](crate::testing::DerivedParity)
     /// trait impls — #231 reconciliation. Adopters do
@@ -293,14 +365,14 @@ pub mod __private {
     /// convention used for `inventory`, `postgres_types`, and `futures`.
     pub use tracing;
 
-    /// Q-algebra seal extension — routed through `__private` so the
+    /// Q-algebra marker extension — routed through `__private` so the
     /// proc-macro's emitted `IntoQ<#model>` impl for `{Model}Filter`
-    /// can satisfy the crate-private `sealed_into_q::Sealed`
-    /// supertrait from inside the adopter crate.
-    /// Adopter code never names this trait — `IntoQ<T>` is the public
-    /// surface. Only `djogi-macros::model::filter` reaches in here,
-    /// and only to stamp the seal on the `{Model}Filter` types it
-    /// generates.
+    /// can satisfy the `sealed_into_q::Sealed` supertrait, whose own
+    /// module is private, from inside the adopter crate.
+    /// `IntoQ<T>` is the public surface; `djogi-macros::model::filter`
+    /// reaches in here to stamp the marker on the `{Model}Filter` types
+    /// it generates. The path is macro support: any crate can name it,
+    /// and hand use is outside the supported surface.
     /// See `crate::query::q::__SealedIntoQ` for the underlying
     /// crate-private seal, and `query::q::IntoQ` for the public
     /// trait downstream code consumes.
@@ -322,9 +394,13 @@ pub mod __private {
     ///   generated `{Model}Fields` accessor through.
     pub mod query {
         pub use crate::query::condition::{FilterValue, LookupOp};
+        pub use crate::query::encrypted::__macro_support::{
+            __encrypted_null_clause, __make_encrypted_field, __make_encrypted_outer_ref,
+        };
         pub use crate::query::field::djogi_field_macro_support::__make_djogi_field;
         pub use crate::query::filter::{FilterClauseParts, clauses_into_condition, clauses_into_q};
         pub use crate::query::portable::{PortablePredicateError, SqlEmitContext};
+        pub use crate::query::protected::__bulk_upsert_preflight;
         pub use crate::query::q::{IntoQ, Q};
 
         /// Hidden macro-support forwarding wrapper for `filter_clause_is_null`.
@@ -435,12 +511,13 @@ pub use pg::decode::FromPgRow;
 pub use pg::decode::{FromJoinedPgRow, try_get_scalar};
 pub use primary_key::{PrimaryKey, PrimaryKeyClientGen, PrimaryKeyDbGen};
 // The `#[djogi_test]` attribute macro re-exported for convenience. The macro
-// itself is always available (proc macros have no runtime component); the
-// *runtime helper* it calls (`::djogi::testing::setup_test_db`) is gated on
-// `cfg(any(test, feature = "testing"))` so the generated code only compiles
-// in test or feature-enabled builds.
+// itself is always available (proc macros have no runtime component), and so
+// is the per-test-database lifecycle it calls (`::djogi::testing::setup_test_db`
+// and friends). The helpers that read or write arbitrary tables, install
+// fixtures or keys, or read stored ciphertext and outbox payloads are gated
+// on `cfg(any(test, feature = "testing"))`; see `crate::testing`.
 pub use djogi_macros::djogi_test;
-pub use error::{DbError, DjogiError};
+pub use error::{DbError, DjogiError, JsonError, JsonErrorCategory};
 
 /// Crate-scoped `Result` alias — `Result<T, DjogiError>`.
 /// Every fallible Djogi operation returns a `DjogiError` from a single
@@ -497,13 +574,14 @@ pub use query::{
     AggregateQuery, AnnotatedQuerySet, ArrayPredicate, BasicPredicate, CachedPortableQuerySet,
     ClosureModel, ConditionExt, ConflictAction, ConflictColumns, ConflictCondition, ConflictExpr,
     ConflictTarget, ConflictUpdate, CrossModelSetOpQuerySet, CteQuerySet, DjogiPortableEq,
-    ExcludedRef, ExplicitPgOrderable, FieldRef, FilterClause, InnerLateral, InsertSelectColumn,
-    InsertSelectSource, InsertSelectStmt, IntoAggregateTuple, IntoConflictColumn,
-    IntoConflictCondition, IntoConflictExpr, IntoConflictUpdates, IntoCrossArm, IntoCteBody,
-    IntoFieldFilterValue, IntoFilterValue, IntoInsertColumns, IntoPortableFieldValue, IntoSetOpArm,
-    JoinedAnnotatedQuerySet, JoinedAnnotatedRow, JoinedQuerySet, LateralQuerySet, LeftLateral,
-    Lookup, MaterializeClosureOptions, MaterializeClosureReport, MergeCounts, MergeStmt,
-    ModelCursorStream, ModelFilter, OnConflictClause, OrderExpr, OuterOrder, PairClosureKinshipSum,
+    EncryptedField, EncryptedNullable, EncryptedOuterRef, ExcludedRef, ExplicitPgOrderable,
+    FieldRef, FilterClause, InnerLateral, InsertSelectColumn, InsertSelectSource, InsertSelectStmt,
+    IntoAggregateTuple, IntoConflictColumn, IntoConflictCondition, IntoConflictExpr,
+    IntoConflictUpdates, IntoCrossArm, IntoCteBody, IntoFieldFilterValue, IntoFilterValue,
+    IntoInsertColumns, IntoPortableFieldValue, IntoSetOpArm, JoinedAnnotatedQuerySet,
+    JoinedAnnotatedRow, JoinedQuerySet, LateralQuerySet, LeftLateral, Lookup,
+    MaterializeClosureOptions, MaterializeClosureReport, MergeCounts, MergeStmt, ModelCursorStream,
+    ModelFilter, NullLookup, OnConflictClause, OrderExpr, OuterOrder, PairClosureKinshipSum,
     PairOrderExpr, PairSide, PairWindowExt, PortableQuerySet, Q, QuerySet, RawCursorStream,
     RecursiveArm, RecursiveDirection, RecursiveQuerySet, SetOpKind, SetOpQuerySet,
     UpdateAssignment, UpdateStmt, VisageExists, VisageQuerySet, except_as, intersect_as,
@@ -521,7 +599,7 @@ pub use types::{
 // typed Postgres network types (`network` feature).
 #[cfg(feature = "network")]
 pub use types::{CidrAddr, CidrAddrError, MacAddr, MacAddrParseError};
-pub use visage::{DjogiVisage, VisageError};
+pub use visage::{DjogiVisage, PresentationFailure, VisageError};
 
 /// The canonical adopter import.
 /// `use djogi::prelude::*;` brings the framework's adopter-facing surface into
@@ -694,6 +772,7 @@ pub mod prelude {
         MergeCounts,
         MergeStmt,
         ModelFilter,
+        NullLookup,
         OnConflictClause,
         OrderExpr,
         OuterOrder,
@@ -736,7 +815,7 @@ pub mod prelude {
         DeferScope, IsolationLevel, TransactionRetryBackoff, atomic, atomic_with,
         retry_on_conflict, retry_on_conflict_with_backoff,
     };
-    pub use crate::visage::{DjogiVisage, VisageError};
+    pub use crate::visage::{DjogiVisage, PresentationFailure, VisageError};
     pub use djogi_macros::Model;
     // Relation wrappers — unresolved (`ForeignKey`, `OneToOneField`) are
     // what user model structs declare; resolved (`ForeignKeyResolved`,

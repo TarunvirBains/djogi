@@ -5,25 +5,20 @@
 //! Each chunk runs as its own Postgres transaction. Inside that
 //! transaction the runner does three things and commits all three
 //! together:
-//! 1. `SET LOCAL "djogi.live_migrate.suppress_events" = '1'` — the
-//!    session-scoped flag that the future
-//!    `#[model(events)]` outbox writer (wired in a later task)
-//!    consults before queuing an outbox row. The default is "events
-//!    suppressed during a backfill chunk". The module's public entry
-//!    points [`execute_backfill`] and [`resume_backfill`] expose an
-//!    `emit_events: bool` parameter; when the caller passes `true`
-//!    the runner skips the `SET LOCAL` so downstream hooks behave
-//!    normally. This is an advanced, low-level Rust API — exercised
-//!    today primarily by the test suite — and not part of the stable
-//!    high-level adopter contract. There is no high-level opt-in
-//!    surface yet: no `--emit-events` CLI flag on `djogi live run` /
-//!    `resume`, no `#[migration(emit_events_during_backfill)]`
-//!    proc-macro attribute (no `#[migration]` macro exists at all
-//!    today), and the parameter is not surfaced through any derive
-//!    or other attribute path. A high-level adopter-facing opt-in is
-//!    deferred to a future task; for adopter-driven backfills routed
-//!    through the CLI / derive contract, suppression is always-on
-//!    until that surface lands.
+//! 1. `SET LOCAL "djogi.live_migrate.suppress_events" = '1'` — a
+//!    transaction-local marker that the chunk is a backfill write.
+//!    The chunk's `UPDATE` runs no model write method, so it publishes
+//!    no `#[model(events)]` outbox rows and runs no lifecycle hooks
+//!    whatever the marker says; the marker lets code that runs inside
+//!    the chunk transaction — a database trigger of your own, reading
+//!    `current_setting('djogi.live_migrate.suppress_events', true)` —
+//!    skip side effects that would replay the backfill. The module's
+//!    public entry points [`execute_backfill`] and [`resume_backfill`]
+//!    take an `emit_events: bool`; `true` leaves the marker unset
+//!    (it does not make the backfill publish events). This is an
+//!    advanced, low-level Rust API, exercised primarily by the test
+//!    suite: `djogi live run` / `resume` always set the marker, and no
+//!    CLI flag, attribute or derive exposes the parameter.
 //! 2. The pattern's `UPDATE … WHERE <idempotent-predicate> LIMIT $1
 //! RETURNING <pk>` query — the actual transformation. Bound count
 //!    is the chunk size; the predicate is supplied by the pattern
@@ -36,7 +31,7 @@
 //!    Steps 2 and 3 are committed together. A crash between them would
 //!    otherwise replay the chunk on resume and double-apply non-idempotent
 //!    transforms; pinning both writes to the same transaction makes the
-//!    resume contract safe by construction. See v3 plan §3 lines 411-419.
+//!    resume contract safe by construction.
 //! # Idempotent predicate contract
 //! The pattern's `WHERE` clause must be idempotent: re-running the same
 //! chunk predicate against an already-backfilled subrange must produce

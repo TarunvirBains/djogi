@@ -297,6 +297,118 @@ async fn group_by_sets_emits_union_of_single_column_sets(mut ctx: djogi::DjogiCo
     assert_eq!(sums, vec![20, 30, 100, 110]);
 }
 
+/// Grouping-set columns keep the spellings PostgreSQL reads as column
+/// names: padded with whitespace, double-quoted, Unicode-escaped with
+/// `U&"..."`, qualified by the table, or by its schema too. Each spelling
+/// groups exactly as the bare names above do.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn grouping_sets_accept_quoted_and_qualified_column_names(mut ctx: djogi::DjogiContext) {
+    for o in [
+        order(1, 10, "ok", 10),
+        order(1, 11, "pending", 20),
+        order(2, 20, "ok", 100),
+    ] {
+        Order::create(&mut ctx, o).await.expect("create order");
+    }
+
+    for spelling in [
+        ["\"org_id\"", "\"status\""],
+        ["orders_aggregate.org_id", "public.orders_aggregate.status"],
+        [
+            "\"orders_aggregate\".org_id",
+            "public.\"orders_aggregate\".\"status\"",
+        ],
+        [
+            "orders_aggregate . org_id",
+            "public .orders_aggregate. status",
+        ],
+        [" org_id ", "\tstatus\n"],
+        ["U&\"org_id\"", "u&\"st\\0061tus\""],
+        [
+            "U&\"orders_aggregate\".org_id",
+            "public.U&\"orders_aggregate\" . U&\"\\+000073tatus\"",
+        ],
+    ] {
+        let rows: Vec<((), i64)> = Order::objects()
+            .group_by_sets(move |_| spelling)
+            .annotate(|f| f.amount().sum())
+            .fetch_all(&mut ctx)
+            .await
+            .unwrap_or_else(|e| panic!("{spelling:?}: {e:?}"));
+        let mut sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+        sums.sort();
+        assert_eq!(sums, vec![20, 30, 100, 110], "{spelling:?}");
+    }
+
+    let rows: Vec<((), i64)> = Order::objects()
+        .grouping_sets(|_| vec![vec!["\"org_id\"", "public.orders_aggregate.status"], vec![]])
+        .annotate(|f| f.amount().sum())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("multi-column grouping sets with quoted and qualified names");
+    let mut sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+    sums.sort();
+    // (1, ok) = 10, (1, pending) = 20, (2, ok) = 100, and the grand total.
+    assert_eq!(sums, vec![10, 20, 100, 130]);
+}
+
+/// A table's system columns group as in SQL: `tableoid` puts every row of
+/// one table in one group, `ctid` each row in its own.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn grouping_sets_reach_system_columns(mut ctx: djogi::DjogiContext) {
+    for o in [order(1, 10, "ok", 10), order(2, 20, "ok", 100)] {
+        Order::create(&mut ctx, o).await.expect("create order");
+    }
+    for spelling in ["tableoid", "orders_aggregate.tableoid", "U&\"tableoid\""] {
+        let rows: Vec<((), i64)> = Order::objects()
+            .group_by_sets(move |_| [spelling])
+            .annotate(|f| f.amount().sum())
+            .fetch_all(&mut ctx)
+            .await
+            .unwrap_or_else(|e| panic!("{spelling}: {e:?}"));
+        let sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+        assert_eq!(sums, vec![110], "{spelling}");
+    }
+    let rows: Vec<((), i64)> = Order::objects()
+        .group_by_sets(|_| ["ctid"])
+        .annotate(|f| f.amount().sum())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("group by ctid");
+    let mut sums: Vec<i64> = rows.into_iter().map(|(_, sum)| sum).collect();
+    sums.sort();
+    assert_eq!(sums, vec![10, 100]);
+}
+
+/// The schema and catalog parts of a qualified grouping-set column are
+/// PostgreSQL's to verify: the builder resolves the relation and column
+/// parts and leaves the rest to PostgreSQL, which refuses a schema or a
+/// database that does not hold the table.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn grouping_sets_leave_schema_and_catalog_to_postgres(mut ctx: djogi::DjogiContext) {
+    Order::create(&mut ctx, order(1, 10, "ok", 10))
+        .await
+        .expect("create order");
+    for (spelling, sqlstate) in [
+        // invalid reference to FROM-clause entry
+        ("missing_schema.orders_aggregate.status", "42P01"),
+        // cross-database references are not implemented
+        ("other_database.public.orders_aggregate.status", "0A000"),
+    ] {
+        let refused = Order::objects()
+            .group_by_sets(move |_| [spelling])
+            .annotate(|f| f.amount().sum())
+            .fetch_all(&mut ctx)
+            .await;
+        match &refused {
+            Err(DjogiError::Db(err)) if err.code().map(|code| code.code()) == Some(sqlstate) => {}
+            other => {
+                panic!("{spelling}: expected PostgreSQL to refuse it ({sqlstate}), got {other:?}")
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Scenario 6 — windowed aggregate (running total)
 // ---------------------------------------------------------------------------

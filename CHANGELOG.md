@@ -7,6 +7,790 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.22] - 2026-12-25
+
+### Added
+
+- `djogi::testing::insert_outbox_row_for_test::<M>` / `OutboxSeedForTest`
+  (with `testing`) seed a row in any state and payload version into the
+  outbox of `M`, an events model that owns its table, and
+  `OutboxRowForTest` exposes `payload_version` and `failed_reason`.
+
+- `outbox::emit_events_batch` writes one outbox row per row for any
+  `OutboxAction` in batched `INSERT`s, and with the `notify` feature sends
+  all of their notifications in one statement. Every bulk write of an
+  events model now publishes through it instead of one round trip per row;
+  `emit_save_events_batch` remains as its `Save` shorthand.
+
+- **Encrypted-column operand validation.** Every query terminal — model
+  reads, counts, streams, updates and deletes, aggregates, annotations,
+  grouped queries, CTEs, recursive walks, pair joins and `VALUES` joins —
+  now validates its operation (filter, ordering, `DISTINCT ON` keys,
+  assignments, grouping, aggregates, windows, join keys, subqueries) against
+  columns encrypted at rest before building SQL, setting the tenant, or
+  returning early for empty input or a `none()` queryset, and typed
+  predicates are checked before
+  rendering against the clauses and relations they can reference: every
+  SQL builder repeats the check for the filters, expression clauses
+  (`HAVING`, aggregate `FILTER`, `MERGE` conditions, `ON CONFLICT`
+  predicates), assignments and copied columns (`INSERT ... SELECT`
+  projections, `MERGE` values) it renders, a subquery's predicate and
+  projected column included, and the terminals also refuse an encrypted
+  column a deduplicating set operation would compare or a row export would
+  encode. A plain `distinct()` is not covered by operand validation: it
+  compares every projected column, encrypted ones included; every compared
+  row carries its model's primary key, so it never merges two rows. A
+  portable filter (a cache boundary or delta refresh) and a delta
+  refresh's watermark are classified too, a
+  deduplicating set operation used as a CTE body is refused over an
+  encrypted projection as at its own terminal, a `qualify` condition whose
+  alias names a column of the rows it filters — compared as PostgreSQL
+  reads both names, truncated to 63 bytes — is refused by the terminal —
+  before its empty-input return, so on a `none()` queryset too — and again
+  by the builder before it renders any of the statement, a recursive
+  walk classifies its `SEARCH ... FIRST BY` key as an ordering key, and
+  `CteQuerySet::cycle` refuses an encrypted tracking column
+  (`OperandUse::CycleKey`). An encrypted column
+  used as anything but the operand of `IS NULL` / `IS NOT NULL` — through an
+  erased `FilterClause`, a condition, expression, ordering or assignment
+  built from another model's fields, a hidden handle constructor, a
+  grouping-set or join-key string, a subquery, or a correlated outer
+  reference — fails with the new
+  `DjogiError::ProtectedOperand(ProtectedOperandError)`, which names the
+  model, table, column and use and never a value. References resolve in the
+  namespace of the SQL the statement renders, as PostgreSQL resolves them:
+  names compare ASCII case-insensitively because generated SQL is unquoted,
+  so `TOKEN` reaches the column `token`; a relation is visible only under
+  the name the statement gives it, so a table named like another relation's
+  alias (`l`, `r`, `t`, `cte`, `rel_<column>`) never stands in for it, and a
+  CTE name shadows a table of the same name in the subqueries it reaches; a
+  qualified reference resolves in the nearest query level with a relation
+  of that name, a bare one in the nearest level whose relations expose it,
+  and a relation derived from a query (a lateral join's outer relation, a
+  CTE, a `MERGE` source, a recursive walk's rows) exposes only the columns
+  it projects. A bare outer reference (`OuterRef::as_expr()`) can so reach a
+  column only another relation of the statement exposes — the outer
+  relation of a lateral join, the other side of a pair join, a child joined
+  by `select_related`, the region `group_by_region` joins, a CTE or a
+  `VALUES` list — where such a statement keeps running unless that column
+  is encrypted. On a statement that can see an encrypted column, every
+  reference that cannot be classified fails closed: a qualifier naming no
+  relation visible there (`UnresolvedColumn`), a name no visible relation
+  exposes (`UnknownColumn`; the tsvector column `#[model(fts = ...)]`
+  generates is listed among its table's columns), and a bare name two
+  relations of one query level expose, which PostgreSQL rejects as
+  ambiguous (`AmbiguousColumn`). A statement that can see none — no
+  relation at any query level drawn from a table that holds an encrypted
+  column, a proxy's table counting with its owner's columns, and none whose
+  columns cannot be classified — leaves such a name to PostgreSQL, as
+  before: an output column's alias in `ORDER BY`, or a misspelling that
+  PostgreSQL then refuses. PostgreSQL's system columns (`tableoid`,
+  `ctid`, `xmin`, `xmax`, `cmin`, `cmax`) are plain columns of every
+  physical table on every statement, though not of a derived relation such
+  as a CTE. A bare name in a statement's own `ORDER BY` or `DISTINCT ON`
+  reaches the values its select list computes before any input column, as
+  in PostgreSQL — an annotation's alias, a visage's derived projection, a
+  grouped statement's `geohash` or `rk0` key or aggregate slot — even where
+  an encrypted input column shares the name; a qualified name, a filter,
+  `HAVING`, a grouping set and a window's ordering see only the input
+  columns. Any string
+  that is not a column name as PostgreSQL reads one is refused on every
+  statement (`InvalidReference`) — a cast or commented spelling, an
+  expression, or a name PostgreSQL would truncate — since it can hold a
+  subquery or function call reading a table the statement never names. A
+  column name is up to four parts joined by `.`, with whitespace allowed
+  around each part — a name padded with spaces, `sales . region` — each
+  part an unquoted identifier as PostgreSQL reads one (an ASCII letter, an
+  underscore or a non-ASCII character, followed by those, ASCII digits or
+  dollar signs — `tenant$1.sales.region` and `café.sales.region` are
+  column names), which folds its ASCII letters to lowercase, or a
+  double-quoted one, which compares exactly: `"region"`, or
+  `U&"reg\0069on"` with its `\XXXX`, `\+XXXXXX` and `\\` escapes decoded
+  as PostgreSQL decodes them with the default escape character, surrogate
+  pairs included. The relation, schema and catalog may qualify it
+  (`sales.region`, `public.sales.region`). Grouping-set columns keep these
+  spellings; a `UESCAPE` clause, an escape PostgreSQL refuses, a zero byte
+  in any part, a comment and any other unquoted spelling are refused as
+  `InvalidReference`. A
+  schema-qualified relation must be a table the statement reads under its
+  own name, never an alias even when it spells the table's name; the
+  schema and catalog parts are verified by PostgreSQL, which the builder
+  leaves them to because it does not know which schema or database a table
+  is in. The hidden `OrderExpr::__from_macro_column` constructor accepts
+  only an unquoted identifier and panics on any other text, a padded or
+  quoted spelling included, like the hidden field-handle constructors. A
+  proxy's `default_filter` is SQL text lowered at expansion, which operand
+  validation does not read: it names only the proxy's own columns, but where
+  a CTE takes the name of the proxy's table, those names resolve to the
+  CTE's columns (#599).
+
+### Changed
+
+- **The SQL inspection helpers require `testing` and check what they
+  render.** The hidden `__sql_for_test` / `__count_sql_for_test` methods of
+  `QuerySet`, `VisageQuerySet`, `SetOpQuerySet`, `CrossModelSetOpQuerySet`,
+  `CteQuerySet` and the lateral querysets now exist only with the `testing`
+  feature, like the other test-only hooks; `#[doc(hidden)]` alone left
+  them callable from production code (#514). They and the
+  `render_*_sql_for_testing` helpers run the encrypted-column operand check
+  of the statement's terminals before rendering, so a statement that
+  sorts, keys or compares rows by a column encrypted at rest yields that
+  refusal rather than its SQL, in each helper's own error type:
+  `DjogiError::ProtectedOperand` from the `__sql_for_test` /
+  `__count_sql_for_test` hooks and from the CTE, set-operation and
+  cross-model set-operation `render_*_sql_for_testing` helpers, and
+  `PortablePredicateError::ProtectedOperand` from
+  `render_select_sql_for_testing` on `QuerySet` and
+  `CachedPortableQuerySet`, whose error type is `PortablePredicateError`.
+  `VisageQuerySet::__sql_for_test` now returns a `Result` like the other
+  hooks.
+
+- **Snapshots without recorded encrypted-column identities must adopt
+  them explicitly.** A migration snapshot written before encrypted-column
+  identities were recorded holds the codec but not the identity, and the
+  differ silently recorded the current projection's identity at the next
+  compose — so a model renamed before that compose went undetected and
+  left every stored value undecryptable. Compose now refuses such a column
+  (an unsupported change naming the identity the current models would
+  bind it to) until the operator confirms it and reruns with the new
+  `djogi migrations compose --adopt-codec-identities`, which prints each
+  adopted identity and writes it into the bucket's snapshot. The new
+  `migrate::adopt_codec_identities` implements the step. Adoption matches a
+  snapshot column to the current model within the same app bucket, so adopt
+  — and apply — before moving the model to another app: compose refuses a
+  move whose source columns hold no identity, and adoption cannot resolve
+  one made in the same change (#514).
+
+- **Two public types gained a field.** `migrate::schema::ColumnSchema` has
+  the new `codec_identity: Option<CodecIdentitySchema>` field, and the CLI's
+  `MigrationsCommand::Compose` variant the new `adopt_codec_identities: bool`
+  field. Code that builds either with a struct literal must set the field
+  (`codec_identity: None` describes a plaintext column, or an encrypted one
+  whose identity is not yet recorded; `adopt_codec_identities: false` keeps
+  the previous behaviour), and a pattern that destructures
+  `MigrationsCommand::Compose` without `..` must name it (#514).
+
+- **Outbox rows record a payload version, and the worker publishes only
+  current-version payloads.** Outbox tables gain
+  `payload_version SMALLINT NOT NULL DEFAULT 0` and a `quarantined` state.
+  Every framework writer stamps `djogi::outbox::PAYLOAD_VERSION` (`1`); a
+  row with a lower version — every row written before this release, or by
+  an older writer — has a payload of unknown provenance, since earlier
+  releases serialized a model's whole decoded row, encrypted fields
+  included; such a row is *unverified*. `worker::claim_pending` claims only
+  rows stamped with at
+  least the current version and, in the same statement, moves unverified
+  `pending` rows to `quarantined`; `recover_stale` quarantines an
+  unverified expired lease instead of re-queuing it, so
+  `djogi-outbox-relay` never publishes an unverified row. `OutboxRow` gains
+  `payload_version`, is `#[non_exhaustive]` (only `claim_pending` builds
+  one, so the rows the relay hands a `Publisher` have a version of at least
+  `PAYLOAD_VERSION`, though code holding a row can change its public
+  fields; the version is the payload format a row is stamped with, which
+  `release_quarantined_insecurely` re-stamps on the reviewed rows it
+  releases, not a verification of the payload's content) and its `Debug`
+  omits the payload. New `worker::quarantine_unverified::<M>`,
+  `worker::quarantined_rows::<M>`, `worker::purge_unverified::<M>` and
+  `worker::release_quarantined_insecurely::<M>` serve remediation; each
+  names the outbox by `M`, the events model that owns its table, and
+  refuses a proxy or a model without events with `DjogiError::Validation`
+  before any SQL. A release also runs only when no column of the table is
+  encrypted at rest; it re-queues the quarantined rows only once every one of their
+  payloads is a JSON object keyed by columns the owner publishes today, and
+  otherwise refuses with no row changed (#514).
+
+  **Upgrading an existing outbox** (full procedure in the outbox guide,
+  "Upgrading an existing outbox"): pause every events-model writer and
+  every relay; compose and apply the additive migration that adds
+  `payload_version` (existing rows read `0`) and the `quarantined` state;
+  from an application binary that links the models — not from the
+  standalone relay — run `worker::quarantine_unverified::<M>` for every
+  events model; for a model
+  with a field encrypted at rest, rebuild the events that can be rebuilt
+  from their source rows (`emit_event` inside `atomic()`) and dispose of
+  every old row — `published` and `failed` included — with
+  `purge_unverified::<M>`; for a model without encrypted fields, review the
+  quarantined rows and release them with `release_quarantined_insecurely`
+  on the table's storage owner, or purge them; inspect `failed_reason`, exported caches, backups, logs
+  and downstream subscriber storage that old payloads reached, and rotate
+  any credential they could have carried; resume with the new writers and
+  relay only — an earlier relay publishes without the version gate.
+
+- **Notification diagnostics are value-free.** The `notify` listener
+  logged a malformed payload verbatim, every server notice and connection
+  error in full, and `NotifyError` kept the raw payload (`PayloadDecode {
+  raw, source }`), the id and its parser's message (`InvalidId { id,
+  reason }`) and the driver's error text (`ListenerStartFailed`). Any
+  session that can reach a channel can send arbitrary text on it, and a
+  server message can quote what it saw. The listener now logs a malformed
+  payload by channel and size, notices and connection errors by severity /
+  SQLSTATE; `PayloadDecode` carries a static `reason`, `InvalidId` the
+  `pk_type` it failed to parse as, and `ListenerStartFailed` the failing
+  step and SQLSTATE. `subscribe` and `TypedReceiver::recv` no longer require
+  `<M::Pk as FromStr>::Err: Display` (#514).
+
+- **Publish failures are value-free.** `PublishError::Transient` and
+  `Permanent` carry a `reason: &'static str` instead of a `message: String`,
+  `Provider`'s `Display` and `Debug` name only the class (its provider error
+  stays its `source`), and `worker::mark_failed` takes the `&PublishError`
+  — deciding the retry itself via the new `PublishError::is_retryable` —
+  instead of a message and a `retryable` flag, recording only
+  `PublishError::failure_reason` in `failed_reason`. A provider's text,
+  which can quote the payload it was handed, no longer reaches the outbox
+  table or the relay's output (#514).
+
+- **Djogi does not cache models encrypted at rest.** A cached row is a
+  decoded model, so a model with a `#[field(protected(codec = "..."))]`
+  field put that field's plaintext into its `Punnu`, from where an L2
+  backend, export or restore could write it outside the process. Djogi no
+  longer registers or caches generated models that map encrypted columns:
+  `#[model]` emits `Cacheable`, `DeltaSyncCacheable`, `DjogiDeltaSyncMeta`
+  and the boot-time `Punnu` registration only for models that map no
+  encrypted column (a proxy mapping only plain columns stays cacheable),
+  and Djogi supplies the new `djogi::cache::CacheEligible` marker, through
+  a blanket impl, for every `Cacheable` model whose generated
+  `StorageModel::CacheClassification` is eligible. `DjogiContext::punnu` /
+  `use_punnu`, `QuerySet::cache`, `PortableQuerySet::cache` and both
+  `refresh_into` methods require `CacheEligible` instead of `Cacheable`, so
+  an independent `Cacheable` impl on the same generated type does not
+  change that classification, and because the marker's supertrait is named
+  by no path outside Djogi, `impl CacheEligible` on a generated model does
+  not compile. The classification is macro support: hand-implementing it
+  for a type `#[model]` did not generate is outside the supported surface,
+  and the cache gate does not govern caches application code manages
+  itself. Such a model emits no cache invalidation on `save` / `delete`,
+  gets an inherent `fields()` constructor in place of `Cacheable::fields()`,
+  and rejects `#[model(watermark_field = "...")]` (#515).
+
+- **Outbox payloads come from `EventPayload`.** `#[model(events)]` now
+  implements the new `djogi::outbox::EventPayload` trait for a storage
+  owner with a primary key (a keyless `pk = None` model has no `Model`
+  impl and builds no payload), and
+  `outbox::emit_event` / `emit_save_events_batch` take `T: EventPayload`
+  instead of `T: Model + Serialize`, so single-row and batched events build
+  each payload the same way. The payload of a model without encrypted
+  fields is unchanged. Generated events owners use the generated
+  projection, which omits encrypted columns; generated proxies and models
+  without `events` do not qualify — a hand-written impl for one of them
+  does not compile, and one for an events owner conflicts with the
+  generated impl — and both emitters refuse a proxy or a model without
+  events, as the descriptor of the type they are given describes it,
+  before building a payload. Hand-implementing Djogi's macro-support traits
+  for a type `#[model]` did not generate is outside the supported surface,
+  as is using raw SQL to bypass these checks.
+
+- **Models encrypted at rest format and serialize without plaintext.** A
+  model value holds its encrypted fields decrypted, and the derived `Debug`
+  printed them into logs, panic messages and the `Debug` of returning pairs,
+  `delete_returning` snapshots and loaded relation rows. For a model with a
+  `#[field(protected(codec = "..."))]` field, `#[model]` now implements
+  `Debug` itself, printing encrypted fields as `<redacted>`, and
+  `#[derive(Debug)]` on such a model is a compile error (also behind
+  `cfg_attr`). Serialization is framework-owned: the new
+  `#[model(serialize)]` flag derives `Serialize` through Djogi's serde path
+  with `#[serde(skip_serializing)]` on every encrypted field (container
+  `into`, `remote` and `crate` attributes are rejected beside it), and
+  without the flag such a model may not implement `Serialize` at all — a
+  compile-time check refuses the impl whatever produced it: a
+  `#[derive(Serialize)]` in any spelling (a visible one is also rejected
+  directly), a derive renamed by an import or placed before `#[model]`, or a
+  hand-written impl. `#[model(serialize_insecurely)]` admits a hand-written
+  impl the adopter vouches for. Neither the model nor a value nesting it
+  serializes the plaintext. A model with encrypted fields that derived
+  `Serialize` with its encrypted fields skipped moves to
+  `#[model(serialize)]`. Models without encrypted fields are unaffected
+  (`serialize` derives `Serialize` for them too).
+
+- **Encrypted-at-rest fields get restricted query handles.** For a
+  `#[field(protected(codec = "..."))]` field, the generated `{Model}Fields` and
+  `{Model}SqlFields` accessors return `EncryptedField<M, V>` and
+  `{Model}OuterRef` returns `EncryptedOuterRef<M, V>` instead of the ordinary
+  handles. The stored value is randomized ciphertext, so comparisons, setters,
+  copies, expressions, ordering, grouping, `DISTINCT ON`, aggregates and
+  correlated operands are compile errors; a nullable encrypted field keeps
+  `is_null()` / `is_not_null()`, which now lower to SQL instead of failing
+  portable lowering. `{Model}Filter` exposes a `NullLookup` setter and the
+  generated `{field}_is_null()` / `{field}_is_not_null()` checks for a
+  nullable encrypted field, and no setter for a non-nullable one. Value
+  operations whose names collide with `Iterator` methods (`eq`, `count`, ...)
+  report the encryption restriction instead of "is not an iterator".
+
+- **Failure events record kinds, not payloads.** A failed rollback, an
+  `on_commit` callback error and a cache insert or invalidation failure are
+  traced with the error's variant (and SQLSTATE) or type name only; a
+  panicking `on_commit` callback is recorded without its panic message.
+  The `_insecurely` audit notices and retry diagnostics are unchanged.
+
+- **Errors describe failures structurally.** A server error's `DbError`
+  now formats as its severity, SQLSTATE and the SQLSTATE class's name
+  (`ERROR 23505 (integrity constraint violation)`), and its `Debug` shows
+  the same fields: never the server's message, `DETAIL`, `HINT` or context,
+  and never the constraint, table or column names it reports — a PL/pgSQL
+  `RAISE` can set each of them to any text under any SQLSTATE. A driver
+  error formats the driver's description of the operation and a fixed
+  description of the cause (a type mismatch, an unexpected NULL, an I/O
+  failure's kind, a value that could not be converted), never text an
+  encoder or decoder supplied, type names included. The driver error is no
+  longer exposed as an error source. `message()` and the new accessors
+  `severity()`, `constraint()`, `table()`, `column()` and `detail()` read
+  that text deliberately. `DjogiError::Serde` now carries a `JsonError`
+  (category and position) instead of `serde_json::Error`, whose message
+  can quote the value being serialized. Decode failures name the column
+  and the failure class (a type mismatch, an unexpected NULL, a value that
+  could not be converted) — never the stored value, a type name or a
+  custom decoder's message. The AES codec's `CodecError::Utf8Error`
+  (which owned the decrypted bytes) is replaced by
+  `CodecError::InvalidUtf8 { valid_up_to }`.
+
+- **Driver diagnostics carry no values.** Every parameterized statement
+  passes its parameters to `tokio-postgres` through a wrapper whose `Debug`
+  is `<redacted>` (encoding still runs the parameter's own checked
+  encoder), so the driver's debug-level parameter log — written before a
+  bind's type check, even for a parameter that then fails — shows no value.
+  Pool connections now record a server notice or connection failure as a
+  `djogi::pg` tracing event with its severity and SQLSTATE only, instead of
+  the driver logging the message text. A `time::Duration` expression
+  literal is bound as an interval parameter (`$n::interval`) rather than
+  written into the SQL text.
+
+- **Query `Debug` output carries no values.** `FilterValue`, `Lookup`, the
+  expression IR (literals, full-text and trigram search text, interval
+  lengths, spatial geometry, aggregate separators), `Q::Ilike` / `Q::Regex`
+  patterns, raw SQL fragments, spatial ordering reference points and
+  `qualify` thresholds now format structurally — variant names, columns and
+  shape, with values shown as `..` and lists by length. Every query,
+  update, aggregate and annotation wrapper that formats them is therefore
+  safe to log under both `{:?}` and `{:#?}`.
+
+- **Bulk writes validate before any early return.** Every generated bulk
+  upsert (`bulk_upsert`, `bulk_upsert_insecurely`, and
+  `bulk_upsert_by_descriptor`) runs one shared conflict-target preflight —
+  non-empty, declared columns only (spelled as the storage record spells
+  them), none encrypted — before its empty-`rows` return and before tenant
+  or row-security statements. An encrypted conflict column now fails with
+  `DjogiError::ProtectedOperand` instead of `DjogiError::Validation`, and an
+  empty or unknown conflict target fails even for empty `rows`.
+  `bulk_update` and `bulk_update_insecurely` build and validate their
+  statement — encrypted operands, an explicit `updated_at` assignment and
+  repeated targets — before the empty-`ids` return and before lifting row
+  security.
+
+- **`INSERT ... SELECT` refuses encrypted columns.** Both
+  `InsertSelectStmt` terminals refuse, with `DjogiError::ProtectedOperand`
+  and before any SQL, tenant statement or `none()` short-circuit, a column
+  encrypted at rest used as an insert target, in a copied source projection,
+  in the source filter or ordering, as an `ON CONFLICT` arbiter column or
+  predicate operand, as a `DO UPDATE SET` target or value, or through
+  `EXCLUDED` (null tests excepted). A named arbiter on a table with encrypted
+  columns must be a unique or exclusion constraint the target model
+  declares (`ProtectedOperandError::UnresolvedConstraint` otherwise).
+  `OperandUse` gains `InsertTarget` and `CopySource`.
+
+- **`MERGE` refuses encrypted columns.** `MergeStmt::execute` refuses, with
+  `DjogiError::ProtectedOperand` and before any SQL, tenant statement or
+  `none()` short-circuit, a column encrypted at rest used as an `ON` key, in
+  a branch condition (null tests excepted), as an update or insert target,
+  as a copied source value, or inside an action expression — in every
+  branch, including ones no source row reaches.
+
+- **Set operations and lateral joins validate encrypted columns.** The
+  `SetOpQuerySet` terminals check every arm and the outer ordering, and
+  refuse `UNION`, `INTERSECT` and `EXCEPT` (at any nesting level) over a
+  model that projects a column encrypted at rest — they compare whole rows,
+  and ciphertext cannot be compared; `UNION ALL` stays available. The
+  lateral-join terminals check the outer queryset and the lateral subquery,
+  where a bare name resolves to the inner model before the outer relation.
+  Both run before any SQL, tenant statement or empty-input return.
+  `OperandUse` gains `SetOperation`.
+
+- **Cross-model set operations refuse encrypted arms.** An arm of
+  `union_as` / `union_all_as` / `intersect_as` / `except_as` that projects a
+  column encrypted at rest, or uses one in its filter or ordering, is refused
+  with `DjogiError::ProtectedOperand` before any SQL: the combined rows
+  decode as the target type, so equal arity could carry ciphertext into
+  another type's decoder.
+
+- **`select_related` resolves children of any key type.** The joined-row
+  decoder probed a child's key as `Option<i64>`, so a child keyed by
+  `RanjId` (UUID), `Serial` or a custom key failed the probe and silently
+  decoded as absent in release builds. It now probes `Option<Child::Pk>`:
+  SQL `NULL` is a join miss, and a probe that cannot decode is a decode
+  error rather than a missing child.
+
+- **Visages present encrypted fields explicitly.** Exposing a field
+  encrypted at rest in a visage scope without a per-scope presentation codec
+  is now a compile error (use a masking codec, or `Identity` to reveal the
+  plaintext deliberately); previously the visage cloned the decrypted value
+  into a public, serializable field. Visage querysets now decode such a
+  field's stored ciphertext under the model's storage identity before
+  presenting it — they failed to decode it before — so a queried visage
+  equals the in-memory conversion. The field's `{Visage}Fields` accessor
+  returns the restricted `EncryptedField` handle regardless of codec, visage
+  terminals validate their filter and ordering against encrypted columns,
+  and a visage with an encrypted field prints it as `<redacted>` in `Debug`.
+  Embedding a full model that stores an encrypted column
+  (`expose(scope -> Model)`) is a compile error on the relation field; embed
+  one of its visages instead.
+
+- **Presentation codec errors carry no codec content.**
+  `VisageError::PresentationCodec` now holds a value-free
+  `failure: PresentationFailure` instead of the boxed codec error: a built-in
+  keyed codec's configuration error is kept (`BuiltIn`), and any other
+  codec's error is reduced to its type name (`Codec { error_type }`), since a
+  codec's error can quote the protected value it was presenting. Both the
+  in-memory `TryFrom<&Model>` conversion and visage row decoding map errors
+  this way, through a library function that keeps a codec with an
+  uninhabited error type free of unreachable-code warnings.
+
+- **Whole-row exports refuse encrypted columns.** `as_mvt` / `as_geobuf`
+  terminals validate the queryset and annotation operands and refuse a model
+  that projects a column encrypted at rest — the export would ship its
+  ciphertext — with `DjogiError::ProtectedOperand` before the `none()`
+  short-circuit. `OperandUse` gains `RowExport`.
+
+- **Closure tables validate their key columns.** `materialize_closure` and
+  closure-pair joins refuse a closure key column encrypted at rest — on the
+  closure model or on a registered model of the table an overridden
+  `ClosureModel::table` names — with `DjogiError::ProtectedOperand`.
+  `materialize_closure` now validates its closure model before the
+  empty-`roots` return, so a misconfigured model fails for every input.
+
+- **Filter clauses validate their column.** `FilterClause::from_lookup` (and
+  the hidden parts path the generated filter builders use) panics when the
+  column is not a plain SQL identifier, matching the generated field
+  handles, instead of emitting the string into SQL text unchecked.
+
+- **Update assignments carry their model.** `UpdateAssignment` is now
+  `UpdateAssignment<M>` and `IntoAssignments` is `IntoAssignments<M>`;
+  `QuerySet::update`, `bulk_update` and `bulk_update_insecurely` accept only
+  assignments built from the updated model's own fields. An assignment built
+  from another model's field with a matching column name and value type —
+  for example a plain `Vec<u8>` column writing raw bytes into an encrypted
+  `BYTEA` column — no longer compiles. Code naming the type spells the model:
+  `Vec::<UpdateAssignment<Post>>::new()`.
+
+### Fixed
+
+- **A transaction whose failed statement was handled no longer reports a
+  commit.** PostgreSQL aborts a transaction at its first failed statement
+  and turns the `COMMIT` that ends it into a rollback without an error, so
+  `atomic()`, `atomic_with()` and `DjogiContext::commit` returned success —
+  and ran their on-commit callbacks — after a closure handled a database
+  error and returned `Ok`. The commit now checks the transaction first: an
+  aborted one is rolled back, its callbacks are discarded, and the commit
+  returns the server's `25P02` error. Run a statement that may fail inside
+  a nested `atomic()`. `DjogiContext::commit` also closes its connection
+  instead of returning it to the pool when the commit fails with the
+  session's state unknown or is cancelled. A context built with
+  `DjogiContext::from_connection` needs an open transaction: on a
+  connection with none, `commit` returns `Ok` without having committed
+  anything.
+
+- **Generated code names standard items by full path.** Model descriptors
+  emitted bare `None` / `Some`, `#[derive(DjogiEnum)]` bare `Ok` / `Err`,
+  `#[djogi_test]` a bare `Err`, `#[djogi::main]` a relative `std::` path,
+  and generated filters, joined-row checks, app checks and JSONB schema
+  docs the `matches!`, `assert!`, `concat!` and `stringify!` macros by
+  their bare names. A module that declared or imported an item of the same
+  name — for example by glob-importing an enum with a `None` variant —
+  failed to compile `#[model]`. All of them are now fully qualified. An
+  enum or primary-key type still needs the standard `Box` in scope, since
+  its `ToSql` impl comes from the driver's `to_sql_checked!` macro (#514).
+
+- **`select_related` joins the child's own table.** The `LEFT JOIN` named
+  the table string carried by the relation path while the joined child's
+  columns were classified from the child model's storage, so a path whose
+  string disagreed with its target type was validated against one relation
+  and rendered against another. The join now names the child model's
+  table. A joined terminal also refuses — with `DjogiError::Validation`,
+  before any SQL — a child alias (`rel_<source column>`) longer than the 63
+  bytes PostgreSQL keeps of an identifier, or one spelled like the parent's
+  table, which PostgreSQL could not tell apart.
+
+- **Writes of `#[model(events)]` models commit with their events.** A write
+  ran the mutation, the outbox insert, the notification and its hooks'
+  statements as separate commits on a pool-backed context, and inside a
+  transaction a caller that caught a failure after the mutation — a payload
+  that failed to build, an outbox insert the database rejected, a hook
+  error — could still commit the mutation without its event. Every write
+  method of an events model (`create`, `save`, `delete`,
+  `update_returning_pair`, `delete_returning`, `create_or_find`,
+  `bulk_create`, `bulk_upsert` and their `_insecurely` variants) now runs
+  in
+  a framework-owned transaction on a pool-backed context, or a savepoint
+  inside a transaction, so the write and its events commit together or not
+  at all; inside a transaction a failed write rolls back to its own
+  savepoint and the caller's other writes stay committable. `save`
+  rehydrates the caller's value only after the whole write succeeded, so a
+  failed save keeps its changes and dirty flags for a retry, and on-commit
+  callbacks registered by an events model's hooks run when the write's own
+  transaction commits instead of being dropped on a pool-backed context. A
+  hook that handles a failed statement fails the write with `25P02`; inside
+  an enclosing transaction the write's savepoint cannot be released, so
+  that transaction fails as well (#514).
+
+- **Set-based writes of events models publish or refuse.** A count-only
+  queryset `update(...).execute(ctx)` (and the generated `bulk_update`),
+  a queryset `delete` and `delete_returning` changed rows of an events
+  model without publishing any event. For an events model the update now
+  returns every changed row and publishes one `Save` event per returned
+  image, and both deletes publish one `Delete` event per deleted row's
+  snapshot, each in the event write scope; the count terminals still
+  return the row count. `INSERT ... SELECT`, `MERGE` and
+  `materialize_closure`, which return no row an event could be built from,
+  refuse a target that publishes events with the new
+  `DjogiError::EventWriteUnsupported` before any SQL or empty-source
+  short-circuit (#514).
+
+- **Event policy is the table's storage owner's.** A proxy shares its
+  owner's table and outbox but decided events by its own attributes: a
+  proxy without `events` wrote an events owner's rows without publishing,
+  a proxy with its own `events` built payloads the owner's exclusions did
+  not shape, and set-based statements into a proxy target slipped past the
+  owner's refusal. A proxy can no longer declare `#[model(events)]` or
+  `#[field(outbox = "...")]` (compile errors), and when its storage owner
+  publishes events every write through it — `create`, `create_with_id`,
+  `create_or_find`, `save`, `delete`, `update_returning_pair`,
+  `delete_returning`, the bulk methods and every `_insecurely` variant,
+  queryset `update`, `execute_returning_pairs`, `delete` and
+  `delete_returning` — fails with the new `DjogiError::ProxyEventWrite`
+  before any SQL, hook, tenant statement or empty-input return, while
+  `INSERT ... SELECT`, `MERGE` and `materialize_closure` into it fail with
+  `DjogiError::EventWriteUnsupported` naming the owner. Reads through the
+  proxy are unaffected, and a proxy's cache refresh now reads the delete
+  tombstones its owner publishes into the table's outbox; write through
+  the owner (#514).
+
+- **The `_insecurely` bulk writes publish events.** `bulk_create_insecurely`
+  and `bulk_upsert_insecurely` on an events model wrote no outbox rows at
+  all. They now publish exactly what `bulk_create` and `bulk_upsert` do —
+  one `Create` / `Save` event per returned row — in the same event scope
+  (#514).
+
+- **`create_with_id` returns the stored row on conflict and publishes its
+  event.** A resubmission that hit `ON CONFLICT (id) DO NOTHING` returned
+  the caller's own value with the id filled in, so the returned fields —
+  for an encrypted field, the second caller's plaintext — were never what
+  the database held; and an events model published no event even for the
+  insert. The conflict now returns the stored row, read the way `get`
+  reads it (`DjogiError::NotFound` when the context cannot read it), and
+  an events model publishes one `Create` event for the insert and none for
+  a conflict (#514).
+
+- **Delete events carry the deleted row.** `delete` on an events model
+  published the caller's copy — possibly stale, or for a row that no longer
+  existed — and ignored the affected-row count; `delete_returning`
+  published the caller's copy after `before_delete` mutations, which never
+  reached the database. Both now publish the row their `DELETE … RETURNING`
+  removed, and a `delete` that matches no row publishes nothing (#514).
+
+- Transactional outbox payloads no longer copy encrypted-at-rest fields.
+  The payload of an `#[model(events)]` model was the serialized decoded
+  row, so every `save`, `delete`, `*_returning`, and bulk write of a model
+  with a `#[field(protected(codec = "..."))]` field wrote that field's
+  plaintext into `<table>_outbox` even though the primary table stored
+  ciphertext. Such a model's payload is now projected column by column:
+  each column that is neither encrypted nor `outbox = "ignore"` is
+  serialized on its own under its canonical column name, encrypted columns
+  are never read, and the model's own `Serialize` impl is never called — so
+  serde renames, flattening, or a hand-written impl that aliases, nests,
+  keys, fails with or panics on the decrypted value cannot reach the
+  payload, and the model need not implement `Serialize`. Models without
+  encrypted fields keep their serialized-row payload (#514).
+
+- `Model::create`, `create_with_id`, and `create_or_find` now encrypt
+  `#[field(protected(codec = "..."))]` fields. They bound the plaintext, so
+  inserting a model with an encrypted field failed with
+  `WrongType { postgres: Bytea, rust: String }` — and `get_or_create`,
+  `update_or_create`, and `create_insecurely` inherited the failure — while
+  `save` and the bulk methods already encrypted. Every write and read path now
+  resolves the codec and its `(model, column)` authenticated-data pair through
+  one shared binding. Encrypted columns are also rejected where randomized
+  ciphertext can never match: as a `#[model(idempotency_key = "...")]`
+  (compile error) and as a `bulk_upsert` / `bulk_upsert_insecurely` conflict
+  column (`DjogiError::Validation`) (#514).
+
+- `#[model]` now rejects, at compile time, every role that needs Postgres to
+  compare, order, search, constrain, or compute the stored value of a
+  `#[field(protected(codec = "..."))]` field, because that value is freshly
+  randomized ciphertext. These combinations previously compiled and silently
+  malfunctioned — for example a `unique` constraint that never rejected a
+  duplicate, a `tenant_key` row-level security policy that matched no row, or
+  a `domain` / `max_length` that was silently dropped. Rejected: the field
+  attributes `unique`, `index`, `check`, `domain`, `max_length`, `default`,
+  `generated`, `version`, and `sequence_within`; relation (`ForeignKey` /
+  `OneToOneField`) fields; and the model attributes `tenant_key`,
+  `watermark_field`, `fts` sources, `indexes(...)` key columns,
+  `exclusion(...)` elements, and proxy `default_order` keys and
+  `default_filter` value comparisons (`is_null` / `is_not_null` stay
+  allowed). Each error points at the offending attribute and explains why
+  (#514).
+
+- Encrypted-at-rest columns now authenticate under their table's storage
+  owner, so a proxy and its parent read each other's ciphertext. The codec's
+  identity was the declaring struct's name, so a proxy
+  (`#[model(proxy_for = Parent)]`) and its parent addressed the same bytes
+  under different identities and could not decrypt each other's writes.
+  Every `#[model]` now emits its storage owner (itself, or a proxy chain's
+  root), table, and per-column at-rest classification as compile-time
+  constants, and a proxy fails to compile when its table differs from its
+  parent's or a column it declares is missing on the parent, has a different
+  at-rest codec (for example an encrypted column mapped as plain `Vec<u8>`,
+  which could read ciphertext and write arbitrary bytes), or — when
+  encrypted — different nullability. Ordinary models keep their existing
+  identity, so stored ciphertext is unaffected (#514).
+
+- `Model::descriptor()` returns the model's own descriptor instead of the
+  first registered descriptor with the same type name, and two distinct
+  models registering the same Rust type name are rejected even when they
+  share a table: when a `DjogiPool` is built (new
+  `DjogiError::StorageIdentity`) and when migrations project the registered
+  models. Proxy parents, chains, tables, and at-rest columns are validated at
+  the same points, and so is table ownership: two non-proxy models that map
+  one table are refused (`StorageIdentityError::SharedTable`) whatever their
+  apps and those apps' database targets — generated SQL names tables
+  unqualified and a context reaches every model's table on the database its
+  pool connects to, so apps never partitioned the physical table — and so is
+  a model that maps an events model's `<table>_outbox` table
+  (`StorageIdentityError::OutboxTableCollision`). A project that declared
+  one table name in two apps must rename one table or make one model a
+  proxy. A proxy's parent is recorded as the model its `proxy_for` type
+  resolves to, so an import alias, a type alias or an aliased proxy names
+  the same parent; `proxy_for = Self`, or the proxy's own type name, is
+  refused at the attribute (#514).
+
+- Migration snapshots now record each encrypted column's storage identity
+  (`ColumnSchema::codec_identity`: owning model and column), and the differ
+  refuses — as an unsupported change, before any migration is written — to
+  rename an encrypted column or to change the identity of one, which is what
+  renaming the owning struct does even when no SQL changes. Either would leave
+  every stored value undecryptable — including for a model moved between
+  apps in the same change: a moved table is now diffed column by column
+  against its prior bucket's copy, `renamed_from` resolved, exactly as a
+  table that kept its bucket, so a move combined with a rename of an
+  encrypted column or of its owning model is refused, and the moved
+  table's other column changes reach the migration instead of being
+  skipped while the snapshot recorded them. A primary key change of the
+  moved model reaches it too, and is refused beside the move like any other
+  change composed with a primary key change (#588). A table rename alone is
+  still allowed.
+  Live-migration classification sees the same refusal (`OfflineOnly`).
+  A snapshot written by an earlier release holds no identity and must adopt
+  it explicitly before the next compose (see "Snapshots without recorded
+  encrypted-column identities must adopt them explicitly"); the field is
+  omitted from plaintext columns, so their serialized form is unchanged
+  (#514).
+
+- A model moved to another app and back was diffed against the entry the
+  first move left behind in the old app's snapshot: compose added an applied
+  column again, lost a column's drop, and could miss that the stored values
+  of an encrypted column use another identity. Compose now refuses when both
+  snapshots list the table, describe it differently and the entry of the app
+  it joins does not record the move, and names the outdated file and the
+  entries to replace or delete. It also refuses while the entry of the app
+  the model left records another identity for an encrypted column (#514,
+  #652).
+
+- A `DJOGI_FIELD_CODEC_KEY_*` variable that is set but is not valid Unicode is
+  now reported as a malformed key at startup. It was treated as absent, so a
+  broken highest key left new values encrypted under the next lower one
+  (#514).
+
+- Test support: `djogi::testing::stored_ciphertext_for_test` reads the stored
+  bytes of an encrypted column without decoding them, so tests can
+  authenticate ciphertext under the expected identity without declaring a
+  writable plain-bytes model over the table (#514).
+
+- The compile-time checks on encrypted-at-rest fields now resolve names the
+  way Postgres resolves the SQL they are emitted into. An unquoted reference
+  matches case-insensitively, so a differently cased spelling (`TOKEN`) can no
+  longer slip an encrypted column past them into a `tenant_key`, `fts` source,
+  index key, exclusion operand, or proxy `default_order` / `default_filter`;
+  a double-quoted exclusion operand (`"token"`) matches its exact spelling. A
+  field naming an encrypted column as its `sequence_within` parent is
+  rejected. Index-key and exclusion diagnostics now point at the offending
+  column or element. `default = "NULL"` on a nullable encrypted field and an
+  encrypted covering `include` column of an index are accepted, since
+  neither compares stored values (#514).
+
+- **Security: attribute SQL that only names an encrypted column is a compile
+  error.** A `#[derived]` entry with `sql = "token"` put the ciphertext of an
+  encrypted column into a serializable visage, and its `rust` expression the
+  plaintext, without the presentation codec `expose(...)` requires; a
+  `#[computed]` field with the same SQL compared the ciphertext in a query.
+  Both are refused, as are a `generated` column, a `type_change_using`
+  expression, an index `expr` and an exclusion element that only name such a
+  column. The check reads the columns of the table's storage owner, so a
+  proxy cannot name a column it does not declare either. It matches names as
+  PostgreSQL does and looks through qualifiers, comments, parentheses, casts
+  and whole-row references. Any other expression (`encode(token, 'hex')`,
+  `coalesce(token, <fallback>)`), a `where` predicate and the `rust` expression
+  are not classified and stay the author's responsibility; see "SQL written in
+  attributes" in the encrypted-at-rest guide (#514).
+
+- The check that a `#[derived]` entry does not pass a whole `Jsonb` column
+  through (`E_DJG_VDF_017`) now matches an unquoted name ignoring case, as
+  PostgreSQL does: `sql = "METADATA"` read the column `metadata` and slipped
+  past it.
+
+- Proxy `default_filter` and `default_order` references must name a column
+  the proxy declares, spelled exactly as declared. Both are lowered to SQL at
+  expansion without being compiled, so a typo or an undeclared column
+  previously reached the database unchecked. In `default_order` a
+  raw-identifier field (`r#type`) names the unprefixed column;
+  `default_filter` refuses raw-identifier fields, as before, because its
+  SQL text is not read by operand validation.
+
+- `#[field(sequence_within = "...")]` now requires its parent to be another
+  field of the model whose type is a non-nullable `ForeignKey<T>`, reported at
+  the attribute instead of as a type error in generated code.
+
+- A model whose descriptor cannot be built (an invalid `tree_edge`, index
+  declaration, or `default_filter`) now reports only that diagnostic instead
+  of a cascade of secondary errors from the items that depend on it.
+
+- Code generated by `#[model]` and `#[derive(DjogiEnum)]` now names the `Sync`
+  and `Send` marker traits by full path, so a module that declares its own
+  `Sync` trait (or `Vec` type) no longer breaks the generated parameter
+  slices and error types.
+
+- A byte or array field declared through the standard vector's full path
+  (`std::vec::Vec<u8>`, `::std::vec::Vec<String>`, `alloc::vec::Vec<i64>`,
+  with or without a leading `::` on the element path) now maps to the same
+  column type as `Vec<T>`. A module that shadows `Vec` previously could not
+  declare such fields: the type fell through to the `DjogiSqlType` bound and
+  failed to compile.
+
+- Fields declared with a Rust raw identifier (`r#type`, `r#ref`, …) now use
+  the unprefixed SQL column (`type`, `ref`) on every generated path — except
+  a proxy's `default_filter`, which refuses them. The
+  `INSERT` column lists of `create`, `create_with_id`, `create_or_find`,
+  `bulk_create`, and `bulk_upsert`, the `bulk_upsert` `EXCLUDED` update list
+  and conflict-column allow-list, proxy `default_order` keys, and the
+  `idempotency_key` / `sequence_within` lookups spelled the column with the
+  `r#` prefix, producing invalid SQL or failing to compile. Every column name,
+  bind, and decode is now derived from one validated storage record per field
+  (#518).
+
+- `Tracked<Option<T>>` fields whose value is a narrow integer (`i8`, `u8`,
+  `u16`, `u32`, `u64`) or an encrypted-at-rest `String` now compile and
+  round-trip. Their decoders rebuilt `Option<Tracked<T>>` and their bind paths
+  unwrapped the wrong layer. Each field's `Option` / `Tracked` order is
+  classified once — `T`, `Option<T>`, `Tracked<T>`, `Option<Tracked<T>>`, or
+  `Tracked<Option<T>>` — and every bind, decode, dirty check, and
+  `mark_clean` follows it. Any other nesting (`Option<Option<T>>`,
+  `Tracked<Tracked<T>>`, …) is now a compile error on the field's type.
+
+- `#[model]` now rejects, at compile time, field and table names that the
+  generated SQL could not reference unquoted. Migrations create columns and
+  tables with quoted names while queries name them unquoted, so a field named
+  after a keyword reserved except as a function or type name (`left`,
+  `right`, `join`, `is`, `like`, `natural`, …) compiled but produced invalid
+  `INSERT` / `SELECT` text (and `current_schema` read the session schema
+  instead of the column), and a name containing an uppercase letter created
+  one identifier and queried another. These now fail with a diagnostic on the
+  field identifier or table literal (#525).
+
 ## [0.1.0-alpha.21] - 2026-12-25
 
 ### Breaking
@@ -849,7 +1633,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.21...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.22...HEAD
+[0.1.0-alpha.22]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.22
 [0.1.0-alpha.21]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.21
 [0.1.0-alpha.20]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.20
 [0.1.0-alpha.19]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.19

@@ -98,18 +98,18 @@ pub fn bulk_row_count_mismatch_err(got: usize, want: usize, label: &str) -> Djog
 /// Implementations map the type to its [`PkType`] discriminant, the
 /// Postgres column type, the optional `DEFAULT` clause, and the zero
 /// value the macro-emitted `Default` impl uses for the `id` field.
-/// # Sealing
-/// Sealed via a hidden `PkSealToken` witness — the only paths to a
-/// valid impl are the built-in HeerId / RanjId / Serial impls in
-/// [`builtins`] and the [`djogi::primary_key!`] macro. Hand-rolled
-/// `impl PrimaryKey for …` in downstream crates fail at the
-/// [`__DJOGI_PK_SEAL`](Self::__DJOGI_PK_SEAL) const because the token
-/// type has no public constructor and the public `djogi::primary_key`
-/// path no longer re-exports either the type or its sole instance
-/// macro-emitted code reaches them through
-/// [`crate::__private::pk_seal`] (a doc-hidden path under the
-/// off-limits `__private` namespace). Matches the
-/// [`crate::apps::App`] sealing convention and the `VisageSealed`
+/// # Witness
+/// The supported impls are the built-in HeerId / RanjId / Serial impls
+/// in [`builtins`] and the ones the [`djogi::primary_key!`](crate::primary_key!) macro emits.
+/// The [`__DJOGI_PK_SEAL`](Self::__DJOGI_PK_SEAL) const takes a
+/// `PkSealToken` witness with no public constructor, which the public
+/// `djogi::primary_key` path does not re-export, so an accidental
+/// hand-rolled `impl PrimaryKey for …` does not compile. Macro-emitted
+/// code obtains the witness through [`crate::__private::pk_seal`], a
+/// doc-hidden path under the `__private` namespace that any crate can
+/// name, so the witness is part of code generation rather than a
+/// visibility boundary, and hand use is outside the supported surface.
+/// Matches the [`crate::apps::App`] convention and the `VisageSealed`
 /// convention in [`crate::__private`].
 pub trait PrimaryKey: Sized + 'static {
     /// Hidden seal witness — only macro-emitted and built-in impls

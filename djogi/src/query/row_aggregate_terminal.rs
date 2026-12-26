@@ -105,11 +105,14 @@ pub struct AsGeobufTerminal<T: Model, A: IntoAggregateTuple> {
 fn build_row_aggregate_select<T, A>(
     aqs: &AnnotatedQuerySet<T, A>,
     agg: &RowAggregate<Vec<u8>, BinaryRowAgg>,
-) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError>
+) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
     A: IntoAggregateTuple + crate::query::annotate::PlainAnnotationTuple,
 {
+    // The export reads every projected column, the queryset and the
+    // annotations render below: run the terminals' operand check first.
+    check_row_export(aqs)?;
     // Inner SELECT — row-aggregate-specific variant of the annotated
     // select. `aggregates.check_legality()` and
     // `aggregates.check_no_column_collision(T::COLUMNS)` are intentionally
@@ -117,15 +120,14 @@ where
     // calling this builder so that validation errors surface before SQL
     // emission. These terminals consume qualify via the wrapped
     // AnnotatedQuerySet; `build_spatial_row_select_with_annotations_for_fetch`
-    // (djogi/src/query/sql.rs:1804-1813) emits the same
-    // `SELECT * FROM (…) AS __djogi_q WHERE <alias> …` outer qualify wrap
-    // as `AnnotatedQuerySet::fetch_all`, so a window alias shadowing a
-    // model column must be rejected at the terminal level.
+    // emits the same `SELECT * FROM (…) AS __djogi_q WHERE <alias> …`
+    // outer qualify wrap as `AnnotatedQuerySet::fetch_all`, so a window
+    // alias shadowing a model column is refused by the terminal and again
+    // by that builder.
     let inner = build_spatial_row_select_with_annotations_for_fetch(
         &aqs.qs,
-        |acc| {
-            aqs.aggregates.push_plain_columns(acc);
-        },
+        &aqs.aggregates,
+        |aggregates, acc| aggregates.push_plain_columns(acc),
         aqs.qualify.as_ref(),
     )?;
 
@@ -142,6 +144,33 @@ where
     outer.extend_with(inner);
     outer.push_sql(") AS __djogi_row");
     Ok(outer)
+}
+
+/// Validate a row-shape export against columns encrypted at rest: the
+/// queryset's filter and ordering, every annotation operand, and the
+/// exported row itself. The export encodes every projected model column
+/// into the payload, so a model projecting an encrypted column would ship
+/// its ciphertext; such an export is refused. Both terminals run this
+/// before their `none()` short-circuit and any tenant statement.
+fn check_row_export<T, A>(
+    aqs: &AnnotatedQuerySet<T, A>,
+) -> Result<(), crate::query::ProtectedOperandError>
+where
+    T: Model + FromPgRow,
+    A: IntoAggregateTuple,
+{
+    use crate::query::protected::{OperandUse, check_projection, check_queryset_in};
+    // The inner select renders `FROM <table> AS t`.
+    // The inner select's `ORDER BY` may name an annotation's alias.
+    let scope =
+        crate::query::sql::annotated_scope::<T>().with_outputs(aqs.aggregates.__output_names());
+    check_queryset_in(&scope, &aqs.qs)?;
+    aqs.aggregates.__check_operands(&scope)?;
+    check_projection(
+        T::__djogi_table_storage(),
+        <T as FromPgRow>::COLUMNS,
+        OperandUse::RowExport,
+    )
 }
 
 // ── AsMvtTerminal ────────────────────────────────────────────────────────
@@ -165,6 +194,10 @@ where
     /// `Ok(Vec::new())` to keep terminal behavior ergonomic and avoid
     /// a `WasNull` decode error.
     /// # Errors
+    /// - The model projects a column encrypted at rest, or the queryset or
+    ///   an annotation uses one as an operand —
+    ///   [`crate::DjogiError::ProtectedOperand`], before the `none()`
+    ///   short-circuit.
     /// - The annotation tuple fails its `check_legality()` (e.g. an
     ///   illegal aggregate modifier survived earlier validation).
     /// - A window annotation alias collides with a `T` model column name
@@ -192,6 +225,13 @@ where
     {
         async move {
             let AsMvtTerminal { qs, agg } = self;
+            check_row_export(&qs)?;
+            // The outer `WHERE` names the qualify alias bare over the
+            // model's columns: refuse a colliding alias whatever the input,
+            // before the empty-input return as well.
+            if let Some(condition) = &qs.qualify {
+                condition.check_alias_names_no_column("", T::COLUMNS)?;
+            }
             if qs.qs.is_empty() {
                 return Ok(Vec::new());
             }
@@ -233,7 +273,7 @@ where
 
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
 
-            let acc = build_row_aggregate_select(&qs, &agg).map_err(DjogiError::from)?;
+            let acc = build_row_aggregate_select(&qs, &agg)?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
@@ -265,6 +305,10 @@ where
     /// `Ok(Vec::new())` to keep terminal behavior ergonomic and avoid
     /// a `WasNull` decode error.
     /// # Errors
+    /// - The model projects a column encrypted at rest, or the queryset or
+    ///   an annotation uses one as an operand —
+    ///   [`crate::DjogiError::ProtectedOperand`], before the `none()`
+    ///   short-circuit.
     /// - The annotation tuple fails its `check_legality()` (e.g. an
     ///   illegal aggregate modifier survived earlier validation).
     /// - A window annotation alias collides with a `T` model column name
@@ -293,6 +337,12 @@ where
     {
         async move {
             let AsGeobufTerminal { qs, agg } = self;
+            check_row_export(&qs)?;
+            // As in AsMvtTerminal::fetch_one: the qualify alias is checked
+            // before the empty-input return.
+            if let Some(condition) = &qs.qualify {
+                condition.check_alias_names_no_column("", T::COLUMNS)?;
+            }
             if qs.qs.is_empty() {
                 return Ok(Vec::new());
             }
@@ -321,7 +371,7 @@ where
 
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
 
-            let acc = build_row_aggregate_select(&qs, &agg).map_err(DjogiError::from)?;
+            let acc = build_row_aggregate_select(&qs, &agg)?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let row = ctx.query_one(&sql, &params).await?;
@@ -507,6 +557,13 @@ impl crate::query::annotate::sealed::Sealed for EmptyAnnotation {}
 
 impl IntoAggregateTuple for EmptyAnnotation {
     type Decoded = ();
+
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        Ok(())
+    }
 
     fn push_columns(&self, _acc: &mut SqlAccumulator) {
         // No-op — the empty annotation contributes no columns. The
@@ -1043,5 +1100,69 @@ mod tests {
             "AsGeobufTerminal::fetch_one must reject uppercase alias 'GEOM' that case-folds to \
              column 'geom', got: {result:?}"
         );
+    }
+
+    mod encrypted {
+        //! Whole-row exports cannot carry encrypted columns.
+        use super::super::*;
+        use crate::query::ProtectedOperandError;
+        use crate::query::field::FieldRef;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        fn refused(result: Result<(), ProtectedOperandError>, column: &str, usage: OperandUse) {
+            match result {
+                Err(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                }) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn exports_refuse_encrypted_projections_and_operands() {
+            // Even a `none()` queryset is validated: the terminals check
+            // before their short-circuit.
+            let mvt = QuerySet::<Vault>::new().none().as_mvt("layer");
+            refused(check_row_export(&mvt.qs), "token", OperandUse::RowExport);
+            let geobuf = QuerySet::<Vault>::new().as_geobuf("geom");
+            refused(check_row_export(&geobuf.qs), "token", OperandUse::RowExport);
+            // A model without encrypted columns exports.
+            let plain = QuerySet::<Entry>::new()
+                .filter(|_| FieldRef::<Entry, String>::new("note").eq("x".to_string()))
+                .as_mvt("layer");
+            assert_eq!(check_row_export(&plain.qs), Ok(()));
+        }
+
+        /// The builder runs the export's check before rendering, whichever
+        /// caller reached it: an export reads every projected column.
+        #[test]
+        fn the_export_builder_checks_what_it_exports() {
+            let refused_by_builder = |qs: &AnnotatedQuerySet<Vault, EmptyAnnotation>, agg| {
+                match build_row_aggregate_select(qs, agg).map(|_| ()) {
+                    Err(crate::DjogiError::ProtectedOperand(err)) => {
+                        refused(Err(err), "token", OperandUse::RowExport)
+                    }
+                    other => panic!("expected `token` refused as a row export, got {other:?}"),
+                }
+            };
+            let mvt = QuerySet::<Vault>::new().as_mvt("layer");
+            refused_by_builder(&mvt.qs, &mvt.agg);
+            let geobuf = QuerySet::<Vault>::new().as_geobuf("geom");
+            refused_by_builder(&geobuf.qs, &geobuf.agg);
+            let plain = QuerySet::<Entry>::new().as_mvt("layer");
+            let sql = build_row_aggregate_select(&plain.qs, &plain.agg)
+                .expect("a plain projection exports")
+                .into_parts()
+                .0;
+            assert!(sql.contains("FROM entries AS t) AS __djogi_row"), "{sql}");
+        }
     }
 }

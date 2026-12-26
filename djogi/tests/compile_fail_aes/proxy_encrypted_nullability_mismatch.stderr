@@ -1,0 +1,9 @@
+error[E0080]: evaluation panicked: proxy model `RecoveryView` declares encrypted column `code` as non-nullable, but its parent `Recovery` declares it nullable; an encrypted column must have the same nullability on a proxy as on its parent
+  --> $DIR/proxy_encrypted_nullability_mismatch.rs:25:9
+   |
+25 |     pub code: String,
+   |         ^^^^ evaluation of `_` failed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0080`.

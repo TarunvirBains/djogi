@@ -46,6 +46,61 @@ pub(crate) struct SpatialJoinSpec {
     /// Primary key column name on `R` (e.g. `"id"`). Becomes the GROUP BY
     /// target and the first SELECT column.
     pub(crate) r_pk_col: &'static str,
+    /// Storage of the region model `R`, for operand validation of its
+    /// columns.
+    pub(crate) r_storage: crate::storage_identity::TableStorage,
+}
+
+/// The alias a spatial grouping gives the grouped model's table
+/// (`FROM <table> AS t`).
+pub(crate) const DATA_ALIAS: &str = "t";
+
+/// The alias a region join gives the region table (`LEFT JOIN <region> AS
+/// r`).
+pub(crate) const REGION_ALIAS: &str = "r";
+
+/// The column DBSCAN clustering materialises in its inner query
+/// (`ST_ClusterDBSCAN(...) OVER () AS cluster_id`), which the outer grouped
+/// clauses read and group by.
+pub(crate) const CLUSTER_ID_COLUMN: &str = "cluster_id";
+
+impl SpatialJoinSpec {
+    /// The operand scope the grouped query's filter on `T` renders into
+    /// under this region join: the data table under [`DATA_ALIAS`], whose
+    /// column names the statement qualifies with that alias, and the region
+    /// table under [`REGION_ALIAS`] — the aliases
+    /// `build_spatial_join_grouped_select` gives them, which hide both
+    /// table names. A bare outer reference to a column only the region
+    /// declares resolves there; one both declare is ambiguous. The grouped
+    /// terminal validates the filter in this scope and the builder renders
+    /// the `WHERE` from it.
+    pub(crate) fn filter_scope<T: crate::model::Model>(
+        &self,
+    ) -> crate::query::protected::OperandScope {
+        use crate::query::protected::{FieldNames, OperandScope, Relation};
+        OperandScope::new(
+            T::__djogi_table_storage(),
+            vec![
+                Relation::model_as::<T>(DATA_ALIAS),
+                Relation::table_as(REGION_ALIAS, self.r_storage),
+            ],
+            FieldNames::Qualified(DATA_ALIAS),
+        )
+    }
+
+    /// Validate the region model's geometry and key columns against its
+    /// encrypted columns.
+    pub(crate) fn check_region_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        let scope = crate::query::protected::OperandScope::root(self.r_storage);
+        for column in [self.r_geo_col, self.r_pk_col] {
+            crate::query::protected::check_column(
+                &scope,
+                column,
+                crate::query::OperandUse::Grouping,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 // ── RegionKey<R> ─────────────────────────────────────────────────────────────
@@ -303,6 +358,16 @@ impl<R: Model> IntoGroupKeyTuple for RegionKey<R>
 where
     R::Pk: for<'a> postgres_types::FromSql<'a> + Send + Unpin + 'static,
 {
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        // The key is computed from the grouped query's spatial source
+        // column, which the grouped terminal checks; it names no other
+        // model column.
+        Ok(())
+    }
+
     type Decoded = RegionKey<R>;
 
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
@@ -322,6 +387,10 @@ where
         acc.push_sql(" AS rk0");
     }
 
+    fn __computed_outputs(&self) -> &'static [&'static str] {
+        &["rk0"]
+    }
+
     fn decode_tuple(row: &tokio_postgres::Row) -> Result<Self::Decoded, tokio_postgres::Error> {
         let region_pk: Option<R::Pk> = row.try_get::<_, Option<R::Pk>>(0)?;
         Ok(RegionKey {
@@ -339,10 +408,20 @@ where
 impl sealed::Sealed for ClusterId {}
 
 impl IntoGroupKeyTuple for ClusterId {
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        // The key is computed from the grouped query's spatial source
+        // column, which the grouped terminal checks; it names no other
+        // model column.
+        Ok(())
+    }
+
     type Decoded = ClusterId;
 
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
-        acc.push_sql("cluster_id");
+        acc.push_sql(CLUSTER_ID_COLUMN);
     }
 
     fn push_select_columns(&self, _acc: &mut SqlAccumulator) {
@@ -365,7 +444,10 @@ impl IntoGroupKeyTuple for ClusterId {
     }
 }
 
-// GeohashKey: column 0 is the `geohash` alias emitted by `ST_GeoHash(...)`.
+// GeohashKey: column 0 is the `geohash` alias emitted by `ST_GeoHash(...)`,
+// which the statement groups by its ordinal: `GROUP BY` binds a bare name
+// to an input column before an output alias, so a table with its own
+// `geohash` column would otherwise group by that column.
 // Decode as `Option<String>` because `ST_GeoHash(NULL::geometry, _)` returns
 // NULL — non-nullable geography columns never produce `None`; nullable
 // (`Option<G>`) ones bucket NULLs into `GeohashKey(None)`.
@@ -373,10 +455,20 @@ impl IntoGroupKeyTuple for ClusterId {
 impl sealed::Sealed for GeohashKey {}
 
 impl IntoGroupKeyTuple for GeohashKey {
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        // The key is computed from the grouped query's spatial source
+        // column, which the grouped terminal checks; it names no other
+        // model column.
+        Ok(())
+    }
+
     type Decoded = GeohashKey;
 
     fn push_group_by_columns(&self, acc: &mut SqlAccumulator) {
-        acc.push_sql("geohash");
+        acc.push_sql("1");
     }
 
     fn push_select_columns(&self, _acc: &mut SqlAccumulator) {
@@ -391,6 +483,10 @@ impl IntoGroupKeyTuple for GeohashKey {
     fn decode_tuple(row: &tokio_postgres::Row) -> Result<Self::Decoded, tokio_postgres::Error> {
         let hash: Option<String> = row.try_get::<_, Option<String>>(0)?;
         Ok(GeohashKey(hash))
+    }
+
+    fn __computed_outputs(&self) -> &'static [&'static str] {
+        &["geohash"]
     }
 }
 
@@ -499,6 +595,7 @@ mod tests {
             r_table: "regions",
             r_geo_col: "boundary",
             r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::new("Region", "regions", &[]),
         };
         assert_eq!(spec.t_geo_col, "location");
         assert_eq!(spec.r_table, "regions");
@@ -599,10 +696,12 @@ mod tests {
     }
 
     #[test]
-    fn geohash_key_push_group_by_emits_alias() {
+    fn geohash_key_groups_by_its_output_ordinal() {
+        // The cell is the first output column; a bare `geohash` would name
+        // an input column of that name first.
         let key = GeohashKey(None);
         let mut acc = SqlAccumulator::new("");
         key.push_group_by_columns(&mut acc);
-        assert_eq!(acc.sql(), "geohash");
+        assert_eq!(acc.sql(), "1");
     }
 }

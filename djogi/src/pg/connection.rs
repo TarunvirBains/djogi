@@ -35,6 +35,68 @@ use deadpool_postgres::Object;
 use postgres_types::ToSql;
 use tokio_postgres::{Row, Statement};
 
+/// A bind parameter whose `Debug` is value-free; encoding forwards to the
+/// wrapped parameter.
+///
+/// `tokio-postgres` formats every parameter with `Debug` when `log` debug
+/// output is enabled, before encoding — so a value that then fails its
+/// type check is logged as well. Every parameterized statement Djogi runs
+/// passes its parameters through this wrapper, keeping bound values out of
+/// driver logs. Encoding stays checked: [`ToSql::to_sql_checked`] forwards
+/// to the wrapped value's own checked encoder, which rejects a mismatched
+/// column type exactly as before.
+struct RedactedParam<'a>(&'a (dyn ToSql + Sync));
+
+impl std::fmt::Debug for RedactedParam<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl ToSql for RedactedParam<'_> {
+    /// The unchecked encoder cannot be called through a trait object, so
+    /// this forwards to the wrapped value's checked encoder — never less
+    /// strict than the unchecked path.
+    fn to_sql(
+        &self,
+        ty: &postgres_types::Type,
+        out: &mut bytes::BytesMut,
+    ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        self.0.to_sql_checked(ty, out)
+    }
+
+    /// Accepts every type: the type check happens in
+    /// [`to_sql_checked`](Self::to_sql_checked), which forwards to the
+    /// wrapped value.
+    fn accepts(_ty: &postgres_types::Type) -> bool {
+        true
+    }
+
+    fn to_sql_checked(
+        &self,
+        ty: &postgres_types::Type,
+        out: &mut bytes::BytesMut,
+    ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        self.0.to_sql_checked(ty, out)
+    }
+
+    fn encode_format(&self, ty: &postgres_types::Type) -> postgres_types::Format {
+        self.0.encode_format(ty)
+    }
+}
+
+/// Wrap each parameter in [`RedactedParam`].
+fn redacted<'p>(params: &'p [&'p (dyn ToSql + Sync)]) -> Vec<RedactedParam<'p>> {
+    params.iter().map(|param| RedactedParam(*param)).collect()
+}
+
+fn as_refs<'p>(params: &'p [RedactedParam<'p>]) -> Vec<&'p (dyn ToSql + Sync)> {
+    params
+        .iter()
+        .map(|param| param as &(dyn ToSql + Sync))
+        .collect()
+}
+
 /// A checked-out Postgres connection from the pool, with a per-connection
 /// statement cache.
 /// The cache is owned by the underlying `deadpool_postgres::ClientWrapper`, not
@@ -129,8 +191,9 @@ impl PgConnection {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, DjogiError> {
         let stmt = self.prepare_cached(sql).await?;
+        let params = redacted(params);
         self.obj_mut()
-            .query(&stmt, params)
+            .query(&stmt, &as_refs(&params))
             .await
             .map_err(pg_err_to_djogi)
     }
@@ -142,8 +205,9 @@ impl PgConnection {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, DjogiError> {
         let stmt = self.prepare_cached(sql).await?;
+        let params = redacted(params);
         self.obj_mut()
-            .query_opt(&stmt, params)
+            .query_opt(&stmt, &as_refs(&params))
             .await
             .map_err(pg_err_to_djogi)
     }
@@ -156,8 +220,9 @@ impl PgConnection {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Row, DjogiError> {
         let stmt = self.prepare_cached(sql).await?;
+        let params = redacted(params);
         self.obj_mut()
-            .query_one(&stmt, params)
+            .query_one(&stmt, &as_refs(&params))
             .await
             .map_err(pg_err_to_djogi)
     }
@@ -170,8 +235,9 @@ impl PgConnection {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, DjogiError> {
         let stmt = self.prepare_cached(sql).await?;
+        let params = redacted(params);
         self.obj_mut()
-            .execute(&stmt, params)
+            .execute(&stmt, &as_refs(&params))
             .await
             .map_err(pg_err_to_djogi)
     }

@@ -1,0 +1,7 @@
+error: field `seq` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be a `sequence_within` sequence number: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. Sequence numbers are allocated and ordered in SQL.
+  --> $DIR/encrypted_field_sequence_within.rs:17:13
+   |
+17 |     #[field(sequence_within = "parent", protected(
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error

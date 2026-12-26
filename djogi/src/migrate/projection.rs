@@ -205,6 +205,14 @@ pub enum ProjectionError {
     /// carried error value enumerates every offending pair so adopters
     /// can fix the whole registry in one round.
     RelationAccessorCollisions(crate::relation::registry::RelationRegistryError),
+    /// The registered models disagree about storage identity: two non-proxy
+    /// models map one table (in any apps), a model maps an events model's
+    /// outbox table, a proxy's parent is unknown or its chain loops, or a
+    /// proxy's table or declared columns do not match its storage owner. Surfaced before any
+    /// per-bucket projection so an encrypted column's identity is never
+    /// projected from an inconsistent registry. See
+    /// [`crate::storage_identity::validate_storage_registry`].
+    StorageIdentity(crate::storage_identity::StorageIdentityError),
 }
 
 impl std::fmt::Display for ProjectionError {
@@ -313,6 +321,7 @@ impl std::fmt::Display for ProjectionError {
                  rather than at a downstream `ambiguous method call` site:\n\
                  {inner}"
             ),
+            ProjectionError::StorageIdentity(inner) => write!(f, "{inner}"),
         }
     }
 }
@@ -491,27 +500,27 @@ where
     }
 
     // First pass — duplicate type_name detection across the entire
-    // inventory. Reject before doing per-bucket work.
-    // Idempotent reinsert (same type_name → same table) is silently
-    // accepted; only disagreement raises.
+    // inventory. Reject before doing per-bucket work. The type name is the
+    // owner half of every encrypted column's identity and the key FK
+    // targets resolve through, so two *distinct* descriptors may not share
+    // it — even on the same table. (The same descriptor passed twice is not
+    // a naming conflict; it is still rejected per bucket as a duplicate
+    // table.)
     let mut type_to_table: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut type_to_descriptor: BTreeMap<&str, &ModelDescriptor> = BTreeMap::new();
     for m in &models {
-        insert_unique(
-            &mut type_to_table,
-            m.type_name,
-            m.table_name,
-            |prev_table, new_table| {
-                if prev_table == new_table {
-                    Ok(())
-                } else {
-                    Err(ProjectionError::DuplicateModelTypeName {
-                        type_name: m.type_name.to_string(),
-                        first_table: (*prev_table).to_string(),
-                        second_table: (*new_table).to_string(),
-                    })
-                }
-            },
-        )?;
+        if let Some(prev) = type_to_descriptor.get(m.type_name) {
+            if std::ptr::eq(*prev, *m) {
+                continue;
+            }
+            return Err(ProjectionError::DuplicateModelTypeName {
+                type_name: m.type_name.to_string(),
+                first_table: prev.table_name.to_string(),
+                second_table: m.table_name.to_string(),
+            });
+        }
+        type_to_descriptor.insert(m.type_name, m);
+        type_to_table.insert(m.type_name, m.table_name);
     }
 
     // Second pass — group models by bucket and build the
@@ -628,6 +637,13 @@ where
             }
         }
     }
+
+    // Proxy storage identity — every proxy's parent resolves, its chain
+    // terminates, and its table and declared columns agree with its storage
+    // owner's. Runs after the FK pass so an FK through an unregistered
+    // proxy parent keeps its relation-specific diagnostic.
+    crate::storage_identity::validate_storage_registry(models.iter().copied())
+        .map_err(ProjectionError::StorageIdentity)?;
 
     // Ensure every registered app has a bucket — even if it has no
     // models. the filesystem layout (`migrations/<db>/<app>/`)
@@ -962,6 +978,7 @@ fn project_fts_column(fts: &FtsDescriptor) -> ColumnSchema {
     ColumnSchema {
         check: None,
         codec: None,
+        codec_identity: None,
         // Djogi#217) — FTS tsvector columns are
         // framework-synthesised; no adopter `#[field(comment)]` flows.
         comment: None,
@@ -1038,11 +1055,18 @@ fn project_outbox_table(
                 .with_check("action IN ('create', 'save', 'delete')"),
             outbox_column("payload", "JSONB", None),
             outbox_column("created_at", "TIMESTAMPTZ", Some("now()")),
-            outbox_column("state", "TEXT", Some("'pending'"))
-                .with_check("state IN ('pending', 'processing', 'published', 'failed')"),
+            outbox_column("state", "TEXT", Some("'pending'")).with_check(
+                "state IN ('pending', 'processing', 'published', 'failed', 'quarantined')",
+            ),
             outbox_column("leased_until", "TIMESTAMPTZ", None).nullable(),
             outbox_column("retry_count", "INTEGER", Some("0")),
             outbox_column("failed_reason", "TEXT", None).nullable(),
+            // The payload version framework writers stamp. The default
+            // marks a row no current writer produced — every row that
+            // predates the column, and any an older writer inserts — as
+            // unverified, which the outbox worker quarantines instead of
+            // publishing.
+            outbox_column("payload_version", "SMALLINT", Some("0")),
         ],
         exclusion_constraints: Vec::new(),
         fts: None,
@@ -1116,6 +1140,7 @@ fn outbox_column(name: &str, sql_type: &str, default_sql: Option<&str>) -> Colum
     ColumnSchema {
         check: None,
         codec: None,
+        codec_identity: None,
         // Djogi#217) — framework-synthesised
         // outbox columns carry no adopter `#[field(comment)]`; the
         // attribute applies to user-declared fields only.
@@ -2111,6 +2136,16 @@ fn project_column(
             .as_ref()
             .and_then(|p| p.codec)
             .map(|s| s.to_string()),
+        // The identity the codec authenticates this column's ciphertext
+        // under. Only non-proxy models are projected, so `parent` is the
+        // table's storage owner — the same owner every proxy over the table
+        // encodes with.
+        codec_identity: f.protected.as_ref().and_then(|p| p.codec).map(|_| {
+            crate::migrate::schema::CodecIdentitySchema {
+                owner: parent.type_name.to_string(),
+                column: f.name.to_string(),
+            }
+        }),
         // Djogi#217) — copy adopter
         // `#[field(comment = "…")]` from descriptor verbatim. The
         // composer owns single-quote escaping at SQL-emission time.
@@ -2768,6 +2803,37 @@ mod tests {
     }
 
     #[test]
+    fn distinct_models_sharing_a_type_name_error_even_on_one_table() {
+        // The type name is the owner half of an encrypted column's identity,
+        // so two distinct descriptors may not share it — a proxy-shaped
+        // second registration on the same table included.
+        let a = synth_model("widgets", "Widget");
+        let b = ModelDescriptor {
+            proxy_for: Some("Gadget"),
+            ..synth_model("widgets", "Widget")
+        };
+        let err = project_from_iters(
+            [&a, &b],
+            std::iter::empty::<&EnumDescriptor>(),
+            std::iter::empty::<&AppDescriptor>(),
+            "2026-04-25T00:00:00Z".to_string(),
+        )
+        .expect_err("must reject");
+        match err {
+            ProjectionError::DuplicateModelTypeName {
+                type_name,
+                first_table,
+                second_table,
+            } => {
+                assert_eq!(type_name, "Widget");
+                assert_eq!(first_table, "widgets");
+                assert_eq!(second_table, "widgets");
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+    }
+
+    #[test]
     fn duplicate_table_in_bucket_errors() {
         let a = synth_model("widgets", "WidgetA");
         let b = synth_model("widgets", "WidgetB");
@@ -2778,43 +2844,59 @@ mod tests {
             "2026-04-25T00:00:00Z".to_string(),
         )
         .expect_err("must reject");
+        // The registry-wide storage check refuses a second owner of one
+        // table before any bucket is projected.
         match err {
-            ProjectionError::DuplicateTableInBucket { table, .. } => {
-                assert_eq!(table, "widgets");
+            ProjectionError::StorageIdentity(
+                crate::storage_identity::StorageIdentityError::SharedTable {
+                    table,
+                    first,
+                    second,
+                },
+            ) => {
+                assert_eq!((table, first, second), ("widgets", "WidgetA", "WidgetB"));
             }
             other => panic!("wrong variant: {other:?}"),
         }
     }
 
     #[test]
-    fn same_table_name_in_different_buckets_is_fine() {
-        let billing = synth_app("billing", "main");
-        let users = synth_app("users", "main");
-        let m_billing = ModelDescriptor {
-            app: Some("billing"),
-            ..synth_model("settings", "BillingSettings")
-        };
-        let m_users = ModelDescriptor {
-            app: Some("users"),
-            ..synth_model("settings", "UserSettings")
-        };
-        let buckets = project_from_iters(
-            [&m_billing, &m_users],
-            [],
-            [&billing, &users],
-            "2026-04-25T00:00:00Z".to_string(),
-        )
-        .expect("ok — distinct buckets so `settings` is unique within each");
-        let bk_billing = BucketKey {
-            database: "main".to_string(),
-            app: "billing".to_string(),
-        };
-        let bk_users = BucketKey {
-            database: "main".to_string(),
-            app: "users".to_string(),
-        };
-        assert!(buckets[&bk_billing].models.contains_key("settings"));
-        assert!(buckets[&bk_users].models.contains_key("settings"));
+    fn same_table_name_in_different_buckets_is_refused() {
+        // Apps do not namespace tables: both buckets would create and query
+        // one unqualified `settings` table — whatever the apps' database
+        // targets, since a context reaches every model's table on the
+        // database its pool connects to.
+        for users_database in ["main", "crud_log"] {
+            let billing = synth_app("billing", "main");
+            let users = synth_app("users", users_database);
+            let m_billing = ModelDescriptor {
+                app: Some("billing"),
+                ..synth_model("settings", "BillingSettings")
+            };
+            let m_users = ModelDescriptor {
+                app: Some("users"),
+                ..synth_model("settings", "UserSettings")
+            };
+            let err = project_from_iters(
+                [&m_billing, &m_users],
+                [],
+                [&billing, &users],
+                "2026-04-25T00:00:00Z".to_string(),
+            )
+            .expect_err("two owners of one physical table");
+            assert!(
+                matches!(
+                    err,
+                    ProjectionError::StorageIdentity(
+                        crate::storage_identity::StorageIdentityError::SharedTable {
+                            table: "settings",
+                            ..
+                        }
+                    )
+                ),
+                "{users_database}: {err:?}"
+            );
+        }
     }
 
     #[test]
@@ -3222,7 +3304,7 @@ mod tests {
         assert_eq!(outbox.columns[5].default_sql.as_deref(), Some("'pending'"));
         assert_eq!(
             outbox.columns[5].check.as_deref(),
-            Some("state IN ('pending', 'processing', 'published', 'failed')"),
+            Some("state IN ('pending', 'processing', 'published', 'failed', 'quarantined')"),
         );
         assert_eq!(outbox.columns[6].name, "leased_until");
         assert!(outbox.columns[6].nullable);
@@ -3230,6 +3312,10 @@ mod tests {
         assert_eq!(outbox.columns[7].default_sql.as_deref(), Some("0"));
         assert_eq!(outbox.columns[8].name, "failed_reason");
         assert!(outbox.columns[8].nullable);
+        assert_eq!(outbox.columns[9].name, "payload_version");
+        assert_eq!(outbox.columns[9].sql_type, "SMALLINT");
+        assert!(!outbox.columns[9].nullable);
+        assert_eq!(outbox.columns[9].default_sql.as_deref(), Some("0"));
 
         assert_eq!(global.indexes.len(), 1);
         let idx = &global.indexes[0];

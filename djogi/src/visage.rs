@@ -11,11 +11,11 @@
 //!   Tier-2 predicate rendering) can read the projection shape
 //!   and reach the source-model table via
 //!   `<V::Model as Model>::table_name()` — through a single bound.
-//!   Sealed against arbitrary downstream impls via the metadata
-//!   seal `private::Sealed` (re-exported as
-//!   `::djogi::__private::DjogiVisageSealed` for macro emission);
-//!   see the trait's own rustdoc for the convention-boundary
-//!   discussion.
+//!   Its metadata supertrait `private::Sealed` (re-exported as
+//!   `::djogi::__private::DjogiVisageSealed` for macro emission) keeps
+//!   an accidental downstream impl from compiling; hand-implementing it
+//!   is outside the supported surface — see the trait's own rustdoc for
+//!   the convention boundary.
 //! - [`projection::ProjectionEntry`] — sealed `__private` enum
 //!   discriminating column entries from derived-expression entries
 //!   inside `PROJECTIONS`. The `pub` visibility is mandated by the
@@ -315,8 +315,8 @@ pub trait DjogiVisage:
     const PROJECTION_LIST: &'static str;
 }
 
-/// Closed-world metadata seal for [`DjogiVisage`].
-/// Crate-private — adopter code cannot name
+/// Metadata marker for [`DjogiVisage`].
+/// Crate-private module — adopter code cannot name
 /// `crate::visage::private::Sealed` directly. The single externally
 /// reachable path is `::djogi::__private::DjogiVisageSealed`
 /// (re-exported through the `#[doc(hidden)] __private` convention
@@ -332,16 +332,16 @@ pub trait DjogiVisage:
 /// pairing seal underneath `DjogiVisageOf<M>`): the pairing seal
 /// carries a reflexive `impl<M: Model> Sealed<M> for M` blanket so
 /// models satisfy "a visage of themselves" trivially. **This seal
-/// has no reflexive blanket** — only `#[model]`-emitted
-/// `impl DjogiVisageSealed for {Visage}` blocks satisfy it, which
-/// closes the convention-level gate against downstream code writing
-/// `impl DjogiVisage for MyModel { type Model = Self; ... }` to
-/// fabricate a visage that never went through the macro's emission
-/// path.
+/// has no reflexive blanket** — the supported impls are the
+/// `#[model]`-emitted `impl DjogiVisageSealed for {Visage}` blocks, so
+/// an accidental `impl DjogiVisage for MyModel { type Model = Self; ... }`
+/// does not compile. Implementing the re-exported marker by hand to
+/// present a visage the macro never emitted is outside the supported
+/// surface.
 pub(crate) mod private {
-    /// Closed-world metadata seal — only `#[model]`-emitted code
-    /// (routed through `::djogi::__private::DjogiVisageSealed`)
-    /// satisfies this trait. The module is `pub(crate)` so the
+    /// Metadata marker — `#[model]`-emitted code implements it through
+    /// `::djogi::__private::DjogiVisageSealed`, and hand use of that path
+    /// is outside the supported surface. The module is `pub(crate)` so the
     /// `__private` re-export can resolve from the crate root, but
     /// downstream code cannot name `djogi::visage::private` from
     /// outside the crate — the single externally reachable path
@@ -508,19 +508,22 @@ pub enum VisageError {
     /// A presentation codec failed while projecting a protected field
     /// during visage construction.
     /// This variant is emitted when a `TryPresentationCodec` implementation
-    /// returns an error for a specific `(model, field, scope)` triple.
-    /// The `codec` field names the Rust type path of the failing codec so
-    /// operators can identify which presentation declaration needs attention
-    /// (e.g. a missing HMAC key that was not caught at startup validation
-    /// because `validate_startup_inventory` was not called).
-    /// # Note on `source`
-    /// The inner error is boxed as `dyn Error + Send + Sync` because codec
-    /// error types vary. The original error type is preserved via
-    /// `#[source]` for `.source()` chaining and for `std::error::Error`
-    /// downcast.
+    /// returns an error for a specific `(model, field, scope)` triple —
+    /// from the in-memory `TryFrom<&Model>` conversion and from a visage
+    /// queryset's row decoding alike. The `codec` field names the Rust type
+    /// path of the failing codec so operators can identify which
+    /// presentation declaration needs attention (e.g. a missing HMAC key
+    /// that was not caught at startup validation because
+    /// `validate_startup_inventory` was not called).
+    /// # Why the codec's error is not kept
+    /// A codec runs on the protected value itself, so its error message or
+    /// source chain can quote that value. The error is therefore reduced to
+    /// a [`PresentationFailure`] at the presentation boundary: a built-in
+    /// codec's documented, value-free error is kept; any other codec's
+    /// error is identified by its type name and then dropped.
     #[error(
         "visage of {model}.{field} for scope `{scope}` failed: \
-         codec `{codec}` presentation error"
+         codec `{codec}` presentation error: {failure}"
     )]
     PresentationCodec {
         /// Rust type name of the owning model (e.g. `"User"`).
@@ -532,10 +535,82 @@ pub enum VisageError {
         /// Rust type-path string of the codec (e.g.
         /// `"djogi::presentation::builtins::HmacSha256HexString"`).
         codec: &'static str,
-        /// The underlying error returned by the codec.
+        /// What the codec reported, without its content.
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+        failure: PresentationFailure,
     },
+}
+
+/// What a fallible presentation codec reported, without its content.
+///
+/// Carried by [`VisageError::PresentationCodec`]. A codec's own error type
+/// can hold — and print — the protected value it was presenting, so only
+/// value-free facts survive the presentation boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PresentationFailure {
+    /// A built-in keyed codec's error, which names configuration (the key's
+    /// environment variable), never a field value.
+    BuiltIn(crate::presentation::BuiltInPresentationError),
+    /// Another codec's error, identified by its Rust type name only.
+    #[non_exhaustive]
+    Codec {
+        /// `std::any::type_name` of the codec's error type.
+        error_type: &'static str,
+    },
+}
+
+impl std::fmt::Display for PresentationFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BuiltIn(error) => std::fmt::Display::fmt(error, f),
+            Self::Codec { error_type } => {
+                write!(f, "the codec returned an error of type `{error_type}`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PresentationFailure {}
+
+impl VisageError {
+    /// Map a fallible presentation codec's error into
+    /// [`VisageError::PresentationCodec`], keeping only a
+    /// [`PresentationFailure`] and dropping the error itself.
+    ///
+    /// Macro-support: generated visage conversions and row decoders pass
+    /// the returned function to `Result::map_err`, so no generated closure
+    /// consumes a codec error by value — a codec whose error type is
+    /// uninhabited (`Infallible`) compiles without unreachable-code
+    /// warnings in the adopter's crate.
+    #[doc(hidden)]
+    pub fn __presentation_codec<E>(
+        model: &'static str,
+        field: &'static str,
+        scope: &'static str,
+        codec: &'static str,
+    ) -> impl FnOnce(E) -> VisageError
+    where
+        E: std::error::Error + 'static,
+    {
+        move |error: E| {
+            let failure = match (&error as &dyn std::any::Any)
+                .downcast_ref::<crate::presentation::BuiltInPresentationError>()
+            {
+                Some(builtin) => PresentationFailure::BuiltIn(*builtin),
+                None => PresentationFailure::Codec {
+                    error_type: std::any::type_name::<E>(),
+                },
+            };
+            VisageError::PresentationCodec {
+                model,
+                field,
+                scope,
+                codec,
+                failure,
+            }
+        }
+    }
 }
 
 /// Unreachable — `Infallible` has no inhabitants. The impl exists so
@@ -596,6 +671,43 @@ mod tests {
         assert!(msg.contains("facility_site"));
         assert!(msg.contains("Site"));
         assert!(msg.contains("INTEGER"));
+    }
+
+    #[test]
+    fn presentation_failures_keep_no_codec_content() {
+        #[derive(Debug)]
+        struct LeakyError(String);
+        impl std::fmt::Display for LeakyError {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "cannot present {}", self.0)
+            }
+        }
+        impl std::error::Error for LeakyError {}
+
+        const CANARY: &str = "presentation-canary-value";
+        let err = VisageError::__presentation_codec("User", "ssn", "public", "LeakyCodec")(
+            LeakyError(CANARY.to_string()),
+        );
+        let text = format!("{err} {err:?} {err:#?}");
+        assert!(
+            !text.contains(CANARY),
+            "the presentation error formats the codec's message"
+        );
+        assert!(text.contains("LeakyError"), "{text}");
+        let source = std::error::Error::source(&err).expect("failure is the source");
+        assert!(!source.to_string().contains(CANARY));
+        assert!(source.source().is_none());
+
+        let builtin = crate::presentation::BuiltInPresentationError::KeyNotValidated {
+            env: "DJOGI_PRESENTATION_HMAC_KEY",
+        };
+        match VisageError::__presentation_codec("User", "ssn", "public", "Hmac")(builtin) {
+            VisageError::PresentationCodec { failure, .. } => {
+                assert_eq!(failure, PresentationFailure::BuiltIn(builtin));
+                assert!(failure.to_string().contains("DJOGI_PRESENTATION_HMAC_KEY"));
+            }
+            other => panic!("expected a presentation-codec error, got {other:?}"),
+        }
     }
 
     #[test]

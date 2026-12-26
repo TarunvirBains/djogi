@@ -77,7 +77,7 @@ pub fn djogi_main(input: TokenStream) -> TokenStream {
         .collect();
 
     quote! {
-        fn main() -> std::process::ExitCode {
+        fn main() -> ::std::process::ExitCode {
             // Force all model crates into the linkage graph so inventory data survives LTO.
             #(#refs)*
             ::djogi_cli::run_from_env()

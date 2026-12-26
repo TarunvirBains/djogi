@@ -250,6 +250,11 @@ pub struct MaterializeClosureReport {
 /// bad identifier surfaces as [`DjogiError::Validation`] before any
 /// SQL is built — adopters cannot accidentally smuggle SQL through
 /// the column-name accessors or shadow framework-internal aliases.
+/// # Columns encrypted at rest
+/// The helper writes and joins the four closure columns in SQL, where no
+/// field codec runs, so none of them may be encrypted at rest; a terminal
+/// refuses such a closure model with
+/// [`DjogiError::ProtectedOperand`] before any SQL.
 /// # `Source = T` binding
 /// The associated `Source` type pins the closure model to its source
 /// model at the type level. `T::materialize_closure::<C>` accepts only
@@ -305,20 +310,6 @@ where
     C: ClosureModel<Source = T>,
 {
     async move {
-        // Empty-roots short-circuit. `roots: Some(vec![])` means
-        // "walk closure for no source rows" — we honour that by
-        // returning a zeroed report rather than emitting `WHERE id
-        // IN ()` which Postgres rejects as a syntax error. Doing
-        // this before identifier validation is intentional: even a
-        // mis-configured closure model with bad column names
-        // shouldn't fail when the caller asked for no work.
-        if matches!(&opts.roots, Some(ids) if ids.is_empty()) {
-            return Ok(MaterializeClosureReport {
-                rows_written: 0,
-                sources_visited: 0,
-            });
-        }
-
         // Reject self-FK-less source models with a descriptive
         // error before reaching the SQL builder. Mirrors B3's
         // `check_edges_present` contract for `full_ancestors`.
@@ -333,10 +324,37 @@ where
         // Validate every closure-model column-name accessor up-front.
         // See [`validate_closure_metadata_idents`] for the contract.
         validate_closure_metadata_idents::<C>()?;
+        check_closure_columns::<C>(crate::query::protected::OperandUse::InsertTarget)?;
+        // The closure rows are computed and written in SQL, so no outbox
+        // event can be built for them.
+        if let Some(model) = closure_events_target(
+            crate::outbox::events_model_written_by::<C>(),
+            C::descriptor(),
+            C::table(),
+            ::inventory::iter::<crate::descriptor::ModelDescriptor>(),
+        ) {
+            return Err(DjogiError::event_write_unsupported(
+                model,
+                "closure materialization",
+            ));
+        }
+
+        // Empty-roots short-circuit. `roots: Some(vec![])` means
+        // "walk closure for no source rows" — we honour that by
+        // returning a zeroed report rather than emitting `WHERE id
+        // IN ()` which Postgres rejects as a syntax error. It runs
+        // after validation, so a misconfigured closure model fails for
+        // every input rather than only once there is work to do.
+        if matches!(&opts.roots, Some(ids) if ids.is_empty()) {
+            return Ok(MaterializeClosureReport {
+                rows_written: 0,
+                sources_visited: 0,
+            });
+        }
 
         auto_set_tenant::<T>(ctx).await?;
 
-        let acc = build_materialize_closure_sql::<T, C>(opts);
+        let acc = build_materialize_closure_sql::<T, C>(opts)?;
         let (sql, binds) = acc.into_parts();
         let params = as_params(&binds);
 
@@ -400,10 +418,119 @@ pub(crate) fn validate_closure_metadata_idents<C: ClosureModel>() -> Result<(), 
     Ok(())
 }
 
+/// Refuse a closure table whose key columns are encrypted at rest.
+///
+/// Materialization writes structural ids, depths and path counts into the
+/// four closure columns, arbitrates `ON CONFLICT` on three of them and
+/// assigns the fourth from `EXCLUDED`, and a closure-pair join compares
+/// them with row keys — all in SQL where no field codec runs. Each
+/// column is classified against the closure model's own storage and, when
+/// [`ClosureModel::table`] names a different relation, against every
+/// registered model mapping that table. A relation no model maps (a view
+/// over another table) has no at-rest metadata; there the integer values
+/// the helper writes and compares cannot meet an encrypted (`BYTEA`)
+/// column at all, so PostgreSQL rejects the statement.
+fn check_closure_columns<C: ClosureModel>(
+    usage: crate::query::protected::OperandUse,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    check_closure_columns_against::<C>(
+        usage,
+        ::inventory::iter::<crate::descriptor::ModelDescriptor>(),
+    )
+}
+
+/// The type name of a model that publishes outbox events and whose table
+/// closure materialization would write, or `None` when the write publishes
+/// nothing.
+///
+/// `own_events_model` is the events model the closure model's own table
+/// belongs to ([`crate::outbox::events_model_written_by`]): the closure
+/// model itself, or the storage owner of a closure model that is a proxy.
+/// It applies whatever [`ClosureModel::table`] returns, since the closure
+/// model's table is written whenever the two name the same relation; when
+/// they differ, a registered model mapping the named relation that
+/// publishes events is reported as well.
+fn closure_events_target<'a>(
+    own_events_model: Option<&'static str>,
+    closure: &'static crate::descriptor::ModelDescriptor,
+    table: &str,
+    registered: impl IntoIterator<Item = &'a crate::descriptor::ModelDescriptor>,
+) -> Option<&'static str> {
+    if own_events_model.is_some() {
+        return own_events_model;
+    }
+    if closure.table_name.eq_ignore_ascii_case(table) {
+        return None;
+    }
+    registered
+        .into_iter()
+        .find(|model| model.has_outbox && model.table_name.eq_ignore_ascii_case(table))
+        .map(|model| model.type_name)
+}
+
+/// [`check_closure_columns`] against an explicit set of registered models.
+fn check_closure_columns_against<'a, C: ClosureModel>(
+    usage: crate::query::protected::OperandUse,
+    registered: impl IntoIterator<Item = &'a crate::descriptor::ModelDescriptor>,
+) -> Result<(), crate::query::ProtectedOperandError> {
+    use crate::query::ProtectedOperandError;
+    use crate::query::protected::{OperandScope, check_column};
+    let columns = [
+        C::source_column(),
+        C::ancestor_column(),
+        C::depth_column(),
+        C::path_count_column(),
+    ];
+    let own = C::__djogi_table_storage();
+    if own.is_named(C::table()) {
+        // The closure table is the model's own: every column must be one it
+        // declares.
+        let scope = OperandScope::root(own);
+        for column in columns {
+            check_column(&scope, column, usage)?;
+        }
+        return Ok(());
+    }
+    // `ClosureModel::table` names another relation, so the columns are that
+    // relation's — classified through the registered models mapping it.
+    for model in registered {
+        if !model.table_name.eq_ignore_ascii_case(C::table()) {
+            continue;
+        }
+        for column in columns {
+            let encrypted = model.fields.iter().find(|field| {
+                field.name.eq_ignore_ascii_case(column)
+                    && field.protected.is_some_and(|p| p.codec.is_some())
+            });
+            if let Some(field) = encrypted {
+                return Err(ProtectedOperandError::EncryptedColumn {
+                    model: model.type_name,
+                    table: model.table_name,
+                    column: field.name,
+                    usage,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`check_closure_columns`] for a closure-pair join, whose closure columns
+/// are join keys.
+pub(crate) fn check_closure_join_columns<C: ClosureModel>()
+-> Result<(), crate::query::ProtectedOperandError> {
+    check_closure_columns::<C>(crate::query::protected::OperandUse::JoinKey)
+}
+
 /// Pure SQL emitter for the materialize-closure CTE — never touches a
 /// connection. Returns the populated [`SqlAccumulator`] so unit tests
 /// can assert on the emitted SQL shape and bind count without a live
 /// database.
+/// # Errors
+/// It first runs the checks the terminal runs on what it renders: the
+/// closure model's identifiers ([`DjogiError::Validation`]) and its
+/// columns, which it writes and compares ([`DjogiError::ProtectedOperand`]
+/// for one encrypted at rest).
 /// # Bind ordering
 /// 1. `roots` ids (when `Some(ids)` with non-empty `ids`)
 ///    one bind slot per id, in caller-supplied order.
@@ -420,12 +547,14 @@ pub(crate) fn validate_closure_metadata_idents<C: ClosureModel>() -> Result<(), 
 ///    [`SqlAccumulator::bind_count`] is the authoritative ordering.
 pub(crate) fn build_materialize_closure_sql<T, C>(
     opts: MaterializeClosureOptions<T::Pk>,
-) -> SqlAccumulator
+) -> Result<SqlAccumulator, DjogiError>
 where
     T: Model,
     T::Pk: ToSql + Sync + Send + 'static,
     C: ClosureModel<Source = T>,
 {
+    validate_closure_metadata_idents::<C>()?;
+    check_closure_columns::<C>(crate::query::protected::OperandUse::InsertTarget)?;
     let mut acc = SqlAccumulator::new("");
 
     // ── Outer CTE wrap: WITH inserted AS (INSERT ... RETURNING ...) ───
@@ -609,7 +738,7 @@ where
     acc.push_sql(C::source_column());
     acc.push_sql(") FROM inserted");
 
-    acc
+    Ok(acc)
 }
 
 #[cfg(test)]
@@ -922,7 +1051,8 @@ mod tests {
         // text array. The closure CTE column shape is fundamentally
         // different from the recursive-CTE shape (`(depth, path,
         // <T cols>)`) — this assertion pins it.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("__djogi_closure (source_id, ancestor_id, depth, path)"),
@@ -936,7 +1066,8 @@ mod tests {
 
     #[test]
     fn one_edge_emits_single_recursive_term() {
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         // anchor + one recursive term = exactly one UNION ALL.
         let union_count = sql.matches("UNION ALL").count();
@@ -970,7 +1101,8 @@ mod tests {
         // UNION ALL branches. The per-edge form would fail with "recursive
         // reference must not appear more than once".
         let opts = MaterializeClosureOptions::<HeerId>::default();
-        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(opts);
+        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(opts)
+            .expect("a valid closure renders");
         let sql = acc.sql();
         let union_count = sql.matches("UNION ALL").count();
         assert_eq!(
@@ -994,7 +1126,8 @@ mod tests {
         // detection key is (source_id, ancestor_id), not just
         // ancestor_id. `cycle_path` (not `path`) frees `path` for
         // the user-visible edge-name accumulator.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("CYCLE source_id, ancestor_id SET is_cycle USING cycle_path"),
@@ -1009,7 +1142,8 @@ mod tests {
         // surfaces the path multiplicity as path_count. Without
         // this aggregate the ON CONFLICT would silently drop
         // multi-path information.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("SELECT source_id, ancestor_id, depth, COUNT(*) AS path_count"),
@@ -1028,7 +1162,8 @@ mod tests {
         // from scratch via the recursive CTE, so EXCLUDED's path_count
         // is already the correct total. Additive merge would double on
         // straight rerun and over-count on incremental rerun.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains(
@@ -1048,7 +1183,8 @@ mod tests {
         // feeds a CTE named `inserted`; the outer SELECT computes
         // (COUNT(*), COUNT(DISTINCT <source_col>)) in a single round
         // trip. Verifies both halves are present.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.starts_with("WITH inserted AS (INSERT INTO mini_tree_closures"),
@@ -1066,7 +1202,8 @@ mod tests {
 
     #[test]
     fn no_max_depth_no_predicate() {
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             !sql.contains("closure.depth <"),
@@ -1077,7 +1214,8 @@ mod tests {
     #[test]
     fn with_max_depth_emits_depth_predicate_and_binds() {
         let opts = MaterializeClosureOptions::<HeerId>::default().with_max_depth(5);
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts);
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("closure.depth < $1"),
@@ -1099,7 +1237,8 @@ mod tests {
         // that single SELECT, so multi-edge models emit one
         // max_depth bind regardless of edge count.
         let opts = MaterializeClosureOptions::<HeerId>::default().with_max_depth(3);
-        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(opts);
+        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(opts)
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("closure.depth < $1"),
@@ -1119,7 +1258,8 @@ mod tests {
 
     #[test]
     fn no_roots_emits_where_true() {
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default());
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("FROM mini_trees s WHERE TRUE"),
@@ -1135,7 +1275,8 @@ mod tests {
             HeerId::from_i64(3).unwrap(),
         ];
         let opts = MaterializeClosureOptions::<HeerId>::default().with_roots(ids);
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts);
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("FROM mini_trees s WHERE s.id IN ($1, $2, $3)"),
@@ -1168,7 +1309,8 @@ mod tests {
         let opts = MaterializeClosureOptions::<HeerId>::default()
             .with_roots(ids)
             .with_max_depth(7);
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts);
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("s.id IN ($1, $2, $3)"),
@@ -1198,7 +1340,8 @@ mod tests {
             .with_max_depth(2)
             .with_max_depth(3);
         assert_eq!(opts.max_depth, Some(3));
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts);
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+            .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(sql.contains("s.id IN ($1)"), "{sql}");
         assert_eq!(acc.bind_count(), 2, "one root + one depth: {sql}");
@@ -1215,5 +1358,185 @@ mod tests {
         static MINI_DESC_NO_EDGES: ModelDescriptor =
             model_descriptor("MiniNoEdges", "mini_no_edges", PkType::HeerId, NO_FIELDS);
         assert_eq!(MINI_DESC_NO_EDGES.self_fk_count(), 0);
+    }
+
+    mod encrypted {
+        //! Closure columns are classified against columns encrypted at rest.
+        use super::super::*;
+        use crate::descriptor::{
+            FieldDescriptor, FieldSqlType, ModelDescriptor, PkType, ProtectedFieldMetadata,
+            RedactionPolicy, RetentionLabel, Sensitivity, field_descriptor, model_descriptor,
+        };
+        use crate::query::ProtectedOperandError;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{VAULT_COLUMNS, fake_storage_model};
+
+        fake_storage_model!(VaultClosure, "vaults", VAULT_COLUMNS);
+        impl ClosureModel for VaultClosure {
+            type Source = super::MiniTree;
+            fn source_column() -> &'static str {
+                "id"
+            }
+            fn ancestor_column() -> &'static str {
+                "label"
+            }
+            fn depth_column() -> &'static str {
+                "TOKEN"
+            }
+            fn path_count_column() -> &'static str {
+                "label"
+            }
+        }
+
+        // A closure model whose own storage is plain but whose table
+        // override names another relation.
+        fake_storage_model!(ViewClosure, "closure_view_owner", VAULT_COLUMNS_PLAIN);
+        static VAULT_COLUMNS_PLAIN: [crate::storage_identity::StorageColumn; 0] = [];
+        impl ClosureModel for ViewClosure {
+            type Source = super::MiniTree;
+            fn table() -> &'static str {
+                "secret_rows"
+            }
+            fn source_column() -> &'static str {
+                "source_id"
+            }
+            fn ancestor_column() -> &'static str {
+                "ancestor_id"
+            }
+            fn depth_column() -> &'static str {
+                "depth"
+            }
+            fn path_count_column() -> &'static str {
+                "payload"
+            }
+        }
+
+        const ENCRYPTED: Option<ProtectedFieldMetadata> = Some(ProtectedFieldMetadata {
+            sensitivity: Sensitivity::Secret,
+            rationale: "test",
+            redaction: RedactionPolicy::None,
+            codec: Some("aes256_gcm_v1"),
+            retention: RetentionLabel::Standard,
+        });
+        static SECRET_ROW_FIELDS: [FieldDescriptor; 2] = [
+            field_descriptor("source_id", FieldSqlType::BigInt, false),
+            FieldDescriptor {
+                protected: ENCRYPTED,
+                ..field_descriptor("payload", FieldSqlType::Bytea, true)
+            },
+        ];
+        static SECRET_ROWS: ModelDescriptor = model_descriptor(
+            "SecretRow",
+            "secret_rows",
+            PkType::HeerId,
+            &SECRET_ROW_FIELDS,
+        );
+
+        #[test]
+        fn closure_columns_cannot_be_encrypted() {
+            for usage in [OperandUse::InsertTarget, OperandUse::JoinKey] {
+                assert_eq!(
+                    check_closure_columns_against::<VaultClosure>(usage, []),
+                    Err(ProtectedOperandError::EncryptedColumn {
+                        model: "VaultClosure",
+                        table: "vaults",
+                        column: "token",
+                        usage,
+                    })
+                );
+            }
+            assert_eq!(
+                check_closure_join_columns::<VaultClosure>(),
+                Err(ProtectedOperandError::EncryptedColumn {
+                    model: "VaultClosure",
+                    table: "vaults",
+                    column: "token",
+                    usage: OperandUse::JoinKey,
+                })
+            );
+        }
+
+        static EVENT_ROW_FIELDS: [FieldDescriptor; 1] =
+            [field_descriptor("source_id", FieldSqlType::BigInt, false)];
+        static EVENT_ROWS: ModelDescriptor = ModelDescriptor {
+            has_outbox: true,
+            ..model_descriptor("EventRow", "event_rows", PkType::HeerId, &EVENT_ROW_FIELDS)
+        };
+        static PLAIN_CLOSURE: ModelDescriptor =
+            model_descriptor("PlainClosure", "plain_closure", PkType::HeerId, &[]);
+
+        #[test]
+        fn closure_writes_refuse_tables_that_publish_events() {
+            // The closure model itself publishes events.
+            assert_eq!(
+                closure_events_target(Some("EventRow"), &EVENT_ROWS, "event_rows", []),
+                Some("EventRow")
+            );
+            // A closure model whose own table belongs to an events owner —
+            // a proxy — is refused even though its table matches.
+            assert_eq!(
+                closure_events_target(Some("Owner"), &PLAIN_CLOSURE, "plain_closure", []),
+                Some("Owner")
+            );
+            // An overridden table mapped by a registered events model, in
+            // any case spelling.
+            assert_eq!(
+                closure_events_target(
+                    None,
+                    &PLAIN_CLOSURE,
+                    "EVENT_ROWS",
+                    [&SECRET_ROWS, &EVENT_ROWS]
+                ),
+                Some("EventRow")
+            );
+            // Its own table, or a relation no events model maps.
+            assert_eq!(
+                closure_events_target(None, &PLAIN_CLOSURE, "plain_closure", [&EVENT_ROWS]),
+                None
+            );
+            assert_eq!(
+                closure_events_target(None, &PLAIN_CLOSURE, "secret_rows", [&SECRET_ROWS]),
+                None
+            );
+        }
+
+        #[test]
+        fn an_overridden_table_is_classified_through_its_registered_model() {
+            assert_eq!(
+                check_closure_columns_against::<ViewClosure>(
+                    OperandUse::InsertTarget,
+                    [&SECRET_ROWS]
+                ),
+                Err(ProtectedOperandError::EncryptedColumn {
+                    model: "SecretRow",
+                    table: "secret_rows",
+                    column: "payload",
+                    usage: OperandUse::InsertTarget,
+                })
+            );
+            // A relation no model maps carries no at-rest metadata.
+            assert_eq!(
+                check_closure_columns_against::<ViewClosure>(OperandUse::InsertTarget, []),
+                Ok(())
+            );
+        }
+
+        /// The builder runs the terminal's checks before rendering,
+        /// whichever caller reached it: the closure columns it writes may
+        /// not be encrypted.
+        #[test]
+        fn the_closure_builder_checks_the_columns_it_writes() {
+            match build_materialize_closure_sql::<super::MiniTree, VaultClosure>(
+                super::opts_default(),
+            ) {
+                Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
+                    column: "token",
+                    usage: OperandUse::InsertTarget,
+                    ..
+                })) => {}
+                Err(other) => panic!("expected `token` refused as an insert target, got {other:?}"),
+                Ok(acc) => panic!("expected `token` refused, rendered {}", acc.sql()),
+            }
+        }
     }
 }

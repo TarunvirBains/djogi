@@ -33,11 +33,12 @@
 use crate::model::attrs::{ExposeSpec, FieldAttrs, ModelAttrs, PkStrategy, detect_relation};
 use crate::model::derived::{DerivedAttr, FallibilityShape, detect_fallibility_shape};
 use crate::model::protected::PerScopeCodecEntry;
+use crate::model::storage::StorageFields;
 use crate::model::visage_ctx::{
     ScopeMembership, VisageEmitContext, classify_field_for_scope, is_full_peer_for,
 };
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::{Ident, ItemStruct};
 
 /// Every scope emits one generated visage struct, in this fixed order.
@@ -53,6 +54,7 @@ pub fn expand(
     model_attrs: &ModelAttrs,
     field_attrs: &[FieldAttrs],
     derived_attrs: &[DerivedAttr],
+    storage: &StorageFields,
 ) -> TokenStream {
     let source_name = &struct_item.ident;
 
@@ -105,6 +107,7 @@ pub fn expand(
                 model_attrs,
                 n_framework,
                 derived_attrs,
+                storage,
             };
             emit_projection_for_scope(&ctx)
         })
@@ -244,6 +247,41 @@ fn validate_field_scope_membership(
                              {exposed_scopes}. Add `expose({})` to this field or remove the \
                              codec entry for that scope.",
                             entry.scope, entry.scope,
+                        ),
+                    ));
+                }
+            }
+
+            // A field encrypted at rest holds a decrypted value only in
+            // memory; a visage must present it through an explicit
+            // per-scope codec (`Identity` reveals it deliberately) rather
+            // than copying the plaintext into a public, serializable field.
+            if spec.codec.is_some() {
+                let mut unpresented: Vec<&str> = attrs
+                    .expose
+                    .scalar_scopes
+                    .iter()
+                    .filter(|scope| !spec.per_scope.iter().any(|e| e.scope == **scope))
+                    .map(String::as_str)
+                    .collect();
+                unpresented.sort_unstable();
+                if let Some(scope) = unpresented.first() {
+                    let field_name = field
+                        .ident
+                        .as_ref()
+                        .expect("named-field structs only")
+                        .to_string();
+                    return Err(syn::Error::new(
+                        spec.codec_span.unwrap_or(spec.list_span),
+                        format!(
+                            "field `{field_name}` is encrypted at rest and exposed in visage \
+                             scope `{scope}` without a presentation codec for that scope; a \
+                             visage would carry its decrypted value into a public, \
+                             serializable field. Present it explicitly: add \
+                             `per_scope = {{ {scope} = {{ presentation_codec = Codec }} }}` \
+                             to `protected(...)` — a masking codec such as `MaskString`, or \
+                             `Identity` to reveal the plaintext deliberately — or remove \
+                             `{scope}` from `expose(...)`.",
                         ),
                     ));
                 }
@@ -587,6 +625,18 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
     // skip this path entirely (codecs apply to leaf scalar columns,
     // not to embedded peer values).
     let mut codec_inventory_submissions: Vec<TokenStream> = Vec::new();
+    // `Debug` entries in struct field order. A field encrypted at rest is
+    // printed as a fixed marker: its presented value may be the plaintext
+    // itself (`Identity`), and `Debug` output reaches logs.
+    let mut debug_entries: Vec<TokenStream> = Vec::new();
+    // Compile-time refusals of full-peer embeds over encrypted storage.
+    let mut full_peer_checks: Vec<TokenStream> = Vec::new();
+    let mut any_redacted = false;
+    if !matches!(model_attrs.pk, PkStrategy::None) {
+        debug_entries.push(quote! { .field("id", &self.id) });
+    }
+    debug_entries.push(quote! { .field("created_at", &self.created_at) });
+    debug_entries.push(quote! { .field("updated_at", &self.updated_at) });
 
     let user_field_pairs: Vec<_> = struct_item
         .fields
@@ -639,6 +689,15 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
             // The dispatch routes through the trait so adopters can
             // define new codecs without changing the macro.
             ScopeMembership::Scalar => {
+                let debug_name = crate::syn_util::column_name_from_ident(fname);
+                if ctx.encrypted_field(fname).is_some() {
+                    any_redacted = true;
+                    debug_entries.push(quote! {
+                        .field(#debug_name, &::core::format_args!("<redacted>"))
+                    });
+                } else {
+                    debug_entries.push(quote! { .field(#debug_name, &self.#fname) });
+                }
                 if let Some(entry) = lookup_per_scope_codec(attrs, scope) {
                     let codec_ty = &entry.codec_type;
                     let fname_str = fname.to_string();
@@ -654,23 +713,22 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                     });
 
                     // Init: infallible vs fallible dispatch. The fallible
-                    // arm maps the codec's error type into
-                    // `VisageError::PresentationCodec` by boxing the
-                    // source error. Passing Box::new directly to map_err
-                    // avoids an unreachable call in the generated closure
-                    // when a try codec uses Infallible as its error type.
+                    // arm maps the codec's error into a value-free
+                    // `VisageError::PresentationCodec` through the
+                    // library's mapper — a function value, so no
+                    // generated closure consumes the error, which keeps a
+                    // codec with an uninhabited error type free of
+                    // unreachable-code warnings.
                     if entry.fallible {
                         has_try_codec = true;
                         user_inits.push(quote! {
                             #fname: <#codec_ty as ::djogi::presentation::TryPresentationCodec<#fty>>::try_present(&src.#fname)
-                                .map_err(::std::boxed::Box::new)
-                                .map_err(|__djogi_codec_err| ::djogi::VisageError::PresentationCodec {
-                                    model: #source_name_str,
-                                    field: #fname_str,
-                                    scope: #scope_str,
-                                    codec: #codec_type_name_for_err,
-                                    source: __djogi_codec_err,
-                                })?,
+                                .map_err(::djogi::VisageError::__presentation_codec(
+                                    #source_name_str,
+                                    #fname_str,
+                                    #scope_str,
+                                    #codec_type_name_for_err,
+                                ))?,
                         });
                     } else {
                         user_inits.push(quote! {
@@ -721,6 +779,8 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
             // `<Peer as TryFrom<&Target>>::try_from(resolved)?`.
             ScopeMembership::RelationEmbed { exposure, nullable } => {
                 has_relation_entry = true;
+                let debug_name = crate::syn_util::column_name_from_ident(fname);
+                debug_entries.push(quote! { .field(#debug_name, &self.#fname) });
                 let relation_info = detect_relation(fty)
                     .expect("RelationEmbed implies detect_relation returned Some");
                 let fname_str = fname.to_string();
@@ -728,7 +788,29 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                 let is_full_peer = is_full_peer_for(exposure, &relation_info);
 
                 let peer_init_expr = if is_full_peer {
-                    // Full-peer: clone the resolved target value.
+                    // A full peer model is cloned decrypted into this
+                    // serializable visage, so a peer storing an encrypted
+                    // column is refused at compile time; a narrow peer
+                    // visage presents its fields explicitly instead.
+                    let msg = format!(
+                        "visage field `{fname_str}` embeds the full `{}` model, which stores a \
+                         column encrypted at rest; embedding it would copy the decrypted value \
+                         into this visage. Embed one of `{}`'s visages instead (for \
+                         example `expose({scope} -> {}Public)`), which presents encrypted \
+                         fields explicitly",
+                        relation_info.target_name,
+                        relation_info.target_name,
+                        relation_info.target_name,
+                    );
+                    full_peer_checks.push(quote_spanned! {fname.span()=>
+                        const _: () = {
+                            if ::djogi::__private::storage_any_encrypted(
+                                <#peer_path as ::djogi::__private::StorageModel>::STORAGE_COLUMNS,
+                            ) {
+                                ::core::panic!(#msg);
+                            }
+                        };
+                    });
                     quote! { ::std::clone::Clone::clone(__djogi_peer) }
                 } else {
                     // Narrow visage: dispatch via TryFrom<&Target>.
@@ -795,6 +877,8 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
             #doc
             pub #name: #ty,
         });
+        let debug_name = crate::syn_util::column_name_from_ident(name);
+        debug_entries.push(quote! { .field(#debug_name, &self.#name) });
 
         // Splice the adopter's `rust` expression. The `let model: &Source
         // = src;` rebind makes `model.<field>` syntax work without
@@ -865,14 +949,33 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
     // `#[serde(crate = "...")]` attribute redirects them so the emitted
     // code routes through `::djogi::__private::serde::*` and no direct
     // `serde` dependency is required in the user's crate.
+    let derive_debug = if any_redacted {
+        TokenStream::new()
+    } else {
+        quote! { ::std::fmt::Debug, }
+    };
     let derive_path = quote! {
         #[derive(
-            ::std::fmt::Debug,
+            #derive_debug
             ::std::clone::Clone,
             ::djogi::__private::serde::Serialize,
             ::djogi::__private::serde::Deserialize,
         )]
         #[serde(crate = "::djogi::__private::serde")]
+    };
+    let proj_name_str = proj_name.to_string();
+    let redacted_debug = if any_redacted {
+        quote! {
+            impl ::core::fmt::Debug for #proj_name {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    f.debug_struct(#proj_name_str)
+                        #(#debug_entries)*
+                        .finish()
+                }
+            }
+        }
+    } else {
+        TokenStream::new()
     };
 
     // Dispatch on relation-nesting + derived-fallibility presence.
@@ -1014,6 +1117,10 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
             #(#user_fields)*
             #(#derived_field_decls)*
         }
+
+        #redacted_debug
+
+        #(#full_peer_checks)*
 
         #conv_impl
 

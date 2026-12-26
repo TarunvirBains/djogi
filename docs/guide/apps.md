@@ -60,6 +60,8 @@ pub struct Invoice { /* ... */ }
 - **`app`** — optional. Type path to a `djogi::apps!`-declared struct. `None` places the model in the synthetic global bucket.
 - **`moved_from_app`** — optional. Type path to a prior app. Enables Phase 7's differ to track model-across-app moves without forcing the old app to stay declared.
 
+An app groups models for migrations; it does not namespace their tables. Tables are created and queried by their unqualified name, and a context reaches every model's table on the database its pool connects to, whatever the model's app or that app's database target. A table name therefore has exactly one owning model across every app: building a `DjogiPool` or projecting migrations rejects two non-proxy models that map the same table — compared case-insensitively, as PostgreSQL folds unquoted names — even when they belong to different apps, and rejects a model that maps an events model's `<table>_outbox` table. Share a table between models with [proxies](./proxy.md).
+
 ---
 
 ## Retirement flow (tombstones)
@@ -93,7 +95,7 @@ djogi::apps! {
 pub struct Invoice { /* ... */ }
 ```
 
-Before you compose, carry the entries of the table from the `schema_snapshot.json` of `OldBilling` to the file of `Billing`, as described for a model that moves between apps under [A primary key change is a migration of its own](./migrations.md#a-primary-key-change-is-a-migration-of-its-own) in the migrations guide. Without that step compose refuses here, because no model of `OldBilling` is left while its file still lists the table. Do the step; do not mark `OldBilling` as `tombstone` to get past the refusal. Where the old app keeps other models, `apply` can refuse the move instead, or compose can report a destructive change that must not be forced (#652, #665). Then compose + apply. The differ sees that the carried entry still names `OldBilling` and records the move in Djogi's own records; no SQL runs on the table itself. `OldBilling` still exists in source but now owns no models.
+Before you compose, carry the entries of the table from the `schema_snapshot.json` of `OldBilling` to the file of `Billing`, as described for a model that moves between apps under [A primary key change is a migration of its own](./migrations.md#a-primary-key-change-is-a-migration-of-its-own) in the migrations guide. Without that step compose refuses here, because no model of `OldBilling` is left while its file still lists the table. Do the step; do not mark `OldBilling` as `tombstone` to get past the refusal. Where the old app keeps other models, `apply` can refuse the move instead, or compose can report a destructive change that must not be forced (#652, #665). Then compose + apply. The differ sees that the carried entry still names `OldBilling` and records the move in Djogi's own records; no SQL runs on the table itself. The table keeps its name and its database, because apps do not namespace tables. It is still diffed as any other table is, so a column changed in the same commit reaches the migration, and a change to an encrypted column's storage identity (renaming the column or its owning model) is refused. `OldBilling` still exists in source but now owns no models.
 
 **Cycle 2 — tombstone `OldBilling`:**
 

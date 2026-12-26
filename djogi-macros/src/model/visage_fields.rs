@@ -147,7 +147,17 @@ pub fn expand(ctx: &VisageEmitContext<'_>) -> TokenStream {
             // traits.
             ScopeMembership::Scalar => {
                 let fty_ts = quote! { #fty };
-                if let Some(codec_ty) = lookup_per_scope_codec(attrs, scope) {
+                if ctx.encrypted_field(fname).is_some() {
+                    // The column holds randomized ciphertext whatever the
+                    // presentation: offer only the restricted handle, never
+                    // a presentation codec's predicate or ordering surface.
+                    accessors.push(emit_encrypted_accessor(
+                        &root_ident,
+                        fname,
+                        &column,
+                        &fty_ts,
+                    ));
+                } else if let Some(codec_ty) = lookup_per_scope_codec(attrs, scope) {
                     accessors.push(emit_presentation_scalar_accessor(
                         &root_ident,
                         fname,
@@ -369,6 +379,33 @@ fn emit_scalar_accessor(
         #[inline]
         pub fn #fname(&self) -> ::djogi::query::FieldRef<#root, #ty> {
             ::djogi::query::field::__macro_support::__make_field_ref::<#root, #ty>(
+                self.__djogi_path,
+                #column,
+            )
+        }
+    }
+}
+
+/// Emit the restricted accessor of a field encrypted at rest: an
+/// `EncryptedField`, which offers only null tests on a nullable field.
+fn emit_encrypted_accessor(
+    root: &Ident,
+    fname: &Ident,
+    column: &str,
+    ty: &TokenStream,
+) -> TokenStream {
+    let doc = format!(
+        "Restricted handle for the `{column}` column, which is encrypted at rest \
+         (visage-scoped). Returns an \
+         [`EncryptedField`](::djogi::query::EncryptedField): the stored value is \
+         randomized ciphertext, so only `is_null()` / `is_not_null()` are \
+         available, and only on a nullable field."
+    );
+    quote! {
+        #[doc = #doc]
+        #[inline]
+        pub fn #fname(&self) -> ::djogi::query::EncryptedField<#root, #ty> {
+            ::djogi::__private::query::__make_encrypted_field::<#root, #ty>(
                 self.__djogi_path,
                 #column,
             )

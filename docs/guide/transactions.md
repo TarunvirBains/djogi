@@ -2,11 +2,10 @@
 
 # Transactions
 
-Phase 4's transaction substrate plus Phase 8.5's transaction-control
-helpers: `DjogiContext`, `atomic()` / `atomic_with()`, savepoint
-nesting, on-commit callbacks, row locks, isolation levels, deferred
-constraints, concurrent-reads cloning, `retry_on_conflict`, and
-`retry_on_conflict_with_backoff`.
+The transaction substrate and its control helpers: `DjogiContext`,
+`atomic()` / `atomic_with()`, savepoint nesting, on-commit callbacks,
+row locks, isolation levels, deferred constraints, concurrent-reads
+cloning, `retry_on_conflict`, and `retry_on_conflict_with_backoff`.
 
 ## Contract
 
@@ -26,6 +25,12 @@ on `atomic()`'s success return, or roll back on `Err` / panic).
 - Nested `atomic(&mut ctx, ...)` — uses Postgres savepoints
   (`SAVEPOINT sp_N`). Panics or `Err` return rolls back the savepoint
   only; the outer scope continues.
+- A write of a `#[model(events)]` model runs in a scope of its own, so
+  the row change and its events commit or roll back together: its own
+  transaction on a pool-backed context, a savepoint
+  (`SAVEPOINT djogi_write_N`) inside `atomic()`. The cancellation
+  guarantee below applies to it as to `atomic()`. See
+  [Outbox](./outbox.md#every-write-commits-with-its-events).
 
 ## Golden path
 
@@ -49,6 +54,39 @@ djogi::transaction::atomic(&mut ctx, |ctx| Box::pin(async move {
 Commits on `Ok(_)`; rolls back on `Err(_)` or panic. `on_commit`
 callbacks fire *after* commit returns — they cannot fail the
 transaction.
+
+### A failed statement aborts the transaction
+
+PostgreSQL aborts a transaction at its first failed statement: every later
+statement fails with SQLSTATE `25P02` (`in_failed_sql_transaction`) until
+the transaction ends, and a `COMMIT` of it is a rollback. Handling a
+database error inside the closure and returning `Ok` therefore cannot keep
+the transaction: the commit finds it aborted, rolls it back, discards the
+`on_commit` callbacks and returns the server's `25P02` error. To carry on
+after a statement that may fail, run it inside a nested `atomic()` — its
+savepoint rolls back the failure alone:
+
+```rust
+djogi::transaction::atomic(&mut ctx, |ctx| Box::pin(async move {
+    let claimed = djogi::transaction::atomic(&mut *ctx, |tx| Box::pin(async move {
+        Invite::create(tx, invite).await.map(|_| ())
+    }))
+    .await;
+    if let Err(err) = claimed {
+        // Only the failed insert rolled back; the transaction goes on.
+        tracing::info!(error = %err, "invite already claimed");
+    }
+    Ok::<_, DjogiError>(())
+})).await?;
+```
+
+The same holds for a context from `ctx.begin()` committed with
+`commit()`. A context built with `DjogiContext::from_connection` needs an
+open transaction (`BEGIN` already issued): on a connection with none,
+PostgreSQL accepts the `COMMIT` with a warning, so `commit()` returns `Ok`
+without having committed anything. If a `commit()` fails with the
+session's state unknown, or its future is dropped before it completes,
+the connection is closed rather than returned to the pool.
 
 ## Cancellation guarantee
 

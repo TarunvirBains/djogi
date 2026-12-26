@@ -323,8 +323,9 @@ async fn delete_consumes_self_hook_can_inspect(mut ctx: djogi::DjogiContext) {
 }
 
 // ---------------------------------------------------------------------------
-// Test 5 — `delete_returning` keeps DB snapshot return value while hook/outbox
-// paths keep `before_delete` mutations.
+// Test 5 — `delete_returning` returns and publishes the DB snapshot while the
+// hooks keep `before_delete`'s in-memory mutations, which never reached the
+// database.
 // ---------------------------------------------------------------------------
 
 #[model(table = "del_self_inspect_returning", pk = HeerId, hooks, events)]
@@ -368,7 +369,7 @@ impl djogi::hooks::ModelHooks for DelSelfInspectReturning {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             DSR_AFTER_SAW_OUTBOX_NOTE_MATCH.with(|c| {
-                c.set(payload_note == "set-by-before-delete");
+                c.set(payload_note == "initial-note");
             });
         } else {
             DSR_AFTER_SAW_OUTBOX_NOTE_MATCH.with(|c| c.set(false));
@@ -422,7 +423,8 @@ async fn delete_returning_runs_hooks_after_before_delete(mut ctx: djogi::DjogiCo
                             );
                             assert!(
                                 DSR_AFTER_SAW_OUTBOX_NOTE_MATCH.with(Cell::get),
-                                "delete outbox payload should come from self after before_delete",
+                                "delete outbox payload should be the DB snapshot the DELETE \
+                                 returned, not before_delete's in-memory mutation",
                             );
                         })
                         .await

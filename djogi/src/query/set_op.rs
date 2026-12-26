@@ -69,6 +69,15 @@
 //!   is a plain `SELECT t.* FROM t`. Silently dropping them would be a
 //!   correctness bug. The rejection happens at SQL-build time so the
 //!   call site reports the error before any database round trip.
+//! ## Columns encrypted at rest
+//! Every terminal checks each arm's filter and ordering and the outer
+//! ordering against columns encrypted at rest, and refuses `UNION`,
+//! `INTERSECT` or `EXCEPT` — at any nesting level — over a model that
+//! projects an encrypted column: those operators compare whole rows, and
+//! randomized ciphertext cannot be compared meaningfully. `UNION ALL`
+//! compares nothing and decodes each row under the model's own identity,
+//! so it remains available. A refusal is
+//! [`DjogiError::ProtectedOperand`], before any SQL or tenant statement.
 //! ## Outer ordering expressions
 //! [`SetOpOuterOrderingInvalid`](DjogiError::SetOpOuterOrderingInvalid)
 //! surfaces when the outer
@@ -181,6 +190,117 @@ pub enum SetOpArm<T: Model> {
     /// parens. Boxed because [`SetOpQuerySet<T>`] is the outer type and
     /// the language requires the recursive case to be indirected.
     Nested(Box<SetOpQuerySet<T>>),
+}
+
+impl<T: Model + FromPgRow> SetOpArm<T> {
+    /// Validate the arm in its own query level — each arm selects from
+    /// `T`'s table and sees no sibling arm — with the CTEs `ctes` visible
+    /// to its subqueries.
+    fn check_operands(
+        &self,
+        ctes: &[crate::query::protected::CteDeclaration],
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{OperandScope, check_queryset_in};
+        match self {
+            SetOpArm::QuerySet(qs) => {
+                check_queryset_in(&OperandScope::of::<T>().with_ctes(ctes.to_vec()), qs)
+            }
+            SetOpArm::Nested(nested) => nested.check_operands_with_ctes(ctes),
+        }
+    }
+}
+
+impl<T: Model + FromPgRow> SetOpQuerySet<T> {
+    /// Validate every arm's column operands and the outer ordering against
+    /// columns encrypted at rest, with the CTEs `ctes` visible to the arms'
+    /// subqueries (none outside a `WITH` clause). Each arm is a query level
+    /// of its own; the outer ordering renders bare over the operation's
+    /// result, which exposes `T`'s columns under no name.
+    pub(crate) fn check_operands_with_ctes(
+        &self,
+        ctes: &[crate::query::protected::CteDeclaration],
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{FieldNames, OperandScope, Relation, check_orderings};
+        self.left.check_operands(ctes)?;
+        self.right.check_operands(ctes)?;
+        let output = OperandScope::new(
+            T::__djogi_table_storage(),
+            vec![Relation::set_result(
+                T::__djogi_table_storage(),
+                <T as FromPgRow>::COLUMNS,
+            )],
+            FieldNames::Bare,
+        )
+        .with_ctes(ctes.to_vec());
+        check_orderings(&output, &self.ordering)
+    }
+
+    /// The checks a set operation passes whatever namespace it renders in:
+    /// each arm's shape and the outer ordering at every nesting level, and
+    /// the refusal to deduplicate an encrypted projection. A CTE body runs
+    /// them when it is added; its operand checks wait until the statement's
+    /// `WITH` clause is complete.
+    pub(crate) fn check_shape(&self) -> Result<(), DjogiError> {
+        self.check_arm_shapes()?;
+        if self.deduplicates() {
+            crate::query::protected::check_projection(
+                T::__djogi_table_storage(),
+                <T as FromPgRow>::COLUMNS,
+                crate::query::protected::OperandUse::SetOperation,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn check_arm_shapes(&self) -> Result<(), DjogiError> {
+        validate_outer_ordering::<T>(&self.ordering)?;
+        for (arm, side) in [(&self.left, "left"), (&self.right, "right")] {
+            match arm {
+                SetOpArm::QuerySet(qs) => validate_arm(qs, side)?,
+                SetOpArm::Nested(nested) => nested.check_arm_shapes()?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this operation or a nested one deduplicates rows.
+    fn deduplicates(&self) -> bool {
+        let nested = |arm: &SetOpArm<T>| match arm {
+            SetOpArm::QuerySet(_) => false,
+            SetOpArm::Nested(nested) => nested.deduplicates(),
+        };
+        self.op != SetOpKind::UnionAll || nested(&self.left) || nested(&self.right)
+    }
+
+    /// The validation every terminal runs before building SQL or setting
+    /// the tenant: [`Self::check_operands_with_ctes`], plus a refusal of a
+    /// deduplicating operator (`UNION`, `INTERSECT`, `EXCEPT`, at any
+    /// nesting level) when `T` projects a column encrypted at rest — the
+    /// operator compares whole rows, and randomized ciphertext makes the
+    /// comparison meaningless. `UNION ALL` compares nothing and decodes
+    /// every row as `T`, so it stays available.
+    pub(crate) fn check_terminal(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        self.check_terminal_with_ctes(&[])
+    }
+
+    /// [`Self::check_terminal`] for a set operation rendered as a CTE body,
+    /// where the CTEs `ctes` are visible to the arms' subqueries: the same
+    /// operand checks and the same refusal of a deduplicating operator over
+    /// an encrypted projection.
+    pub(crate) fn check_terminal_with_ctes(
+        &self,
+        ctes: &[crate::query::protected::CteDeclaration],
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        self.check_operands_with_ctes(ctes)?;
+        if self.deduplicates() {
+            crate::query::protected::check_projection(
+                T::__djogi_table_storage(),
+                <T as FromPgRow>::COLUMNS,
+                crate::query::protected::OperandUse::SetOperation,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl<T: Model> std::fmt::Debug for SetOpArm<T> {
@@ -426,10 +546,13 @@ pub(crate) fn validate_arm<T: Model>(
 /// [`QuerySet::none`](crate::query::QuerySet::none)-derived arms
 /// produce zero rows from this side without inheriting the parent
 /// queryset's accumulated condition tree.
+/// `ctes` are the CTE declarations visible to the arm when the set
+/// operation is a CTE body; its filter renders, and is checked, among them.
 fn emit_arm<T: Model + FromPgRow>(
     acc: &mut SqlAccumulator,
     arm: &SetOpArm<T>,
     side: &'static str,
+    ctes: &[crate::query::protected::CteDeclaration],
 ) -> Result<(), DjogiError> {
     acc.push_sql("(");
     match arm {
@@ -451,14 +574,17 @@ fn emit_arm<T: Model + FromPgRow>(
                 // `build_select` builds into a fresh accumulator and we
                 // splice with `extend_with`, which renumbers `$N`
                 // placeholders to continue the outer bind sequence.
-                let inner = crate::query::sql::build_select(qs)?;
+                let inner = crate::query::sql::build_select_in(
+                    qs,
+                    &crate::query::protected::OperandScope::of::<T>().with_ctes(ctes.to_vec()),
+                )?;
                 acc.extend_with(inner);
             }
         }
         SetOpArm::Nested(nested) => {
             // Recurse — the inner set-op also wraps its own arms in
             // parens, so the resulting SQL is well-nested.
-            build_set_op_select_inner(acc, nested)?;
+            build_set_op_select_inner(acc, nested, ctes)?;
         }
     }
     acc.push_sql(")");
@@ -478,17 +604,18 @@ fn emit_arm<T: Model + FromPgRow>(
 fn build_set_op_select_inner<T: Model + FromPgRow>(
     acc: &mut SqlAccumulator,
     sop: &SetOpQuerySet<T>,
+    ctes: &[crate::query::protected::CteDeclaration],
 ) -> Result<(), DjogiError> {
     // Front-load the outer-ordering validation so the error is reported
     // without us having emitted the arm SQL into `acc` first. Same
     // before-the-round-trip contract `validate_arm` already follows.
     validate_outer_ordering::<T>(&sop.ordering)?;
 
-    emit_arm(acc, &sop.left, "left")?;
+    emit_arm(acc, &sop.left, "left", ctes)?;
     acc.push_sql(" ");
     acc.push_sql(sop.op.keyword());
     acc.push_sql(" ");
-    emit_arm(acc, &sop.right, "right")?;
+    emit_arm(acc, &sop.right, "right", ctes)?;
 
     // Outer modifiers — Postgres binds these to the combined result
     // because each arm is parenthesised. Order matters: ORDER BY before
@@ -527,8 +654,22 @@ fn build_set_op_select_inner<T: Model + FromPgRow>(
 pub(crate) fn build_set_op_select<T: Model + FromPgRow>(
     sop: &SetOpQuerySet<T>,
 ) -> Result<SqlAccumulator, DjogiError> {
+    build_set_op_select_with_ctes(sop, &[])
+}
+
+/// [`build_set_op_select`] for a set operation used as a CTE body: its arms
+/// render, and are checked, among the CTE declarations `ctes` visible to
+/// the body — the ones the statement validates it with. Either way the
+/// operation's whole check — every arm, the outer ordering at every
+/// nesting level, the refusal to deduplicate an encrypted projection —
+/// runs before any of it renders, as it does in the terminals.
+pub(crate) fn build_set_op_select_with_ctes<T: Model + FromPgRow>(
+    sop: &SetOpQuerySet<T>,
+    ctes: &[crate::query::protected::CteDeclaration],
+) -> Result<SqlAccumulator, DjogiError> {
+    sop.check_terminal_with_ctes(ctes)?;
     let mut acc = SqlAccumulator::new("");
-    build_set_op_select_inner(&mut acc, sop)?;
+    build_set_op_select_inner(&mut acc, sop, ctes)?;
     Ok(acc)
 }
 
@@ -551,7 +692,9 @@ pub(crate) fn build_set_op_count<T: Model + FromPgRow>(
     // shape, same diagnostic, regardless of which terminal runs first.
     // Otherwise a queryset whose outer ordering is invalid would
     // `.count(...)` cleanly and only error when the caller later
-    // `.fetch_all(...)`s, which is a confusing UX.
+    // `.fetch_all(...)`s, which is a confusing UX. The operand check the
+    // terminals run comes first, the outer ordering included.
+    sop.check_terminal()?;
     validate_outer_ordering::<T>(&sop.ordering)?;
 
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM (");
@@ -569,7 +712,7 @@ pub(crate) fn build_set_op_count<T: Model + FromPgRow>(
         offset: None,
         _model: PhantomData,
     };
-    build_set_op_select_inner(&mut acc, &stripped)?;
+    build_set_op_select_inner(&mut acc, &stripped, &[])?;
     acc.push_sql(") AS sub");
     Ok(acc)
 }
@@ -854,6 +997,7 @@ impl<T: Model> SetOpQuerySet<T> {
     /// Mirrors [`QuerySet::__sql_for_test`] — returns just the SQL
     /// string. Tests that pin the textual SQL contract reach for this
     /// hook instead of `pg_stat_statements` server-side.
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, DjogiError>
     where
@@ -871,6 +1015,7 @@ impl<T: Model> SetOpQuerySet<T> {
     /// Returns `(sql, bind_count)` so tests can assert both the SQL
     /// shape and the post-strip bind cardinality (outer `LIMIT` /
     /// `OFFSET` bind slots are removed from the count emission).
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __count_sql_for_test(&self) -> Result<(String, u32), DjogiError>
     where
@@ -931,6 +1076,7 @@ where
             // `SET LOCAL` statement that `auto_set_tenant` may run.
             // Tenant setup is reserved for queries that will actually
             // execute against the database.
+            self.check_terminal()?;
             let acc = build_set_op_select(&self)?;
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let (sql, binds) = acc.into_parts();
@@ -972,6 +1118,7 @@ where
             sop.limit = Some(1);
             // Build + validate first; only then propagate tenant GUC
             // (see `fetch_all` for the rationale).
+            sop.check_terminal()?;
             let acc = build_set_op_select(&sop)?;
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let (sql, binds) = acc.into_parts();
@@ -1015,6 +1162,7 @@ where
         async move {
             // Build + validate first; only then propagate tenant GUC
             // (see `fetch_all` for the rationale).
+            self.check_terminal()?;
             let acc = build_set_op_count(&self)?;
             crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let (sql, binds) = acc.into_parts();
@@ -1160,5 +1308,146 @@ mod tests {
         let _ = QuerySet::<Fake>::new()
             .union(QuerySet::<Fake>::new())
             .offset(u64::MAX);
+    }
+
+    mod encrypted {
+        //! Set operations over models with columns encrypted at rest.
+        use super::super::*;
+        use crate::query::ProtectedOperandError;
+        use crate::query::field::FieldRef;
+        use crate::query::protected::OperandUse;
+        use crate::query::protected::test_models::{
+            ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model,
+        };
+
+        fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+        fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+
+        fn vaults() -> QuerySet<Vault> {
+            QuerySet::new()
+        }
+
+        fn refused(sop: SetOpQuerySet<Vault>, column: &str, usage: OperandUse) {
+            match sop.check_terminal() {
+                Err(ProtectedOperandError::EncryptedColumn {
+                    column: c,
+                    usage: u,
+                    ..
+                }) => assert_eq!((c, u), (column, usage)),
+                other => panic!("expected `{column}` refused as {usage}, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn deduplicating_operators_refuse_encrypted_projections() {
+            refused(vaults().union(vaults()), "token", OperandUse::SetOperation);
+            refused(
+                vaults().intersect(vaults()),
+                "token",
+                OperandUse::SetOperation,
+            );
+            refused(vaults().except(vaults()), "token", OperandUse::SetOperation);
+            // A deduplicating operator nested under `UNION ALL` compares
+            // rows too.
+            refused(
+                vaults().union_all(vaults().union(vaults())),
+                "token",
+                OperandUse::SetOperation,
+            );
+            // `UNION ALL` compares nothing; a plain model deduplicates.
+            assert_eq!(vaults().union_all(vaults()).check_terminal(), Ok(()));
+            let entries: QuerySet<Entry> = QuerySet::new();
+            assert_eq!(entries.clone().union(entries).check_terminal(), Ok(()));
+        }
+
+        #[test]
+        fn arms_and_outer_ordering_are_checked() {
+            let filtered =
+                vaults().filter(|_| FieldRef::<Vault, String>::new("secret").eq("x".to_string()));
+            refused(
+                vaults().union_all(filtered),
+                "secret",
+                OperandUse::Predicate,
+            );
+            let ordered = vaults()
+                .union_all(vaults())
+                .order_by(|_| FieldRef::<Vault, String>::new("TOKEN").asc());
+            refused(ordered, "token", OperandUse::Ordering);
+        }
+
+        #[test]
+        fn the_outer_ordering_resolves_in_the_unnamed_result() {
+            let ordered = |column| {
+                vaults()
+                    .union_all(vaults())
+                    .order_by(move |_| FieldRef::<Vault, String>::new(column).asc())
+                    .check_terminal()
+            };
+            assert_eq!(ordered("label"), Ok(()));
+            // A set operation's result has no name: a qualifier reaches
+            // nothing.
+            assert!(matches!(
+                ordered("vaults.label"),
+                Err(ProtectedOperandError::UnresolvedColumn { .. })
+            ));
+        }
+
+        /// Every rendering of a set operation — the select and count
+        /// builders and the SQL hooks — runs the check its terminals run
+        /// first: the outer ordering at every nesting level, each arm, and
+        /// the refusal to deduplicate an encrypted projection.
+        #[test]
+        fn rendering_a_set_operation_checks_it() {
+            let token = || FieldRef::<Vault, String>::new("token").asc();
+            let shapes = [
+                (
+                    "outer ordering",
+                    vaults().union_all(vaults()).order_by(move |_| token()),
+                ),
+                (
+                    "nested outer ordering",
+                    vaults().union_all(vaults().union_all(vaults()).order_by(move |_| token())),
+                ),
+                (
+                    "arm ordering",
+                    vaults().union_all(vaults().order_by(move |_| token())),
+                ),
+                ("deduplicated projection", vaults().union(vaults())),
+            ];
+            let refused = |result: Result<(), DjogiError>| {
+                matches!(
+                    result,
+                    Err(DjogiError::ProtectedOperand(
+                        ProtectedOperandError::EncryptedColumn {
+                            column: "token",
+                            ..
+                        }
+                    ))
+                )
+            };
+            let mut failures = Vec::new();
+            for (shape, sop) in shapes {
+                for (path, result) in [
+                    ("select", build_set_op_select(&sop).map(|_| ())),
+                    ("count", build_set_op_count(&sop).map(|_| ())),
+                    ("SQL hook", sop.__sql_for_test().map(|_| ())),
+                    ("count hook", sop.__count_sql_for_test().map(|_| ())),
+                    (
+                        "rendering hook",
+                        sop.render_set_op_sql_for_testing().map(|_| ()),
+                    ),
+                ] {
+                    if !refused(result) {
+                        failures.push(format!("{shape}: {path}"));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            let plain = vaults()
+                .union_all(vaults())
+                .order_by(|_| FieldRef::<Vault, String>::new("label").asc());
+            let sql = plain.__sql_for_test().expect("a plain ordering renders");
+            assert!(sql.ends_with(") ORDER BY label ASC"), "{sql}");
+        }
     }
 }

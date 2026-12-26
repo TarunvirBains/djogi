@@ -313,6 +313,7 @@ same-host `Jsonb` storage column is rejected regardless of the derived
 ```rust
 // ALL of these are rejected at parse time by E_DJG_VDF_017:
 sql = "metadata"                  // same name as the column
+sql = "METADATA"                  // Postgres folds an unquoted name
 // with name = metadata_public_view: sql = "metadata"   // cross-name
 sql = "\"metadata\""              // quoted identifier
 // with ty = "PublicMeta" (a Jsonb alias): sql = "metadata"  // derived alias

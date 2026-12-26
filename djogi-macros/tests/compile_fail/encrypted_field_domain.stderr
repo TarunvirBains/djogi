@@ -1,0 +1,7 @@
+error: field `token` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be given a `domain` type: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. The codec stores BYTEA ciphertext, so the domain's type and constraints cannot apply to the plaintext.
+  --> $DIR/encrypted_field_domain.rs:10:13
+   |
+10 |     #[field(domain = "email_address", protected(
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error

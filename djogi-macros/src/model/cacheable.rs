@@ -74,37 +74,57 @@
 //! accessors as djogi querysets.
 //! `DeltaSyncCacheable` does NOT depend on `{Model}Fields`, so
 //! `generate_delta_sync_cacheable_impl` is called as-is.
-//! # `_field_attrs` parameter
-//! Threaded through for forward compatibility. A future
-//! `#[field(cache_key)]` annotation could promote a non-`id` column
-//! to the cache identity (per the v0.2 sassi-codegen `#[cacheable(id)]`
-//! comment at `cacheable_impl.rs:152`). Unused today.
+//! # `CacheEligible` and models encrypted at rest
+//! Djogi implements `::djogi::cache::CacheEligible`, the bound every Djogi
+//! cache entry point requires, for every `Cacheable` model whose generated
+//! `StorageModel::CacheClassification` is eligible — no impl is emitted
+//! here, and the trait's supertrait cannot be named downstream; the
+//! classification is macro support, and a type that hand-implements it is
+//! outside the supported surface. A model that maps
+//! any field encrypted at rest — a proxy mapping an encrypted column
+//! included — is classified ineligible and gets none of the impls above: a
+//! cached row is a decoded model, so it would hold the field's plaintext,
+//! and Sassi can write entries to an L2 backend, export and restore them. Such a model instead gets an inherent `fields()`
+//! constructor so `Model::fields()` keeps returning its field handles, and
+//! `#[model(watermark_field = "...")]`, which only configures cache
+//! refresh, is rejected on it.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DataStruct, DeriveInput, Fields, ItemStruct};
 
-use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
+use super::attrs::{ModelAttrs, PkStrategy};
+use super::storage::StorageFields;
 
-/// Emit `impl Cacheable for {Model}` and (when applicable)
-/// `impl DeltaSyncCacheable for {Model}`.
-/// Returns an empty `TokenStream` for `pk = None` models — see the
-/// module docs for the rationale.
+/// Emit `impl Cacheable for {Model}`, `impl DeltaSyncCacheable for
+/// {Model}`, the delta-sync watermark metadata and the boot-time `Punnu`
+/// registration.
+/// Returns an empty `TokenStream` for `pk = None` models, and only an
+/// inherent `fields()` constructor for a model that maps a field encrypted
+/// at rest — see the module docs for the rationale.
 pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
-    _field_attrs: &[FieldAttrs],
+    storage: &StorageFields,
 ) -> TokenStream {
-    expand_inner(struct_item, model_attrs).unwrap_or_else(|e| e.to_compile_error())
+    expand_inner(struct_item, model_attrs, storage).unwrap_or_else(|e| e.to_compile_error())
 }
 
-fn expand_inner(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> syn::Result<TokenStream> {
+fn expand_inner(
+    struct_item: &ItemStruct,
+    model_attrs: &ModelAttrs,
+    storage: &StorageFields,
+) -> syn::Result<TokenStream> {
     // `pk = None` skip — adopter-managed PK lifecycle, no auto-emitted
     // Cacheable. Same shape as `crud::expand`'s `Model` impl gate
     // (the early return for `PkStrategy::None`) and `filter::expand`'s
     // IntoQ bridge gate for pk-less models.
     if matches!(model_attrs.pk, PkStrategy::None) {
         return Ok(TokenStream::new());
+    }
+
+    if storage.has_encrypted() {
+        return encrypted_model(struct_item, model_attrs);
     }
 
     // Sassi-codegen routes emitted-code paths through this prefix. The
@@ -260,10 +280,181 @@ fn expand_inner(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> syn::Resu
         }
     };
 
+    // `CacheEligible` is not emitted: Djogi implements it for every
+    // `Cacheable` model whose `StorageModel::CacheClassification` is
+    // eligible (see `storage::emit_storage_model`).
     Ok(quote! {
         #cacheable_impl
         #delta_sync_impl
         #delta_sync_meta_impl
         #boot_hook
     })
+}
+
+/// The cache-side emission for a model that maps a field encrypted at
+/// rest: no `Cacheable`, delta-sync or `CacheEligible` impl and no boot
+/// hook, only an inherent `fields()` constructor returning the same field
+/// bag `Cacheable::fields()` would.
+///
+/// # Errors
+///
+/// `#[model(watermark_field = "...")]` names the cache refresh watermark,
+/// which such a model never uses; it is rejected at the attribute rather
+/// than silently ignored.
+fn encrypted_model(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> syn::Result<TokenStream> {
+    if let Some(lit) = &model_attrs.watermark_field {
+        return Err(syn::Error::new(
+            lit.span(),
+            "`watermark_field` sets the watermark Djogi's cache refresh reads, and Djogi does \
+             not cache a model with a field encrypted at rest: a cached row would hold the \
+             decrypted value. Remove `watermark_field`",
+        ));
+    }
+    let name = &struct_item.ident;
+    let fields_name = format_ident!("{}Fields", name);
+    let (impl_generics, ty_generics, where_clause) = struct_item.generics.split_for_impl();
+    Ok(quote! {
+        impl #impl_generics #name #ty_generics #where_clause {
+            /// The model's typed field handles — the bag `QuerySet::filter`
+            /// closures receive.
+            ///
+            /// A model that stores a field encrypted at rest is never
+            /// cached, so it does not implement `Cacheable` and its
+            /// `fields()` is this inherent constructor instead of
+            /// `Cacheable::fields()`.
+            #[inline]
+            pub const fn fields() -> #fields_name {
+                #fields_name::new()
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use proc_macro2::TokenStream;
+    use quote::quote;
+
+    /// The full `#[model]` expansion with whitespace removed, so assertions
+    /// can match emitted paths regardless of token spacing.
+    fn expand(attr: TokenStream, item: TokenStream) -> String {
+        crate::model::expand(attr, item)
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    /// The pieces a cacheable model's expansion carries and an encrypted
+    /// model's must not.
+    const CACHE_SURFACE: &[&str] = &[
+        "::djogi::types::Cacheablefor",
+        "::djogi::types::DeltaSyncCacheablefor",
+        "::djogi::cache::DjogiDeltaSyncMetafor",
+        "SassiBootHook",
+        "typeCacheClassification=::djogi::__private::cache_classification::Eligible;",
+        "punnu::<Self>",
+    ];
+
+    /// The classification an ineligible model's storage carries.
+    const INELIGIBLE: &str =
+        "typeCacheClassification=::djogi::__private::cache_classification::Ineligible;";
+
+    fn encrypted_vault() -> TokenStream {
+        quote! {
+            pub struct Vault {
+                pub label: String,
+                #[field(protected(
+                    sensitivity = "secret",
+                    rationale = "encrypted",
+                    codec = "aes256_gcm_v1"
+                ))]
+                pub token: Option<String>,
+            }
+        }
+    }
+
+    #[test]
+    fn a_plain_model_is_cacheable() {
+        let out = expand(
+            quote! { table = "plain_rows" },
+            quote! { pub struct PlainRow { pub label: String } },
+        );
+        for piece in CACHE_SURFACE {
+            assert!(out.contains(piece), "missing `{piece}`: {out}");
+        }
+        assert!(!out.contains("pubconstfnfields()"), "{out}");
+    }
+
+    #[test]
+    fn a_model_with_an_encrypted_field_has_no_cache_surface() {
+        let out = expand(quote! { table = "vaults" }, encrypted_vault());
+        for piece in CACHE_SURFACE {
+            assert!(!out.contains(piece), "unexpected `{piece}`: {out}");
+        }
+        assert!(out.contains(INELIGIBLE), "{out}");
+        // No impl of the eligibility marker is ever emitted: Djogi
+        // implements it from the classification.
+        assert!(!out.contains("CacheEligiblefor"), "{out}");
+        // `Model::fields()` stays available as an inherent constructor.
+        assert!(
+            out.contains("pubconstfnfields()->VaultFields{VaultFields::new()}"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_proxy_mapping_an_encrypted_column_is_not_cacheable() {
+        let out = expand(
+            quote! { table = "vaults", proxy_for = Vault },
+            quote! {
+                pub struct VaultTokens {
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: Option<String>,
+                }
+            },
+        );
+        for piece in CACHE_SURFACE {
+            assert!(!out.contains(piece), "unexpected `{piece}`: {out}");
+        }
+        assert!(out.contains(INELIGIBLE), "{out}");
+    }
+
+    #[test]
+    fn a_model_without_a_primary_key_is_not_cache_eligible() {
+        let out = expand(
+            quote! { table = "pk_less", pk = None },
+            quote! { pub struct PkLess { pub label: String } },
+        );
+        assert!(out.contains(INELIGIBLE), "{out}");
+    }
+
+    #[test]
+    fn a_proxy_mapping_only_plain_columns_stays_cacheable() {
+        // The proxy decodes no encrypted value, so its cached rows hold none.
+        let out = expand(
+            quote! { table = "vaults", proxy_for = Vault },
+            quote! { pub struct VaultLabels { pub label: String } },
+        );
+        for piece in CACHE_SURFACE {
+            assert!(out.contains(piece), "missing `{piece}`: {out}");
+        }
+    }
+
+    #[test]
+    fn watermark_field_is_rejected_on_a_model_with_an_encrypted_field() {
+        let out = expand(
+            quote! { table = "vaults", watermark_field = "created_at" },
+            encrypted_vault(),
+        );
+        assert!(
+            out.contains("`watermark_field`setsthewatermarkDjogi'scacherefreshreads"),
+            "{out}"
+        );
+        assert!(!out.contains("SassiBootHook"), "{out}");
+    }
 }

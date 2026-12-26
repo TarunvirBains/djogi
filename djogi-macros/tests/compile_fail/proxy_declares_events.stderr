@@ -1,0 +1,7 @@
+error: `events` cannot be declared on a proxy model: the outbox belongs to the table, so its storage owner (the root `proxy_for` model) decides whether writes publish events — declare `events` on the owner; a proxy of an owner that publishes events refuses writes, which must go through the owner
+  --> $DIR/proxy_declares_events.rs:16:59
+   |
+16 | #[model(table = "proxy_events_orders", proxy_for = Order, events)]
+   |                                                           ^^^^^^
+
+error: aborting due to 1 previous error

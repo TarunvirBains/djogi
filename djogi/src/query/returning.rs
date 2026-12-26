@@ -23,10 +23,12 @@
 //! has no non-null `OLD` side in the normal case and is not modelled here; see
 //! `Model::create` for the INSERT result type.
 //! # Protected fields
-//! Both `old` and `new` contain full model-field values, including any fields
-//! annotated `#[field(protected(...))]`. The pair-returning APIs do not implement
-//! field-level redaction. Adopters who log or persist a `ReturningPair<T>` are
-//! responsible for handling protected-data exposure.
+//! Both `old` and `new` are ordinary model values holding every field decoded,
+//! including the plaintext of fields encrypted at rest. The pair's `Debug`
+//! output delegates to the model's, which prints encrypted fields as
+//! `<redacted>`; a model with encrypted fields can derive `Serialize` only by
+//! skipping them. Persisting or exporting the decrypted values themselves is the
+//! application's responsibility.
 
 /// A before/after snapshot pair returned by PostgreSQL 18 `OLD`/`NEW`
 /// `RETURNING` on an `UPDATE` statement.
@@ -55,9 +57,10 @@
 /// `Vec<ReturningPair<T>>` — read the rustdoc warning on that method about
 /// unbounded memory consumption.
 /// # Protected fields
-/// Both sides expose full model-field values, including
-/// `#[field(protected(...))]` fields. Field-level redaction is not presently
-/// implemented. Log and persist pairs with care.
+/// Both sides hold every field decoded, including the plaintext of fields
+/// encrypted at rest. `Debug` output redacts those fields (it delegates to
+/// the model's generated `Debug`); the values themselves are application
+/// data — persist or export them deliberately.
 #[must_use = "inspect both old and new snapshots or explicitly drop the pair"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReturningPair<T> {

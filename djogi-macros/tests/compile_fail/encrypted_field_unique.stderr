@@ -1,0 +1,7 @@
+error: field `token` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be declared `unique`: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. A unique constraint over ciphertext would never reject a duplicate value.
+  --> $DIR/encrypted_field_unique.rs:11:13
+   |
+11 |     #[field(unique, protected(
+   |             ^^^^^^
+
+error: aborting due to 1 previous error

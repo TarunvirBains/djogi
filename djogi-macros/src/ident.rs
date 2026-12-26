@@ -43,13 +43,25 @@
 //! `u8::is_ascii_alphabetic` / `u8::is_ascii_alphanumeric` + sorted
 //! const-slice `binary_search` for the reserved-keyword lookup.
 //! # Keyword list scope
-//! The list tracks Postgres 18 **fully-reserved** keywords (catcode `R`
-//! in `pg_get_keywords()`). Non-reserved and "reserved (can be function
-//! or type)" keywords are accepted unquoted by the server and therefore
-//! accepted here. The sorting invariant is pinned by
-//! [`reserved_keywords_is_sorted_and_lowercase`] in the unit tests.
-
-use syn::spanned::Spanned;
+//! Two Postgres 18 keyword categories cannot name a column unquoted, so
+//! both are rejected:
+//! - **fully reserved** keywords (catcode `R` in `pg_get_keywords()`),
+//!   such as `select` or `order`;
+//! - keywords **reserved except as a function or type name** (catcode
+//!   `T`), such as `left`, `join`, `is` or `like`. `INSERT INTO t (left)`
+//!   and `SELECT left FROM t` are syntax errors, and `current_schema`
+//!   silently reads the session's schema instead of the column.
+//!
+//! Unreserved keywords (catcodes `U` and `C`, such as `type`, `time` or
+//! `values`) parse as column names in every position djogi emits and are
+//! accepted. Both lists are sorted and lowercase; the invariants are
+//! pinned by [`keyword_lists_are_sorted_and_lowercase`] in the unit tests.
+//! # Case
+//! Migrations quote every identifier they create (`"name"`), while the
+//! generated `SELECT` / `INSERT` / `UPDATE` text names columns and tables
+//! unquoted, which Postgres folds to lowercase. A name containing an
+//! uppercase ASCII letter would therefore create one identifier and query
+//! another, so column and table names must be lowercase.
 
 /// Postgres's usable identifier length (NAMEDATALEN - 1 on a default
 /// build). Matches the runtime-side constant in `djogi/src/ident.rs`.
@@ -161,6 +173,41 @@ const RESERVED_KEYWORDS: &[&str] = &[
     "with",
 ];
 
+/// Postgres 18 keywords that are reserved except as a function or type
+/// name (catcode `T`). They cannot name a column unquoted, so `#[model]`
+/// rejects them alongside [`RESERVED_KEYWORDS`] as field and table names.
+/// Used at expansion only: the runtime identifier validators in `djogi`
+/// reject fully reserved keywords only, because the names they check can
+/// render as output labels, where PostgreSQL accepts every keyword.
+/// Lowercase, sorted. Authoritative source: Appendix C (SQL Key Words) of the Postgres 18
+/// manual — entries where the "PostgreSQL" column reads "reserved (can be
+/// function or type)".
+const TYPE_FUNC_NAME_KEYWORDS: &[&str] = &[
+    "authorization",
+    "binary",
+    "collation",
+    "concurrently",
+    "cross",
+    "current_schema",
+    "freeze",
+    "full",
+    "ilike",
+    "inner",
+    "is",
+    "isnull",
+    "join",
+    "left",
+    "like",
+    "natural",
+    "notnull",
+    "outer",
+    "overlaps",
+    "right",
+    "similar",
+    "tablesample",
+    "verbose",
+];
+
 /// Validate that every user-declared field on the `struct_item` has a
 /// column name that satisfies the Postgres unquoted-identifier contract.
 /// `struct_item` is the pre-injection struct — framework fields (`id`,
@@ -181,11 +228,14 @@ pub fn validate_field_column_names(struct_item: &syn::ItemStruct) -> syn::Result
     };
 
     for field in &named.named {
-        if field.ident.is_none() {
+        let Some(ident) = &field.ident else {
             continue;
-        }
-        let column = crate::syn_util::column_name_from_field(field);
-        check_one(&column, field.span())?;
+        };
+        // Point at the identifier itself — attributes on the field (an
+        // `#[allow(non_snake_case)]`, a `#[field(...)]`) would otherwise
+        // start the field's span.
+        let column = crate::syn_util::column_name_from_ident(ident);
+        check_one(&column, ident.span())?;
     }
     Ok(())
 }
@@ -196,7 +246,7 @@ pub fn validate_field_column_names(struct_item: &syn::ItemStruct) -> syn::Result
 /// aliases, renamed_from targets, etc.) can exercise the classifier
 /// without constructing a full `ItemStruct`.
 pub fn check_one(column: &str, span: proc_macro2::Span) -> syn::Result<()> {
-    check_ident("field name", column, span)
+    check_ident("field name", column, span, Emission::Unquoted)
 }
 
 /// Run the same four-rule validator on a `#[model(table = "...")]`
@@ -209,7 +259,29 @@ pub fn check_one(column: &str, span: proc_macro2::Span) -> syn::Result<()> {
 /// safety contract is the same on both sides) while differentiating
 /// the diagnostic wording so errors point at the correct attribute.
 pub fn check_table_name(table: &str, span: proc_macro2::Span) -> syn::Result<()> {
-    check_ident("table name", table, span)
+    check_ident("table name", table, span, Emission::Unquoted)
+}
+
+/// Validate a `#[model(renamed_from = "...")]` or `#[model(tablespace =
+/// "...")]` value: an existing database object that generated DDL only
+/// ever names quoted (`ALTER TABLE "old" RENAME TO …`, `SET TABLESPACE
+/// "fast"`). The byte shape, the framework-reserved prefix and the fully
+/// reserved keywords are rejected as for a table name, but an uppercase
+/// letter or a keyword reserved only as a column name is left to the
+/// adopter, because quoting preserves the object's exact spelling.
+pub fn check_quoted_object_name(name: &str, span: proc_macro2::Span) -> syn::Result<()> {
+    check_ident("table name", name, span, Emission::Quoted)
+}
+
+/// How generated SQL spells the identifier being validated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Emission {
+    /// Appears unquoted in generated queries (columns, the model's table):
+    /// must be lowercase and must not be a keyword of category `R` or `T`.
+    Unquoted,
+    /// Only ever emitted quoted in DDL: category-`T` keywords and case are
+    /// preserved by the quoting.
+    Quoted,
 }
 
 /// Run the byte-shape validator on a `#[field(domain = "...")]` value
@@ -278,7 +350,12 @@ pub fn check_domain_name(name: &str, span: proc_macro2::Span) -> syn::Result<()>
     Ok(())
 }
 
-fn check_ident(kind: &str, value: &str, span: proc_macro2::Span) -> syn::Result<()> {
+fn check_ident(
+    kind: &str,
+    value: &str,
+    span: proc_macro2::Span,
+    emission: Emission,
+) -> syn::Result<()> {
     let bytes = value.as_bytes();
 
     if bytes.is_empty() {
@@ -360,24 +437,25 @@ fn check_ident(kind: &str, value: &str, span: proc_macro2::Span) -> syn::Result<
         ));
     }
 
-    // Case-insensitive keyword lookup. The reserved-keyword table is
-    // sorted lowercase; if `value` is already all-lowercase (the common
-    // case for snake_case Rust idents) we search it directly, otherwise
-    // we lowercase once and search the owned form.
+    // Case-insensitive keyword lookup. The keyword tables are sorted
+    // lowercase; if `value` is already all-lowercase (the common case for
+    // snake_case Rust idents) we search it directly, otherwise we
+    // lowercase once and search the owned form. The keyword checks run
+    // before the case check so an uppercase keyword (`ORDER`) reports the
+    // keyword, which renaming must fix regardless of case.
     let is_already_lowercase = bytes.iter().all(|b| !b.is_ascii_uppercase());
-    let is_reserved = if is_already_lowercase {
-        RESERVED_KEYWORDS.binary_search(&value).is_ok()
+    let lowered = if is_already_lowercase {
+        std::borrow::Cow::Borrowed(value)
     } else {
-        let lowered = value.to_ascii_lowercase();
-        RESERVED_KEYWORDS.binary_search(&lowered.as_str()).is_ok()
+        std::borrow::Cow::Owned(value.to_ascii_lowercase())
     };
-    if is_reserved {
-        let rename_hint = match kind {
-            "field name" => {
-                "Rename the Rust field to a non-reserved column name; use `#[field(renamed_from = \"…\")]` only when migrating from an existing old column."
-            }
-            _ => "Use a non-reserved name.",
-        };
+    let rename_hint = match kind {
+        "field name" => {
+            "Rename the Rust field to a non-reserved column name; use `#[field(renamed_from = \"…\")]` only when migrating from an existing old column."
+        }
+        _ => "Use a non-reserved name.",
+    };
+    if RESERVED_KEYWORDS.binary_search(&lowered.as_ref()).is_ok() {
         return Err(syn::Error::new(
             span,
             format!(
@@ -385,6 +463,43 @@ fn check_ident(kind: &str, value: &str, span: proc_macro2::Span) -> syn::Result<
                  cannot appear unquoted in generated SQL. {rename_hint} \
                  (Note: Rust raw-identifier escapes like `r#select` still \
                  produce the reserved SQL column name `select`.)"
+            ),
+        ));
+    }
+    if emission == Emission::Quoted {
+        return Ok(());
+    }
+    if TYPE_FUNC_NAME_KEYWORDS
+        .binary_search(&lowered.as_ref())
+        .is_ok()
+    {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "#[model] {kind} {value:?} is a Postgres keyword that is reserved \
+                 except as a function or type name, so it cannot appear unquoted \
+                 as a {noun} in generated SQL. {rename_hint}",
+                noun = if kind == "table name" {
+                    "table"
+                } else {
+                    "column"
+                },
+            ),
+        ));
+    }
+
+    if !is_already_lowercase {
+        let (noun, hint) = match kind {
+            "field name" => ("column", "Use a lowercase (snake_case) field name."),
+            _ => ("table", "Use a lowercase table name."),
+        };
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "#[model] {kind} {value:?} contains an uppercase letter. Migrations \
+                 create the {noun} with a quoted, case-preserving name, while generated \
+                 queries name it unquoted, which Postgres folds to lowercase — the two \
+                 would refer to different {noun}s. {hint}"
             ),
         ));
     }
@@ -457,24 +572,66 @@ mod tests {
     }
 
     #[test]
-    fn reserved_keywords_is_sorted_and_lowercase() {
+    fn keyword_lists_are_sorted_and_lowercase() {
         // `binary_search` in `check_one` depends on sorted-lowercase
         // ordering. Guard against a later edit that breaks either.
-        for pair in RESERVED_KEYWORDS.windows(2) {
+        for (name, list) in [
+            ("RESERVED_KEYWORDS", RESERVED_KEYWORDS),
+            ("TYPE_FUNC_NAME_KEYWORDS", TYPE_FUNC_NAME_KEYWORDS),
+        ] {
+            for pair in list.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "{name} must be sorted: {:?} !< {:?}",
+                    pair[0],
+                    pair[1],
+                );
+            }
+            for kw in list {
+                assert_eq!(
+                    kw.to_ascii_lowercase().as_str(),
+                    *kw,
+                    "{name} must be lowercase: {kw:?}"
+                );
+            }
+        }
+        for kw in TYPE_FUNC_NAME_KEYWORDS {
             assert!(
-                pair[0] < pair[1],
-                "RESERVED_KEYWORDS must be sorted: {:?} !< {:?}",
-                pair[0],
-                pair[1],
+                RESERVED_KEYWORDS.binary_search(kw).is_err(),
+                "{kw:?} belongs to exactly one keyword category"
             );
         }
-        for kw in RESERVED_KEYWORDS {
-            assert_eq!(
-                kw.to_ascii_lowercase().as_str(),
-                *kw,
-                "RESERVED_KEYWORDS must be lowercase: {kw:?}"
+    }
+
+    #[test]
+    fn rejects_type_and_function_name_keywords() {
+        for kw in TYPE_FUNC_NAME_KEYWORDS {
+            let err = classify(kw).expect_err(kw);
+            assert!(
+                err.contains("reserved except as a function or type name"),
+                "{kw}: {err}"
             );
+            assert!(err.contains("as a column"), "{kw}: {err}");
         }
+        let err = check_table_name("join", proc_macro2::Span::call_site())
+            .expect_err("`join` cannot be a table name")
+            .to_string();
+        assert!(err.contains("as a table"), "{err}");
+    }
+
+    #[test]
+    fn rejects_uppercase_names() {
+        let err = classify("displayName").expect_err("mixed case");
+        assert!(err.contains("contains an uppercase letter"), "{err}");
+        assert!(err.contains("folds to lowercase"), "{err}");
+        let err = check_table_name("Accounts", proc_macro2::Span::call_site())
+            .expect_err("mixed-case table")
+            .to_string();
+        assert!(err.contains("Use a lowercase table name"), "{err}");
+        // An uppercase spelling of a keyword reports the keyword, which a
+        // lowercase spelling would still hit.
+        let err = classify("LEFT").expect_err("keyword");
+        assert!(err.contains("reserved except as"), "{err}");
     }
 
     // ── Framework-reserved `__djogi_` prefix (issue #82) ─────────────────────

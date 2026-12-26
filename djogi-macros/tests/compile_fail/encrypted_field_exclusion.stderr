@@ -1,0 +1,7 @@
+error: field `token` is encrypted at rest (`codec = "aes256_gcm_v1"`) and cannot be part of an exclusion constraint: Postgres only ever sees its ciphertext, which is freshly randomized on every write, so equal plaintexts never store equal bytes. The constraint's operators would compare ciphertext.
+  --> $DIR/encrypted_field_exclusion.rs:11:64
+   |
+11 |     exclusion(name = "one_token", using = "btree", elements = ["token WITH ="])
+   |                                                                ^^^^^^^^^^^^^^
+
+error: aborting due to 1 previous error

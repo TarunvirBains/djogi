@@ -316,6 +316,40 @@ async fn seed_runner_refuses_remote_url_without_override(mut ctx: djogi::DjogiCo
     let _ = remove_workspace_dir_all(&work, &work);
 }
 
+/// Advisory-lock key that holds the first runner inside its seed body in
+/// `seed_runner_rejects_concurrent_first_run`. Advisory locks are scoped to
+/// the database, and every test has its own.
+const SEED_GATE_KEY: i64 = 72_514;
+
+/// Wait until a session of this database is blocked on [`SEED_GATE_KEY`],
+/// or the runner that should block there has finished.
+async fn wait_until_blocked_on_gate<T>(
+    ctx: &mut djogi::DjogiContext,
+    runner: &tokio::task::JoinHandle<T>,
+) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline && !runner.is_finished() {
+        let blocked: bool = ctx
+            .raw_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks \
+                 WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND ((classid::bigint << 32) | objid::bigint) = $1)",
+                &[&SEED_GATE_KEY],
+            )
+            .await
+            .expect("read advisory lock waiters");
+        if blocked {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// The first runner stops inside its seed body, on a lock this test holds,
+/// until the second runner has been refused. The overlap therefore does not
+/// depend on how fast either one connects.
 #[djogi::djogi_test]
 async fn seed_runner_rejects_concurrent_first_run(mut ctx: djogi::DjogiContext) {
     let work = temp_workspace("seed_concurrent");
@@ -329,10 +363,19 @@ async fn seed_runner_rejects_concurrent_first_run(mut ctx: djogi::DjogiContext) 
     write_workspace_file(
         &work,
         seeds_dir.join("01_non_idempotent.sql"),
-        b"SELECT pg_sleep(0.25);\n\
-         INSERT INTO seed_concurrent (id) VALUES (1);\n",
+        format!(
+            "SELECT pg_advisory_xact_lock({SEED_GATE_KEY});\n\
+             INSERT INTO seed_concurrent (id) VALUES (1);\n"
+        )
+        .as_bytes(),
     )
     .unwrap();
+
+    // Held until this transaction ends, on every path out of the test.
+    let mut gate = ctx.begin().await.expect("open the gate's transaction");
+    gate.raw_ddl(&format!("SELECT pg_advisory_xact_lock({SEED_GATE_KEY})"))
+        .await
+        .expect("close the gate");
 
     let mut first_ctx = peer_ctx(&ctx);
     let mut second_ctx = peer_ctx(&ctx);
@@ -348,18 +391,26 @@ async fn seed_runner_rejects_concurrent_first_run(mut ctx: djogi::DjogiContext) 
         )
         .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let second = run_seeds(
-        &mut second_ctx,
-        &work,
-        &database,
-        "postgres://localhost/main",
-        false,
-    )
-    .await;
+    let blocked = wait_until_blocked_on_gate(&mut ctx, &first).await;
+    let second = if blocked {
+        Some(
+            run_seeds(
+                &mut second_ctx,
+                &work,
+                &database,
+                "postgres://localhost/main",
+                false,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    gate.rollback().await.expect("open the gate");
     let first = first.await.expect("join first runner");
 
     assert!(first.is_ok(), "first runner must succeed: {first:?}");
+    let second = second.expect("the first runner must reach its seed body");
     match second.expect_err("second runner must see the in-progress lock") {
         SeedError::RunAlreadyInProgress { database: db } => assert_eq!(db, database),
         other => panic!("expected RunAlreadyInProgress, got {other:?}"),

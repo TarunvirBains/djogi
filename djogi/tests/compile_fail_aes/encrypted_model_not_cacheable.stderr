@@ -1,0 +1,107 @@
+error[E0277]: the trait bound `Vault: Cacheable` is not satisfied
+  --> $DIR/encrypted_model_not_cacheable.rs:34:26
+   |
+34 |     requires_cacheable::<Vault>();
+   |                          ^^^^^ unsatisfied trait bound
+   |
+help: the trait `Cacheable` is not implemented for `Vault`
+  --> $DIR/encrypted_model_not_cacheable.rs:9:1
+   |
+ 9 | pub struct Vault {
+   | ^^^^^^^^^^^^^^^^
+note: required by a bound in `requires_cacheable`
+  --> $DIR/encrypted_model_not_cacheable.rs:30:26
+   |
+30 | fn requires_cacheable<T: djogi::cache::Cacheable>() {}
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `requires_cacheable`
+
+error[E0277]: `Vault` is not cached by Djogi
+  --> $DIR/encrypted_model_not_cacheable.rs:35:31
+   |
+35 |     requires_cache_eligible::<Vault>();
+   |                               ^^^^^ `Vault` does not implement `CacheEligible`
+   |
+help: the trait `Cacheable` is not implemented for `Vault`
+  --> $DIR/encrypted_model_not_cacheable.rs:9:1
+   |
+ 9 | pub struct Vault {
+   | ^^^^^^^^^^^^^^^^
+   = note: `#[model]` makes a model cache-eligible only when it has a primary key and stores no field encrypted at rest: a cached row would hold the decrypted value
+   = note: required for `Vault` to implement `CacheEligible`
+note: required by a bound in `requires_cache_eligible`
+  --> $DIR/encrypted_model_not_cacheable.rs:31:31
+   |
+31 | fn requires_cache_eligible<T: djogi::cache::CacheEligible>() {}
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `requires_cache_eligible`
+
+error[E0277]: the model is not cached by Djogi: `#[model]` classified its storage as `djogi::cache::classification::Ineligible`
+  --> $DIR/encrypted_model_not_cacheable.rs:35:31
+   |
+35 |     requires_cache_eligible::<Vault>();
+   |                               ^^^^^ classified `djogi::cache::classification::Ineligible`
+   |
+   = help: the trait `cache::sealed::EligibleClassification` is not implemented for `djogi::cache::classification::Ineligible`
+   = note: `#[model]` makes a model cache-eligible only when it has a primary key and stores no field encrypted at rest: a cached row would hold the decrypted value; a hand-written `Cacheable` or `CacheEligible` impl does not change that
+   = note: required for `Vault` to implement `cache::sealed::Sealed`
+   = note: required for `Vault` to implement `CacheEligible`
+note: required by a bound in `requires_cache_eligible`
+  --> $DIR/encrypted_model_not_cacheable.rs:31:31
+   |
+31 | fn requires_cache_eligible<T: djogi::cache::CacheEligible>() {}
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `requires_cache_eligible`
+
+error[E0277]: the trait bound `VaultTokens: Cacheable` is not satisfied
+  --> $DIR/encrypted_model_not_cacheable.rs:36:26
+   |
+36 |     requires_cacheable::<VaultTokens>();
+   |                          ^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Cacheable` is not implemented for `VaultTokens`
+  --> $DIR/encrypted_model_not_cacheable.rs:21:1
+   |
+21 | pub struct VaultTokens {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `requires_cacheable`
+  --> $DIR/encrypted_model_not_cacheable.rs:30:26
+   |
+30 | fn requires_cacheable<T: djogi::cache::Cacheable>() {}
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `requires_cacheable`
+
+error[E0277]: `VaultTokens` is not cached by Djogi
+  --> $DIR/encrypted_model_not_cacheable.rs:37:31
+   |
+37 |     requires_cache_eligible::<VaultTokens>();
+   |                               ^^^^^^^^^^^ `VaultTokens` does not implement `CacheEligible`
+   |
+help: the trait `Cacheable` is not implemented for `VaultTokens`
+  --> $DIR/encrypted_model_not_cacheable.rs:21:1
+   |
+21 | pub struct VaultTokens {
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   = note: `#[model]` makes a model cache-eligible only when it has a primary key and stores no field encrypted at rest: a cached row would hold the decrypted value
+   = note: required for `VaultTokens` to implement `CacheEligible`
+note: required by a bound in `requires_cache_eligible`
+  --> $DIR/encrypted_model_not_cacheable.rs:31:31
+   |
+31 | fn requires_cache_eligible<T: djogi::cache::CacheEligible>() {}
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `requires_cache_eligible`
+
+error[E0277]: the model is not cached by Djogi: `#[model]` classified its storage as `djogi::cache::classification::Ineligible`
+  --> $DIR/encrypted_model_not_cacheable.rs:37:31
+   |
+37 |     requires_cache_eligible::<VaultTokens>();
+   |                               ^^^^^^^^^^^ classified `djogi::cache::classification::Ineligible`
+   |
+   = help: the trait `cache::sealed::EligibleClassification` is not implemented for `djogi::cache::classification::Ineligible`
+   = note: `#[model]` makes a model cache-eligible only when it has a primary key and stores no field encrypted at rest: a cached row would hold the decrypted value; a hand-written `Cacheable` or `CacheEligible` impl does not change that
+   = note: required for `VaultTokens` to implement `cache::sealed::Sealed`
+   = note: required for `VaultTokens` to implement `CacheEligible`
+note: required by a bound in `requires_cache_eligible`
+  --> $DIR/encrypted_model_not_cacheable.rs:31:31
+   |
+31 | fn requires_cache_eligible<T: djogi::cache::CacheEligible>() {}
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `requires_cache_eligible`
+
+error: aborting due to 6 previous errors
+
+For more information about this error, try `rustc --explain E0277`.

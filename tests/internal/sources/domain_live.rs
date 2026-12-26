@@ -290,20 +290,21 @@ async fn domain_check_rejects_invalid_value_at_insert(mut ctx: DjogiContext) {
         .await;
     let err = invalid_insert
         .expect_err("domain CHECK must reject negative values via the VALUE > 0 predicate");
-    // `{err}` collapses the postgres-error chain to "db error"; the
-    // domain / CHECK detail surfaces only via Debug (the inner
-    // `DbError` carries the SQLSTATE and the constraint-name
-    // diagnostic Postgres emitted). Use Debug formatting so the
-    // assertion exercises the path an operator would inspect when
-    // debugging an actual rejection in production logs.
-    let debug = format!("{err:?}");
-    // Postgres 18 wording: "value for domain ... violates check constraint"
-    // — the message embeds both the domain name and the literal
-    // word "check", along with the SQLSTATE 23514 ("check_violation").
+    // The domain's CHECK rejects the value with SQLSTATE 23514
+    // (check_violation), naming the constraint PostgreSQL generated for
+    // it (`<domain>_check`). A database error's `Display` and `Debug` show
+    // the SQLSTATE and its class but never a name the server reports, so
+    // the constraint is read through the accessor.
+    let expected = format!("{DOMAIN_NAME}_check");
+    match &err {
+        DjogiError::Db(e) => {
+            assert_eq!(e.code().map(|c| c.code()), Some("23514"), "{err:?}");
+            assert_eq!(e.constraint(), Some(expected.as_str()), "{err:?}");
+        }
+        other => panic!("expected a database error, got {other:?}"),
+    }
     assert!(
-        debug.contains(DOMAIN_NAME)
-            || debug.contains("check")
-            || debug.contains("23514"),
-        "error must reference the domain or the CHECK constraint (debug = {debug})",
+        err.to_string().contains("23514 (integrity constraint violation)"),
+        "{err}"
     );
 }

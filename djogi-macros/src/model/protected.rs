@@ -15,6 +15,10 @@
 //! 3. **Parsing and validating** the optional
 //!    `#[field(default_volatility = "...")]` override into
 //!    [`DefaultVolatilityLit`].
+//! 4. **Rejecting value-dependent roles** for encrypted-at-rest fields —
+//!    any field or model attribute that needs Postgres to compare, order,
+//!    search, constrain, or compute the stored ciphertext
+//!    ([`validate_encrypted_field_roles`]).
 //! # Codec ID validation strategy
 //! Proc macros run before any runtime dependency is available, so the
 //! macro crate cannot read `djogi::field_codec::REGISTRY` directly.
@@ -866,6 +870,462 @@ pub fn validate(spec: &ProtectedSpec, field: &syn::Field) -> syn::Result<()> {
     Ok(())
 }
 
+/// One user field that declares an at-rest codec, as seen by
+/// [`validate_encrypted_field_roles`].
+struct EncryptedField<'a> {
+    /// SQL column name (raw-identifier prefix stripped).
+    column: String,
+    codec_id: &'a str,
+    field: &'a syn::Field,
+    attrs: &'a super::attrs::FieldAttrs,
+    /// The `codec = "..."` literal — fallback diagnostic span.
+    codec_span: Span,
+}
+
+/// Where an encrypted-field diagnostic points: the offending syntax node
+/// when it can be located (rendered as a range), otherwise a single span.
+enum RoleSite<'a> {
+    Node(&'a dyn quote::ToTokens),
+    Span(Span),
+}
+
+/// Build the diagnostic for an encrypted field placed in a role that needs
+/// Postgres to read, compare, order, search, or compute its stored value.
+fn encrypted_role_error(
+    site: RoleSite<'_>,
+    field: &EncryptedField<'_>,
+    role: &str,
+    consequence: &str,
+) -> syn::Error {
+    let message = format!(
+        "field `{column}` is encrypted at rest (`codec = \"{codec}\"`) and cannot be \
+         {role}: Postgres only ever sees its ciphertext, which is freshly randomized \
+         on every write, so equal plaintexts never store equal bytes. {consequence}",
+        column = field.column,
+        codec = field.codec_id,
+    );
+    match site {
+        RoleSite::Node(node) => syn::Error::new_spanned(node, message),
+        RoleSite::Span(span) => syn::Error::new(span, message),
+    }
+}
+
+/// The first `key` entry inside any `#[field(...)]` attribute on `field`,
+/// so a diagnostic underlines the attribute the user wrote.
+pub(crate) fn field_attr_key(field: &syn::Field, key: &str) -> Option<Meta> {
+    field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("field"))
+        .filter_map(|attr| {
+            attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                .ok()
+        })
+        .flat_map(|metas| metas.into_iter())
+        .find(|meta| meta.path().is_ident(key))
+}
+
+/// Point at a located attribute node, or fall back to `fallback`.
+fn key_site(meta: &Option<Meta>, fallback: Span) -> RoleSite<'_> {
+    match meta {
+        Some(meta) => RoleSite::Node(meta),
+        None => RoleSite::Span(fallback),
+    }
+}
+
+/// The `key` entry inside the `#[model(...)]` attribute arguments.
+fn model_attr_key(model_attr_tokens: &proc_macro2::TokenStream, key: &str) -> Option<Meta> {
+    syn::parse::Parser::parse2(
+        Punctuated::<Meta, Token![,]>::parse_terminated,
+        model_attr_tokens.clone(),
+    )
+    .ok()?
+    .into_iter()
+    .find(|meta| meta.path().is_ident(key))
+}
+
+/// Reject every role that needs Postgres to read, compare, order, search, or
+/// compute the stored value of an encrypted-at-rest field.
+///
+/// Every shipped at-rest codec (`aes256_gcm_v1`) draws a fresh random nonce
+/// per encryption: two encryptions of the same plaintext never produce equal
+/// ciphertext, and the database never sees the plaintext at all. Any feature
+/// that relies on the database matching, ordering, searching, constraining,
+/// or computing the stored value would silently malfunction over ciphertext,
+/// so it is a compile error instead.
+///
+/// Field-level attributes on an encrypted field:
+///
+/// - `unique` — a unique constraint over ciphertext never rejects a
+///   duplicate value.
+/// - `index` / `index = "<method>"` — no query can compare, order, or search
+///   the ciphertext, so the index can never serve one.
+/// - `check` / `domain` / `max_length` — the constraint or type would apply
+///   to the BYTEA ciphertext, not the plaintext (`domain` and `max_length`
+///   would otherwise be silently ignored, since the codec fixes the column
+///   type to BYTEA).
+/// - `default` / `generated` — Postgres would write the value itself,
+///   bypassing the codec, so the column would hold unencrypted bytes that
+///   fail to decode. `default = "NULL"` on a nullable field is the one
+///   accepted default: SQL `NULL` is exactly how the codec stores `None`.
+/// - `version` / `sequence_within` — the value is incremented, allocated, or
+///   ordered in SQL.
+/// - a relation type (`ForeignKey<T>` / `OneToOneField<T>`) — the foreign-key
+///   constraint and every join compare the stored key. This also covers
+///   `tree_edge` parents, which must be relations.
+///
+/// Roles naming an encrypted field from elsewhere in the model:
+///
+/// - another field's `sequence_within` parent — sequences are scoped by
+///   comparing the parent value.
+/// - `idempotency_key` — `create_or_find`'s `ON CONFLICT` and key lookup
+///   would never match, so every call would insert a new row.
+/// - `tenant_key` — the row-level security policy compares the stored value
+///   with the session's tenant id, so no row would ever match.
+/// - `watermark_field` — delta sync orders and compares watermark values.
+/// - `fts(source = ...)` — full-text search would index ciphertext.
+/// - an `indexes(...)` key column, and an `exclusions(...)` element whose
+///   expression is the column itself. A covering `include` column is
+///   accepted: it is stored in the index but never compared.
+/// - `default_order` keys, and `default_filter` value comparisons
+///   (`is_null` / `is_not_null` stay allowed: NULL-ness survives encryption).
+///
+/// References resolve the way Postgres resolves the generated SQL: an
+/// unquoted name (every attribute value, a bare exclusion operand) matches
+/// case-insensitively, so `TOKEN` names the column `token`; a double-quoted
+/// exclusion operand (`"token"`) matches its exact spelling.
+///
+/// SQL expressions — an index expression, an exclusion operand that is more
+/// than a name, a generated column's or a type change's expression, and
+/// `#[computed]` / `#[derived]` SQL — are checked by
+/// [`super::sql_reference`], which refuses one that only names an encrypted
+/// column. Any other expression, and every `where` predicate, `check` or
+/// Rust expression, is not classified: keeping encrypted columns out of
+/// them is the author's responsibility, as with every raw SQL escape.
+///
+/// `struct_item` must still hold only the user-declared fields (call before
+/// framework-field injection) so it aligns positionally with `field_attrs`.
+/// `model_attr_tokens` are the `#[model(...)]` arguments, used only to place
+/// diagnostics on the offending model-level key.
+///
+/// # Errors
+///
+/// Returns every violation at once (combined `syn::Error`), each spanned on
+/// the offending attribute where it can be located and on the field's
+/// `codec = "..."` literal otherwise.
+pub fn validate_encrypted_field_roles(
+    struct_item: &syn::ItemStruct,
+    field_attrs: &[super::attrs::FieldAttrs],
+    model_attrs: &super::attrs::ModelAttrs,
+    model_attr_tokens: &proc_macro2::TokenStream,
+) -> syn::Result<()> {
+    let encrypted: Vec<EncryptedField<'_>> = struct_item
+        .fields
+        .iter()
+        .zip(field_attrs)
+        .filter_map(|(field, attrs)| {
+            let ident = field.ident.as_ref()?;
+            let protected = attrs.protected.as_ref()?;
+            let codec_id = protected.codec.as_deref()?;
+            Some(EncryptedField {
+                column: crate::syn_util::column_name_from_ident(ident),
+                codec_id,
+                field,
+                attrs,
+                codec_span: protected.codec_span.unwrap_or_else(|| ident.span()),
+            })
+        })
+        .collect();
+    if encrypted.is_empty() {
+        return Ok(());
+    }
+    // Attribute references are emitted unquoted, so Postgres folds them to
+    // lowercase; column names themselves are always lowercase (see
+    // `crate::ident`). Folding here keeps a differently-cased spelling of an
+    // encrypted column from slipping past the checks below.
+    let find = |reference: &str| {
+        let folded = unquoted_reference(reference);
+        encrypted.iter().find(|enc| enc.column == folded)
+    };
+    let mut errors: Vec<syn::Error> = Vec::new();
+
+    // ── Field-level attributes ──────────────────────────────────────────
+    for enc in &encrypted {
+        let fa = enc.attrs;
+        if super::attrs::detect_relation(&enc.field.ty).is_some() {
+            errors.push(encrypted_role_error(
+                RoleSite::Span(enc.codec_span),
+                enc,
+                "a relation (`ForeignKey` / `OneToOneField`)",
+                "The foreign-key constraint and every join compare the stored key.",
+            ));
+        }
+        let field_roles: [(bool, &str, &str, &str); 9] = [
+            (
+                fa.unique,
+                "unique",
+                "declared `unique`",
+                "A unique constraint over ciphertext would never reject a duplicate value.",
+            ),
+            (
+                fa.index || fa.index_method.is_some(),
+                "index",
+                "indexed",
+                "No query can compare, order, or search the ciphertext, so the index \
+                 could never serve one.",
+            ),
+            (
+                fa.check.is_some(),
+                "check",
+                "given a `check` constraint",
+                "The expression would evaluate the ciphertext, not the plaintext.",
+            ),
+            (
+                fa.domain.is_some(),
+                "domain",
+                "given a `domain` type",
+                "The codec stores BYTEA ciphertext, so the domain's type and constraints \
+                 cannot apply to the plaintext.",
+            ),
+            (
+                fa.max_length.is_some(),
+                "max_length",
+                "given a `max_length`",
+                "The codec stores BYTEA ciphertext, so the length limit cannot apply to \
+                 the plaintext.",
+            ),
+            (
+                fa.default.as_deref().is_some_and(|default| {
+                    // `DEFAULT NULL` on a nullable column stores exactly
+                    // what the codec stores for `None`.
+                    let nullable = super::attrs::unwrap_schema_type(&enc.field.ty).1;
+                    !(nullable && default.trim().eq_ignore_ascii_case("null"))
+                }),
+                "default",
+                "given a SQL `default`",
+                "Postgres would write the default itself, bypassing the codec, and store \
+                 unencrypted bytes that cannot be decrypted.",
+            ),
+            (
+                fa.generated.is_some(),
+                "generated",
+                "a `generated` column",
+                "Postgres computes a generated value itself, bypassing the codec, so the \
+                 column could never hold ciphertext.",
+            ),
+            (
+                fa.version,
+                "version",
+                "the `version` counter",
+                "Optimistic locking increments and compares the stored value in SQL.",
+            ),
+            (
+                fa.sequence_within.is_some(),
+                "sequence_within",
+                "a `sequence_within` sequence number",
+                "Sequence numbers are allocated and ordered in SQL.",
+            ),
+        ];
+        for (present, key, role, consequence) in field_roles {
+            if present {
+                let meta = field_attr_key(enc.field, key);
+                let site = match &meta {
+                    Some(meta) => RoleSite::Node(meta),
+                    None => RoleSite::Span(enc.codec_span),
+                };
+                errors.push(encrypted_role_error(site, enc, role, consequence));
+            }
+        }
+    }
+
+    // ── Another field's `sequence_within` parent ────────────────────────
+    for (field, fa) in struct_item.fields.iter().zip(field_attrs) {
+        let Some(parent) = fa.sequence_within.as_deref() else {
+            continue;
+        };
+        if let Some(enc) = find(parent) {
+            let meta = field_attr_key(field, "sequence_within");
+            errors.push(encrypted_role_error(
+                key_site(&meta, enc.codec_span),
+                enc,
+                "the `sequence_within` parent of another field",
+                "Sequence numbers are scoped by comparing the parent's stored value.",
+            ));
+        }
+    }
+
+    // ── Model-level roles naming an encrypted field ─────────────────────
+    let idempotency_meta = model_attr_key(model_attr_tokens, "idempotency_key");
+    let tenant_meta = model_attr_key(model_attr_tokens, "tenant_key");
+    let fts_meta = model_attr_key(model_attr_tokens, "fts");
+    if let Some(enc) = model_attrs.idempotency_key.as_deref().and_then(find) {
+        errors.push(encrypted_role_error(
+            key_site(&idempotency_meta, enc.codec_span),
+            enc,
+            "the model's `idempotency_key`",
+            "`create_or_find` matches the key through `ON CONFLICT` and an equality \
+             lookup, which would never fire, so every call would insert a new row.",
+        ));
+    }
+    if let Some(enc) = model_attrs.tenant_key.as_deref().and_then(find) {
+        errors.push(encrypted_role_error(
+            key_site(&tenant_meta, enc.codec_span),
+            enc,
+            "the model's `tenant_key`",
+            "The row-level security policy compares the stored value with the session's \
+             tenant id, so no row would ever match.",
+        ));
+    }
+    if let Some(lit) = &model_attrs.watermark_field
+        && let Some(enc) = find(&lit.value())
+    {
+        errors.push(encrypted_role_error(
+            RoleSite::Node(lit),
+            enc,
+            "the model's `watermark_field`",
+            "Delta sync orders and compares watermark values.",
+        ));
+    }
+    if let Some(fts) = &model_attrs.fts {
+        for enc in fts.source.split(',').filter_map(|col| find(col.trim())) {
+            errors.push(encrypted_role_error(
+                key_site(&fts_meta, enc.codec_span),
+                enc,
+                "an `fts` source column",
+                "Full-text search would index the ciphertext.",
+            ));
+        }
+    }
+    // Index key columns only: a covering `include` column is stored in the
+    // index but never compared.
+    for decl in &model_attrs.indexes {
+        let super::indexes::IndexDeclTarget::Fields(cols) = &decl.body.target else {
+            continue;
+        };
+        for (i, col) in cols.iter().enumerate() {
+            let column = match col {
+                super::indexes::FieldColSpec::Simple(c) => c.as_str(),
+                super::indexes::FieldColSpec::Record { col, .. } => col.as_str(),
+            };
+            if let Some(enc) = find(column) {
+                let span = decl
+                    .body
+                    .field_spans
+                    .get(i)
+                    .copied()
+                    .unwrap_or(decl.head_span);
+                errors.push(encrypted_role_error(
+                    RoleSite::Span(span),
+                    enc,
+                    "a model-level index or unique constraint key",
+                    "No query can compare, order, or search the ciphertext, and a unique \
+                     constraint over it would never reject a duplicate value.",
+                ));
+            }
+        }
+    }
+    for decl in &model_attrs.exclusions {
+        for element in &decl.elements {
+            let enc = match exclusion_operand(&element.expr) {
+                ExclusionOperand::Unquoted(name) => find(name),
+                ExclusionOperand::Quoted(name) => encrypted.iter().find(|enc| enc.column == name),
+                ExclusionOperand::Expression => None,
+            };
+            if let Some(enc) = enc {
+                errors.push(encrypted_role_error(
+                    RoleSite::Span(element.span),
+                    enc,
+                    "part of an exclusion constraint",
+                    "The constraint's operators would compare ciphertext.",
+                ));
+            }
+        }
+    }
+    for (ident, _) in &model_attrs.proxy_default_order {
+        if let Some(enc) = find(&ident.to_string()) {
+            errors.push(encrypted_role_error(
+                RoleSite::Node(ident),
+                enc,
+                "a `default_order` key",
+                "Ordering by ciphertext is meaningless.",
+            ));
+        }
+    }
+    if let Some(closure) = &model_attrs.proxy_default_filter {
+        for (column, call) in super::proxy::default_filter_value_comparisons(closure) {
+            if let Some(enc) = find(&column) {
+                errors.push(encrypted_role_error(
+                    RoleSite::Node(&call),
+                    enc,
+                    "compared in `default_filter`",
+                    "The comparison would run against ciphertext and never match; \
+                     `is_null` / `is_not_null` remain available.",
+                ));
+            }
+        }
+    }
+
+    let mut errors = errors.into_iter();
+    match errors.next() {
+        None => Ok(()),
+        Some(mut first) => {
+            for error in errors {
+                first.combine(error);
+            }
+            Err(first)
+        }
+    }
+}
+
+/// The column an unquoted SQL reference names: a Rust raw-identifier prefix
+/// is dropped and the spelling folded to lowercase, as Postgres folds an
+/// unquoted identifier.
+fn unquoted_reference(reference: &str) -> String {
+    let trimmed = reference.trim();
+    trimmed
+        .strip_prefix("r#")
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+/// How an exclusion element's operand refers to a column.
+enum ExclusionOperand<'a> {
+    /// A bare identifier — resolved case-insensitively.
+    Unquoted(&'a str),
+    /// A double-quoted identifier — resolved by its exact spelling.
+    Quoted(String),
+    /// Anything else: SQL that [`super::sql_reference`] checks.
+    Expression,
+}
+
+/// Classify an exclusion element's operand (`expr` in `expr WITH op`).
+fn exclusion_operand(expr: &str) -> ExclusionOperand<'_> {
+    let expr = expr.trim();
+    if let Some(inner) = expr
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        // `""` inside a quoted identifier is one literal quote; any other
+        // lone quote means the operand is not a single quoted identifier.
+        let unescaped = inner.replace("\"\"", "\"");
+        if !unescaped.is_empty() && !inner.replace("\"\"", "").contains('"') {
+            return ExclusionOperand::Quoted(unescaped);
+        }
+        return ExclusionOperand::Expression;
+    }
+    let bytes = expr.as_bytes();
+    let plain = !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if plain {
+        ExclusionOperand::Unquoted(expr)
+    } else {
+        ExclusionOperand::Expression
+    }
+}
+
 /// `true` when `ty` is one of the HeerId-compatible PK / FK ident
 /// shapes the framework recognises.
 /// Recognises the bare ident, every `djogi::*` / `djogi::types::*`
@@ -932,6 +1392,419 @@ mod tests {
             syn::Fields::Named(named) => named.named.into_iter().next().expect("one field"),
             _ => panic!("expected named field"),
         }
+    }
+
+    #[test]
+    fn encrypted_idempotency_key_is_rejected() {
+        let out = crate::model::expand(
+            quote! { table = "idem_secret", idempotency_key = "request_key" },
+            quote! {
+                pub struct IdemSecret {
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted key",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub request_key: String,
+                }
+            },
+        )
+        .to_string();
+        assert!(
+            out.contains("compile_error"),
+            "expected a compile error: {out}"
+        );
+        assert!(
+            out.contains(
+                "field `request_key` is encrypted at rest (`codec = \\\"aes256_gcm_v1\\\"`) \
+                 and cannot be the model's `idempotency_key`"
+            ),
+            "{out}"
+        );
+    }
+
+    /// Expand a model and return the messages of every `compile_error!` it
+    /// emitted (empty when the expansion is valid).
+    fn expansion_errors(
+        attr: proc_macro2::TokenStream,
+        item: proc_macro2::TokenStream,
+    ) -> Vec<String> {
+        let out = crate::model::expand(attr, item);
+        let file: syn::File = syn::parse2(out).expect("expansion parses as items");
+        file.items
+            .iter()
+            .filter_map(|item| match item {
+                // `syn::Error::to_compile_error` emits `::core::compile_error!`.
+                syn::Item::Macro(m)
+                    if m.mac
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| seg.ident == "compile_error") =>
+                {
+                    let lit: syn::LitStr = m.mac.parse_body().expect("string message");
+                    Some(lit.value())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_encrypted_field_role_violation_is_reported_together() {
+        let errors = expansion_errors(
+            quote! {
+                table = "roles_secret",
+                tenant_key = "ORG",
+                watermark_field = "seen",
+                fts(source = "title, BODY", dictionary = "english"),
+                indexes(
+                    index(fields = [title, note]),
+                    index(fields = [title], include = [note])
+                ),
+                exclusion(name = "roles_secret_hint_excl", using = "btree", elements = ["\"hint\" WITH ="])
+            },
+            quote! {
+                pub struct RolesSecret {
+                    #[field(unique, check = "length(body) > 0", protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted body",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub body: String,
+                    #[field(index = "hash", protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted lookup hint",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub hint: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted tenant",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub org: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted watermark",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub seen: String,
+                    pub title: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted covering column",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub note: String,
+                }
+            },
+        );
+        let expected = [
+            "`body` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be declared `unique`",
+            "`hint` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be indexed",
+            "`body` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be given a `check` constraint",
+            // `ORG` and `BODY` resolve as Postgres resolves the unquoted
+            // SQL they are emitted into.
+            "`org` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be the model's `tenant_key`",
+            "`seen` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be the model's `watermark_field`",
+            "`body` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be an `fts` source column",
+            // Only the key column is rejected; the covering `include` of
+            // the second index is accepted.
+            "`note` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be a model-level index or unique constraint key",
+            // A quoted exclusion operand resolves to its exact spelling.
+            "`hint` is encrypted at rest (`codec = \"aes256_gcm_v1\"`) and cannot be part of an exclusion constraint",
+        ];
+        assert_eq!(errors.len(), expected.len(), "{errors:#?}");
+        for needle in expected {
+            assert!(
+                errors.iter().any(|e| e.contains(needle)),
+                "missing {needle:?} in {errors:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn null_default_and_covering_include_are_allowed_on_encrypted_fields() {
+        let errors = expansion_errors(
+            quote! {
+                table = "allowed_null_default",
+                indexes(index(fields = [label], include = [token]))
+            },
+            quote! {
+                pub struct AllowedNullDefault {
+                    pub label: String,
+                    #[field(default = "NULL", protected(
+                        sensitivity = "secret",
+                        rationale = "nullable encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: Option<String>,
+                }
+            },
+        );
+        assert!(errors.is_empty(), "{errors:#?}");
+
+        // `NULL` is only a codec-compatible default for a nullable column,
+        // and any other default is written by Postgres without the codec.
+        let errors = expansion_errors(
+            quote! { table = "rejected_defaults" },
+            quote! {
+                pub struct RejectedDefaults {
+                    #[field(default = "NULL", protected(
+                        sensitivity = "secret",
+                        rationale = "non-nullable encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub required: String,
+                    #[field(default = "'plain'", protected(
+                        sensitivity = "secret",
+                        rationale = "nullable encrypted",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub optional: Option<String>,
+                }
+            },
+        );
+        assert_eq!(errors.len(), 2, "{errors:#?}");
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.contains("cannot be given a SQL `default`")),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn an_encrypted_sequence_parent_is_rejected() {
+        let errors = expansion_errors(
+            quote! { table = "encrypted_sequence_parent" },
+            quote! {
+                pub struct EncryptedSequenceParent {
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted parent",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub owner: String,
+                    #[field(sequence_within = "OWNER")]
+                    pub position: i64,
+                }
+            },
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(
+            errors[0].contains("`owner` is encrypted at rest")
+                && errors[0].contains("cannot be the `sequence_within` parent of another field"),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn proxy_defaults_must_name_declared_columns_exactly() {
+        let errors = expansion_errors(
+            quote! {
+                table = "proxy_refs",
+                proxy_for = ProxyRefsParent,
+                default_filter = |f| f.TOKEN.eq("x").and_with(f.missing.is_null()),
+                default_order = [(Label, Asc)]
+            },
+            quote! {
+                pub struct ProxyRefs {
+                    pub label: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "proxy view",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: Option<String>,
+                }
+            },
+        );
+        assert_eq!(errors.len(), 3, "{errors:#?}");
+        assert!(
+            errors.iter().any(|e| e
+                .contains("`default_filter` names `TOKEN`, but the column is declared as `token`")),
+            "{errors:#?}"
+        );
+        assert!(
+            errors.iter().any(|e| e
+                .contains("`default_filter` names `missing`, which is not a column of this model")),
+            "{errors:#?}"
+        );
+        assert!(
+            errors.iter().any(|e| e
+                .contains("`default_order` names `Label`, but the column is declared as `label`")),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn proxy_default_order_accepts_raw_identifiers_and_framework_columns() {
+        let errors = expansion_errors(
+            quote! {
+                table = "proxy_raw_refs",
+                proxy_for = ProxyRawRefsParent,
+                default_order = [(created_at, Desc), (r#type, Asc)]
+            },
+            quote! {
+                pub struct ProxyRawRefs {
+                    pub r#type: Option<String>,
+                }
+            },
+        );
+        assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    /// The default filter is SQL text the operand check does not read, so
+    /// it names only fields declared without `r#` — reported once, not
+    /// also as an undeclared column.
+    #[test]
+    fn proxy_default_filter_refuses_raw_identifiers() {
+        let errors = expansion_errors(
+            quote! {
+                table = "proxy_raw_refs",
+                proxy_for = ProxyRawRefsParent,
+                default_filter = |f| f.r#type.is_not_null()
+            },
+            quote! {
+                pub struct ProxyRawRefs {
+                    pub r#type: Option<String>,
+                }
+            },
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(
+            errors[0].contains("cannot reference the raw-identifier field `r#type`"),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn exclusion_operands_resolve_like_postgres() {
+        assert!(matches!(
+            exclusion_operand(" Token "),
+            ExclusionOperand::Unquoted("Token")
+        ));
+        assert!(matches!(
+            exclusion_operand("\"token\""),
+            ExclusionOperand::Quoted(name) if name == "token"
+        ));
+        assert!(matches!(
+            exclusion_operand("\"we\"\"ird\""),
+            ExclusionOperand::Quoted(name) if name == "we\"ird"
+        ));
+        assert!(matches!(
+            exclusion_operand("tstzrange(starts, ends)"),
+            ExclusionOperand::Expression
+        ));
+        assert!(matches!(
+            exclusion_operand("\"a\" || \"b\""),
+            ExclusionOperand::Expression
+        ));
+        assert_eq!(unquoted_reference(" r#Token "), "token");
+    }
+
+    #[test]
+    fn null_tests_and_unrelated_attributes_stay_allowed_on_encrypted_fields() {
+        // Parent with plain fields so the proxy below expands on its own.
+        let parent = expansion_errors(
+            quote! { table = "allowed_secret" },
+            quote! {
+                pub struct AllowedSecret {
+                    pub label: String,
+                    #[field(
+                        renamed_from = "old_token",
+                        comment = "encrypted token",
+                        outbox = "ignore",
+                        protected(
+                            sensitivity = "secret",
+                            rationale = "allowed attributes",
+                            codec = "aes256_gcm_v1"
+                        )
+                    )]
+                    pub token: Option<String>,
+                }
+            },
+        );
+        assert!(parent.is_empty(), "{parent:#?}");
+
+        let null_filter = expansion_errors(
+            quote! {
+                table = "allowed_secret",
+                proxy_for = AllowedSecret,
+                default_filter = |f| f.token.is_not_null().and_with(f.label.eq("x")),
+                default_order = [(label, Asc)]
+            },
+            quote! {
+                pub struct WithToken {
+                    pub label: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "proxy view",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: Option<String>,
+                }
+            },
+        );
+        assert!(null_filter.is_empty(), "{null_filter:#?}");
+
+        let value_filter = expansion_errors(
+            quote! {
+                table = "allowed_secret",
+                proxy_for = AllowedSecret,
+                default_filter = |f| f.label.eq("x").and_with(f.token.eq("secret")),
+                default_order = [(token, Desc)]
+            },
+            quote! {
+                pub struct MatchingToken {
+                    pub label: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "proxy view",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub token: Option<String>,
+                }
+            },
+        );
+        assert_eq!(value_filter.len(), 2, "{value_filter:#?}");
+        assert!(
+            value_filter
+                .iter()
+                .any(|e| e.contains("cannot be a `default_order` key")),
+            "{value_filter:#?}"
+        );
+        assert!(
+            value_filter
+                .iter()
+                .any(|e| e.contains("cannot be compared in `default_filter`")),
+            "{value_filter:#?}"
+        );
+    }
+
+    #[test]
+    fn plaintext_idempotency_key_beside_encrypted_fields_is_accepted() {
+        let out = crate::model::expand(
+            quote! { table = "idem_plain", idempotency_key = "request_key" },
+            quote! {
+                pub struct IdemPlain {
+                    pub request_key: String,
+                    #[field(protected(
+                        sensitivity = "secret",
+                        rationale = "encrypted payload",
+                        codec = "aes256_gcm_v1"
+                    ))]
+                    pub secret: String,
+                }
+            },
+        )
+        .to_string();
+        assert!(
+            !out.contains("compile_error"),
+            "unexpected compile error: {out}"
+        );
     }
 
     #[test]

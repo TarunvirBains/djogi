@@ -83,6 +83,13 @@ pub struct ModelEvent<M: crate::model::Model> {
 }
 
 /// Errors surfaced by the notify subscriber surface.
+///
+/// Every variant is value-free. A notification's payload and id come from
+/// whoever issued the `NOTIFY` — any session that can reach the channel —
+/// and a server or driver message can quote what the server saw, so no
+/// variant carries either: decode failures name what was wrong, and a
+/// listener start failure names the failing step and, for a database
+/// error, its SQLSTATE.
 #[derive(Debug, thiserror::Error)]
 pub enum NotifyError {
     /// The broadcast channel dropped some events because a slow
@@ -92,24 +99,30 @@ pub enum NotifyError {
     #[error("broadcast channel lagged by {skipped} events")]
     ChannelLagged { skipped: u64 },
 
-    /// Failed to acquire a connection from the pool to start the
-    /// LISTEN background task.
+    /// The LISTEN listener could not start: the pool has no URL to open
+    /// its dedicated connection with, the connection or the `LISTEN`
+    /// failed, or the derived channel name is invalid. The text names the
+    /// failing step and, for a database error, its SQLSTATE — never the
+    /// server's message.
     #[error("failed to start NOTIFY listener: {0}")]
     ListenerStartFailed(String),
 
-    /// Wire payload could not be decoded as `{kind, id}`. The raw
-    /// string is preserved for diagnostics; the source error is the
-    /// underlying serde_json failure.
-    #[error("payload decode failed for {raw:?}: {source}")]
+    /// The wire payload is not a model event: its `kind` is not one of
+    /// `"create"`, `"save"`, `"delete"`. `reason` says what was wrong; the
+    /// payload itself is never kept.
+    #[error("notification payload is not a model event: {reason}")]
     PayloadDecode {
-        raw: String,
-        #[source]
-        source: serde_json::Error,
+        /// What was wrong with the payload.
+        reason: &'static str,
     },
 
-    /// `M::Pk::from_str` failed on the decoded id string.
-    #[error("invalid id {id:?} in payload (M::Pk::from_str rejected): {reason}")]
-    InvalidId { id: String, reason: String },
+    /// `M::Pk::from_str` rejected the payload's id. Neither the id nor the
+    /// parser's message is kept.
+    #[error("notification id does not parse as `{pk_type}`")]
+    InvalidId {
+        /// The Rust type the id should have parsed as.
+        pk_type: &'static str,
+    },
 
     /// The watcher task that drives this listener has exited. Live
     /// `TypedReceiver::recv()` calls surface this when the dedicated
@@ -324,25 +337,19 @@ fn install_or_lose<T>(map: &Mutex<HashMap<u64, Weak<T>>>, key: u64, candidate: A
 fn decode_event<M: crate::model::Model>(raw: &RawEvent) -> Result<ModelEvent<M>, NotifyError>
 where
     M::Pk: FromStr,
-    <M::Pk as FromStr>::Err: std::fmt::Display,
 {
     let kind = match raw.kind_str.as_str() {
         "create" => EventKind::Created,
         "save" => EventKind::Updated,
         "delete" => EventKind::Deleted,
-        other => {
+        _ => {
             return Err(NotifyError::PayloadDecode {
-                // Reconstruct via `serde_json::json!` (not raw `format!`)
-                // so a kind/id containing a quote or backslash still
-                // round-trips into valid JSON for diagnostics.
-                raw: serde_json::json!({ "kind": other, "id": &raw.id_str }).to_string(),
-                source: serde::de::Error::unknown_variant(other, &["create", "save", "delete"]),
+                reason: "unknown event kind",
             });
         }
     };
-    let id = M::Pk::from_str(&raw.id_str).map_err(|e| NotifyError::InvalidId {
-        id: raw.id_str.clone(),
-        reason: e.to_string(),
+    let id = M::Pk::from_str(&raw.id_str).map_err(|_| NotifyError::InvalidId {
+        pk_type: std::any::type_name::<M::Pk>(),
     })?;
     Ok(ModelEvent { kind, id })
 }
@@ -354,11 +361,9 @@ where
 fn decode_payload<M: crate::model::Model>(payload: &str) -> Result<ModelEvent<M>, NotifyError>
 where
     M::Pk: FromStr,
-    <M::Pk as FromStr>::Err: std::fmt::Display,
 {
-    let raw = parse_raw(payload).map_err(|source| NotifyError::PayloadDecode {
-        raw: payload.to_string(),
-        source,
+    let raw = parse_raw(payload).map_err(|_| NotifyError::PayloadDecode {
+        reason: "not a JSON object with string `kind` and `id` fields",
     })?;
     decode_event::<M>(&raw)
 }
@@ -421,7 +426,7 @@ async fn spawn_listener(pool: &DjogiPool) -> Result<PgListener, NotifyError> {
     })?;
     let (client, mut connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
         .await
-        .map_err(|e| NotifyError::ListenerStartFailed(e.to_string()))?;
+        .map_err(|e| NotifyError::ListenerStartFailed(listener_failure("connect", &e)))?;
 
     let senders: Arc<Mutex<HashMap<String, broadcast::Sender<RawEvent>>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -446,20 +451,6 @@ async fn spawn_listener(pool: &DjogiPool) -> Result<PgListener, NotifyError> {
         while let Some(msg) = stream.next().await {
             match msg {
                 Ok(AsyncMessage::Notification(n)) => {
-                    let channel = n.channel();
-                    let payload = n.payload();
-                    let raw = match parse_raw(payload) {
-                        Ok(r) => r,
-                        Err(_) => {
-                            tracing::warn!(
-                                target: "djogi::notify",
-                                channel = %channel,
-                                payload = %payload,
-                                "discarded malformed notify payload"
-                            );
-                            continue;
-                        }
-                    };
                     // Tolerate a poisoned senders mutex by exiting the
                     // watcher loop rather than re-panicking. The exit
                     // guard's drop clears the map (recovering from the
@@ -469,29 +460,33 @@ async fn spawn_listener(pool: &DjogiPool) -> Result<PgListener, NotifyError> {
                     // fresh listener — graceful degradation rather
                     // than a permanently wedged process. Closes the
                     // GH#131 path-1 hazard (panic in senders lookup).
-                    let senders_guard = match senders_for_task.lock() {
-                        Ok(guard) => guard,
-                        Err(_poisoned) => {
-                            tracing::error!(
-                                target: "djogi::notify",
-                                "senders mutex poisoned mid-watch; exiting watcher \
-                                 (exit guard will clear and publish failed)"
-                            );
-                            break;
-                        }
-                    };
-                    if let Some(tx) = senders_guard.get(channel) {
-                        let _ = tx.send(raw);
+                    if route_notification(&senders_for_task, n.channel(), n.payload())
+                        == Routed::SendersPoisoned
+                    {
+                        tracing::error!(
+                            target: "djogi::notify",
+                            "senders mutex poisoned mid-watch; exiting watcher \
+                             (exit guard will clear and publish failed)"
+                        );
+                        break;
                     }
                 }
                 Ok(AsyncMessage::Notice(n)) => {
-                    tracing::debug!(target: "djogi::notify", "postgres notice: {n}");
+                    // A notice's message and detail can quote values the
+                    // server saw; record its severity and SQLSTATE only.
+                    tracing::debug!(
+                        target: "djogi::notify",
+                        severity = n.severity(),
+                        sqlstate = n.code().code(),
+                        "postgres notice on the notify connection",
+                    );
                 }
                 Ok(_) => {}
                 Err(e) => {
                     tracing::error!(
                         target: "djogi::notify",
-                        error = %e,
+                        sqlstate = e.code().map(|code| code.code()),
+                        closed = e.is_closed(),
                         "notify connection terminated; subscribers will see \
                          ListenerTerminated on next recv()"
                     );
@@ -508,6 +503,58 @@ async fn spawn_listener(pool: &DjogiPool) -> Result<PgListener, NotifyError> {
         failed,
         client,
     })
+}
+
+/// What [`route_notification`] did with one notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Routed {
+    /// Forwarded to the channel's subscribers, or dropped: no subscriber,
+    /// or a malformed payload (logged without its content).
+    Handled,
+    /// The senders map is poisoned; the watcher must exit.
+    SendersPoisoned,
+}
+
+/// Forward one notification on `channel` to that channel's subscribers.
+///
+/// A payload that is not a `{kind, id}` JSON object is dropped and logged
+/// at `warn` level with its channel — a framework-derived `djogi_<table>`
+/// name — and its size only: any session that can reach the channel can
+/// send arbitrary text on it, so the payload never reaches a log line.
+fn route_notification(
+    senders: &Mutex<HashMap<String, broadcast::Sender<RawEvent>>>,
+    channel: &str,
+    payload: &str,
+) -> Routed {
+    let Ok(raw) = parse_raw(payload) else {
+        tracing::warn!(
+            target: "djogi::notify",
+            channel = %channel,
+            payload_bytes = payload.len(),
+            "discarded malformed notify payload"
+        );
+        return Routed::Handled;
+    };
+    let Ok(guard) = senders.lock() else {
+        return Routed::SendersPoisoned;
+    };
+    if let Some(tx) = guard.get(channel) {
+        // No receiver is listening right now: nothing to deliver to.
+        let _ = tx.send(raw);
+    }
+    Routed::Handled
+}
+
+/// A value-free description of a driver failure for
+/// [`NotifyError::ListenerStartFailed`]: the failing `step` and, for a
+/// database error, its SQLSTATE. The driver's own message can quote what
+/// the server saw.
+fn listener_failure(step: &str, error: &tokio_postgres::Error) -> String {
+    match error.code() {
+        Some(code) => format!("{step} failed (SQLSTATE {})", code.code()),
+        None if error.is_closed() => format!("{step} failed: connection closed"),
+        None => format!("{step} failed"),
+    }
 }
 
 /// Lift the wire payload into the untyped (kind_str, id_str) pair the
@@ -544,21 +591,23 @@ fn parse_raw(payload: &str) -> Result<RawEvent, serde_json::Error> {
 ///   the freshly-spawned listener also dies before this call returns
 ///   (extremely rare race), the caller sees this variant and a retry
 ///   converges on a healthy listener.
-/// - `NotifyError::PayloadDecode` (delivered via `recv.await`)
-///   the wire payload's `kind` was not one of `"create" | "save" |
-/// "delete"`.
-/// - `NotifyError::InvalidId` (also via `recv.await`)
+/// - `NotifyError::PayloadDecode` (delivered via `recv.await`) — the
+///   wire payload's `kind` was not one of `"create" | "save" |
+///   "delete"`.
+/// - `NotifyError::InvalidId` (also via `recv.await`) —
 ///   `M::Pk::from_str` rejected the wire id string.
-///   **Note on parse failures.** A wire payload that does not parse as
-///   JSON at all is logged via `tracing::warn!` (target `djogi::notify`)
-///   and dropped at the listener boundary — subscribers do not see
-///   these as `recv()` errors. Only payloads that parse but fail
-///   downstream decoding surface as `PayloadDecode` / `InvalidId`.
+///
+/// **Note on parse failures.** A wire payload that is not a JSON object
+/// with string `kind` and `id` fields is dropped at the listener boundary
+/// and logged via `tracing::warn!` (target `djogi::notify`) with its
+/// channel and size, never its content — subscribers do not see these as
+/// `recv()` errors. Only payloads that parse but fail downstream decoding
+/// surface as `PayloadDecode` / `InvalidId`, and neither keeps the
+/// payload or id.
 pub async fn subscribe<M>(pool: &DjogiPool) -> Result<TypedReceiver<M>, NotifyError>
 where
     M: crate::model::Model + 'static,
     M::Pk: FromStr + Send + Sync + 'static,
-    <M::Pk as FromStr>::Err: std::fmt::Display + Send + Sync + 'static,
 {
     let listener = get_or_start_listener(pool).await?;
     let channel = format!("djogi_{}", M::table_name());
@@ -629,7 +678,7 @@ where
         .client
         .simple_query(&listen_sql)
         .await
-        .map_err(|e| NotifyError::ListenerStartFailed(format!("LISTEN failed: {e}")))?;
+        .map_err(|e| NotifyError::ListenerStartFailed(listener_failure("LISTEN", &e)))?;
 
     Ok(TypedReceiver {
         raw: raw_rx,
@@ -653,7 +702,6 @@ impl<M> TypedReceiver<M>
 where
     M: crate::model::Model + 'static,
     M::Pk: FromStr,
-    <M::Pk as FromStr>::Err: std::fmt::Display,
 {
     /// Await the next event.
     /// # Errors
@@ -789,6 +837,73 @@ mod tests {
         let payload = "not json at all";
         let result = decode_payload::<FakeModel>(payload);
         assert!(matches!(result, Err(NotifyError::PayloadDecode { .. })));
+    }
+
+    #[test]
+    fn decode_errors_never_carry_the_payload_or_id() {
+        for payload in [
+            r#"{"kind":"kind-canary","id":"1"}"#,
+            r#"{"kind":"create","id":"id-canary"}"#,
+            "not json kind-canary id-canary",
+        ] {
+            let err = decode_payload::<FakeModel>(payload)
+                .err()
+                .expect("must not decode");
+            let text = format!("{err} {err:?} {err:#?}");
+            assert!(
+                !text.contains("canary"),
+                "a decode error carries text from the notification"
+            );
+        }
+        let err = decode_payload::<FakeModel>(r#"{"kind":"create","id":"id-canary"}"#)
+            .err()
+            .expect("invalid id");
+        assert!(
+            matches!(err, NotifyError::InvalidId { pk_type } if pk_type.ends_with("HeerId")),
+            "{err:?}"
+        );
+    }
+
+    #[tracing_test::traced_test]
+    #[test]
+    fn malformed_notifications_are_logged_without_their_payload() {
+        let senders: Mutex<HashMap<String, broadcast::Sender<RawEvent>>> =
+            Mutex::new(HashMap::new());
+        let mut rx = install_sender_and_subscribe(&senders, "djogi_fakes", 4);
+        assert_eq!(
+            route_notification(&senders, "djogi_fakes", "{\"kind\": \"payload-canary"),
+            Routed::Handled
+        );
+        assert!(logs_contain("discarded malformed notify payload"));
+        assert!(logs_contain("djogi_fakes"));
+        assert!(!logs_contain("payload-canary"));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+
+        // A well-formed payload reaches the channel's subscribers.
+        assert_eq!(
+            route_notification(&senders, "djogi_fakes", r#"{"kind":"save","id":"9"}"#),
+            Routed::Handled
+        );
+        let raw = rx.try_recv().expect("routed event");
+        assert_eq!((raw.kind_str.as_str(), raw.id_str.as_str()), ("save", "9"));
+    }
+
+    #[test]
+    fn poisoned_senders_stop_the_watcher() {
+        let senders: Arc<Mutex<HashMap<String, broadcast::Sender<RawEvent>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let poison = Arc::clone(&senders);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = poison.lock().unwrap();
+            panic!("inducing poison");
+        }));
+        assert_eq!(
+            route_notification(&senders, "djogi_fakes", r#"{"kind":"save","id":"9"}"#),
+            Routed::SendersPoisoned
+        );
     }
 
     #[test]

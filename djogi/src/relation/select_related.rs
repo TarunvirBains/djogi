@@ -81,6 +81,17 @@ pub(crate) type JoinDecoderFn =
 /// Delegates to `<Child as Model>::descriptor()` via [`child_descriptor`].
 pub(crate) type ChildDescriptorFn = fn() -> &'static crate::descriptor::ModelDescriptor;
 
+/// Accessor type for the child's storage record
+/// (`<Child as Model>::__djogi_table_storage`), stored as a plain `fn`
+/// pointer on [`ErasedSelectRelated`] so the query's operand validation can
+/// classify the joined child's columns without naming the concrete type.
+pub(crate) type ChildStorageFn = fn() -> crate::storage_identity::TableStorage;
+
+/// The prefix of a joined child's alias: the child joined through the
+/// source column `owner_id` is `rel_owner_id`, and its columns surface as
+/// `"rel_owner_id.<column>"`.
+pub(crate) const CHILD_ALIAS_PREFIX: &str = "rel_";
+
 /// A single registered select_related path on a
 /// [`QuerySet<T>`](crate::query::QuerySet).
 /// Built by
@@ -99,8 +110,10 @@ pub(crate) struct ErasedSelectRelated {
     /// [`JoinedRow::relations`](crate::relation::JoinedRow), matching
     /// the prefetch wrapper's keying convention.
     pub source_column: &'static str,
-    /// Child table name (e.g. `"owners_p3"`). Used in the `LEFT JOIN`
-    /// clause.
+    /// Child table name (e.g. `"owners_p3"`), used in the `LEFT JOIN`
+    /// clause: the child model's own `Model::table_name()`, the table its
+    /// descriptor and storage record describe, so the relation the
+    /// statement joins is the one its operands are validated against.
     pub child_table: &'static str,
     /// Monomorphised decoder that knows how to read one aliased row
     /// into a `Box<dyn Any>` of the concrete child type.
@@ -116,6 +129,10 @@ pub(crate) struct ErasedSelectRelated {
     /// per-column codec selection) can lean on this hook without
     /// reshaping the struct.
     pub child_descriptor: ChildDescriptorFn,
+    /// Monomorphised accessor for the child's storage record. A filter on
+    /// the parent is rendered next to the joined child, so the operand
+    /// validation classifies a reference the child declares against it.
+    pub child_storage: ChildStorageFn,
 }
 
 /// Monomorphised accessor for `<Child as Model>::descriptor()`. Stored
@@ -141,18 +158,15 @@ impl std::fmt::Debug for ErasedSelectRelated {
 
 /// Monomorphised join decoder for a concrete `Child`.
 /// Probes the child `id` column (under the prefixed alias) for NULL to
-/// distinguish LEFT JOIN misses (NULL child columns end-to-end) from live
-/// child rows. The probe uses `row.try_get::<Option<i64>>(id_alias)`
-/// a `None` result indicates a LEFT JOIN miss (NULL FK or orphan target).
-/// This works for `HeerId`-keyed models (BIGINT) and is the standard
-/// Standard probe pattern. A future pass may generalise this to other PK types via the
-/// `FromPgRow` trait's column-index probing.
-/// Returns `Ok(None)` on miss so the caller can omit the child from
-/// the row's relation map; returns `Ok(Some(box))` on hit; propagates
-/// decode errors on decode failure. A missing `{prefix}id` column
-/// surfaces as a conservative `None` (rather than a cryptic decode
-/// error) because a schema mismatch at that level is a framework bug
-/// the test suite would catch, not a user-facing fault.
+/// distinguish a LEFT JOIN miss (NULL child columns end-to-end) from a live
+/// child row. The probe decodes `Option<Child::Pk>`, so it works for every
+/// primary-key type (`BIGINT`, `UUID`, `INTEGER`, custom keys): SQL `NULL`
+/// is a miss, a value is a hit.
+/// Returns `Ok(None)` on miss so the caller can omit the child from the
+/// row's relation map; returns `Ok(Some(box))` on hit. A probe that cannot
+/// decode — a missing alias or a key of an unexpected type — is a decode
+/// error, never a silent miss: treating it as absence would drop real
+/// children without a trace.
 pub(crate) fn join_decoder<Child>(
     row: &PgRow,
     prefix: &str,
@@ -164,26 +178,77 @@ where
     // is fine — the hot path is one call per (row, path), which is a
     // negligible allocation next to the row decode itself.
     let id_alias = format!("{prefix}id");
-
-    // Probe for LEFT JOIN miss: if the aliased `id` column is NULL then
-    // the join found no child row. `try_get::<Option<i64>>` returns
-    // `Ok(None)` for SQL NULL and `Ok(Some(v))` for a live integer.
-    // A missing column (schema/aliasing bug) returns `Err` — we treat
-    // that conservatively as "no child" and emit a debug assertion so
-    // the test suite catches the framework-level mismatch early.
-    let id_probe: Result<Option<i64>, _> = row.try_get(id_alias.as_str());
-    debug_assert!(
-        id_probe.is_ok(),
-        "select_related: missing join alias '{id_alias}' on joined row — framework bug (check select_columns emission vs push_joins alias)"
-    );
-    let child_is_null = id_probe.map(|v| v.is_none()).unwrap_or(true);
-
-    if child_is_null {
+    let child_pk: Option<Child::Pk> = row
+        .try_get(id_alias.as_str())
+        .map_err(|error| crate::pg::decode::decode_failure(&id_alias, &error))?;
+    if child_pk.is_none() {
         return Ok(None);
     }
 
     let child = <Child as FromJoinedPgRow>::from_joined_pg_row(row, prefix)?;
     Ok(Some(Box::new(child) as Box<dyn Any + Send + Sync>))
+}
+
+/// The operand scope of a query on `T` rendered with the children `paths`
+/// joins: `T`'s table, named by its table name — which the statement
+/// qualifies `T`'s own column names with — and each child's table under
+/// the alias its join gives it, `rel_<source column>`, which hides the
+/// child's table name. The joined terminal validates the query in this
+/// scope and [`crate::query::sql::build_select_joined`] renders its
+/// clauses from it.
+pub(crate) fn operand_scope<T: Model>(
+    paths: &[ErasedSelectRelated],
+) -> crate::query::protected::OperandScope {
+    use crate::query::protected::{FieldNames, OperandScope, Relation};
+    let mut relations = Vec::with_capacity(1 + paths.len());
+    relations.push(Relation::model::<T>());
+    relations.extend(paths.iter().map(|path| {
+        Relation::table_prefixed(
+            CHILD_ALIAS_PREFIX,
+            path.source_column,
+            (path.child_storage)(),
+        )
+    }));
+    OperandScope::new(
+        T::__djogi_table_storage(),
+        relations,
+        FieldNames::Qualified(T::table_name()),
+    )
+}
+
+/// Refuse a `select_related` statement whose relations PostgreSQL could
+/// not tell apart: a child alias, `rel_<source column>`, longer than the
+/// 63 bytes PostgreSQL keeps of an identifier — two such aliases can
+/// truncate to one name — or one spelling the same name as the parent's
+/// table, which the statement also makes visible, or as another child's
+/// alias. Generated relations produce neither. The joined terminal runs
+/// this before any operand validation or SQL.
+///
+/// # Errors
+///
+/// [`DjogiError::Validation`] naming the alias.
+pub(crate) fn validate_aliases<T: Model>(paths: &[ErasedSelectRelated]) -> Result<(), DjogiError> {
+    let mut visible: Vec<String> = vec![T::table_name().to_ascii_lowercase()];
+    for path in paths {
+        let alias = format!("{CHILD_ALIAS_PREFIX}{}", path.source_column);
+        if alias.len() > crate::ident::MAX_IDENT_LEN {
+            return Err(DjogiError::Validation(format!(
+                "select_related alias `{alias}` is longer than the {} bytes PostgreSQL keeps of \
+                 an identifier, so it could not be told apart from another alias",
+                crate::ident::MAX_IDENT_LEN
+            )));
+        }
+        let folded = alias.to_ascii_lowercase();
+        if visible.contains(&folded) {
+            return Err(DjogiError::Validation(format!(
+                "select_related alias `{alias}` names another relation of the query on `{}` — \
+                 its table or another joined child",
+                T::table_name()
+            )));
+        }
+        visible.push(folded);
+    }
+    Ok(())
 }
 
 /// Append the `LEFT JOIN` clauses for every registered select_related
@@ -200,13 +265,15 @@ pub(crate) fn push_joins<T: Model>(acc: &mut SqlAccumulator, paths: &[ErasedSele
     for path in paths {
         acc.push_sql(" LEFT JOIN ");
         acc.push_sql(path.child_table);
-        acc.push_sql(" rel_");
+        acc.push_sql(" ");
+        acc.push_sql(CHILD_ALIAS_PREFIX);
         acc.push_sql(path.source_column);
         acc.push_sql(" ON ");
         acc.push_sql(T::table_name());
         acc.push_sql(".");
         acc.push_sql(path.source_column);
-        acc.push_sql(" = rel_");
+        acc.push_sql(" = ");
+        acc.push_sql(CHILD_ALIAS_PREFIX);
         acc.push_sql(path.source_column);
         acc.push_sql(".id");
         // Soft-delete composition: scope the join to live child rows when
@@ -217,7 +284,8 @@ pub(crate) fn push_joins<T: Model>(acc: &mut SqlAccumulator, paths: &[ErasedSele
         // override flows through automatically.
         if let Some(sd_col) = (path.child_descriptor)().soft_delete_column {
             crate::ident::debug_assert_ident!(sd_col, "soft_delete_column");
-            acc.push_sql(" AND rel_");
+            acc.push_sql(" AND ");
+            acc.push_sql(CHILD_ALIAS_PREFIX);
             acc.push_sql(path.source_column);
             acc.push_sql(".");
             acc.push_sql(sd_col);
@@ -247,15 +315,14 @@ pub(crate) fn select_columns<T: Model>(paths: &[ErasedSelectRelated]) -> String 
     out.push_str(T::table_name());
     out.push_str(".*");
     for path in paths {
-        let alias = format!("rel_{}", path.source_column);
+        let alias = format!("{CHILD_ALIAS_PREFIX}{}", path.source_column);
         let desc = (path.child_descriptor)();
         for field in desc.fields {
-            // The Model trait is sealed, so `desc.fields` comes from a
-            // `#[derive(Model)]`-emitted descriptor — `field.name` should
-            // already satisfy the identifier contract. Re-validate in
-            // debug builds so a malformed emission (or a downstream macro
-            // pretending to be `#[derive(Model)]`) surfaces as a loud
-            // framework-bug panic instead of malformed SQL.
+            // A supported `Model` comes from `#[model]`, whose descriptor
+            // names satisfy the identifier contract. Re-validate in debug
+            // builds so a malformed emission (or a hand-written impl
+            // outside the supported surface) surfaces as a loud panic
+            // instead of malformed SQL.
             crate::ident::debug_assert_ident!(field.name, "field_name");
             out.push_str(", ");
             // Source column: `rel_owner_id.id`.
@@ -297,7 +364,7 @@ pub(crate) fn decode_joined_row<T: Model + FromJoinedPgRow>(
     let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> =
         HashMap::with_capacity(paths.len());
     for path in paths {
-        let prefix = format!("rel_{}.", path.source_column);
+        let prefix = format!("{CHILD_ALIAS_PREFIX}{}.", path.source_column);
         if let Some(child_box) = (path.decoder)(row, &prefix)? {
             relations.insert(path.source_column, child_box);
         }
@@ -508,6 +575,11 @@ mod tests {
     fn fuel_types_descriptor() -> &'static ModelDescriptor {
         &FUEL_TYPES_DESC
     }
+    /// A child storage record for SQL-emission tests that classify no
+    /// child column.
+    fn unclassified_child_storage() -> crate::storage_identity::TableStorage {
+        crate::storage_identity::TableStorage::unclassified("Child", "children")
+    }
 
     #[test]
     fn push_joins_emits_left_join_with_aliased_table() {
@@ -520,6 +592,7 @@ mod tests {
             child_table: "owners",
             decoder: dummy_decoder,
             child_descriptor: owners_descriptor,
+            child_storage: unclassified_child_storage,
         };
         let mut acc = SqlAccumulator::new("SELECT * FROM srcs");
         push_joins::<Src>(&mut acc, &[path]);
@@ -541,12 +614,14 @@ mod tests {
                 child_table: "owners",
                 decoder: dummy_decoder,
                 child_descriptor: owners_descriptor,
+                child_storage: unclassified_child_storage,
             },
             ErasedSelectRelated {
                 source_column: "fuel_type_id",
                 child_table: "fuel_types",
                 decoder: dummy_decoder,
                 child_descriptor: fuel_types_descriptor,
+                child_storage: unclassified_child_storage,
             },
         ];
         let mut acc = SqlAccumulator::new("SELECT * FROM srcs");
@@ -569,6 +644,7 @@ mod tests {
             child_table: "owners",
             decoder: dummy_decoder,
             child_descriptor: owners_descriptor,
+            child_storage: unclassified_child_storage,
         };
         let cols = select_columns::<Src>(&[path]);
         // Parent star comes through unqualified — the child columns
@@ -592,5 +668,64 @@ mod tests {
         // unconditionally.
         let cols = select_columns::<Src>(&[]);
         assert_eq!(cols, "srcs.*");
+    }
+}
+
+/// The names a `select_related` statement makes visible must be distinct
+/// and survive PostgreSQL's identifier length.
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+    use crate::query::protected::test_models::{ENTRY_COLUMNS, VAULT_COLUMNS, fake_storage_model};
+    use crate::query::queryset::QuerySet;
+    use crate::relation::__macro_support::__make_relation_path;
+    use crate::relation::RelationKind;
+
+    fake_storage_model!(Vault, "vaults", VAULT_COLUMNS);
+    fake_storage_model!(Entry, "entries", ENTRY_COLUMNS);
+    // A parent whose table is named like the alias of the child it joins.
+    fake_storage_model!(RelVaultId, "rel_vault_id", ENTRY_COLUMNS);
+
+    fn validation_message(result: Result<(), DjogiError>) -> String {
+        match result {
+            Err(DjogiError::Validation(message)) => message,
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_parent_named_like_a_child_alias_is_refused() {
+        let qs = QuerySet::<RelVaultId>::new().select_related(__make_relation_path::<
+            RelVaultId,
+            Vault,
+        >(
+            "vault_id",
+            "vaults",
+            RelationKind::ForeignKey,
+        ));
+        let message = validation_message(validate_aliases::<RelVaultId>(&qs.select_related_paths));
+        assert!(message.contains("rel_vault_id"), "{message}");
+    }
+
+    #[test]
+    fn an_alias_longer_than_postgresql_keeps_is_refused() {
+        // `rel_` and a 60-byte column make a 64-byte alias, one byte more
+        // than PostgreSQL keeps; two such aliases could truncate to one name.
+        const LONG: &str = "vault_id_with_a_column_name_long_enough_to_need_truncation_x";
+        assert_eq!(LONG.len(), 60);
+        let qs = QuerySet::<Entry>::new().select_related(__make_relation_path::<Entry, Vault>(
+            LONG,
+            "vaults",
+            RelationKind::ForeignKey,
+        ));
+        let message = validation_message(validate_aliases::<Entry>(&qs.select_related_paths));
+        assert!(message.contains("63"), "{message}");
+        // The longest alias PostgreSQL keeps is accepted.
+        let fits = QuerySet::<Entry>::new().select_related(__make_relation_path::<Entry, Vault>(
+            &LONG[1..],
+            "vaults",
+            RelationKind::ForeignKey,
+        ));
+        assert!(validate_aliases::<Entry>(&fits.select_related_paths).is_ok());
     }
 }

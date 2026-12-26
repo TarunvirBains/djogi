@@ -56,9 +56,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::projection::BucketKey;
 use super::schema::{
-    AppliedSchema, ColumnSchema, EnumSchema, ExclusionConstraintSchema, ForeignKeySchema,
-    GeneratedColumnSchema, IndexKindSchema, IndexNullsOrderSchema, IndexOrderSchema, IndexSchema,
-    IndexTargetSchema, PkKindSchema, TableSchema,
+    AppliedSchema, CodecIdentitySchema, ColumnSchema, EnumSchema, ExclusionConstraintSchema,
+    ForeignKeySchema, GeneratedColumnSchema, IndexKindSchema, IndexNullsOrderSchema,
+    IndexOrderSchema, IndexSchema, IndexTargetSchema, PkKindSchema, TableSchema,
 };
 
 /// Typed delta between two [`AppliedSchema`] values, scoped to a
@@ -1478,6 +1478,34 @@ pub fn diff_bucket_maps(
                         from_app: src_bucket.app.clone(),
                         to_app: dest_bucket.app.clone(),
                     });
+                // The move suppressed the table's drop and add, so diff the
+                // source table against the destination table exactly as a
+                // table that stayed in its bucket is diffed: every column
+                // change, `renamed_from` resolved, reaches this delta, and
+                // an encrypted column whose identity a rename (of the column
+                // or of the owning model) would change is refused.
+                // Where the destination's snapshot already lists the table,
+                // `diff_schemas` above diffed that entry. It is the current
+                // one when it records this move, and the source's is then
+                // left over: diffing it too would compose applied changes
+                // again and new ones twice. Any other pair of entries that
+                // disagree is refused, because the one that was diffed may
+                // be out of date.
+                if let (Some(source), Some(to)) = (
+                    before.get(src_bucket),
+                    after.get(dest_bucket).and_then(|s| s.models.get(model)),
+                ) && let Some(from) = source.models.get(model)
+                {
+                    if !b.models.contains_key(model) {
+                        diff_moved_table(from, to, &mut delta.operations);
+                    } else if let Some(reason) =
+                        outdated_entry_refusal((src_bucket, source), (dest_bucket, b), to)
+                    {
+                        delta
+                            .operations
+                            .insert(0, SchemaOperation::Unsupported { reason });
+                    }
+                }
             }
         }
 
@@ -2020,6 +2048,126 @@ fn diff_tables(
     }
 }
 
+/// Diff a table that moved between buckets (`moved_from_app`): every
+/// change [`diff_tables`] reports for a table that kept its bucket —
+/// columns (with renames resolved and encrypted identities checked), the
+/// primary key, exclusion constraints and table metadata. The move itself
+/// is recorded by the caller as [`SchemaOperation::MoveModelBetweenApps`].
+fn diff_moved_table(before: &TableSchema, after: &TableSchema, ops: &mut Vec<SchemaOperation>) {
+    let column_renames = diff_columns_in_table(before, after, ops);
+    diff_pk_in_table(before, after, &column_renames, ops);
+    diff_exclusion_constraints_in_table(before, after, ops);
+    diff_table_metadata_in_table(before, after, ops);
+}
+
+/// The refusal for a moved table that the snapshots of both apps list when
+/// diffing the destination's entry may be wrong; `None` when it is safe.
+///
+/// Applying a move updates only the snapshot of the app the model joined, so
+/// the other app's file goes on listing the table (#652). After a move and a
+/// move back, the entry left over is the destination's own, and a diff
+/// against it composes applied changes again, loses drops, and can miss that
+/// the stored values of an encrypted column use another identity.
+///
+/// Entries that describe the same table are interchangeable. Otherwise the
+/// destination's entry is trusted only when it records that the table came
+/// from `source` while `source`'s does not claim the reverse. Even then the
+/// source's entry must not record another identity for an encrypted column
+/// than `target` uses, since a wrong identity cannot be repaired from the
+/// data.
+fn outdated_entry_refusal(
+    (src_bucket, source): (&BucketKey, &AppliedSchema),
+    (dest_bucket, dest): (&BucketKey, &AppliedSchema),
+    target: &TableSchema,
+) -> Option<String> {
+    let table = target.table.as_str();
+    let from = source.models.get(table)?;
+    let current = dest.models.get(table)?;
+    if entry_state(source, from) == entry_state(dest, current) {
+        return None;
+    }
+
+    // An entry written before identities were recorded contradicts nothing.
+    let identity_change = |entry: &TableSchema| {
+        target.columns.iter().find_map(|after| {
+            let before = entry.columns.iter().find(|c| c.name == after.name)?;
+            before.codec_identity.as_ref()?;
+            encrypted_identity_refusal(table, before, after)
+        })
+    };
+    let arrived_from =
+        |entry: &TableSchema, app: &str| entry.moved_from_app.as_deref() == Some(app);
+    let dest_records_move = arrived_from(current, &src_bucket.app);
+    let source_records_move = arrived_from(from, &dest_bucket.app);
+
+    let snapshot = |bucket: &BucketKey| {
+        super::target::snapshot_path(std::path::Path::new(""), bucket)
+            .display()
+            .to_string()
+    };
+    let (src_file, dest_file) = (snapshot(src_bucket), snapshot(dest_bucket));
+    let entries = format!(
+        "the entries of `{table}`, its `{table}_outbox` table if it has one, and their indexes"
+    );
+    if !dest_records_move {
+        let mut reason = format!(
+            "table `{table}` moves from `{src_file}`, but `{dest_file}` lists it too and \
+             describes it differently. `{dest_file}` is normally out of date: it was not \
+             updated when the table last changed. A rebuilt or hand-edited current entry can \
+             also lack the record of the move, so first compare both with the database: keep \
+             {entries} that match it in `{dest_file}`, delete them from `{src_file}`, and \
+             compose again."
+        );
+        if let Some(change) = identity_change(from) {
+            reason.push_str(" Compose will then refuse another change as well: ");
+            reason.push_str(&change);
+        }
+        return Some(reason);
+    }
+    if source_records_move {
+        return Some(format!(
+            "table `{table}` is listed in both `{src_file}` and `{dest_file}`, which describe \
+             it differently, and each records that it came from the other app, so neither is \
+             known to be current. Compare both with the database: keep {entries} that match \
+             it in `{dest_file}`, delete them from `{src_file}`, and compose again."
+        ));
+    }
+    // Where the destination's own entry has the same objection, the model
+    // changed after the move and the diff already refuses that.
+    let change = identity_change(from).filter(|_| identity_change(current).is_none())?;
+    Some(format!(
+        "table `{table}` was already moved to `{dest_file}`, but `{src_file}` still lists it, \
+         with another identity for an encrypted column. `{src_file}` is out of date. Check \
+         that the stored values decrypt with the model as it is now, delete {entries} from \
+         `{src_file}`, and compose again. Compared with that file, {change}"
+    ))
+}
+
+/// What a snapshot's entry for a table says about the table itself: the entry
+/// without its app, its move and rename annotations and its rationale, and
+/// the table's indexes in a fixed order.
+fn entry_state<'a>(
+    schema: &'a AppliedSchema,
+    entry: &TableSchema,
+) -> (TableSchema, Vec<&'a IndexSchema>) {
+    let mut table = entry.clone();
+    table.app = None;
+    table.moved_from_app = None;
+    table.renamed_from = None;
+    table.rationale = None;
+    for column in &mut table.columns {
+        column.renamed_from = None;
+        column.rationale = None;
+    }
+    let mut indexes: Vec<&IndexSchema> = schema
+        .indexes
+        .iter()
+        .filter(|index| index.table == entry.table)
+        .collect();
+    indexes.sort_by(|a, b| a.name.cmp(&b.name));
+    (table, indexes)
+}
+
 /// Detect changes to table-level DDL metadata between two snapshots of
 /// the same table.
 /// Currently handles:
@@ -2174,6 +2322,15 @@ fn diff_columns_in_table<'a>(
     for (from, to) in &column_rename_targets {
         let bc = before_cols[from];
         let ac = after_cols[to];
+        // An encrypted column's ciphertext is authenticated under its column
+        // name; renaming the column would leave every stored value
+        // undecryptable, so the rename has no generated migration.
+        if bc.codec.is_some() || ac.codec.is_some() {
+            ops.push(SchemaOperation::Unsupported {
+                reason: encrypted_column_rename_reason(&after.table, from, to),
+            });
+            continue;
+        }
         ops.push(SchemaOperation::RenameColumn {
             table: after.table.clone(),
             from: (*from).to_string(),
@@ -2199,6 +2356,80 @@ fn diff_columns_in_table<'a>(
     column_rename_targets
 }
 
+/// Reason recorded when a column rename involves an encrypted column.
+fn encrypted_column_rename_reason(table: &str, from: &str, to: &str) -> String {
+    format!(
+        "table `{table}`: renaming encrypted column `{from}` to `{to}` is not supported. \
+         Its stored values are authenticated under the column name, so the renamed column \
+         could not decrypt them. Keep the column name, or hand-write a migration that \
+         decrypts every value under the old identity and re-encrypts it under the new one."
+    )
+}
+
+/// Reason recorded when an encrypted column's storage identity changes
+/// without a rename (the owning model's Rust type name changed).
+fn encrypted_identity_change_reason(
+    table: &str,
+    column: &str,
+    before: &CodecIdentitySchema,
+    after: &CodecIdentitySchema,
+) -> String {
+    format!(
+        "table `{table}`: encrypted column `{column}` would change storage identity from \
+         (`{}`, `{}`) to (`{}`, `{}`). Stored values are authenticated under the owning \
+         model's Rust type name and the column name, so renaming the model (or moving the \
+         column to another model) would leave them undecryptable. Keep the model's type \
+         name, or hand-write a migration that decrypts every value under the old identity \
+         and re-encrypts it under the new one.",
+        before.owner, before.column, after.owner, after.column
+    )
+}
+
+/// Reason recorded when the snapshot holds an encrypted column without the
+/// storage identity its values were written under — a snapshot written
+/// before identities were recorded. The differ cannot tell whether the
+/// owning model was renamed since, so it refuses until the operator adopts
+/// the current identity explicitly.
+pub(crate) fn unrecorded_identity_reason(
+    table: &str,
+    column: &str,
+    after: &CodecIdentitySchema,
+) -> String {
+    format!(
+        "table `{table}`: the migration snapshot records no storage identity for encrypted \
+         column `{column}` (it predates recorded identities). The current models would bind it \
+         to (`{}`, `{}`), but a model renamed since the snapshot was written would bind it to a \
+         new identity and leave every stored value undecryptable. Confirm that `{}` is the \
+         model that wrote the column's values — reading an existing row through it decodes \
+         without error — then rerun `djogi migrations compose --adopt-codec-identities` to \
+         record the identities.",
+        after.owner, after.column, after.owner
+    )
+}
+
+/// The refusal for an encrypted column whose identity changed, or whose
+/// identity the snapshot never recorded, between `before` and `after`;
+/// `None` when the identity is unchanged or the column is not encrypted on
+/// both sides (a codec added or dropped is a `CodecChange`).
+fn encrypted_identity_refusal(
+    table: &str,
+    before: &ColumnSchema,
+    after: &ColumnSchema,
+) -> Option<String> {
+    match (&before.codec_identity, &after.codec_identity) {
+        (Some(from), Some(to)) if from != to => Some(encrypted_identity_change_reason(
+            table,
+            &after.name,
+            from,
+            to,
+        )),
+        (None, Some(to)) if before.codec.is_some() => {
+            Some(unrecorded_identity_reason(table, &after.name, to))
+        }
+        _ => None,
+    }
+}
+
 fn emit_alter_column(
     parent: &TableSchema,
     before: &ColumnSchema,
@@ -2206,6 +2437,17 @@ fn emit_alter_column(
     ops: &mut Vec<SchemaOperation>,
 ) {
     let table = parent.table.clone();
+    // A changed identity for a column encrypted on both sides cannot be
+    // migrated by any generated SQL: it would need every value decrypted
+    // under the old identity and re-encrypted under the new one. A missing
+    // `before` identity on an encrypted column (a snapshot written before
+    // identities were recorded) is refused too: the differ cannot tell
+    // whether the owning model was renamed since, so the operator adopts the
+    // current identity explicitly (`compose --adopt-codec-identities`).
+    if let Some(reason) = encrypted_identity_refusal(&table, before, after) {
+        ops.push(SchemaOperation::Unsupported { reason });
+        return;
+    }
     {
         let mut push = |change: ColumnChange| {
             ops.push(SchemaOperation::AlterColumn {
@@ -3145,6 +3387,50 @@ mod tests {
         ));
     }
 
+    /// An outbox table projected before payload versions existed upgrades
+    /// with an additive migration: the `payload_version` column is added
+    /// with its default — so every existing row reads as unverified — and
+    /// the `state` CHECK is amended to admit `quarantined`.
+    #[test]
+    fn outbox_tables_upgrade_additively_to_payload_versions() {
+        let events = ModelDescriptor {
+            has_outbox: true,
+            ..synth_model("widgets", "Widget")
+        };
+        let after = project_one(&events);
+        let mut before = after.clone();
+        let outbox = before
+            .models
+            .get_mut("widgets_outbox")
+            .expect("projected outbox table");
+        outbox.columns.retain(|c| c.name != "payload_version");
+        let state = outbox
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "state")
+            .expect("state column");
+        state.check = Some("state IN ('pending', 'processing', 'published', 'failed')".to_string());
+
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert_eq!(delta.classification, Classification::Additive);
+        assert!(delta.operations.iter().any(|op| matches!(
+            op,
+            SchemaOperation::AddColumn { table, column }
+                if table == "widgets_outbox"
+                    && column.name == "payload_version"
+                    && !column.nullable
+                    && column.default_sql.as_deref() == Some("0")
+        )));
+        assert!(delta.operations.iter().any(|op| matches!(
+            op,
+            SchemaOperation::AlterColumn {
+                table,
+                column,
+                change: ColumnChange::SetCheck { to: Some(check), .. },
+            } if table == "widgets_outbox" && column == "state" && check.contains("'quarantined'")
+        )));
+    }
+
     #[test]
     fn pk_flip_classifies_as_pk_type_flip() {
         let asc = ModelDescriptor {
@@ -3646,6 +3932,7 @@ mod tests {
         let id_col = ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: Some("heerid_next()".to_string()),
             foreign_key: None,
@@ -3669,6 +3956,7 @@ mod tests {
         let amount_col = ColumnSchema {
             check: check.map(|s| s.to_string()),
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -3997,6 +4285,7 @@ mod tests {
             let id_col = ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: None,
                 foreign_key: None,
@@ -4339,6 +4628,7 @@ mod tests {
                 columns: vec![ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: None,
@@ -4609,6 +4899,7 @@ mod tests {
         columns.push(ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -4633,6 +4924,7 @@ mod tests {
             columns.push(ColumnSchema {
                 check: None,
                 codec: None,
+                codec_identity: None,
                 comment: None,
                 default_sql: None,
                 foreign_key: Some(ForeignKeySchema {
@@ -4716,6 +5008,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: None,
@@ -4739,6 +5032,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: None,
@@ -4787,6 +5081,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: Some("heerid_next()".to_string()),
                     foreign_key: None,
@@ -4810,6 +5105,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: Some(ForeignKeySchema {
@@ -4839,6 +5135,7 @@ mod tests {
                 ColumnSchema {
                     check: None,
                     codec: None,
+                    codec_identity: None,
                     comment: None,
                     default_sql: None,
                     foreign_key: Some(ForeignKeySchema {
@@ -5230,6 +5527,7 @@ mod tests {
         let id_col = ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: Some("heerid_next()".to_string()),
             foreign_key: None,
@@ -5253,6 +5551,7 @@ mod tests {
         let token_col = ColumnSchema {
             check: None,
             codec: codec.map(|s| s.to_string()),
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -5338,6 +5637,700 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, ColumnChange::ChangeType { .. })),
             "no ChangeType op for an unchanged sql_type; got: {changes:?}"
+        );
+    }
+
+    /// `build_codec_table` with the `token` column's recorded identity and,
+    /// optionally, a different column name / rename hint / table name.
+    fn with_identity(
+        mut schema: crate::migrate::schema::AppliedSchema,
+        identity: Option<(&str, &str)>,
+    ) -> crate::migrate::schema::AppliedSchema {
+        let table = schema.models.get_mut("vault").expect("vault table");
+        let token = table
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "token")
+            .expect("token column");
+        token.codec_identity =
+            identity.map(
+                |(owner, column)| crate::migrate::schema::CodecIdentitySchema {
+                    owner: owner.to_string(),
+                    column: column.to_string(),
+                },
+            );
+        schema
+    }
+
+    fn unsupported_reason(delta: &SchemaDelta) -> Option<&str> {
+        match &delta.classification {
+            Classification::Unsupported { reason } => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn renaming_the_owning_model_of_an_encrypted_column_is_unsupported() {
+        // Same table, same column, same codec: only the owning model's type
+        // name changed. Without the recorded identity this diff was empty and
+        // every stored value would have become undecryptable.
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Vault", "token")),
+        );
+        let delta = diff_schemas(&before, &after, empty_global());
+        let reason = unsupported_reason(&delta).expect("identity change is unsupported");
+        assert!(reason.contains("encrypted column `token`"), "{reason}");
+        assert!(
+            reason.contains("(`Secret`, `token`) to (`Vault`, `token`)"),
+            "{reason}"
+        );
+        assert!(
+            delta
+                .operations
+                .iter()
+                .all(|op| matches!(op, SchemaOperation::Unsupported { .. })),
+            "no SQL-bearing op accompanies the refusal: {:?}",
+            delta.operations
+        );
+
+        // The same refusal reaches the live classifier, which maps an
+        // unsupported op to OfflineOnly.
+        let deltas = diff_bucket_maps(
+            &BTreeMap::from([(empty_global(), before.clone())]),
+            &BTreeMap::from([(empty_global(), after.clone())]),
+        )
+        .expect("differ");
+        assert!(unsupported_reason(&deltas[0]).is_some());
+    }
+
+    #[test]
+    fn moving_a_model_between_apps_checks_encrypted_identities() {
+        let billing = BucketKey {
+            database: "main".to_string(),
+            app: "billing".to_string(),
+        };
+        let payments = BucketKey {
+            database: "main".to_string(),
+            app: "payments".to_string(),
+        };
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let moved = |owner: &str| {
+            let mut schema = with_identity(
+                build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+                Some((owner, "token")),
+            );
+            schema.models.get_mut("vault").unwrap().moved_from_app = Some("billing".to_string());
+            schema
+        };
+        let before_map = BTreeMap::from([(billing.clone(), before)]);
+
+        // Same owner: a plain move.
+        let deltas = diff_bucket_maps(
+            &before_map,
+            &BTreeMap::from([(payments.clone(), moved("Secret"))]),
+        )
+        .expect("differ");
+        let dest = deltas.iter().find(|d| d.bucket == payments).unwrap();
+        assert!(unsupported_reason(dest).is_none(), "{dest:?}");
+
+        // Renamed owner in the same change: refused.
+        let deltas = diff_bucket_maps(
+            &before_map,
+            &BTreeMap::from([(payments.clone(), moved("Vault"))]),
+        )
+        .expect("differ");
+        let dest = deltas.iter().find(|d| d.bucket == payments).unwrap();
+        let reason = unsupported_reason(dest).expect("identity change on a moved model");
+        assert!(
+            reason.contains("(`Secret`, `token`) to (`Vault`, `token`)"),
+            "{reason}"
+        );
+    }
+
+    /// The before/after maps of a move of table `vault` from `billing` to
+    /// `payments`: `before` as given, `after` with `moved_from_app` set.
+    fn moved_maps(
+        before: crate::migrate::schema::AppliedSchema,
+        mut after: crate::migrate::schema::AppliedSchema,
+    ) -> (
+        BTreeMap<BucketKey, crate::migrate::schema::AppliedSchema>,
+        BTreeMap<BucketKey, crate::migrate::schema::AppliedSchema>,
+    ) {
+        let billing = BucketKey {
+            database: "main".to_string(),
+            app: "billing".to_string(),
+        };
+        let payments = BucketKey {
+            database: "main".to_string(),
+            app: "payments".to_string(),
+        };
+        after.models.get_mut("vault").unwrap().moved_from_app = Some("billing".to_string());
+        (
+            BTreeMap::from([(billing, before)]),
+            BTreeMap::from([(payments, after)]),
+        )
+    }
+
+    /// The destination bucket's delta of a move.
+    fn moved_delta(
+        before: crate::migrate::schema::AppliedSchema,
+        after: crate::migrate::schema::AppliedSchema,
+    ) -> SchemaDelta {
+        let (before, after) = moved_maps(before, after);
+        diff_bucket_maps(&before, &after)
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket.app == "payments")
+            .expect("destination delta")
+    }
+
+    /// `schema` with its `token` column renamed to `secret_token`
+    /// (`renamed_from = "token"`), recording `identity`.
+    fn with_renamed_token(
+        schema: crate::migrate::schema::AppliedSchema,
+        identity: Option<(&str, &str)>,
+    ) -> crate::migrate::schema::AppliedSchema {
+        let mut schema = with_identity(schema, identity);
+        let token = schema
+            .models
+            .get_mut("vault")
+            .unwrap()
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "token")
+            .unwrap();
+        token.name = "secret_token".to_string();
+        token.renamed_from = Some("token".to_string());
+        schema
+    }
+
+    /// A move is checked like any other change to the table: the moved
+    /// table is diffed column by column, `renamed_from` resolved, so a
+    /// rename of an encrypted column — alone, or together with a rename of
+    /// its owning model — is refused instead of disappearing behind the
+    /// move.
+    #[test]
+    fn moving_a_model_and_renaming_an_encrypted_column_is_unsupported() {
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        for owner in ["Secret", "Vault"] {
+            let after = with_renamed_token(
+                build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+                Some((owner, "secret_token")),
+            );
+            let delta = moved_delta(before.clone(), after);
+            let reason = unsupported_reason(&delta)
+                .unwrap_or_else(|| panic!("{owner}: a moved encrypted rename: {delta:?}"));
+            assert!(
+                reason.contains("renaming encrypted column `token` to `secret_token`"),
+                "{owner}: {reason}"
+            );
+            assert!(
+                !delta.operations.iter().any(|op| matches!(
+                    op,
+                    SchemaOperation::RenameColumn { .. } | SchemaOperation::AddColumn { .. }
+                )),
+                "{owner}: no column SQL accompanies the refusal: {:?}",
+                delta.operations
+            );
+        }
+    }
+
+    #[test]
+    fn moving_a_model_with_an_unrecorded_identity_is_refused_until_adopted() {
+        // The source snapshot predates recorded identities.
+        let before = build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let delta = moved_delta(before, after);
+        let reason = unsupported_reason(&delta).expect("unrecorded identity on a move");
+        assert!(
+            reason.contains("records no storage identity for encrypted column `token`"),
+            "{reason}"
+        );
+    }
+
+    /// The moved table's other changes reach the migration as they would
+    /// without the move, instead of being skipped while the snapshot
+    /// records them.
+    #[test]
+    fn a_moved_table_is_diffed_column_by_column() {
+        let identity = Some(("Secret", "token"));
+        let before = with_identity(build_codec_table("BYTEA", Some("aes256_gcm_v1")), identity);
+        let mut after = before.clone();
+        let mut note = after.models["vault"].columns[0].clone();
+        note.name = "note".to_string();
+        note.default_sql = None;
+        note.sql_type = "TEXT".to_string();
+        note.nullable = true;
+        after.models.get_mut("vault").unwrap().columns.push(note);
+        let delta = moved_delta(before.clone(), after);
+        assert!(unsupported_reason(&delta).is_none(), "{delta:?}");
+        assert!(
+            delta.operations.iter().any(|op| matches!(
+                op,
+                SchemaOperation::AddColumn { table, column } if table == "vault" && column.name == "note"
+            )),
+            "{:?}",
+            delta.operations
+        );
+        assert!(
+            delta
+                .operations
+                .iter()
+                .any(|op| matches!(op, SchemaOperation::MoveModelBetweenApps { .. })),
+            "{:?}",
+            delta.operations
+        );
+
+        // Dropping the encrypted column in the same change is an explicit,
+        // destructive drop — not a silently skipped one.
+        let mut after = before.clone();
+        after
+            .models
+            .get_mut("vault")
+            .unwrap()
+            .columns
+            .retain(|c| c.name != "token");
+        let delta = moved_delta(before.clone(), after);
+        assert!(
+            delta.operations.iter().any(|op| matches!(
+                op,
+                SchemaOperation::DropColumn { table, column } if table == "vault" && column == "token"
+            )),
+            "{:?}",
+            delta.operations
+        );
+        assert!(
+            matches!(
+                delta.classification,
+                Classification::Destructive | Classification::Lossy
+            ),
+            "{:?}",
+            delta.classification
+        );
+
+        // An unchanged table moves with the move operation alone.
+        let delta = moved_delta(before.clone(), before);
+        assert_eq!(
+            delta.operations.len(),
+            1,
+            "only the move: {:?}",
+            delta.operations
+        );
+        assert!(unsupported_reason(&delta).is_none());
+    }
+
+    /// A copy of `schema` whose `vault` table has one more nullable column.
+    fn with_added_column(
+        schema: &crate::migrate::schema::AppliedSchema,
+        name: &str,
+    ) -> crate::migrate::schema::AppliedSchema {
+        let mut schema = schema.clone();
+        let table = schema.models.get_mut("vault").unwrap();
+        let mut column = table.columns[0].clone();
+        column.name = name.to_string();
+        column.default_sql = None;
+        column.sql_type = "TEXT".to_string();
+        column.nullable = true;
+        table.columns.push(column);
+        schema
+    }
+
+    /// Applying a move updates only the snapshot of the app the model joined,
+    /// so both snapshots list the table until the old one is edited. The
+    /// copy in the new app is the current one: a later change is composed
+    /// once, and the change applied with the move is not composed again.
+    #[test]
+    fn an_applied_move_is_diffed_against_the_new_apps_snapshot_only() {
+        let identity = Some(("Secret", "token"));
+        let stale = with_identity(build_codec_table("BYTEA", Some("aes256_gcm_v1")), identity);
+        let current = with_added_column(&stale, "note");
+        let (mut before, after) =
+            moved_maps(stale.clone(), with_added_column(&current, "nickname"));
+        let payments = after.keys().next().unwrap().clone();
+        before.insert(payments.clone(), current.clone());
+
+        let added = |after: &BTreeMap<BucketKey, crate::migrate::schema::AppliedSchema>| {
+            diff_bucket_maps(&before, after)
+                .expect("differ")
+                .into_iter()
+                .find(|delta| delta.bucket == payments)
+                .expect("destination delta")
+                .operations
+                .into_iter()
+                .filter_map(|op| match op {
+                    SchemaOperation::AddColumn { column, .. } => Some(column.name),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(added(&after), ["nickname"]);
+        let (_, unchanged) = moved_maps(stale, current);
+        assert!(
+            added(&unchanged).is_empty(),
+            "nothing changed since the move"
+        );
+    }
+
+    /// The deltas of moving `vault` back from `payments` to `billing`, whose
+    /// snapshot still holds `leftover` from before the first move while
+    /// `payments` holds `current`.
+    fn moved_back_delta(
+        leftover: &crate::migrate::schema::AppliedSchema,
+        current: &crate::migrate::schema::AppliedSchema,
+        target: &crate::migrate::schema::AppliedSchema,
+    ) -> SchemaDelta {
+        // The first move, applied: the new app's entry records its origin.
+        let (mut before, applied) = moved_maps(leftover.clone(), current.clone());
+        let billing = before.keys().next().unwrap().clone();
+        before.extend(applied);
+        let mut target = target.clone();
+        target.models.get_mut("vault").unwrap().moved_from_app = Some("payments".to_string());
+        diff_bucket_maps(&before, &BTreeMap::from([(billing.clone(), target)]))
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket == billing)
+            .expect("destination delta")
+    }
+
+    /// A model moved to another app and back finds its old entry in the
+    /// destination's snapshot. That entry is out of date, so diffing against
+    /// it would add an applied column again, lose a column's drop, or miss
+    /// that the stored values use another identity.
+    #[test]
+    fn moving_a_model_back_onto_an_outdated_entry_is_refused() {
+        let table = || build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        let leftover = with_identity(table(), Some(("Secret", "token")));
+        let with_note = with_added_column(&leftover, "note");
+        let re_encrypted = with_identity(table(), Some(("Vault", "token")));
+        for (case, current, target) in [
+            ("applied column", &with_note, &with_note),
+            ("dropped column", &with_note, &leftover),
+            ("other identity", &re_encrypted, &leftover),
+        ] {
+            let delta = moved_back_delta(&leftover, current, target);
+            let reason = unsupported_reason(&delta).unwrap_or_else(|| panic!("{case}: {delta:?}"));
+            for part in [
+                "`migrations/main/billing/schema_snapshot.json` is normally out of date",
+                "compare both with the database",
+                "keep the entries of `vault`",
+                "that match it in `migrations/main/billing/schema_snapshot.json`",
+                "delete them from `migrations/main/payments/schema_snapshot.json`",
+            ] {
+                assert!(
+                    reason.contains(part),
+                    "{case}: missing {part:?} in {reason}"
+                );
+            }
+        }
+        let delta = moved_back_delta(&leftover, &re_encrypted, &leftover);
+        let reason = unsupported_reason(&delta).unwrap();
+        assert!(
+            reason.contains("(`Vault`, `token`) to (`Secret`, `token`)"),
+            "the identity change is named too: {reason}"
+        );
+
+        // Nothing changed since the first move: the entries describe the
+        // same table, so the old one is safe to diff against.
+        let delta = moved_back_delta(&leftover, &leftover, &with_note);
+        assert!(unsupported_reason(&delta).is_none(), "{delta:?}");
+    }
+
+    /// An index is part of what the two snapshots must agree on.
+    #[test]
+    fn moving_a_model_back_compares_the_tables_indexes() {
+        let leftover = build_codec_table("BYTEA", None);
+        let mut current = leftover.clone();
+        current.indexes.push(crate::migrate::schema::IndexSchema {
+            extension_dependency: None,
+            include: Vec::new(),
+            index_type: crate::migrate::schema::IndexTypeSchema::BTree,
+            kind: crate::migrate::schema::IndexKindSchema::NonUnique,
+            name: "vault_token_idx".to_string(),
+            nulls_not_distinct: false,
+            predicate: None,
+            requires_out_of_transaction: false,
+            table: "vault".to_string(),
+            target: crate::migrate::schema::IndexTargetSchema::Columns(Vec::new()),
+        });
+        let delta = moved_back_delta(&leftover, &current, &current);
+        let reason = unsupported_reason(&delta).expect("the index differs");
+        assert!(reason.contains("is normally out of date"), "{reason}");
+    }
+
+    /// When each entry records the other app as its origin, neither is known
+    /// to be current: the refusal names both files.
+    #[test]
+    fn entries_that_each_name_the_other_app_are_refused() {
+        let first = build_codec_table("BYTEA", None);
+        let second = with_added_column(&first, "note");
+        let (mut before, after) = moved_maps(first, second.clone());
+        for schema in before.values_mut() {
+            schema.models.get_mut("vault").unwrap().moved_from_app = Some("payments".to_string());
+        }
+        before.extend(after.clone());
+        let delta = diff_bucket_maps(&before, &after)
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket.app == "payments")
+            .expect("destination delta");
+        let reason = unsupported_reason(&delta).expect("neither entry is known to be current");
+        for part in [
+            "`migrations/main/billing/schema_snapshot.json`",
+            "`migrations/main/payments/schema_snapshot.json`",
+            "Compare both with the database",
+        ] {
+            assert!(reason.contains(part), "missing {part:?} in {reason}");
+        }
+    }
+
+    /// After an applied move the new app's entry is current, and the old
+    /// app's file may still list the table. It is not diffed, but where it
+    /// records another identity for an encrypted column the move is refused
+    /// until the entry is gone: one of the two files is wrong about which
+    /// identity the stored values use.
+    #[test]
+    fn a_leftover_entry_with_another_identity_is_refused() {
+        let table = || build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        let current = with_identity(table(), Some(("Vault", "token")));
+        let delta = |leftover| {
+            let (mut before, after) = moved_maps(leftover, current.clone());
+            before.extend(after.clone());
+            diff_bucket_maps(&before, &after)
+                .expect("differ")
+                .into_iter()
+                .find(|delta| delta.bucket.app == "payments")
+                .expect("destination delta")
+        };
+        let refused = delta(with_identity(table(), Some(("Secret", "token"))));
+        let reason = unsupported_reason(&refused).expect("the identities disagree");
+        for part in [
+            "`migrations/main/billing/schema_snapshot.json` is out of date",
+            "delete the entries of `vault`",
+            "(`Secret`, `token`) to (`Vault`, `token`)",
+        ] {
+            assert!(reason.contains(part), "missing {part:?} in {reason}");
+        }
+
+        // Renaming the model afterwards is refused for what it is. The two
+        // entries agree on the identity, so the leftover one is not blamed.
+        let (mut before, applied) = moved_maps(
+            with_identity(table(), Some(("Secret", "token"))),
+            with_added_column(&with_identity(table(), Some(("Secret", "token"))), "note"),
+        );
+        before.extend(applied);
+        let (_, renamed) = moved_maps(
+            table(),
+            with_added_column(&with_identity(table(), Some(("Vault", "token"))), "note"),
+        );
+        let model_renamed = diff_bucket_maps(&before, &renamed)
+            .expect("differ")
+            .into_iter()
+            .find(|delta| delta.bucket.app == "payments")
+            .expect("destination delta");
+        let reason = unsupported_reason(&model_renamed).expect("the identity changes");
+        assert!(!reason.contains("out of date"), "{reason}");
+        assert!(
+            reason.contains("(`Secret`, `token`) to (`Vault`, `token`)"),
+            "{reason}"
+        );
+
+        // A file written before identities were recorded contradicts nothing.
+        let unrecorded = delta(table());
+        assert!(unsupported_reason(&unrecorded).is_none(), "{unrecorded:?}");
+    }
+
+    /// A primary key change made together with the move reaches the new app's
+    /// delta, where the check that a primary key change composes alone sees it.
+    #[test]
+    fn a_moved_tables_primary_key_change_reaches_the_delta() {
+        let before = build_codec_table("BYTEA", None);
+        let mut after = before.clone();
+        let table = after.models.get_mut("vault").unwrap();
+        assert_eq!(table.primary_key.kind, PkKindSchema::HeerId);
+        table.primary_key.kind = PkKindSchema::HeerIdRecencyBiased;
+        let delta = moved_delta(before, after);
+        assert!(
+            matches!(delta.classification, Classification::PkTypeFlip { .. }),
+            "{:?}",
+            delta.classification
+        );
+        let refusal = crate::migrate::pk_flip::refuse_flip_with_other_operations(&delta)
+            .expect_err("the move is another operation");
+        assert!(
+            refusal
+                .to_string()
+                .contains("MoveModelBetweenApps vault (billing -> payments)"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn identity_change_with_a_codec_change_is_still_unsupported() {
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v2")),
+            Some(("Vault", "token")),
+        );
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert!(unsupported_reason(&delta).is_some(), "{delta:?}");
+    }
+
+    #[test]
+    fn renaming_an_encrypted_column_is_unsupported() {
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let mut after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "secret_token")),
+        );
+        let token = after
+            .models
+            .get_mut("vault")
+            .unwrap()
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "token")
+            .unwrap();
+        token.name = "secret_token".to_string();
+        token.renamed_from = Some("token".to_string());
+        let delta = diff_schemas(&before, &after, empty_global());
+        let reason = unsupported_reason(&delta).expect("encrypted rename is unsupported");
+        assert!(
+            reason.contains("renaming encrypted column `token` to `secret_token`"),
+            "{reason}"
+        );
+        assert!(
+            !delta
+                .operations
+                .iter()
+                .any(|op| matches!(op, SchemaOperation::RenameColumn { .. })),
+            "no rename is emitted: {:?}",
+            delta.operations
+        );
+    }
+
+    #[test]
+    fn a_snapshot_without_a_recorded_identity_is_refused_until_adopted() {
+        // A snapshot written before identities were recorded: the differ
+        // cannot tell the unchanged model from one renamed since, so both
+        // are refused rather than silently recording the current identity.
+        let before = build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        for owner in ["Secret", "RenamedSecret"] {
+            let after = with_identity(
+                build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+                Some((owner, "token")),
+            );
+            let delta = diff_schemas(&before, &after, empty_global());
+            let reason = unsupported_reason(&delta).expect("unrecorded identity is refused");
+            assert!(
+                reason.contains("records no storage identity for encrypted column `token`"),
+                "{reason}"
+            );
+            assert!(
+                reason.contains(&format!("(`{owner}`, `token`)")),
+                "{reason}"
+            );
+            assert!(reason.contains("--adopt-codec-identities"), "{reason}");
+            assert!(
+                delta
+                    .operations
+                    .iter()
+                    .all(|op| matches!(op, SchemaOperation::Unsupported { .. })),
+                "{:?}",
+                delta.operations
+            );
+        }
+
+        // Adoption records the projection's identity; the snapshot then
+        // diffs empty against the same models.
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let mut snapshots = BTreeMap::from([(empty_global(), before)]);
+        let models = BTreeMap::from([(empty_global(), after.clone())]);
+        let adopted = crate::migrate::adopt_codec_identities(&mut snapshots, &models);
+        assert_eq!(
+            adopted,
+            vec![crate::migrate::AdoptedCodecIdentity {
+                bucket: empty_global(),
+                table: "vault".to_string(),
+                column: "token".to_string(),
+                owner: "Secret".to_string(),
+            }]
+        );
+        let delta = diff_schemas(&snapshots[&empty_global()], &after, empty_global());
+        assert!(delta.operations.is_empty(), "{:?}", delta.operations);
+        // A second adoption finds nothing left to record.
+        assert!(crate::migrate::adopt_codec_identities(&mut snapshots, &models).is_empty());
+    }
+
+    #[test]
+    fn adoption_skips_columns_the_projection_does_not_encrypt_the_same_way() {
+        let before = build_codec_table("BYTEA", Some("aes256_gcm_v1"));
+        // The projection swapped the codec: nothing is adopted, and the
+        // differ reports the codec change itself.
+        let after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v2")),
+            Some(("Secret", "token")),
+        );
+        let mut snapshots = BTreeMap::from([(empty_global(), before)]);
+        let models = BTreeMap::from([(empty_global(), after)]);
+        assert!(crate::migrate::adopt_codec_identities(&mut snapshots, &models).is_empty());
+        // A bucket the projection no longer has is left alone.
+        let other = BucketKey {
+            database: "main".to_string(),
+            app: "gone".to_string(),
+        };
+        let mut snapshots =
+            BTreeMap::from([(other, build_codec_table("BYTEA", Some("aes256_gcm_v1")))]);
+        assert!(crate::migrate::adopt_codec_identities(&mut snapshots, &models).is_empty());
+    }
+
+    #[test]
+    fn renaming_the_table_keeps_the_encrypted_identity() {
+        // The identity names the owning model, not the table, so a table
+        // rename leaves stored values decryptable.
+        let before = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let mut after = with_identity(
+            build_codec_table("BYTEA", Some("aes256_gcm_v1")),
+            Some(("Secret", "token")),
+        );
+        let mut table = after.models.remove("vault").unwrap();
+        table.table = "vault_rows".to_string();
+        table.renamed_from = Some("vault".to_string());
+        after.models.insert("vault_rows".to_string(), table);
+        let delta = diff_schemas(&before, &after, empty_global());
+        assert!(unsupported_reason(&delta).is_none(), "{delta:?}");
+        assert!(
+            delta.operations.iter().any(|op| matches!(
+                op,
+                SchemaOperation::RenameTable { from, to } if from == "vault" && to == "vault_rows"
+            )),
+            "{:?}",
+            delta.operations
         );
     }
 

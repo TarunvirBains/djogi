@@ -237,6 +237,24 @@ pub struct ColumnSchema {
     #[serde(default)]
     pub codec: Option<String>,
 
+    /// Storage identity an encrypted column's ciphertext is authenticated
+    /// under: the Rust type name of the model that owns the table and the
+    /// column name. The codec binds both into its subkey and associated
+    /// data, so changing either leaves every stored value undecryptable —
+    /// the differ refuses such a transition (a model rename, or a rename of
+    /// the encrypted column) instead of composing a migration for it.
+    /// `Some` exactly when [`Self::codec`] is `Some` in a projection;
+    /// `None` for plaintext columns and for encrypted columns of snapshots
+    /// written before the identity was recorded. The differ refuses such an
+    /// encrypted column — it cannot tell whether the owning model was
+    /// renamed since — until the identity is adopted explicitly
+    /// ([`crate::migrate::adopt_codec_identities`], run by
+    /// `djogi migrations compose --adopt-codec-identities`).
+    /// Omitted from the serialized snapshot when `None`, so plaintext
+    /// columns serialize as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec_identity: Option<CodecIdentitySchema>,
+
     /// `#[field(comment = "<text>")]` value when set
     /// . Lowered to `COMMENT ON COLUMN <t>.<c> IS
     /// '<text>'` by the migration composer immediately after the
@@ -430,6 +448,7 @@ impl PartialEq for ColumnSchema {
         let ColumnSchema {
             check: self_check,
             codec: self_codec,
+            codec_identity: self_codec_identity,
             comment: self_comment,
             default_sql: self_default_sql,
             foreign_key: self_foreign_key,
@@ -454,6 +473,7 @@ impl PartialEq for ColumnSchema {
         let ColumnSchema {
             check: other_check,
             codec: other_codec,
+            codec_identity: other_codec_identity,
             comment: other_comment,
             default_sql: other_default_sql,
             foreign_key: other_foreign_key,
@@ -477,6 +497,7 @@ impl PartialEq for ColumnSchema {
         } = other;
         self_check == other_check
             && self_codec == other_codec
+            && self_codec_identity == other_codec_identity
             && self_comment == other_comment
             && self_default_sql == other_default_sql
             && self_foreign_key == other_foreign_key
@@ -499,6 +520,17 @@ impl PartialEq for ColumnSchema {
 }
 
 impl Eq for ColumnSchema {}
+
+/// The storage identity of an encrypted-at-rest column, as recorded in the
+/// migration snapshot. See [`ColumnSchema::codec_identity`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodecIdentitySchema {
+    /// Rust type name of the model that owns the table's storage.
+    pub owner: String,
+    /// Column name.
+    pub column: String,
+}
 
 /// Foreign-key declaration on a column.
 /// The `on_delete` field is the FK's authoritative cascade discipline.
@@ -1082,12 +1114,13 @@ mod column_schema_type_change_using_tests {
     //!    loaded snapshot's `None` (zero phantom-diff cost when an
     //!    adopter leaves the attribute on the field after applying).
 
-    use super::ColumnSchema;
+    use super::{CodecIdentitySchema, ColumnSchema};
 
     fn base_column(name: &str) -> ColumnSchema {
         ColumnSchema {
             check: None,
             codec: None,
+            codec_identity: None,
             comment: None,
             default_sql: None,
             foreign_key: None,
@@ -1196,6 +1229,7 @@ mod column_schema_type_change_using_tests {
         let a = base_column("token");
         let b = ColumnSchema {
             codec: Some("aes256_gcm_v1".to_string()),
+            codec_identity: None,
             ..base_column("token")
         };
         assert_ne!(a, b, "codec change must register as a column difference");
@@ -1210,6 +1244,7 @@ mod column_schema_type_change_using_tests {
         // an older snapshot, then confirm it loads with `codec: None`.
         let with_codec = ColumnSchema {
             codec: Some("aes256_gcm_v1".to_string()),
+            codec_identity: None,
             ..base_column("token")
         };
         let json = serde_json::to_string(&with_codec).expect("serialize");
@@ -1229,6 +1264,39 @@ mod column_schema_type_change_using_tests {
             loaded.codec.is_none(),
             "absent codec key must default to None: {loaded:?}"
         );
+    }
+
+    #[test]
+    fn codec_identity_round_trips_and_is_omitted_when_absent() {
+        let plain = base_column("label");
+        let json = serde_json::to_string(&plain).expect("serialize");
+        assert!(
+            !json.contains("codec_identity"),
+            "a plaintext column serializes as before: {json}"
+        );
+
+        let encrypted = ColumnSchema {
+            codec: Some("aes256_gcm_v1".to_string()),
+            codec_identity: Some(CodecIdentitySchema {
+                owner: "Secret".to_string(),
+                column: "token".to_string(),
+            }),
+            ..base_column("token")
+        };
+        let json = serde_json::to_string(&encrypted).expect("serialize");
+        assert!(
+            json.contains(r#""codec_identity":{"owner":"Secret","column":"token"}"#),
+            "{json}"
+        );
+        let loaded: ColumnSchema = serde_json::from_str(&json).expect("round-trip");
+        assert_eq!(loaded, encrypted);
+
+        // A snapshot written before the identity was recorded loads as None.
+        let mut older: serde_json::Value = serde_json::from_str(&json).expect("value");
+        older.as_object_mut().unwrap().remove("codec_identity");
+        let legacy: ColumnSchema = serde_json::from_value(older).expect("legacy loads");
+        assert_eq!(legacy.codec_identity, None);
+        assert_ne!(legacy, encrypted, "the identity participates in equality");
     }
 }
 

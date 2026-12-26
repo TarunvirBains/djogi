@@ -1,0 +1,28 @@
+error[E0277]: `EncryptedField<SecretNote, Option<std::string::String>>` is a column encrypted at rest; its stored ciphertext cannot be compared, ordered or aggregated
+   --> $DIR/visage_encrypted_field_handle_restricted.rs:22:50
+    |
+ 22 |     let _ = SecretNoteAdmin::filter(|f| f.body().eq(Some("plain".to_string())));
+    |                                                  ^^ an encrypted column offers only `is_null` / `is_not_null`
+    |
+    = help: the trait `EncryptedValueOperand` is not implemented for `EncryptedField<SecretNote, Option<std::string::String>>`
+    = note: read and write the value through the model; filter on presence with `is_null()` / `is_not_null()` on a nullable field
+note: required by a bound in `EncryptedField::<M, V>::eq`
+   --> djogi/src/query/encrypted.rs:152:15
+    |
+147 | impl<M: Model, V> EncryptedField<M, V> {
+...
+150 |     pub fn eq<P>(self, value: P) -> Condition
+151 |     where
+152 |         Self: EncryptedValueOperand,
+    |               ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `EncryptedField::<M, V>::eq`
+
+error[E0599]: no method named `asc` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/visage_encrypted_field_handle_restricted.rs:23:52
+   |
+23 |     let _ = SecretNoteAdmin::order_by(|f| f.body().asc());
+   |                                                    ^^^ method not found in `EncryptedField<SecretNote, Option<std::string::String>>`
+
+error: aborting due to 2 previous errors
+
+Some errors have detailed explanations: E0277, E0599.
+For more information about an error, try `rustc --explain E0277`.

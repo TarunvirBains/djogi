@@ -245,7 +245,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     // ── Emit FromSql match arms ──────────────────────────────────────────────
     let from_sql_arms = variant_pairs.iter().map(|(ident, wire)| {
         quote! {
-            #wire => Ok(#enum_name::#ident),
+            #wire => ::std::result::Result::Ok(#enum_name::#ident),
         }
     });
 
@@ -298,7 +298,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 out: &mut ::djogi::__private::bytes::BytesMut,
             ) -> ::std::result::Result<
                 ::djogi::__private::postgres_types::IsNull,
-                ::std::boxed::Box<dyn ::std::error::Error + Sync + Send>,
+                ::std::boxed::Box<dyn ::std::error::Error + ::core::marker::Sync + ::core::marker::Send>,
             > {
                 let wire_str: &str = match self {
                     #(#to_sql_wire_lets)*
@@ -324,13 +324,13 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 raw: &'_sql [u8],
             ) -> ::std::result::Result<
                 Self,
-                ::std::boxed::Box<dyn ::std::error::Error + Sync + Send>,
+                ::std::boxed::Box<dyn ::std::error::Error + ::core::marker::Sync + ::core::marker::Send>,
             > {
                 // Decode wire bytes as a Postgres text string (borrowing from raw).
                 let s = <&str as ::djogi::__private::postgres_types::FromSql>::from_sql(ty, raw)?;
                 match s {
                     #(#from_sql_arms)*
-                    other => Err(::std::boxed::Box::new(
+                    other => ::std::result::Result::Err(::std::boxed::Box::new(
                         ::djogi::enum_::EnumDecodeError {
                             postgres_type: #postgres_type_str,
                             received: other.to_owned(),

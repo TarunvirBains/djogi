@@ -1,0 +1,14 @@
+error[E0119]: conflicting implementations of trait `CacheEligible` for type `Vault`
+  --> $DIR/encrypted_model_implements_cache_eligible.rs:34:1
+   |
+34 | impl djogi::cache::CacheEligible for Vault {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: conflicting implementation in crate `djogi`:
+           - impl<T> CacheEligible for T
+             where T: Model, T: Cacheable, T: cache::sealed::Sealed;
+   = note: upstream crates may add a new impl of trait `djogi::cache::sealed::EligibleClassification` for type `djogi::cache::classification::Ineligible` in future versions
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0119`.

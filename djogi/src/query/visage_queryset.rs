@@ -49,6 +49,14 @@
 //! `email` on the `public` scope) are absent from the SELECT
 //! projection and from any `RETURNING` shape — they cannot leak
 //! through this surface.
+//! # Columns encrypted at rest
+//! Every terminal checks the filter and ordering against columns encrypted
+//! at rest in the source model's table before building SQL, refusing a
+//! value operand with [`DjogiError::ProtectedOperand`]. An encrypted field a
+//! scope exposes is read as its stored ciphertext and decoded under the
+//! source model's storage identity before its per-scope presentation codec
+//! runs — exactly the value the in-memory `TryFrom<&Model>` conversion
+//! presents.
 //! # Why RPITIT (not `async fn`)
 //! Every terminal returns `impl Future<Output = ...> + Send` rather
 //! than using bare `async fn`. The explicit `+ Send` bound matches the
@@ -63,8 +71,7 @@ use crate::context::DjogiContext;
 use crate::pg::accumulator::{SqlAccumulator, as_params};
 use crate::pg::decode::{FromPgRow, try_get_scalar};
 use crate::query::order::OrderExpr;
-use crate::query::portable::SqlEmitContext;
-use crate::query::sql::{emit_q, q_is_vacuously_true};
+use crate::query::sql::q_is_vacuously_true;
 use crate::query::{IntoQ, Q};
 use crate::visage::DjogiVisage;
 use postgres_types::ToSql;
@@ -191,6 +198,7 @@ impl VisageExists {
         Ok(Self {
             node: crate::expr::node::SubqueryNode {
                 table: qs.table,
+                storage: <V::Model as crate::model::Model>::__djogi_table_storage(),
                 select_column: None,
                 where_clause: crate::expr::subquery::__q_to_subquery_opt::<V::Model>(qs.condition),
             },
@@ -214,6 +222,7 @@ impl<V: DjogiVisage, U> VisageSubquery<V, U> {
     pub(crate) fn __into_subquery_node(self) -> crate::expr::node::SubqueryNode {
         crate::expr::node::SubqueryNode {
             table: self.table,
+            storage: <V::Model as crate::model::Model>::__djogi_table_storage(),
             select_column: Some(self.select_column),
             where_clause: crate::expr::subquery::__q_to_subquery_opt::<V::Model>(self.condition),
         }
@@ -332,6 +341,22 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
         self
     }
 
+    /// Validate the filter and ordering against columns encrypted at rest
+    /// in the source model's table.
+    pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        use crate::query::protected::{OperandScope, check_orderings, check_q};
+        let scope = OperandScope::of::<V::Model>();
+        check_q(&scope, &self.condition)?;
+        // The ordering may name a derived projection: an output column of
+        // the visage's select list, which PostgreSQL resolves first. Its SQL
+        // is the adopter's own, outside this validation like any raw SQL.
+        let derived = V::PROJECTIONS.iter().filter_map(|entry| match entry {
+            crate::__private::ProjectionEntry::Derived { alias, .. } => Some(*alias),
+            crate::__private::ProjectionEntry::Column(_) => None,
+        });
+        check_orderings(&scope.with_outputs(derived), &self.ordering)
+    }
+
     /// Project this visage queryset to a single exposed column for subquery
     /// embedding.
     pub fn selecting<U>(self, col: VisageColumn<V, U>) -> Result<VisageSubquery<V, U>, DjogiError> {
@@ -347,21 +372,28 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
     /// Render the SQL string this queryset would send to Postgres.
     /// **This is internal-test plumbing — never call this from adopter
     /// code.** The emitted SQL is implementation-detail and has no
-    /// stability guarantee across phases. Tests that pin SELECT
+    /// stability guarantee across releases. Tests that pin SELECT
     /// narrowing use this hook to assert the textual shape directly
     /// without needing `pg_stat_statements` server-side configuration
     /// (which is unavailable on most Postgres test environments).
-    /// The double-underscore prefix is the framework's
-    /// `feedback_macro_path_routing` convention for "macro-internal
-    /// public-by-necessity surface, do not depend on" — same as
-    /// `__make_field_ref_with_path` and friends. The method stays
-    /// `pub` (cross-crate test access requires it) but `#[doc(hidden)]`
-    /// keeps it out of rustdoc.
+    /// The double-underscore prefix marks public-by-necessity surface
+    /// nothing should depend on, like `__make_field_ref_with_path` and
+    /// friends. The method is `pub` because integration-test crates
+    /// call it, exists only with the `testing` feature (or under
+    /// `cfg(test)`) so a production build cannot reach it, and is
+    /// `#[doc(hidden)]`.
+    /// Rendering runs the terminals' operand check first: a comparison or
+    /// an ordering on a column encrypted at rest returns
+    /// [`DjogiError::ProtectedOperand`], while a null test (`IS NULL` /
+    /// `IS NOT NULL`) directly on a nullable encrypted column is permitted
+    /// and renders; a filter that cannot render returns
+    /// [`DjogiError::Predicate`].
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
-    pub fn __sql_for_test(&self) -> String {
-        let acc = build_visage_select(self).expect("visage select");
+    pub fn __sql_for_test(&self) -> Result<String, DjogiError> {
+        let acc = build_visage_select(self)?;
         let (sql, _binds) = acc.into_parts();
-        sql
+        Ok(sql)
     }
 }
 
@@ -380,9 +412,12 @@ fn run_all_sql<V: DjogiVisage>(
 /// from a model descriptor walk. This is the load-bearing difference
 /// from the model-side `build_select`: dropped columns never appear in
 /// the SELECT regardless of the source model's full column count.
+/// Like the count and exists builders, it runs [`VisageQuerySet::check_operands`]
+/// — the terminals' check — before rendering anything.
 pub(crate) fn build_visage_select<V: DjogiVisage>(
     qs: &VisageQuerySet<V>,
 ) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     acc.push_sql("SELECT ");
     // #231 — splice the pre-rendered projection list. For
@@ -405,6 +440,7 @@ pub(crate) fn build_visage_select<V: DjogiVisage>(
 pub(crate) fn build_visage_count<V: DjogiVisage>(
     qs: &VisageQuerySet<V>,
 ) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     acc.push_sql("SELECT COUNT(*) FROM ");
     acc.push_sql(qs.table);
@@ -417,6 +453,7 @@ pub(crate) fn build_visage_count<V: DjogiVisage>(
 pub(crate) fn build_visage_exists<V: DjogiVisage>(
     qs: &VisageQuerySet<V>,
 ) -> Result<SqlAccumulator, crate::query::portable::PortablePredicateError> {
+    qs.check_operands()?;
     let mut acc = SqlAccumulator::new("");
     acc.push_sql("SELECT EXISTS (SELECT 1 FROM ");
     acc.push_sql(qs.table);
@@ -438,7 +475,12 @@ fn push_visage_where<V: DjogiVisage>(
 ) -> Result<(), crate::query::portable::PortablePredicateError> {
     if !q_is_vacuously_true(&qs.condition) {
         acc.push_sql(" WHERE ");
-        emit_q::<V::Model>(acc, &qs.condition, SqlEmitContext::root())?;
+        // Checked in the scope the visage's terminals validate it in.
+        crate::query::sql::push_checked_predicate::<V::Model>(
+            acc,
+            &qs.condition,
+            &crate::query::protected::OperandScope::of::<V::Model>(),
+        )?;
     }
     Ok(())
 }
@@ -446,7 +488,7 @@ fn push_visage_where<V: DjogiVisage>(
 /// Tail clauses shared by SELECT variants: `WHERE`, `ORDER BY`, `LIMIT`,
 /// `OFFSET`. Visage querysets do not carry select_related / prefetch /
 /// row-lock state, so this is shorter than the model-side
-/// `push_tail_qualified`.
+/// `push_tail_in`.
 fn push_visage_tail<V: DjogiVisage>(
     acc: &mut SqlAccumulator,
     qs: &VisageQuerySet<V>,
@@ -492,6 +534,7 @@ where
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             let (sql, binds) = run_all_sql(&self)?;
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;
@@ -510,6 +553,7 @@ where
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             // Force LIMIT 2 so we can distinguish single-row success from
             // multi-row failure without a separate COUNT round trip.
             let table = self.table;
@@ -541,6 +585,7 @@ where
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             self.limit = Some(1);
             let (sql, binds) = run_all_sql(&self)?;
             let params = as_params(&binds);
@@ -565,6 +610,7 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             let (sql, binds) = build_visage_count(&self)
                 .map_err(DjogiError::from)?
                 .into_parts();
@@ -583,6 +629,7 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
         V: 'ctx,
     {
         async move {
+            self.check_operands()?;
             let (sql, binds) = build_visage_exists(&self)
                 .map_err(DjogiError::from)?
                 .into_parts();

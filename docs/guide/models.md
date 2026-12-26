@@ -54,6 +54,30 @@ The macro also generates:
 
 For the CRUD method signatures, see the [`Model` trait API](#the-model-trait-api) below.
 
+### Column names
+
+Each field's SQL column is the field name. A Rust raw identifier maps to the
+unprefixed name: `pub r#type: String` is the column `type` in every generated
+statement, filter, and migration. A proxy's `default_filter` cannot reference
+a raw-identifier field; see
+[column references](./proxy.md#column-references-must-be-declared) in the
+proxy guide.
+
+Migrations create columns and tables with quoted names (`"type"`), while
+generated queries name them unquoted. For the two spellings to reach the
+same object, the macro rejects at compile time:
+
+- a field or table name containing an uppercase letter — Postgres folds the
+  unquoted spelling to lowercase, so `displayName` would query `displayname`;
+- a fully reserved Postgres keyword (`select`, `order`, `user`, …);
+- a keyword reserved except as a function or type name (`left`, `right`,
+  `join`, `is`, `like`, `natural`, `current_schema`, …), which is not a valid
+  unquoted column reference.
+
+Unreserved keywords such as `type`, `time`, or `values` are valid column
+names. To keep an existing column with a rejected name, rename the Rust field
+and declare the old name with `#[field(renamed_from = "...")]`.
+
 ---
 
 ## Model Attributes (`#[model(...)]`)
@@ -67,7 +91,7 @@ The Postgres table name. Must be provided on every model.
 pub struct Article { ... }
 ```
 
-Table names are the developer's choice — Djogi performs no automatic pluralization or case transformation.
+Table names are the developer's choice — Djogi performs no automatic pluralization or case transformation. They follow the same rules as [column names](#column-names): lowercase, and not a keyword that cannot appear unquoted.
 
 ---
 
@@ -872,7 +896,7 @@ impl Article {
 }
 ```
 
-Used for form pre-generation: allocate the ID up-front via `<HeerId as PrimaryKeyDbGen>::generate(&mut ctx).await?`, render a form with the ID baked in, and submit. The emitted SQL is `INSERT INTO table (id, ...) VALUES ($1, ...) ON CONFLICT (id) DO NOTHING RETURNING *` — idempotent on retry.
+Used for form pre-generation: allocate the ID up-front via `<HeerId as PrimaryKeyDbGen>::generate(&mut ctx).await?`, render a form with the ID baked in, and submit. The emitted SQL is `INSERT INTO table (id, ...) VALUES ($1, ...) ON CONFLICT (id) DO NOTHING RETURNING ...` — idempotent on retry. A resubmission that hits the conflict writes nothing and returns the **stored** row (read the way `get` reads it), not the values it was called with; if that row is not visible to the context — row-level security hides it — the call fails with `DjogiError::NotFound`. For a `#[model(events)]` model only the insert publishes a `Create` event.
 
 ### See also
 
@@ -1067,7 +1091,7 @@ let pool = DjogiPool::connect(&database_url).await?;
 // Err(DjogiError::PresentationStartup(vec![...]))
 ```
 
-In tests (with `hmac-codec` enabled), use the helper:
+In tests (with the `hmac-codec` and `testing` features enabled), use the helper:
 
 ```rust
 #[tokio::test]
@@ -1150,16 +1174,18 @@ Two constraints are enforced at macro expansion time:
 
 ### Codec error type
 
-When a `try_presentation_codec` codec fails during a visage queryset fetch, the error surfaces as:
+When a `try_presentation_codec` codec fails — during a visage queryset fetch or the in-memory `TryFrom<&Model>` conversion — the error surfaces as:
 
 ```rust
 DjogiError::Visage(VisageError::PresentationCodec {
-    model: &str,   // Rust type name of the model
-    field: &str,   // field name
-    scope: &str,   // scope key (e.g. "public")
-    codec: String, // codec type path string
-    source: Box<dyn std::error::Error + Send + Sync>,  // the codec's error
+    model: &str,                  // Rust type name of the model
+    field: &str,                  // field name
+    scope: &str,                  // scope key (e.g. "public")
+    codec: &str,                  // codec type path string
+    failure: PresentationFailure, // what the codec reported, value-free
 })
 ```
+
+The codec ran on the protected value, so its own error can quote that value. Generated code therefore keeps only a `PresentationFailure`: `BuiltIn(error)` for a built-in keyed codec's configuration error (which names the key's environment variable, never a value), or `Codec { error_type }` — the codec error's Rust type name — for any other codec. The codec's error message and source chain are discarded.
 
 This variant is `#[non_exhaustive]`. Match `_ => ...` alongside the named variant when handling `VisageError`.

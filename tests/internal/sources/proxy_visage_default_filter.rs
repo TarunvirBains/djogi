@@ -44,8 +44,9 @@ pub struct PvdfActiveUser {
 /// filter is the prefix no call can remove.
 #[test]
 fn proxy_visage_seeds_default_filter_in_where_clause() {
-    let sql =
-        PvdfActiveUserPublic::filter(|_f| Q::<PvdfActiveUser>::always_true()).__sql_for_test();
+    let sql = PvdfActiveUserPublic::filter(|_f| Q::<PvdfActiveUser>::always_true())
+        .__sql_for_test()
+        .expect("the proxy visage renders");
 
     assert!(
         sql.contains("WHERE"),
@@ -64,7 +65,9 @@ fn proxy_visage_seeds_default_filter_in_where_clause() {
 /// term (`name`) appear in the rendered WHERE clause.
 #[test]
 fn proxy_visage_default_filter_and_composes_with_adopter_filter() {
-    let sql = PvdfActiveUserPublic::filter(|f| f.name().eq("alice".to_string())).__sql_for_test();
+    let sql = PvdfActiveUserPublic::filter(|f| f.name().eq("alice".to_string()))
+        .__sql_for_test()
+        .expect("the proxy visage renders");
 
     assert!(
         sql.contains("active") && sql.contains("TRUE"),

@@ -692,9 +692,12 @@ short-circuit evaluation.
 - **INSERT** — `create()` already returns the DB post-image; the `OLD` side
   is normally NULL for a simple INSERT. No pair type is needed or provided.
 - **MERGE** — MERGE result hydration is not supported.
-- **Protected fields.** Both sides of `ReturningPair<T>` expose full model
-  values including `#[field(protected(...))]` fields. Field-level redaction
-  is not implemented — log or persist pairs with care.
+- **Protected fields.** Both sides of `ReturningPair<T>` are full model
+  values, so they hold the plaintext of fields encrypted at rest. `Debug`
+  output prints those fields as `<redacted>` (see
+  [Encrypted at Rest](./encrypted-at-rest.md#formatting-and-serialization-redact-encrypted-fields));
+  the values themselves are application data — persist or export them
+  deliberately.
 - **Outbox.** The `Save` outbox payload for `update_returning_pair` is the
   DB post-image (`pair.new`) — the same single-payload schema as `save()`.
   No diff-shaped outbox envelope is emitted.
@@ -897,6 +900,10 @@ a programming error does not hide behind a silent `Ok(0)`.
   neither of which the closure-built mapping guarantees. All non-default
   distinct modes are rejected.
 
+A column encrypted at rest cannot be inserted, copied, compared or
+assigned by the statement at all — see
+[SQL transfers never carry an encrypted column](encrypted-at-rest.md#sql-transfers-never-carry-an-encrypted-column).
+
 ### Return value and RETURNING
 
 **`.execute(&mut ctx)`** returns the affected row count (`u64`).
@@ -916,11 +923,14 @@ let inserted: Vec<OrderArchive> = CompletedOrder::objects()
     .await?;
 ```
 
-`execute_returning` does **not** fire `before_save` / `after_save` hooks or
-enqueue outbox events — INSERT...SELECT is a bulk operation and per-row hooks
-would be prohibitively expensive. Adopters who need per-row side effects should
-use the returned `Vec<T>` to drive a subsequent hook loop or re-query the target
-table.
+`execute_returning` does **not** fire `before_save` / `after_save` hooks —
+INSERT...SELECT is a bulk operation and per-row hooks would be prohibitively
+expensive. Adopters who need per-row side effects should use the returned
+`Vec<T>` to drive a subsequent hook loop or re-query the target table. A
+target model that publishes outbox events (`#[model(events)]`) is refused
+with `DjogiError::EventWriteUnsupported` by both terminals, before any SQL:
+the inserted rows are computed in SQL and never decoded, so no event could
+be built for them. Copy into such a model with `bulk_create` instead.
 
 **Warning — unbounded materialisation.** `execute_returning` loads one `T` per
 inserted row into memory. For large copy operations, prefer `.execute(...)` for
@@ -1232,6 +1242,13 @@ Surface contract:
   `Model::save`, or `Model::delete` runs through djogi's hook
   machinery. Adopters do not maintain a manual
   write-through.
+- Only models that implement `djogi::cache::CacheEligible` can be cached:
+  `.cache(...)`, `ctx.punnu::<T>()`, `ctx.use_punnu(...)` and
+  `refresh_into(...)` all require it. Djogi supplies it, from the
+  classification `#[model]` generates, for every model with a primary key
+  **except** one that stores a field encrypted at rest, whose cached rows
+  would hold the decrypted value — see
+  [Encrypted at Rest](./encrypted-at-rest.md#djogi-does-not-cache-models-with-encrypted-fields).
 
 For adopters who need to inspect whether a queryset is
 cache-eligible ahead of binding, `QuerySet::try_portable()` returns
@@ -1287,6 +1304,10 @@ source_qs.merge_into::<Target, _, _>(|target, source| {
 ])
 .execute(&mut ctx).await?;
 ```
+
+A column encrypted at rest cannot be matched, copied or written by `MERGE`
+— see
+[SQL transfers never carry an encrypted column](encrypted-at-rest.md#sql-transfers-never-carry-an-encrypted-column).
 
 ### Convenience: `when_matched_update_changed`
 

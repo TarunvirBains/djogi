@@ -1,0 +1,21 @@
+error[E0599]: no method named `as_expr` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_expressions.rs:26:57
+   |
+26 |     let _ = Vault::objects().filter_expr(|f| f.secret().as_expr().eq(f.label().as_expr()));
+   |                                                         ^^^^^^^ method not found in `EncryptedField<Vault, std::string::String>`
+
+error[E0599]: no method named `as_expr` found for struct `EncryptedField<M, V>` in the current scope
+  --> $DIR/encrypted_field_expressions.rs:27:44
+   |
+27 |     let _ = VaultSqlFields::new().secret().as_expr();
+   |                                            ^^^^^^^ method not found in `EncryptedField<Vault, std::string::String>`
+
+error[E0599]: no method named `as_expr` found for struct `EncryptedOuterRef<M, V>` in the current scope
+  --> $DIR/encrypted_field_expressions.rs:28:37
+   |
+28 |     let _ = VaultOuterRef::secret().as_expr();
+   |                                     ^^^^^^^ method not found in `EncryptedOuterRef<Vault, std::string::String>`
+
+error: aborting due to 3 previous errors
+
+For more information about this error, try `rustc --explain E0599`.

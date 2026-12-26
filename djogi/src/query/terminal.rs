@@ -56,7 +56,7 @@
 use crate::DjogiError;
 use crate::context::DjogiContext;
 use crate::model::Model;
-use crate::pg::accumulator::{SqlAccumulator, as_params};
+use crate::pg::accumulator::as_params;
 use crate::pg::decode::{FromJoinedPgRow, FromPgRow, try_get_scalar};
 use crate::query::queryset::QuerySet;
 use crate::query::sql::{build_count, build_exists, build_select, build_select_joined};
@@ -140,18 +140,16 @@ where
     /// portable predicate lowering, joined-select qualification) reach
     /// for this hook to assert the textual contract directly without
     /// needing `pg_stat_statements` server-side configuration. Mirrors
-    /// the pre-existing `VisageQuerySet::__sql_for_test` shape.
-    /// The double-underscore prefix is the framework's
-    /// `feedback_macro_path_routing` convention for "macro-internal
-    /// public-by-necessity surface, do not depend on" — same as
-    /// `__make_field_ref_with_path` and friends. The method stays
-    /// `pub` (cross-crate test access requires it) but `#[doc(hidden)]`
-    /// keeps it out of rustdoc.
-    /// Introduces this helper so the regression test
-    /// `phase8eta_queryset_filter_preservation` can verify SQL parity
-    /// through the post-flip root accessor surface. Returns the raw SQL
-    /// string only; callers needing both SQL and binds use the
-    /// underlying `build_select` (crate-private) instead.
+    /// the `VisageQuerySet::__sql_for_test` shape.
+    /// The double-underscore prefix marks public-by-necessity surface
+    /// nothing should depend on, like `__make_field_ref_with_path` and
+    /// friends. The method is `pub` because integration-test crates
+    /// call it, exists only with the `testing` feature (or under
+    /// `cfg(test)`) so a production build cannot reach it, and is
+    /// `#[doc(hidden)]`. Returns the raw SQL string only; callers
+    /// needing both SQL and binds use the underlying `build_select`
+    /// (crate-private) instead.
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn __sql_for_test(&self) -> Result<String, crate::DjogiError> {
         let acc = crate::query::sql::build_select(self).map_err(crate::DjogiError::from)?;
@@ -176,6 +174,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none queryset, no SQL.
             if self.is_empty() {
                 return Ok(Vec::new());
@@ -230,6 +229,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none treats as "no row
             // matched" on purpose: the caller asked for exactly-one and
             // got zero, which is precisely what `NotFound` means.
@@ -330,6 +330,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none queryset returns
             // `Vec::new()` without touching the DB. Mirrors the
             // `fetch_all` short-circuit.
@@ -417,6 +418,14 @@ where
         T::Pk: Clone + Send + Sync + 'static,
     {
         async move {
+            crate::relation::select_related::validate_aliases::<T>(&self.select_related_paths)?;
+            // The filter, ordering and distinct keys render next to the joined
+            // children, so they are validated in the statement's scope, the
+            // one `build_select_joined` renders them from.
+            crate::query::protected::check_queryset_in(
+                &crate::relation::select_related::operand_scope::<T>(&self.select_related_paths),
+                &self,
+            )?;
             // TASK6:empty_contract — structural-none queryset returns
             // `Vec::new()` without touching the DB. Mirrors every other
             // terminal.
@@ -471,6 +480,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none returns `None` without
             // a round trip.
             if self.is_empty() {
@@ -636,6 +646,7 @@ where
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none skips SQL.
             if self.is_empty() || ids.is_empty() {
                 return Ok(HashMap::new());
@@ -659,21 +670,8 @@ where
             // does not leak deleted rows. Parameter numbering stays positional
             // because the condition binds are pushed before the IN binds and
             // the accumulator increments `$n` in push order.
-            let mut acc = SqlAccumulator::new("SELECT ");
-            acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
-            acc.push_sql(" FROM ");
-            acc.push_sql(T::table_name());
-            acc.push_sql(" WHERE ");
-            let has_condition = crate::query::sql::has_consumer_where(&self);
-            if has_condition {
-                acc.push_sql("(");
-                crate::query::sql::push_consumer_predicate_only(&mut acc, &self)
-                    .map_err(DjogiError::from)?;
-                acc.push_sql(") AND ");
-            }
-            acc.push_sql("id IN (");
-            acc.push_list_binds(ids.iter().cloned());
-            acc.push_sql(")");
+            let acc =
+                crate::query::sql::build_in_bulk_select(&self, ids).map_err(DjogiError::from)?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let pg_rows = ctx.query_all(&sql, &params).await?;
@@ -702,6 +700,7 @@ impl<T: Model> QuerySet<T> {
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none returns 0 without SQL.
             if self.is_empty() {
                 return Ok(0);
@@ -729,6 +728,7 @@ impl<T: Model> QuerySet<T> {
         T: 'ctx,
     {
         async move {
+            crate::query::protected::check_queryset(&self)?;
             // TASK6:empty_contract — structural-none returns false without SQL.
             if self.is_empty() {
                 return Ok(false);
@@ -824,6 +824,7 @@ where
                 "stream fetch_size must be at least 1".to_owned(),
             ));
         }
+        crate::query::protected::check_queryset(&self)?;
         auto_set_tenant::<T>(ctx).await?;
 
         // Short-circuit on structural-none: an empty QuerySet has no rows to

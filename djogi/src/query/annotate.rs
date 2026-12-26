@@ -148,8 +148,26 @@ pub trait AnnotationSlot: annotation_slot_sealed::Sealed {
     ) -> Result<Self::Decoded, tokio_postgres::Error>;
 
     /// Validate runtime invariants before SQL emission.
+    /// Validate the slot's column operands against columns encrypted at
+    /// rest, in `scope`.
+    #[doc(hidden)]
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError>;
+
     fn check_legality(&self) -> Result<(), crate::DjogiError> {
         Ok(())
+    }
+
+    /// The name of the output column this slot renders as, in slot position
+    /// `slot`: an aggregate's framework alias (`__djogi_agg_<slot>`) unless
+    /// the slot carries its own, as a window does. A statement's own
+    /// `ORDER BY` reaches it before any input column, as PostgreSQL resolves
+    /// a bare name there.
+    #[doc(hidden)]
+    fn __output_name(&self, slot: usize) -> &'static str {
+        aggregate_alias(slot)
     }
 
     /// Validate that this slot's alias does not collide with a model column name.
@@ -366,7 +384,22 @@ pub trait IntoAggregateTuple: sealed::Sealed {
         row: &tokio_postgres::Row,
     ) -> Result<Self::Decoded, tokio_postgres::Error>;
 
+    /// The names of the output columns these annotations render as, one per
+    /// slot in slot order (see [`AnnotationSlot::__output_name`]).
+    #[doc(hidden)]
+    fn __output_names(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Number of SELECT-list annotation slots this value contributes.
+    /// Validate every slot's column operands against columns encrypted at
+    /// rest, in `scope`.
+    #[doc(hidden)]
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError>;
+
     fn annotation_count(&self) -> usize;
 
     /// Validate all aggregate nodes in this tuple for unsupported
@@ -495,6 +528,13 @@ where
 {
     type Decoded = V;
 
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_expr(scope, &self.node, crate::query::OperandUse::Aggregate)
+    }
+
     fn push_column(&self, acc: &mut SqlAccumulator, slot: usize) {
         acc.push_sql(", ");
         // `emit_aggregate_*` is now fallible because
@@ -581,6 +621,17 @@ macro_rules! impl_window_annotation_slot {
         impl AnnotationSlot for $type_name {
             type Decoded = $decoded;
 
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                crate::query::protected::check_window_slot(
+                    scope,
+                    crate::expr::window_fn::WindowOperands::operand_window(self),
+                    crate::expr::window_fn::WindowOperands::operand_column(self),
+                )
+            }
+
             fn push_column(&self, acc: &mut SqlAccumulator, _slot: usize) {
                 acc.push_sql(", ");
                 self.push_annotated_column(acc);
@@ -622,6 +673,10 @@ macro_rules! impl_window_annotation_slot {
                         $display
                     )))
                 }
+            }
+
+            fn __output_name(&self, slot: usize) -> &'static str {
+                self.alias_name().unwrap_or_else(|| aggregate_alias(slot))
             }
 
             fn check_no_column_collision(
@@ -694,6 +749,17 @@ macro_rules! impl_window_annotation_slot_generic_v {
         {
             type Decoded = V;
 
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                crate::query::protected::check_window_slot(
+                    scope,
+                    crate::expr::window_fn::WindowOperands::operand_window(self),
+                    crate::expr::window_fn::WindowOperands::operand_column(self),
+                )
+            }
+
             fn push_column(&self, acc: &mut SqlAccumulator, _slot: usize) {
                 acc.push_sql(", ");
                 self.push_annotated_column(acc);
@@ -735,6 +801,10 @@ macro_rules! impl_window_annotation_slot_generic_v {
                         $display
                     )))
                 }
+            }
+
+            fn __output_name(&self, slot: usize) -> &'static str {
+                self.alias_name().unwrap_or_else(|| aggregate_alias(slot))
             }
 
             fn check_no_column_collision(
@@ -843,6 +913,17 @@ where
         self.decode_column(row, 0)
     }
 
+    fn __check_operands(
+        &self,
+        scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        AnnotationSlot::__check_operands(self, scope)
+    }
+
+    fn __output_names(&self) -> Vec<&'static str> {
+        vec![AnnotationSlot::__output_name(self, 0)]
+    }
+
     fn annotation_count(&self) -> usize {
         1
     }
@@ -905,6 +986,13 @@ impl IntoAggregateTuple for () {
         Ok(())
     }
 
+    fn __check_operands(
+        &self,
+        _scope: &crate::query::protected::OperandScope,
+    ) -> Result<(), crate::query::ProtectedOperandError> {
+        Ok(())
+    }
+
     fn annotation_count(&self) -> usize {
         0
     }
@@ -960,6 +1048,18 @@ macro_rules! impl_into_aggregate_tuple {
                         self.$slot.decode_column(row, $slot)?,
                     )+
                 ))
+            }
+
+            fn __check_operands(
+                &self,
+                scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                $( AnnotationSlot::__check_operands(&self.$slot, scope)?; )+
+                Ok(())
+            }
+
+            fn __output_names(&self) -> Vec<&'static str> {
+                vec![$( AnnotationSlot::__output_name(&self.$slot, $slot), )+]
             }
 
             fn annotation_count(&self) -> usize {
@@ -1114,8 +1214,18 @@ where
                 qualify,
                 ..
             } = self;
-            // Short-circuit: `QuerySet::none()` yields an empty result
-            // with no SQL round trip — same contract as `fetch_all`.
+            // The statement renders `FROM <table> AS t`; the filter, ordering
+            // and annotations are validated where they render.
+            // The statement's `ORDER BY` may name an annotation's alias.
+            let scope =
+                crate::query::sql::annotated_scope::<T>().with_outputs(aggregates.__output_names());
+            crate::query::protected::check_queryset_in(&scope, &qs)?;
+            aggregates.__check_operands(&scope)?;
+            if let Some(condition) = &qualify {
+                condition.check_alias_names_no_column("", T::COLUMNS)?;
+            }
+            // Short-circuit: `QuerySet::none()` yields an empty result, with
+            // no SQL round trip, after every check above, qualify's included.
             if qs.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1172,12 +1282,10 @@ where
 
             let acc = build_annotated_select_for_fetch(
                 &qs,
-                |acc| {
-                    aggregates.push_plain_columns(acc);
-                },
+                &aggregates,
+                |aggregates, acc| aggregates.push_plain_columns(acc),
                 qualify.as_ref(),
-            )
-            .map_err(DjogiError::from)?;
+            )?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;
@@ -1254,7 +1362,7 @@ mod tests {
     use crate::descriptor::ModelDescriptor;
     use crate::expr::{DenseRank, Expr, Rank, RowNumber};
     use crate::query::field::FieldRef;
-    use crate::query::sql::build_select_with_annotations;
+    use crate::query::sql::build_annotated_select_for_fetch;
 
     struct Acc;
     impl crate::model::__sealed::Sealed for Acc {}
@@ -1323,10 +1431,8 @@ mod tests {
         let qs: QuerySet<Acc> = QuerySet::new();
         let f: FieldRef<Acc, i64> = FieldRef::new("balance");
         let agg = f.sum();
-        let acc = build_select_with_annotations(&qs, |acc| {
-            agg.push_columns(acc);
-        })
-        .expect("annotate select");
+        let acc = build_annotated_select_for_fetch(&qs, &agg, |a, acc| a.push_columns(acc), None)
+            .expect("annotate select");
         let sql = acc.sql();
         assert!(
             sql.contains(
@@ -1342,10 +1448,8 @@ mod tests {
         let f1: FieldRef<Acc, i64> = FieldRef::new("balance");
         let f2: FieldRef<Acc, i64> = FieldRef::new("balance");
         let tuple = (f1.sum(), f2.count());
-        let acc = build_select_with_annotations(&qs, |acc| {
-            tuple.push_columns(acc);
-        })
-        .expect("annotate select");
+        let acc = build_annotated_select_for_fetch(&qs, &tuple, |a, acc| a.push_columns(acc), None)
+            .expect("annotate select");
         let sql = acc.sql();
         assert!(
             sql.contains("(SUM(balance) OVER ())::BIGINT AS __djogi_agg_0"),
@@ -1402,10 +1506,9 @@ mod tests {
             .order_by(score.desc())
             .alias("rank");
 
-        let acc = build_select_with_annotations(&qs, |acc| {
-            row_number.push_columns(acc);
-        })
-        .expect("annotate select");
+        let acc =
+            build_annotated_select_for_fetch(&qs, &row_number, |a, acc| a.push_columns(acc), None)
+                .expect("annotate select");
         let sql = acc.sql();
 
         assert!(
@@ -1424,10 +1527,8 @@ mod tests {
             .order_by(score.desc())
             .alias("rank");
 
-        let acc = build_select_with_annotations(&qs, |acc| {
-            rank.push_columns(acc);
-        })
-        .expect("annotate select");
+        let acc = build_annotated_select_for_fetch(&qs, &rank, |a, acc| a.push_columns(acc), None)
+            .expect("annotate select");
         let sql = acc.sql();
 
         assert!(
@@ -1446,10 +1547,9 @@ mod tests {
             .order_by(score.desc())
             .alias("dense_rank");
 
-        let acc = build_select_with_annotations(&qs, |acc| {
-            dense_rank.push_columns(acc);
-        })
-        .expect("annotate select");
+        let acc =
+            build_annotated_select_for_fetch(&qs, &dense_rank, |a, acc| a.push_columns(acc), None)
+                .expect("annotate select");
         let sql = acc.sql();
 
         assert!(
@@ -1469,7 +1569,8 @@ mod tests {
 
         let acc = build_annotated_select_for_fetch(
             &annotated.qs,
-            |acc| annotated.aggregates.push_columns(acc),
+            &annotated.aggregates,
+            |a, acc| a.push_columns(acc),
             annotated.qualify.as_ref(),
         )
         .expect("annotated select");
@@ -1496,7 +1597,8 @@ mod tests {
 
         let acc = build_annotated_select_for_fetch(
             &annotated.qs,
-            |acc| annotated.aggregates.push_columns(acc),
+            &annotated.aggregates,
+            |a, acc| a.push_columns(acc),
             annotated.qualify.as_ref(),
         )
         .expect("annotated select");
@@ -1743,7 +1845,7 @@ mod tests {
         let pr = PercentRankWindow::new()
             .order_by(amount.desc())
             .alias("amount_pct");
-        let acc = build_select_with_annotations(&qs, |acc| pr.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &pr, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1760,7 +1862,7 @@ mod tests {
         let cd = CumeDistWindow::new()
             .order_by(amount.asc())
             .alias("cume_dist");
-        let acc = build_select_with_annotations(&qs, |acc| cd.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &cd, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1777,7 +1879,7 @@ mod tests {
         let ntile = NtileWindow::new(4)
             .order_by(amount.desc())
             .alias("quartile");
-        let acc = build_select_with_annotations(&qs, |acc| ntile.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &ntile, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1796,7 +1898,7 @@ mod tests {
             .partition_by(herd)
             .order_by(amount.desc())
             .alias("top_amount");
-        let acc = build_select_with_annotations(&qs, |acc| fv.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &fv, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1815,7 +1917,7 @@ mod tests {
         let lv: LastValueWindow<i64> = LastValueWindow::new(amount)
             .order_by(amount.asc())
             .alias("bottom_amount");
-        let acc = build_select_with_annotations(&qs, |acc| lv.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &lv, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1832,7 +1934,7 @@ mod tests {
         let lead: LeadWindow<i64> = LeadWindow::new(amount)
             .order_by(amount.asc())
             .alias("next_amount");
-        let acc = build_select_with_annotations(&qs, |acc| lead.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1850,7 +1952,7 @@ mod tests {
             .offset(3)
             .order_by(amount.asc())
             .alias("third_next_amount");
-        let acc = build_select_with_annotations(&qs, |acc| lead.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1868,7 +1970,7 @@ mod tests {
         let lag: LagWindow<i64> = LagWindow::new(amount)
             .order_by(amount.asc())
             .alias("prev_amount");
-        let acc = build_select_with_annotations(&qs, |acc| lag.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &lag, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1885,7 +1987,7 @@ mod tests {
         let nv: NthValueWindow<i64> = NthValueWindow::new(amount, 3)
             .order_by(amount.desc())
             .alias("third");
-        let acc = build_select_with_annotations(&qs, |acc| nv.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &nv, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1911,7 +2013,7 @@ mod tests {
             .partition_by(session)
             .order_by(amount.asc())
             .alias("next_amount");
-        let acc = build_select_with_annotations(&qs, |acc| lead.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1932,7 +2034,7 @@ mod tests {
             .partition_by(dept)
             .order_by(amount.desc())
             .alias("dept_quartile");
-        let acc = build_select_with_annotations(&qs, |acc| ntile.push_columns(acc))
+        let acc = build_annotated_select_for_fetch(&qs, &ntile, |a, acc| a.push_columns(acc), None)
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -2106,6 +2208,12 @@ mod tests {
         impl annotation_slot_sealed::Sealed for PairOnlySlot {}
         impl AnnotationSlot for PairOnlySlot {
             type Decoded = i64;
+            fn __check_operands(
+                &self,
+                _scope: &crate::query::protected::OperandScope,
+            ) -> Result<(), crate::query::ProtectedOperandError> {
+                Ok(())
+            }
             fn push_column(&self, _acc: &mut SqlAccumulator, _slot: usize) {
                 unreachable!("test slot — emitter never invoked")
             }
@@ -2186,7 +2294,8 @@ mod tests {
 
         let acc = build_annotated_select_for_fetch(
             &annotated.qs,
-            |acc| annotated.aggregates.push_columns(acc),
+            &annotated.aggregates,
+            |a, acc| a.push_columns(acc),
             annotated.qualify.as_ref(),
         )
         .expect("annotated select for percent_rank qualify lt");
@@ -2230,7 +2339,8 @@ mod tests {
 
         let acc = build_annotated_select_for_fetch(
             &annotated.qs,
-            |acc| annotated.aggregates.push_columns(acc),
+            &annotated.aggregates,
+            |a, acc| a.push_columns(acc),
             annotated.qualify.as_ref(),
         )
         .expect("annotated select for percent_rank qualify gte");
@@ -2258,7 +2368,8 @@ mod tests {
 
         let acc = build_annotated_select_for_fetch(
             &annotated.qs,
-            |acc| annotated.aggregates.push_columns(acc),
+            &annotated.aggregates,
+            |a, acc| a.push_columns(acc),
             annotated.qualify.as_ref(),
         )
         .expect("annotated select for cume_dist qualify lte");
@@ -2298,7 +2409,8 @@ mod tests {
 
         let acc = build_annotated_select_for_fetch(
             &annotated.qs,
-            |acc| annotated.aggregates.push_columns(acc),
+            &annotated.aggregates,
+            |a, acc| a.push_columns(acc),
             annotated.qualify.as_ref(),
         )
         .expect("annotated select for cume_dist qualify gt");
@@ -2325,7 +2437,8 @@ mod tests {
 
         let acc = build_annotated_select_for_fetch(
             &annotated.qs,
-            |acc| annotated.aggregates.push_columns(acc),
+            &annotated.aggregates,
+            |a, acc| a.push_columns(acc),
             annotated.qualify.as_ref(),
         )
         .expect("annotated select for percent_rank qualify eq");
