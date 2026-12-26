@@ -540,6 +540,8 @@ async fn from_database_config_honours_toml_max_connections() {
         crud_log_url: None,
         event_log_url: None,
         max_connections: Some(13),
+        wait_timeout_ms: None,
+        connection_headroom: None,
         dev_mode: false,
     };
     let pool = DjogiPool::from_database_config(&cfg)
@@ -575,6 +577,8 @@ async fn from_database_config_env_overrides_toml() {
         crud_log_url: None,
         event_log_url: None,
         max_connections: Some(13),
+        wait_timeout_ms: None,
+        connection_headroom: None,
         dev_mode: false,
     };
     let pool = DjogiPool::from_database_config(&cfg)

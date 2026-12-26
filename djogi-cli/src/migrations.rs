@@ -9269,6 +9269,8 @@ mod tests {
             crud_log_url: crud_log_url.map(str::to_string),
             event_log_url: event_log_url.map(str::to_string),
             max_connections: None,
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         }
     }

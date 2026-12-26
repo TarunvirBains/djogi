@@ -96,6 +96,15 @@ pub const DEFAULT_MAX_SIZE: usize = 5;
 /// `[database].max_connections` (djogi#685).
 pub const ENV_DATABASE_MAX_CONNECTIONS: &str = "DJOGI_DATABASE_MAX_CONNECTIONS";
 
+/// Environment variable for the longest wait for a connection, in milliseconds.
+/// Overrides `[database].wait_timeout_ms`.
+pub const ENV_DATABASE_WAIT_TIMEOUT_MS: &str = "DJOGI_DATABASE_WAIT_TIMEOUT_MS";
+/// Environment variable for the number of connections to leave free for other
+/// users of the database. Overrides `[database].connection_headroom`.
+pub const ENV_DATABASE_CONNECTION_HEADROOM: &str = "DJOGI_DATABASE_CONNECTION_HEADROOM";
+/// The smallest connection headroom a pool accepts.
+pub const MIN_CONNECTION_HEADROOM: u32 = 2;
+
 /// Boxed future returned by closures handed to the raw-driver bypass
 /// both `RawPoolAccessExt::raw_with_client` (the adopter-facing path)
 /// and the internal `DjogiPool::with_client` (`pub(crate)`) it dispatches
@@ -831,6 +840,194 @@ impl std::fmt::Debug for DjogiPoolBuilder {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// `value` of `name`, without surrounding whitespace. A variable that is set but
+/// empty, or not Unicode, is an error: it is most likely a mistake in a script,
+/// and ignoring it would silently select another value.
+fn env_setting(name: &str) -> Result<Option<String>, DjogiError> {
+    match std::env::var(name) {
+        Ok(value) if value.trim().is_empty() => Err(DjogiError::Validation(format!(
+            "{name} is set but empty; give it a value or unset it"
+        ))),
+        Ok(value) => Ok(Some(value.trim().to_owned())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(DjogiError::Validation(format!(
+            "{name} is not valid Unicode"
+        ))),
+    }
+}
+
+fn max_connections_from_env() -> Result<Option<usize>, DjogiError> {
+    env_setting(ENV_DATABASE_MAX_CONNECTIONS)?
+        .map(|value| {
+            value.parse().ok().filter(|n| *n > 0).ok_or_else(|| {
+                DjogiError::Validation(format!(
+                    "{ENV_DATABASE_MAX_CONNECTIONS} must be a whole number of connections above \
+                     zero"
+                ))
+            })
+        })
+        .transpose()
+}
+
+fn wait_timeout_from_env() -> Result<Option<Duration>, DjogiError> {
+    env_setting(ENV_DATABASE_WAIT_TIMEOUT_MS)?
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .ok()
+                .and_then(wait_timeout_from_ms)
+                .ok_or_else(|| {
+                    DjogiError::Validation(format!(
+                        "{ENV_DATABASE_WAIT_TIMEOUT_MS} must be a whole number of milliseconds \
+                         above zero"
+                    ))
+                })
+        })
+        .transpose()
+}
+
+fn connection_headroom_from_env() -> Result<Option<u32>, DjogiError> {
+    env_setting(ENV_DATABASE_CONNECTION_HEADROOM)?
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n >= MIN_CONNECTION_HEADROOM)
+                .ok_or_else(|| {
+                    DjogiError::Validation(format!(
+                        "{ENV_DATABASE_CONNECTION_HEADROOM} must be a whole number of \
+                         connections, at least {MIN_CONNECTION_HEADROOM}"
+                    ))
+                })
+        })
+        .transpose()
+}
+
+/// The pool settings of a program, as configured.
+///
+/// A missing or unusable value is an error. A value set in the environment is
+/// never replaced by the file's when it cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PoolSettings {
+    /// The longest time a task waits for a connection. Has no default.
+    pub wait_timeout: Duration,
+    /// Connections to leave free for everything that is not one of this
+    /// process's pools. Has no default.
+    pub connection_headroom: u32,
+    /// The most connections a pool opens. [`DEFAULT_MAX_SIZE`] when not
+    /// configured.
+    pub max_size: usize,
+}
+
+impl PoolSettings {
+    /// Read the settings from the environment only, for a program without a
+    /// `Djogi.toml`.
+    ///
+    /// # Errors
+    /// [`DjogiError::Validation`] when a value is missing or unusable. It names
+    /// what to set.
+    pub fn from_env() -> Result<Self, DjogiError> {
+        Self::complete(
+            wait_timeout_from_env()?,
+            connection_headroom_from_env()?,
+            max_connections_from_env()?,
+            false,
+        )
+    }
+
+    /// Read each setting from the environment or, when its variable is unset,
+    /// from the `[database]` section of `Djogi.toml`.
+    ///
+    /// # Errors
+    /// [`DjogiError::Validation`] when a value is missing or unusable. It names
+    /// what to set.
+    pub fn from_env_or_config(cfg: &crate::config::DatabaseConfig) -> Result<Self, DjogiError> {
+        let unusable = |key: &str, value: u64, rule: &str| {
+            DjogiError::Validation(format!(
+                "{key} under [database] in Djogi.toml is {value}; it must be {rule}"
+            ))
+        };
+        let wait_timeout = match (wait_timeout_from_env()?, cfg.wait_timeout_ms) {
+            (None, Some(ms)) => Some(
+                wait_timeout_from_ms(ms)
+                    .ok_or_else(|| unusable("wait_timeout_ms", ms, "above zero"))?,
+            ),
+            (value, _) => value,
+        };
+        let connection_headroom = match (connection_headroom_from_env()?, cfg.connection_headroom) {
+            (None, Some(n)) if n < MIN_CONNECTION_HEADROOM => {
+                let rule = format!("at least {MIN_CONNECTION_HEADROOM}");
+                return Err(unusable("connection_headroom", n.into(), &rule));
+            }
+            (value, configured) => value.or(configured),
+        };
+        let max_connections = match (max_connections_from_env()?, cfg.max_connections) {
+            (None, Some(0)) => return Err(unusable("max_connections", 0, "above zero")),
+            // `usize` is at least 32 bits on every platform Djogi targets.
+            (value, configured) => value.or(configured.map(|n| n as usize)),
+        };
+        Self::complete(wait_timeout, connection_headroom, max_connections, true)
+    }
+
+    /// `None` stands for a value that is not set anywhere. The error message is one
+    /// line, so that it also reads well in `Debug` output, which is how a
+    /// `main` that returns an error and `expect` print it.
+    fn complete(
+        wait_timeout: Option<Duration>,
+        connection_headroom: Option<u32>,
+        max_connections: Option<usize>,
+        reads_config: bool,
+    ) -> Result<Self, DjogiError> {
+        let (mut keys, mut variables, mut meanings) = (Vec::new(), Vec::new(), Vec::new());
+        if wait_timeout.is_none() {
+            keys.push("`wait_timeout_ms = 5000`");
+            variables.push(format!("`{ENV_DATABASE_WAIT_TIMEOUT_MS}=5000`"));
+            meanings.push("the wait timeout is the longest time a task waits for a connection");
+        }
+        if connection_headroom.is_none() {
+            keys.push("`connection_headroom = 5`");
+            variables.push(format!("`{ENV_DATABASE_CONNECTION_HEADROOM}=5`"));
+            meanings.push(
+                "the headroom is the number of connections, at least 2, to leave free for other \
+                 users of the database",
+            );
+        }
+        if let (Some(wait_timeout), Some(connection_headroom)) = (wait_timeout, connection_headroom)
+        {
+            return Ok(Self {
+                wait_timeout,
+                connection_headroom,
+                max_size: max_connections.unwrap_or(DEFAULT_MAX_SIZE),
+            });
+        }
+        let variables = variables.join(" and ");
+        let how = if reads_config {
+            format!(
+                "add {} under `[database]` in Djogi.toml, or set {variables} in the environment",
+                keys.join(" and ")
+            )
+        } else {
+            format!("set {variables} in the environment")
+        };
+        Err(DjogiError::Validation(format!(
+            "the connection pool is not configured: {how}. Choose values that suit your database: \
+             {}",
+            meanings.join("; ")
+        )))
+    }
+}
+
+fn wait_timeout_from_ms(ms: u64) -> Option<Duration> {
+    Some(Duration::from_millis(ms)).filter(|value| is_usable_wait_timeout(*value))
+}
+
+/// Zero would turn every wait into a failure, and a deadline that cannot be
+/// represented would silently become no deadline.
+fn is_usable_wait_timeout(value: Duration) -> bool {
+    !value.is_zero() && std::time::Instant::now().checked_add(value).is_some()
+}
+
 /// Resolve the effective `max_size` for a [`DjogiPool`] from a loaded
 /// [`DatabaseConfig`](crate::config::DatabaseConfig).
 /// Reading order (highest priority first):
@@ -1009,6 +1206,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: None,
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         assert_eq!(resolve_max_connections(&cfg), None);
@@ -1020,6 +1219,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: Some(25),
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         assert_eq!(resolve_max_connections(&cfg), Some(25));
@@ -1031,6 +1232,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: Some(25),
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         assert_eq!(resolve_max_connections(&cfg), Some(42));
@@ -1042,6 +1245,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: Some(25),
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         assert_eq!(resolve_max_connections(&cfg), Some(25));
@@ -1053,6 +1258,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: Some(25),
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         assert_eq!(resolve_max_connections(&cfg), Some(25));
@@ -1065,6 +1272,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: Some(25),
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         assert_eq!(resolve_max_connections(&cfg), Some(25));
@@ -1076,6 +1285,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: None,
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         assert_eq!(resolve_max_connections(&cfg), None);
@@ -1102,6 +1313,8 @@ mod tests {
             crud_log_url: None,
             event_log_url: None,
             max_connections: Some(11),
+            wait_timeout_ms: None,
+            connection_headroom: None,
             dev_mode: false,
         };
         let pool = DjogiPool::from_database_config(&cfg)

@@ -475,6 +475,8 @@ mod tests {
                 crud_log_url: None,
                 event_log_url: None,
                 max_connections: None,
+                wait_timeout_ms: None,
+                connection_headroom: None,
                 dev_mode: false,
             },
             server: crate::config::ServerConfig {

@@ -64,6 +64,18 @@ pub struct DatabaseConfig {
     /// typo cannot silently zero the pool.
     #[serde(default)]
     pub max_connections: Option<u32>,
+    /// The longest time a task waits for a connection, in milliseconds, above
+    /// zero. Building a pool also waits this long for a server that is not
+    /// available. `DJOGI_DATABASE_WAIT_TIMEOUT_MS` overrides it. There is no
+    /// default: everything that connects fails until one of them is set.
+    #[serde(default)]
+    pub wait_timeout_ms: Option<u64>,
+    /// How many of the database's connections to leave free for everything that
+    /// is not a pool of this process, at least 2.
+    /// `DJOGI_DATABASE_CONNECTION_HEADROOM` overrides it. There is no default:
+    /// everything that connects fails until one of them is set.
+    #[serde(default)]
+    pub connection_headroom: Option<u32>,
     pub dev_mode: bool,
 }
 
@@ -197,6 +209,8 @@ impl Default for DjogiConfig {
                 crud_log_url: None,
                 event_log_url: None,
                 max_connections: None,
+                wait_timeout_ms: None,
+                connection_headroom: None,
                 dev_mode: false,
             },
             server: ServerConfig {
@@ -545,7 +559,6 @@ mod tests {
     #[allow(clippy::result_large_err)] // Jail returns figment::Error
     fn load_rejects_out_of_range_pk_flip_threshold() {
         figment::Jail::expect_with(|jail| {
-            jail.clear_env();
             jail.create_file(
                 "Djogi.toml",
                 r#"
@@ -574,7 +587,6 @@ mod tests {
     #[allow(clippy::result_large_err)] // Jail returns figment::Error
     fn load_from_workspace_rejects_out_of_range_threshold() {
         figment::Jail::expect_with(|jail| {
-            jail.clear_env();
             jail.create_file(
                 "Djogi.toml",
                 r#"

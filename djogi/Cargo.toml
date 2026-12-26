@@ -1430,3 +1430,8 @@ harness = true
 name = "field_wrapper_shapes"
 path = "../tests/integration/field_wrapper_shapes.rs"
 harness = true
+
+[[test]]
+name = "pool_settings"
+path = "../tests/integration/pool_settings.rs"
+harness = true
