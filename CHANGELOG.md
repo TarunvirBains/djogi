@@ -112,6 +112,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the region queryset.** Its filters, `limit`, `offset`, `distinct`, row lock
   and `none()` were ignored, and every region took part in the join. Rows that
   only a left-out region covers now land in the `None` bucket (#635).
+- **Breaking: a second `having(...)` on a grouped query and a second
+  `filter(...)` on an aggregate expression add a condition**, joined by
+  `AND`. The last call silently replaced the earlier ones, so
+  `count.filter(paid).filter(large)` counted large orders that were not paid
+  (#678).
+- **Breaking: a second `qualify(...)` adds a condition.** It replaced the
+  first one, so rows the first condition excluded came back. This applies to
+  annotated querysets, annotated pairs, `as_mvt` and `as_geobuf` (#629).
 - When a `before_*` hook fails, the caller always gets the hook's own error. A
   hook on a tenant-keyed model that aborted the transaction was reported as
   `25P02`, the error of putting the previous tenant back.

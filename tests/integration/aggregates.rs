@@ -642,3 +642,67 @@ async fn order_by_key_with_limit(mut ctx: djogi::DjogiContext) {
         rows
     );
 }
+
+// ---------------------------------------------------------------------------
+// Queryset modifiers under aggregates
+// ---------------------------------------------------------------------------
+
+/// Two `ok` orders and one `pending` order; the amounts total 35.
+async fn seed_status_orders(ctx: &mut djogi::DjogiContext) {
+    for o in [
+        order(1, 10, "ok", 10),
+        order(1, 11, "ok", 20),
+        order(2, 20, "pending", 5),
+    ] {
+        Order::create(ctx, o).await.expect("create order");
+    }
+}
+
+/// A row must meet the condition of every `qualify` call.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn repeated_qualify_calls_combine(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+
+    let middle: Vec<(Order, i64)> = Order::objects()
+        .annotate(|f| {
+            RowNumber::new()
+                .order_by(f.amount().asc())
+                .alias("position")
+        })
+        .qualify(|w| w.gte(2))
+        .qualify(|w| w.lte(2))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("two qualify conditions must succeed");
+    let amounts: Vec<i64> = middle.into_iter().map(|(o, _)| o.amount).collect();
+    assert_eq!(amounts, vec![10]);
+}
+
+/// A row must meet every condition given to an aggregate's `filter`, and a
+/// group every condition given to `having`, whichever call added it.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn repeated_filter_and_having_calls_combine(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+
+    let counted: i64 = Order::objects()
+        .aggregate(|f| {
+            f.amount()
+                .count()
+                .filter(f.amount().as_expr().gt(Expr::literal(5i64)))
+                .filter(f.amount().as_expr().lt(Expr::literal(20i64)))
+        })
+        .fetch_one(&mut ctx)
+        .await
+        .expect("two aggregate filters must succeed");
+    assert_eq!(counted, 1);
+
+    let organizations: Vec<(i64, i64)> = Order::objects()
+        .group_by(|f| f.org_id())
+        .annotate(|f| f.amount().sum())
+        .having(|k, _a| k.as_expr().lte(Expr::literal(1i64)))
+        .having(|k, _a| k.as_expr().gte(Expr::literal(0i64)))
+        .fetch_all(&mut ctx)
+        .await
+        .expect("two having conditions must succeed");
+    assert_eq!(organizations, vec![(1, 30)]);
+}

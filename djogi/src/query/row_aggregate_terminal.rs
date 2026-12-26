@@ -128,7 +128,7 @@ where
         &aqs.qs,
         &aqs.aggregates,
         |aggregates, acc| aggregates.push_plain_columns(acc),
-        aqs.qualify.as_ref(),
+        &aqs.qualify,
     )?;
 
     // Outer SELECT — wrap the inner select in a derived table whose
@@ -229,7 +229,7 @@ where
             // The outer `WHERE` names the qualify alias bare over the
             // model's columns: refuse a colliding alias whatever the input,
             // before the empty-input return as well.
-            if let Some(condition) = &qs.qualify {
+            for condition in &qs.qualify {
                 condition.check_alias_names_no_column("", T::COLUMNS)?;
             }
             if qs.qs.is_empty() {
@@ -340,7 +340,7 @@ where
             check_row_export(&qs)?;
             // As in AsMvtTerminal::fetch_one: the qualify alias is checked
             // before the empty-input return.
-            if let Some(condition) = &qs.qualify {
+            for condition in &qs.qualify {
                 condition.check_alias_names_no_column("", T::COLUMNS)?;
             }
             if qs.qs.is_empty() {
@@ -508,7 +508,7 @@ impl<T: Model + FromPgRow> QuerySet<T> {
             qs: AnnotatedQuerySet {
                 qs: self,
                 aggregates: EmptyAnnotation,
-                qualify: None,
+                qualify: Vec::new(),
                 _a: std::marker::PhantomData,
             },
             agg,
@@ -525,7 +525,7 @@ impl<T: Model + FromPgRow> QuerySet<T> {
             qs: AnnotatedQuerySet {
                 qs: self,
                 aggregates: EmptyAnnotation,
-                qualify: None,
+                qualify: Vec::new(),
                 _a: std::marker::PhantomData,
             },
             agg,
@@ -711,7 +711,7 @@ mod tests {
         AnnotatedQuerySet {
             qs: QuerySet::new(),
             aggregates: EmptyAnnotation,
-            qualify: None,
+            qualify: Vec::new(),
             _a: std::marker::PhantomData,
         }
     }

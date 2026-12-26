@@ -1148,7 +1148,8 @@ impl_into_aggregate_tuple!(arity = 4, types = [(A, 0), (B, 1), (C, 2), (D, 3),])
 pub struct AnnotatedQuerySet<T: Model, A: IntoAggregateTuple> {
     pub(crate) qs: QuerySet<T>,
     pub(crate) aggregates: A,
-    pub(crate) qualify: Option<crate::expr::QualifyCondition>,
+    /// Conditions of every `qualify` call; a row must meet all of them.
+    pub(crate) qualify: Vec<crate::expr::QualifyCondition>,
     pub(crate) _a: PhantomData<fn() -> A>,
 }
 
@@ -1164,6 +1165,10 @@ impl<T: Model, A: IntoAggregateTuple> AnnotatedQuerySet<T, A> {
     /// produces a [`QualifyCondition`](crate::QualifyCondition) bound to
     /// that function's `.alias("…")`, so there is no string lookup and
     /// no way to reference an alias that was not registered.
+    /// A second call adds a condition: a row must meet all of them, as with
+    /// [`QuerySet::filter`]. The conditions apply after the queryset's
+    /// `limit` and `offset`, so the result can hold fewer rows than the
+    /// limit.
     /// ```ignore
     /// use djogi::prelude::*;
     ///
@@ -1182,7 +1187,7 @@ impl<T: Model, A: IntoAggregateTuple> AnnotatedQuerySet<T, A> {
         F: FnOnce(&A) -> crate::expr::QualifyCondition,
     {
         let cond = f(&self.aggregates);
-        self.qualify = Some(cond);
+        self.qualify.push(cond);
         self
     }
 }
@@ -1221,7 +1226,7 @@ where
                 crate::query::sql::annotated_scope::<T>().with_outputs(aggregates.__output_names());
             crate::query::protected::check_queryset_in(&scope, &qs)?;
             aggregates.__check_operands(&scope)?;
-            if let Some(condition) = &qualify {
+            for condition in &qualify {
                 condition.check_alias_names_no_column("", T::COLUMNS)?;
             }
             // Short-circuit: `QuerySet::none()` yields an empty result, with
@@ -1284,7 +1289,7 @@ where
                 &qs,
                 &aggregates,
                 |aggregates, acc| aggregates.push_plain_columns(acc),
-                qualify.as_ref(),
+                &qualify,
             )?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
@@ -1347,7 +1352,7 @@ impl<T: Model> QuerySet<T> {
         AnnotatedQuerySet {
             qs: self,
             aggregates,
-            qualify: None,
+            qualify: Vec::new(),
             _a: PhantomData,
         }
     }
@@ -1431,7 +1436,7 @@ mod tests {
         let qs: QuerySet<Acc> = QuerySet::new();
         let f: FieldRef<Acc, i64> = FieldRef::new("balance");
         let agg = f.sum();
-        let acc = build_annotated_select_for_fetch(&qs, &agg, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &agg, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1442,13 +1447,37 @@ mod tests {
         );
     }
 
+    /// Two `qualify` calls keep the rows both conditions accept.
+    #[test]
+    fn qualify_calls_combine_with_and() {
+        use crate::expr::RowNumber;
+        let annotated = QuerySet::<Acc>::new()
+            .annotate(|_| RowNumber::new().alias("position"))
+            .qualify(|w| w.gte(2))
+            .qualify(|w| w.lte(3));
+        let acc = build_annotated_select_for_fetch(
+            &annotated.qs,
+            &annotated.aggregates,
+            |a, acc| a.push_plain_columns(acc),
+            &annotated.qualify,
+        )
+        .expect("annotated select");
+        assert!(
+            acc.sql()
+                .ends_with(") AS __djogi_q WHERE position >= $1 AND position <= $2"),
+            "got: {}",
+            acc.sql()
+        );
+        assert_eq!(acc.bind_count(), 2);
+    }
+
     #[test]
     fn annotate_arity_two_emits_both_aggregates() {
         let qs: QuerySet<Acc> = QuerySet::new();
         let f1: FieldRef<Acc, i64> = FieldRef::new("balance");
         let f2: FieldRef<Acc, i64> = FieldRef::new("balance");
         let tuple = (f1.sum(), f2.count());
-        let acc = build_annotated_select_for_fetch(&qs, &tuple, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &tuple, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1507,7 +1536,7 @@ mod tests {
             .alias("rank");
 
         let acc =
-            build_annotated_select_for_fetch(&qs, &row_number, |a, acc| a.push_columns(acc), None)
+            build_annotated_select_for_fetch(&qs, &row_number, |a, acc| a.push_columns(acc), &[])
                 .expect("annotate select");
         let sql = acc.sql();
 
@@ -1527,7 +1556,7 @@ mod tests {
             .order_by(score.desc())
             .alias("rank");
 
-        let acc = build_annotated_select_for_fetch(&qs, &rank, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &rank, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
 
@@ -1548,7 +1577,7 @@ mod tests {
             .alias("dense_rank");
 
         let acc =
-            build_annotated_select_for_fetch(&qs, &dense_rank, |a, acc| a.push_columns(acc), None)
+            build_annotated_select_for_fetch(&qs, &dense_rank, |a, acc| a.push_columns(acc), &[])
                 .expect("annotate select");
         let sql = acc.sql();
 
@@ -1571,7 +1600,7 @@ mod tests {
             &annotated.qs,
             &annotated.aggregates,
             |a, acc| a.push_columns(acc),
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("annotated select");
         let sql = acc.sql();
@@ -1599,7 +1628,7 @@ mod tests {
             &annotated.qs,
             &annotated.aggregates,
             |a, acc| a.push_columns(acc),
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("annotated select");
         let sql = acc.sql();
@@ -1845,7 +1874,7 @@ mod tests {
         let pr = PercentRankWindow::new()
             .order_by(amount.desc())
             .alias("amount_pct");
-        let acc = build_annotated_select_for_fetch(&qs, &pr, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &pr, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1862,7 +1891,7 @@ mod tests {
         let cd = CumeDistWindow::new()
             .order_by(amount.asc())
             .alias("cume_dist");
-        let acc = build_annotated_select_for_fetch(&qs, &cd, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &cd, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1879,7 +1908,7 @@ mod tests {
         let ntile = NtileWindow::new(4)
             .order_by(amount.desc())
             .alias("quartile");
-        let acc = build_annotated_select_for_fetch(&qs, &ntile, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &ntile, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1898,7 +1927,7 @@ mod tests {
             .partition_by(herd)
             .order_by(amount.desc())
             .alias("top_amount");
-        let acc = build_annotated_select_for_fetch(&qs, &fv, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &fv, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1917,7 +1946,7 @@ mod tests {
         let lv: LastValueWindow<i64> = LastValueWindow::new(amount)
             .order_by(amount.asc())
             .alias("bottom_amount");
-        let acc = build_annotated_select_for_fetch(&qs, &lv, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &lv, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1934,7 +1963,7 @@ mod tests {
         let lead: LeadWindow<i64> = LeadWindow::new(amount)
             .order_by(amount.asc())
             .alias("next_amount");
-        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1952,7 +1981,7 @@ mod tests {
             .offset(3)
             .order_by(amount.asc())
             .alias("third_next_amount");
-        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1970,7 +1999,7 @@ mod tests {
         let lag: LagWindow<i64> = LagWindow::new(amount)
             .order_by(amount.asc())
             .alias("prev_amount");
-        let acc = build_annotated_select_for_fetch(&qs, &lag, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &lag, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -1987,7 +2016,7 @@ mod tests {
         let nv: NthValueWindow<i64> = NthValueWindow::new(amount, 3)
             .order_by(amount.desc())
             .alias("third");
-        let acc = build_annotated_select_for_fetch(&qs, &nv, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &nv, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -2013,7 +2042,7 @@ mod tests {
             .partition_by(session)
             .order_by(amount.asc())
             .alias("next_amount");
-        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &lead, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -2034,7 +2063,7 @@ mod tests {
             .partition_by(dept)
             .order_by(amount.desc())
             .alias("dept_quartile");
-        let acc = build_annotated_select_for_fetch(&qs, &ntile, |a, acc| a.push_columns(acc), None)
+        let acc = build_annotated_select_for_fetch(&qs, &ntile, |a, acc| a.push_columns(acc), &[])
             .expect("annotate select");
         let sql = acc.sql();
         assert!(
@@ -2296,7 +2325,7 @@ mod tests {
             &annotated.qs,
             &annotated.aggregates,
             |a, acc| a.push_columns(acc),
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("annotated select for percent_rank qualify lt");
         let sql = acc.sql();
@@ -2341,7 +2370,7 @@ mod tests {
             &annotated.qs,
             &annotated.aggregates,
             |a, acc| a.push_columns(acc),
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("annotated select for percent_rank qualify gte");
         let sql = acc.sql();
@@ -2370,7 +2399,7 @@ mod tests {
             &annotated.qs,
             &annotated.aggregates,
             |a, acc| a.push_columns(acc),
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("annotated select for cume_dist qualify lte");
         let sql = acc.sql();
@@ -2411,7 +2440,7 @@ mod tests {
             &annotated.qs,
             &annotated.aggregates,
             |a, acc| a.push_columns(acc),
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("annotated select for cume_dist qualify gt");
         let sql = acc.sql();
@@ -2439,7 +2468,7 @@ mod tests {
             &annotated.qs,
             &annotated.aggregates,
             |a, acc| a.push_columns(acc),
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("annotated select for percent_rank qualify eq");
         let sql = acc.sql();

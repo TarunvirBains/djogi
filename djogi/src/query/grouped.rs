@@ -482,18 +482,23 @@ impl<T: Model, K: IntoGroupKeyTuple> GroupedQuerySet<T, K> {
 impl<T: Model, K: IntoGroupKeyTuple + Clone, A: crate::query::annotate::IntoAggregateTuple + Clone>
     GroupedAnnotatedQuerySet<T, K, A>
 {
-    /// Attach a `HAVING` clause to the grouped query.
+    /// Keep only the groups the condition accepts: a `HAVING` clause.
     /// The closure receives clones of the key tuple and aggregate tuple so the
-    /// caller can call consuming methods directly (e.g. `a.gt(100)`). Calling
-    /// `.having(...)` twice replaces the previous clause — last call wins,
-    /// matching `QuerySet::limit`.
+    /// caller can call consuming methods directly (e.g. `a.gt(100)`). A second
+    /// call adds a condition: a group must meet all of them, as with
+    /// [`QuerySet::filter`].
     #[must_use = "grouped queries are lazy — dropping one silently omits the query"]
     pub fn having<F>(mut self, f: F) -> Self
     where
         F: FnOnce(K, A) -> crate::expr::Expr<bool>,
     {
         let cond = f(self.keys.clone(), self.aggregates.clone());
-        self.having = Some(cond.node);
+        self.having = Some(match self.having.take() {
+            Some(earlier) => {
+                crate::expr::node::ExprNode::And(Box::new(earlier), Box::new(cond.node))
+            }
+            None => cond.node,
+        });
         self
     }
 
@@ -1127,6 +1132,27 @@ mod tests {
         assert!(
             sql.contains("GROUPING SETS ((region, dept), (region), ())"),
             "expected sets extracted via FieldRef::column(), got: {sql}"
+        );
+    }
+
+    /// Two `having` calls keep the groups both conditions accept.
+    #[test]
+    fn having_calls_combine_with_and() {
+        use crate::expr::Expr;
+        use crate::query::sql::build_grouped_annotated_select;
+        let org: FieldRef<Fake, i64> = FieldRef::new("org_id");
+        let amount: FieldRef<Fake, i64> = FieldRef::new("amount");
+        let gaq = QuerySet::<Fake>::new()
+            .group_by(|_| org)
+            .annotate(|_| amount.sum())
+            .having(|k, _a| k.as_expr().gte(Expr::literal(1i64)))
+            .having(|k, _a| k.as_expr().lt(Expr::literal(9i64)));
+        let acc = build_grouped_annotated_select(&gaq).expect("grouped select");
+        assert!(
+            acc.sql()
+                .ends_with(" GROUP BY org_id HAVING org_id >= $1 AND org_id < $2"),
+            "got: {}",
+            acc.sql()
         );
     }
 

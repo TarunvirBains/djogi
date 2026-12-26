@@ -1913,21 +1913,43 @@ where
     Ok(acc)
 }
 
+/// Wrap an annotated select in the derived table `__djogi_q`, whose outer
+/// `WHERE` holds every `qualify` condition, joined by `AND`. Without a
+/// condition the select is returned unchanged.
+pub(crate) fn wrap_qualified(
+    inner: SqlAccumulator,
+    qualify: &[crate::expr::QualifyCondition],
+) -> SqlAccumulator {
+    if qualify.is_empty() {
+        return inner;
+    }
+    let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
+    wrapped.extend_with(inner);
+    wrapped.push_sql(") AS __djogi_q WHERE ");
+    for (i, condition) in qualify.iter().enumerate() {
+        if i > 0 {
+            wrapped.push_sql(" AND ");
+        }
+        condition.push_outer_where(&mut wrapped);
+    }
+    wrapped
+}
+
 /// Build the annotated SELECT, optionally wrapping in a derived table so
 /// an outer `WHERE` can filter on a window-function alias.
 /// PostgreSQL has no `QUALIFY` clause, so a window-output filter has
 /// to live in an outer scope where the alias is in scope as a column
-/// reference. When `qualify` is `Some`, this emits:
+/// reference. With a `qualify` condition this emits:
 /// `SELECT * FROM (<inner annotated select>) AS __djogi_q WHERE
-/// <alias> <op> $N`. Bind ordering: inner-query binds first, qualify
-/// bind appended last.
-/// When `qualify` is `None`, this is identical in output to
+/// <alias> <op> $N [AND ...]`. Bind ordering: inner-query binds first,
+/// qualify binds appended last.
+/// When `qualify` is empty, this is identical in output to
 /// [`build_select_with_annotations`] — no derived-table indirection.
 pub(crate) fn build_annotated_select_for_fetch<T, A, F>(
     qs: &QuerySet<T>,
     annotations: &A,
     push_columns: F,
-    qualify: Option<&crate::expr::QualifyCondition>,
+    qualify: &[crate::expr::QualifyCondition],
 ) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
@@ -1938,21 +1960,13 @@ where
     // The outer `WHERE` names the qualify alias bare over the model's
     // columns, as the terminal checks: refuse a collision before the inner
     // select renders.
-    if let Some(qualify) = qualify {
-        qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
+    for condition in qualify {
+        condition.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
     }
     let inner = build_select_with_annotations(qs, annotations.__output_names(), |acc| {
         push_columns(annotations, acc)
     })?;
-    let Some(qualify) = qualify else {
-        return Ok(inner);
-    };
-
-    let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
-    wrapped.extend_with(inner);
-    wrapped.push_sql(") AS __djogi_q WHERE ");
-    qualify.push_outer_where(&mut wrapped);
-    Ok(wrapped)
+    Ok(wrap_qualified(inner, qualify))
 }
 
 /// Build the annotated SELECT used as the inner rowset for PostGIS
@@ -1968,7 +1982,7 @@ pub(crate) fn build_spatial_row_select_with_annotations_for_fetch<T, A, F>(
     qs: &QuerySet<T>,
     annotations: &A,
     push_columns: F,
-    qualify: Option<&crate::expr::QualifyCondition>,
+    qualify: &[crate::expr::QualifyCondition],
 ) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
@@ -1979,22 +1993,14 @@ where
     // As in the ordinary annotated select: the alias must not name a model
     // column the outer `WHERE` would read instead — refused before the
     // inner select renders.
-    if let Some(qualify) = qualify {
-        qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
+    for condition in qualify {
+        condition.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
     }
     let inner =
         build_spatial_row_select_with_annotations(qs, annotations.__output_names(), |acc| {
             push_columns(annotations, acc)
         })?;
-    let Some(qualify) = qualify else {
-        return Ok(inner);
-    };
-
-    let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
-    wrapped.extend_with(inner);
-    wrapped.push_sql(") AS __djogi_q WHERE ");
-    qualify.push_outer_where(&mut wrapped);
-    Ok(wrapped)
+    Ok(wrap_qualified(inner, qualify))
 }
 
 /// The spatial variant of [`build_select_with_annotations`], which casts
@@ -5934,7 +5940,7 @@ mod checked_rendering_tests {
             &QuerySet::<Vault>::new(),
             &encrypted,
             |a, acc| a.push_columns(acc),
-            None,
+            &[],
         ));
         let plain = FieldRef::<Vault, i64>::new("label").count();
         renders(
@@ -5942,7 +5948,7 @@ mod checked_rendering_tests {
                 &QuerySet::<Vault>::new(),
                 &plain,
                 |a, acc| a.push_columns(acc),
-                None,
+                &[],
             ),
             "COUNT(label)",
         );
@@ -5950,7 +5956,11 @@ mod checked_rendering_tests {
         let pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
         refused(
             crate::query::joined::build_joined_annotated_select_for_fetch(
-                &pair, &encrypted, None, None, None,
+                &pair,
+                &encrypted,
+                &[],
+                None,
+                None,
             ),
         );
     }
@@ -5984,7 +5994,7 @@ mod checked_rendering_tests {
                 &QuerySet::<Vault>::new(),
                 &plain,
                 |a, acc| a.push_columns(acc),
-                Some(condition),
+                std::slice::from_ref(condition),
             )
         };
         refused_qualify_alias(annotated(&qualify("token")), "token");
@@ -5998,7 +6008,7 @@ mod checked_rendering_tests {
                 &QuerySet::<Vault>::new(),
                 &ranked,
                 |a, acc| a.push_columns(acc),
-                Some(&ranked.lte(3)),
+                &[ranked.lte(3)],
             ),
             "RANK() OVER (ORDER BY label DESC) AS ranked FROM vaults AS t) \
              AS __djogi_q WHERE ranked <= $1",
@@ -6009,7 +6019,7 @@ mod checked_rendering_tests {
             crate::query::joined::build_joined_annotated_select_for_fetch(
                 &pair,
                 &plain,
-                Some(condition),
+                std::slice::from_ref(condition),
                 None,
                 None,
             )
@@ -6021,7 +6031,7 @@ mod checked_rendering_tests {
             crate::query::joined::build_joined_annotated_select_for_fetch(
                 &pair,
                 &pair_ranked,
-                Some(&pair_ranked.lte(3)),
+                &[pair_ranked.lte(3)],
                 None,
                 None,
             ),
@@ -6035,7 +6045,7 @@ mod checked_rendering_tests {
                     &QuerySet::<Vault>::new(),
                     &plain,
                     |a, acc| a.push_columns(acc),
-                    Some(condition),
+                    std::slice::from_ref(condition),
                 )
             };
             refused_qualify_alias(exported(&qualify("token")), "token");
@@ -6044,7 +6054,7 @@ mod checked_rendering_tests {
                     &QuerySet::<Vault>::new(),
                     &ranked,
                     |a, acc| a.push_columns(acc),
-                    Some(&ranked.lte(3)),
+                    &[ranked.lte(3)],
                 ),
                 "RANK() OVER (ORDER BY label DESC) AS ranked FROM vaults AS t) \
                  AS __djogi_q WHERE ranked <= $1",
@@ -6263,7 +6273,7 @@ mod checked_rendering_tests {
                         &qs,
                         &count,
                         |a, acc| a.push_columns(acc),
-                        None,
+                        &[],
                     )),
                 ),
             ];
@@ -6274,7 +6284,7 @@ mod checked_rendering_tests {
                     &qs,
                     &count,
                     |a, acc| a.push_columns(acc),
-                    None,
+                    &[],
                 )),
             ));
             failures.extend(
@@ -6313,7 +6323,7 @@ mod checked_rendering_tests {
         renders(build_count(&keyed), "DISTINCT ON (label)");
         renders(build_select_joined(&sorted), " ORDER BY vaults.label ASC");
         renders(
-            build_annotated_select_for_fetch(&sorted, &count, |a, acc| a.push_columns(acc), None),
+            build_annotated_select_for_fetch(&sorted, &count, |a, acc| a.push_columns(acc), &[]),
             " ORDER BY label ASC",
         );
     }
@@ -6657,7 +6667,7 @@ mod checked_rendering_tests {
                     &sorted(),
                     &count,
                     |a, acc| a.push_columns(acc),
-                    None,
+                    &[],
                 )),
             ),
             (
@@ -6829,7 +6839,7 @@ mod checked_rendering_tests {
                 .order_by(move |_| vec![FieldRef::<Vault, String>::new(column).asc()])
         };
         let annotated = |qs: &QuerySet<Vault>| {
-            build_annotated_select_for_fetch(qs, &ranked, |a, acc| a.push_columns(acc), None)
+            build_annotated_select_for_fetch(qs, &ranked, |a, acc| a.push_columns(acc), &[])
         };
         renders(annotated(&by("ranked")), " ORDER BY ranked ASC");
         renders(annotated(&by("RANKED")), " ORDER BY RANKED ASC");
@@ -6851,7 +6861,7 @@ mod checked_rendering_tests {
                     &QuerySet::<Vault>::new(),
                     &windowed,
                     |a, acc| a.push_columns(acc),
-                    None,
+                    &[],
                 )
                 .map(|_| ())
             ),
@@ -6863,7 +6873,7 @@ mod checked_rendering_tests {
                 &by("ranked"),
                 &ranked,
                 |a, acc| a.push_columns(acc),
-                None,
+                &[],
             ),
             " ORDER BY ranked ASC",
         );
@@ -6874,7 +6884,7 @@ mod checked_rendering_tests {
             .order_by(FieldRef::<VaultLabels, i64>::new("label").desc())
             .alias("token");
         let on_proxy = |qs: &QuerySet<VaultLabels>| {
-            build_annotated_select_for_fetch(qs, &token_rank, |a, acc| a.push_columns(acc), None)
+            build_annotated_select_for_fetch(qs, &token_rank, |a, acc| a.push_columns(acc), &[])
         };
         renders(
             on_proxy(
@@ -7024,7 +7034,7 @@ mod checked_rendering_tests {
                 rendered.set(true);
                 a.push_columns(acc);
             },
-            Some(&colliding),
+            std::slice::from_ref(&colliding),
         );
         assert!(refused_label(ordinary), "ordinary annotations");
         assert!(
@@ -7040,7 +7050,7 @@ mod checked_rendering_tests {
                     rendered.set(true);
                     a.push_columns(acc);
                 },
-                Some(&colliding),
+                std::slice::from_ref(&colliding),
             );
             assert!(refused_label(spatial), "spatial annotations");
             assert!(!rendered.get(), "the spatial projection rendered first");
@@ -7052,7 +7062,7 @@ mod checked_rendering_tests {
         match crate::query::joined::build_joined_annotated_select_for_fetch(
             &pair,
             &RenderProbe(&probed),
-            Some(&pair_colliding),
+            &[pair_colliding],
             None,
             None,
         ) {
@@ -7085,7 +7095,7 @@ mod checked_rendering_tests {
         match crate::query::joined::build_joined_annotated_select_for_fetch(
             &long_pair,
             &RenderProbe(&probed),
-            Some(&truncated),
+            &[truncated],
             None,
             None,
         ) {

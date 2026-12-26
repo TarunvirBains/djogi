@@ -106,7 +106,8 @@ raw-SQL bypass (`ctx.raw_query(...)` under
 
 ### `HAVING` — filtering groups
 
-`.having(...)` also receives a `|k, a| -> Expr<bool>` closure. For a
+`.having(...)` also receives a `|k, a| -> Expr<bool>` closure. A second
+`.having(...)` adds a condition: a group must meet all of them. For a
 single-column key, lift the `FieldRef` into the expression substrate
 with `k.as_expr()` and then use the comparison methods on `Expr<V>`
 (`.gte`, `.lt`, `.eq`, …):
@@ -450,6 +451,10 @@ Aggregate modifiers are type-state gated by aggregate family:
   hypothetical-set aggregates. They deliberately do not expose
   `.distinct()`, `.order_by(...)`, or `.over(...)`.
 - Metadata aggregates such as `grouping(...)` expose no aggregate modifiers.
+
+`.filter(cond)` and `.order_by(...)` accumulate: a row must meet every filter
+condition, and later keys break ties of earlier ones. `.over(...)` and
+`.within_group_order_by(...)` replace the previous window or target.
 
 Shape-specific SQL errors that the family type-state cannot express, such as
 `COUNT(DISTINCT *)`, remain fetch-time `DjogiError::UnsupportedAggregate`
