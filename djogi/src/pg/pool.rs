@@ -695,7 +695,9 @@ impl DjogiPoolBuilder {
     /// [`DjogiError::PoolTimeout`] with the phase `"limits"` if the server was
     /// not available before the wait timeout was over. Returns
     /// [`DjogiError::Db`] at once if it refused for another reason, such as a
-    /// wrong password, or if the URL is not valid. Returns [`DjogiError::StorageIdentity`] when the registered
+    /// wrong password, or if the URL is not valid. With `OnOversize::Warn` a
+    /// failure to read the limits is logged and the pool is built without the
+    /// check. Returns [`DjogiError::StorageIdentity`] when the registered
     /// models disagree about storage identity (see
     /// [`crate::storage_identity::validate_storage_registry`]), and the
     /// presentation / field codec startup errors when a codec key is

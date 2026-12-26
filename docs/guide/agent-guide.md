@@ -395,6 +395,11 @@ descriptor diff is structurally indistinguishable from a drop-and-add.
 
 ## 6. Running Integration Tests
 
+`#[djogi_test]` needs `DATABASE_URL` and the two pool settings, which have no
+default: `DJOGI_DATABASE_WAIT_TIMEOUT_MS` and
+`DJOGI_DATABASE_CONNECTION_HEADROOM`, or `wait_timeout_ms` and
+`connection_headroom` under `[database]` in `Djogi.toml`.
+
 ```bash
 # Run integration tests
 cargo test -p djogi --test integration -- --test-threads=1
