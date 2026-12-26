@@ -2602,11 +2602,9 @@ impl Default for Sensitivity {
     }
 }
 
-/// Redaction policy applied when a protected field is rendered into
-/// logs, a planned admin UI, or any downstream surface that the adopter has not
-/// explicitly opted into.
-/// The policy is recorded as metadata only: reads and visages do not apply it
-/// (djogi#679).
+/// What must happen to a protected field before it leaves the model. Djogi
+/// records the policy and refuses to compile a visage that exposes the field
+/// without a presentation codec; it does not transform the value itself.
 /// `#[non_exhaustive]` so future strategies (tokenisation, format-
 /// preserving redaction, etc.) can be added without breaking matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2614,15 +2612,12 @@ impl Default for Sensitivity {
 pub enum RedactionPolicy {
     /// No redaction — the value flows through verbatim.
     None,
-    /// Hash the value using HeeRanjId-compatible hashing (HMAC-SHA256
-    /// with a per-deployment key) before emission. Only valid on
-    /// fields whose stored type is HeerId / RanjId compatible — the
-    /// macro enforces that constraint at parse time.
+    /// Show an opaque stand-in for the identifier. Only on `HeerId` and
+    /// `RanjId` fields.
     HashId,
-    /// Mask the value — preserve length / type signal, replace
-    /// content with the deployment's masking glyph (default `*`).
+    /// Hide the content.
     Mask,
-    /// Drop the field entirely from the redacted projection.
+    /// Leave the field out.
     Drop,
 }
 

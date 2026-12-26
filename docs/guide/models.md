@@ -980,6 +980,8 @@ Field values can be transformed when projecting to different visage scopes. Use 
 
 **Data Governance:** Beyond presentation codecs, `protected(...)` is the central home for all data governance metadata (sensitivity, rationale, redaction, and retention). See the [Protected Fields Guide](./protected-fields.md) for the complete grammar and validation rules.
 
+A field with a redaction policy can be exposed only through a presentation codec; see [Redaction Policies](./protected-fields.md#redaction-policies).
+
 **Note on syntax:** All governance metadata must be nested inside `protected(...)`. Top-level attributes like `#[field(sensitive = "pii")]` are **not supported** and will be ignored; use `#[field(protected(sensitivity = "pii", ...))]` instead.
 
 **Purpose:** Emit masked, hashed, or otherwise redacted field values in public-facing visages while keeping unmodified values in internal or admin visages — all enforced by the type system at compile time.

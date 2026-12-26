@@ -1547,8 +1547,8 @@ column. The two compose orthogonally:
 
 - A storage `Jsonb<X>` field can carry
   `protected(sensitivity = "pii", redaction = "drop", ...)` on the
-  model column — meaning every audience that sees the full shape sees
-  it redacted. The `#[derived]` projection on a different audience
+  model column — meaning a visage scope can expose the full shape only
+  through a presentation codec. The `#[derived]` projection on a different audience
   carries the narrow shape; redaction on the narrow path is obviated
   ONLY when the narrow schema **recursively omits** the sensitive key
   at every nesting level (top-level absence is not enough if the
@@ -1715,7 +1715,7 @@ orthogonal. The user-guide section described in
 [§User-guide page](#user-guide-page) covers this spec only. When
 djogi#227 lands, a worked example combining the two axes (e.g.
 "`Jsonb<ProfileMetaAdmin>` with `protected(redaction = "drop")` on
-self-view PLUS a narrow `Jsonb<ProfileMetaPublic>` projection on
+self-view through a presentation codec PLUS a narrow `Jsonb<ProfileMetaPublic>` projection on
 public") may belong in either spec's guide section. Tracking issue:
 follow-up after #227 is done.
 
