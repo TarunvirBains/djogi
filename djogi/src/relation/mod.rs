@@ -5,6 +5,7 @@
 //!   unique-constrained singular relation.
 //! - [`OnDelete`] — cascade enum emitted into DDL by the
 //!   migration layer.
+//!
 //! The module also contains:
 //! - `path.rs` / `RelationPath<Source, Target>` — typed ZST relation
 //!   handle produced by `{Source}Related::relation_name()` for prefetch
