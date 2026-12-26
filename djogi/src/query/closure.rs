@@ -18,8 +18,8 @@
 //!
 //! The walk starts from a queryset and sees exactly its rows, for every
 //! source and every step, as a tree query does.
-//! [`Model::materialize_closure`](crate::model::Model::materialize_closure)
-//! starts from [`Model::objects`](crate::model::Model::objects), so a proxy
+//! [`Model::materialize_closure`]
+//! starts from [`Model::objects`], so a proxy
 //! model's `default_filter` and the soft-delete filter apply: a hidden row is
 //! neither a source nor an ancestor, and nothing reached only through it is
 //! written. [`QuerySet::materialize_closure`] starts from a queryset you
@@ -312,7 +312,7 @@ pub trait ClosureModel: Model {
 }
 
 impl<T: Model> QuerySet<T> {
-    /// [`Model::materialize_closure`](crate::model::Model::materialize_closure)
+    /// [`Model::materialize_closure`]
     /// over the rows of this queryset.
     ///
     /// The walk sees only these rows, as sources and as ancestors: a row the
@@ -334,7 +334,7 @@ impl<T: Model> QuerySet<T> {
     /// # Errors
     ///
     /// Those of
-    /// [`Model::materialize_closure`](crate::model::Model::materialize_closure),
+    /// [`Model::materialize_closure`],
     /// and [`DjogiError::Validation`] naming them when the queryset carries
     /// `limit`, `offset`, `distinct`, `distinct_on`, a row lock, `prefetch`,
     /// `select_related` or `cache`, which a walk cannot apply. Both are
