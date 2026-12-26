@@ -75,7 +75,7 @@ use djogi::migrate::{
     FilesystemBucket, SNAPSHOT_FILENAME, app_dirname, migrations_root, read_workspace_file,
     resolve_audit_url, scan_filesystem, signature_to_hex,
 };
-use djogi::pg::pool::DjogiPool;
+use djogi::pg::pool::PoolSettings;
 use djogi::snapshot::sign::{SnapshotKeyError, load_signing_key_from_env, sign_snapshot};
 
 /// Errors surfaced by [`run`]. Each variant carries enough context for
@@ -230,7 +230,9 @@ pub async fn run(workspace: Option<PathBuf>) -> Result<ExitCode, VerifyError> {
 
     // Step 5 — connect to the audit DB once. Re-use one pool for every
     // snapshot's per-bucket query.
-    let pool = match DjogiPool::connect(&audit_url).await {
+    let settings = PoolSettings::from_env_or_config(&config.database)
+        .map_err(|e| VerifyError::Config(e.to_string()))?;
+    let pool = match crate::pool::open(&audit_url, settings).await {
         Ok(p) => p,
         Err(e) => {
             return Err(VerifyError::AuditPoolUnreachable {

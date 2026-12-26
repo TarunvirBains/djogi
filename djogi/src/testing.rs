@@ -276,9 +276,8 @@ use crate::migrate::diff::{Classification, SchemaOperation};
 use crate::migrate::projection::{BucketKey, project_from_iters, rfc3339_now_seconds};
 use crate::migrate::schema::{AppliedSchema, SNAPSHOT_FORMAT_VERSION};
 use crate::migrate::{MigrationPlan, SegmentKind, diff_bucket_maps, plan_delta};
-use crate::pg::pool::DjogiPool;
+use crate::pg::pool::{DjogiPool, PoolSettings, connect_unpooled};
 use crate::{DbError, DjogiContext, DjogiError};
-use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 /// Cleanup token returned by `setup_test_db`.
@@ -292,6 +291,8 @@ pub struct TestDbCleanup {
     /// The per-test database name — ASCII alphanumeric + underscore,
     /// always double-quoted in SQL.
     db_name: String,
+    /// The pool settings the harness was configured with.
+    settings: PoolSettings,
 }
 
 impl TestDbCleanup {
@@ -401,6 +402,8 @@ pub async fn setup_test_db_with_extensions_checked(
         ))
     })?;
 
+    let settings = pool_settings()?;
+
     before_setup(&database_url).map_err(|reason| {
         DjogiError::Db(DbError::other(format!(
             "test database policy refused setup: {reason}"
@@ -417,7 +420,7 @@ pub async fn setup_test_db_with_extensions_checked(
     let test_url = replace_db_in_url(&database_url, &db_name)?;
 
     // Connect to the admin database to issue CREATE DATABASE.
-    let (admin_client, admin_conn) = tokio_postgres::connect(&database_url, NoTls)
+    let (admin_client, admin_conn) = connect_unpooled(&database_url, settings.wait_timeout)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("admin connect failed: {e}"))))?;
 
@@ -441,7 +444,7 @@ pub async fn setup_test_db_with_extensions_checked(
     drop(admin_client);
 
     // Connect to the fresh database for bootstrap.
-    let (test_client, test_conn) = tokio_postgres::connect(&test_url, NoTls)
+    let (test_client, test_conn) = connect_unpooled(&test_url, settings.wait_timeout)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("test DB connect failed: {e}"))))?;
 
@@ -474,25 +477,57 @@ pub async fn setup_test_db_with_extensions_checked(
     drop(test_client);
 
     // Build the DjogiPool (tokio-postgres / deadpool) for the app context.
-    let app_pool = DjogiPool::connect(&test_url).await?;
-    let ctx = DjogiContext::from_pool(app_pool);
-
     let cleanup = TestDbCleanup {
         admin_url: database_url,
         db_name,
+        settings,
     };
+    match open_pool(&test_url, settings).await {
+        Ok(pool) => Ok((cleanup, DjogiContext::from_pool(pool))),
+        // A pool that cannot be built would otherwise leave one database per test.
+        Err(e) => {
+            teardown_test_db(cleanup).await;
+            Err(e)
+        }
+    }
+}
 
-    Ok((cleanup, ctx))
+/// The pool settings the harness uses, from the environment or the nearest
+/// `Djogi.toml` in the test's directory or above it.
+///
+/// A test that builds a pool of its own for the harness's database starts from
+/// [`PoolSettings::builder`], because the pools of one process must agree on the
+/// headroom. The sizes of all pools for one test database add up.
+///
+/// The harness's own pool has the configured size. A test that uses its context
+/// from several tasks at once needs `max_connections` to be at least 2.
+///
+/// # Errors
+/// [`DjogiError::Validation`] when `Djogi.toml` cannot be read or a value is
+/// missing or unusable.
+pub fn pool_settings() -> Result<PoolSettings, DjogiError> {
+    let config = crate::config::DjogiConfig::load()
+        .map_err(|e| DjogiError::Validation(format!("loading Djogi.toml: {e}")))?;
+    PoolSettings::from_env_or_config(&config.database)
+}
+
+/// Build a pool with the harness's settings.
+async fn open_pool(url: &str, settings: PoolSettings) -> Result<DjogiPool, DjogiError> {
+    settings.builder(url).build().await
 }
 
 /// Drop the per-test database created by `setup_test_db`.
 /// Called by macro-generated code after the test body returns — whether
 /// normally or via a caught panic.
 pub async fn teardown_test_db(cleanup: TestDbCleanup) {
-    let TestDbCleanup { admin_url, db_name } = cleanup;
+    let TestDbCleanup {
+        admin_url,
+        db_name,
+        settings,
+    } = cleanup;
 
     // Reconnect to admin database to issue DROP DATABASE.
-    match tokio_postgres::connect(&admin_url, NoTls).await {
+    match connect_unpooled(&admin_url, settings.wait_timeout).await {
         Err(e) => {
             eprintln!(
                 "[djogi_test] WARNING: failed to connect to admin DB for teardown \
@@ -655,7 +690,7 @@ pub async fn connect_test_db_as_non_superuser(
     // ── Step 1 — open one admin transaction on the per-test database ────────
     // The role and its grants share a transaction, so dropping this future
     // part-way rolls everything back.
-    let (mut client, connection) = tokio_postgres::connect(&test_admin_url, NoTls)
+    let (mut client, connection) = connect_unpooled(&test_admin_url, cleanup.settings.wait_timeout)
         .await
         .map_err(|e| {
             DjogiError::Db(DbError::other(format!(
@@ -710,7 +745,7 @@ pub async fn connect_test_db_as_non_superuser(
     drop(client);
 
     // ── Step 4 — open a non-superuser pool against the per-test database ────
-    let pool = DjogiPool::connect(&non_super_url).await?;
+    let pool = open_pool(&non_super_url, cleanup.settings).await?;
     Ok(DjogiContext::from_pool(pool))
 }
 
@@ -892,13 +927,16 @@ fn sql_string_literal(value: &str) -> String {
 /// # Errors
 /// Returns [`DjogiError::Db`] when the admin connection itself fails or
 /// the `pg_database` query fails.
-pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>, DjogiError> {
+pub async fn list_orphaned_test_databases(
+    admin_url: &str,
+    wait_timeout: std::time::Duration,
+) -> Result<Vec<String>, DjogiError> {
     if !crate::migrate::reset::has_unambiguous_route(admin_url) {
         return Err(DjogiError::Db(DbError::other(
             "test database maintenance requires a single database endpoint",
         )));
     }
-    let (client, conn) = tokio_postgres::connect(admin_url, NoTls)
+    let (client, conn) = connect_unpooled(admin_url, wait_timeout)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("admin connect failed: {e}"))))?;
 
@@ -962,13 +1000,16 @@ pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>
 /// require a live connection; that coverage belongs in an integration test.
 /// Added but untested at unit level — a future integration-test pass should
 /// cover it.
-pub async fn cleanup_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>, DjogiError> {
+pub async fn cleanup_orphaned_test_databases(
+    admin_url: &str,
+    wait_timeout: std::time::Duration,
+) -> Result<Vec<String>, DjogiError> {
     if !crate::migrate::reset::has_unambiguous_route(admin_url) {
         return Err(DjogiError::Db(DbError::other(
             "test database maintenance requires a single database endpoint",
         )));
     }
-    let (client, conn) = tokio_postgres::connect(admin_url, NoTls)
+    let (client, conn) = connect_unpooled(admin_url, wait_timeout)
         .await
         .map_err(|e| DjogiError::Db(DbError::other(format!("admin connect failed: {e}"))))?;
 
@@ -1902,9 +1943,10 @@ mod tests {
             list_orphaned_test_databases,
         };
         let url = "postgres://one.invalid,two.invalid/main";
+        let wait = std::time::Duration::from_secs(1);
         for result in [
-            list_orphaned_test_databases(url).await,
-            cleanup_orphaned_test_databases(url).await,
+            list_orphaned_test_databases(url, wait).await,
+            cleanup_orphaned_test_databases(url, wait).await,
         ] {
             let err = result.expect_err("refuse multiple endpoints");
             assert!(err.to_string().contains("single database endpoint"));
@@ -1912,6 +1954,11 @@ mod tests {
         let cleanup = TestDbCleanup {
             admin_url: "postgres://localhost:1/main?user=unused".into(),
             db_name: "djogi_test_fixture".into(),
+            settings: super::PoolSettings {
+                wait_timeout: wait,
+                connection_headroom: 2,
+                max_size: 1,
+            },
         };
         let err = connect_test_db_as_non_superuser(&cleanup)
             .await

@@ -6,6 +6,13 @@
 [app]
 label = "elephant_tracker"
 
+[database]
+# How long a command waits for a connection, and for a server that is not
+# available yet.
+wait_timeout_ms = 5000
+# Connections kept free for psql, backups and other programs.
+connection_headroom = 5
+
 [migrations]
 # Migrations directory relative to the example crate root.
 dir = "migrations"

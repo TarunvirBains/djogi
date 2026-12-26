@@ -309,7 +309,9 @@ fn daemon_config(workspace_root: std::path::PathBuf) -> djogi::live_migrate::Dae
 async fn pool_of(name: &str, size: usize) -> djogi::pg::pool::DjogiPool {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let url = djogi::migrate::replace_db_in_url(&url, name).expect("test database URL");
-    djogi::pg::pool::DjogiPool::builder(url)
+    djogi::testing::pool_settings()
+        .expect("pool settings")
+        .builder(url)
         .max_size(size)
         .build()
         .await

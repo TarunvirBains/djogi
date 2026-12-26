@@ -316,7 +316,7 @@ async fn pool_connect_fails_without_hmac_key() {
         std::env::remove_var("DJOGI_PRESENTATION_HMAC_KEY");
     }
 
-    let result = DjogiPool::connect(&url).await;
+    let result = DjogiPool::connect(&url, std::time::Duration::from_secs(30), 5).await;
 
     // Restore before any assertion so a test failure cannot leave other
     // tests running without the key.
@@ -726,7 +726,7 @@ async fn test_key_installed_before_pool_connect() {
         std::env::remove_var("DJOGI_PRESENTATION_HMAC_KEY");
     }
 
-    let missing_key_err = DjogiPool::connect(&url)
+    let missing_key_err = DjogiPool::connect(&url, std::time::Duration::from_secs(30), 5)
         .await
         .expect_err("pool connect must fail before the test helper installs the HMAC key");
     assert!(

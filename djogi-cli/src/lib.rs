@@ -15,6 +15,7 @@ mod db;
 mod identity;
 mod live;
 mod migrations;
+mod pool;
 mod schema;
 mod verify;
 mod wrapper;

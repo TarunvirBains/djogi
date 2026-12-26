@@ -449,7 +449,10 @@ async fn advisory_lock_same_bucket_blocks_different_does_not(mut ctx: djogi::Djo
     // path after the host's `/` (or append `/db` when no path is
     // present).
     let second_url = splice_db_into_url(&admin_url, &db);
-    let second_pool = djogi::pg::pool::DjogiPool::connect(&second_url)
+    let second_pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&second_url)
+.build()
         .await
         .expect("second pool");
     let mut ctx_b = djogi::DjogiContext::from_pool(second_pool);

@@ -1737,7 +1737,7 @@ mod tests {
     fn default_retry_backoff_treats_pool_timeout_as_stronger_pressure_signal() {
         let policy = TransactionRetryBackoff::default().with_jitter(Duration::ZERO);
         let lock_error = DjogiError::LockConflict(DbError::other("synthetic lock conflict"));
-        let pool_error = DjogiError::PoolTimeout { phase: "wait" };
+        let pool_error = DjogiError::wait_timed_out();
 
         let lock_delay = policy.base_delay_for_retry(&lock_error, 1).unwrap();
         let pool_delay = policy.base_delay_for_retry(&pool_error, 1).unwrap();
@@ -1783,7 +1783,7 @@ mod tests {
             RetryableErrorClasses::default().with_pool_timeout(false),
         );
         let lock_error = DjogiError::LockConflict(DbError::other("synthetic lock conflict"));
-        let pool_error = DjogiError::PoolTimeout { phase: "wait" };
+        let pool_error = DjogiError::wait_timed_out();
 
         assert!(
             policy.base_delay_for_retry(&lock_error, 1).is_some(),
@@ -1817,12 +1817,7 @@ mod tests {
     }
 
     async fn retry_helper_test_context() -> DjogiContext {
-        let pool = DjogiPool::builder("postgres://localhost/_djogi_unreachable")
-            .max_size(1)
-            .build()
-            .await
-            .expect("pool construction should not connect until checkout");
-        DjogiContext::from_pool(pool)
+        DjogiContext::from_pool(crate::pg::pool::unreachable_pool().await)
     }
 
     #[tokio::test]
@@ -1882,7 +1877,7 @@ mod tests {
             async move |_| {
                 let completed = calls.fetch_add(1, AtomicOrdering::SeqCst);
                 if completed == 0 {
-                    Err(DjogiError::PoolTimeout { phase: "wait" })
+                    Err(DjogiError::wait_timed_out())
                 } else {
                     Ok(completed + 1)
                 }
@@ -1906,12 +1901,12 @@ mod tests {
 
         let err = retry_on_conflict_with_backoff(&mut ctx, 5, policy, async move |_| {
             calls.fetch_add(1, AtomicOrdering::SeqCst);
-            Err::<(), _>(DjogiError::PoolTimeout { phase: "wait" })
+            Err::<(), _>(DjogiError::wait_timed_out())
         })
         .await
         .expect_err("PoolTimeout should surface immediately when disabled");
 
-        assert!(matches!(err, DjogiError::PoolTimeout { phase: "wait" }));
+        assert!(matches!(err, DjogiError::PoolTimeout { phase: "wait", .. }));
         assert_eq!(
             observed_calls.load(AtomicOrdering::SeqCst),
             1,

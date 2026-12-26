@@ -99,9 +99,8 @@ pub enum NotifyError {
     #[error("broadcast channel lagged by {skipped} events")]
     ChannelLagged { skipped: u64 },
 
-    /// The LISTEN listener could not start: the pool has no URL to open
-    /// its dedicated connection with, the connection or the `LISTEN`
-    /// failed, or the derived channel name is invalid. The text names the
+    /// The LISTEN listener could not start: its dedicated connection or the
+    /// `LISTEN` failed, or the derived channel name is invalid. The text names the
     /// failing step and, for a database error, its SQLSTATE — never the
     /// server's message.
     #[error("failed to start NOTIFY listener: {0}")]
@@ -406,27 +405,20 @@ async fn get_or_start_listener(pool: &DjogiPool) -> Result<Arc<PgListener>, Noti
     Ok(install_or_lose(registry(), key, candidate))
 }
 
-/// Spawn the per-pool listener task. Uses a standalone
-/// `tokio_postgres::connect` rather than the pool because deadpool's
-/// `Object` doesn't expose the `Connection` half needed for
-/// `AsyncMessage` polling. This is framework substrate code — the
+/// Spawn the per-pool listener task. Uses a connection of its own rather
+/// than the pool because deadpool's `Object` doesn't expose the `Connection`
+/// half needed for `AsyncMessage` polling. That connection is not part of the
+/// pool's size, so the connection headroom must leave room for it. Waits up to
+/// the pool's wait timeout for a server that is not available. This is framework substrate code — the
 /// `clippy::disallowed_methods` lint that gates direct `tokio_postgres`
 /// use against adopters does not apply here, so the allow is local
 /// rather than global.
 #[allow(clippy::disallowed_methods)]
 async fn spawn_listener(pool: &DjogiPool) -> Result<PgListener, NotifyError> {
-    let url = pool.url.as_deref().ok_or_else(|| {
-        NotifyError::ListenerStartFailed(
-            "DjogiPool::url is None — pool was constructed via internal substrate \
-             without a URL, so the NOTIFY listener cannot spawn a dedicated \
-             connection. Use `DjogiPool::builder(url).build()` for adopter-facing \
-             pools."
-                .to_string(),
-        )
-    })?;
-    let (client, mut connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+    let wait_timeout = pool.inner.timeouts().wait.unwrap_or_default();
+    let (client, mut connection) = crate::pg::pool::connect_unpooled(&pool.url, wait_timeout)
         .await
-        .map_err(|e| NotifyError::ListenerStartFailed(listener_failure("connect", &e)))?;
+        .map_err(|e| NotifyError::ListenerStartFailed(format!("connect: {e}")))?;
 
     let senders: Arc<Mutex<HashMap<String, broadcast::Sender<RawEvent>>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -578,6 +570,10 @@ fn parse_raw(payload: &str) -> Result<RawEvent, serde_json::Error> {
 /// publisher hook for `M::table_name()`. First call against a pool
 /// spawns the listener task; later calls reuse it. Subscribers against
 /// the same model + pool share one broadcast channel.
+/// # Connections
+/// The listener keeps one connection open for each pool, outside the pool and
+/// its `max_size`. Count it in the pool's connection headroom. Opening it waits
+/// up to the pool's wait timeout.
 /// # Channel naming
 /// `format!("djogi_{}", M::table_name())` — publisher and subscriber
 /// derive the same name, no runtime coordination needed.

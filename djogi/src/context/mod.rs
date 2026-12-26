@@ -207,7 +207,7 @@ impl DjogiContext {
     /// Create a context backed by a `DjogiPool`.
     /// # Example
     /// ```ignore
-    /// let pool = DjogiPool::connect(url).await?;
+    /// let pool = DjogiPool::from_database_config(&config.database).await?;
     /// let mut ctx = DjogiContext::from_pool(pool);
     /// let user = User::create(&mut ctx, user).await?;
     /// ```

@@ -8,86 +8,24 @@
 //   on the per-checkout reuse path.
 // - `max_size(N)` actually saturates at N: an `(N+1)`-th concurrent
 //   checkout times out via the configured wait deadline and surfaces
-//   `DjogiError::PoolTimeout { phase: "wait" }`.
+//   `DjogiError::PoolTimeout { phase: "wait", .. }`.
 // - `with_client` returns the connection to the pool on `Ok`, detaches
 //   on `Err`, and detaches on panic — proven by checking the deadpool
 //   `Status::size` counter before and after each scenario.
-// - `from_database_config` walks env > `[database].max_connections` >
-//   builder default and the chosen size lands as the pool's `max_size`.
 //
-// The unit-test layer in `djogi/src/pg/pool.rs` covers builder
-// type-system shape, `PoolTimeout` classification, `max_size(0)`
-// rejection, and the env-resolution chain — none of which need a live
-// Postgres. This file owns the rest.
+// The unit tests in `djogi/src/pg/pool.rs` cover `PoolTimeout`
+// classification, and `tests/integration/pool_settings.rs` covers where a
+// pool's settings come from.
 
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use djogi::pg::pool::{DjogiPool, ENV_DATABASE_MAX_CONNECTIONS};
+use djogi::pg::pool::DjogiPool;
 use djogi::{DjogiContext, DjogiError};
 use futures::FutureExt;
 use djogi::testing::{TestDbCleanup, setup_test_db, teardown_test_db};
-use tokio::sync::{Mutex, MutexGuard, oneshot};
-
-/// Process-global async lock for tests that mutate the
-/// `DJOGI_DATABASE_MAX_CONNECTIONS` env var.
-///
-/// `cargo test --tests` runs integration tests in this binary
-/// concurrently by default. The env-driven tests below would race each
-/// other (one test's mutation observed by the other, or one test's
-/// cleanup observed before the other reads) without serialization. We
-/// use `tokio::sync::Mutex` (not `std::sync::Mutex`)
-/// because the test body holds the guard across `.await` points —
-/// `std::sync::MutexGuard` is `!Send` and clippy rightly rejects
-/// holding it across an await.
-///
-/// The guard does not need to wrap any state — its sole job is to
-/// serialize entry. Each test pairs the lock with [`EnvGuard`] which
-/// restores the prior env value on drop, so a panic mid-test cannot
-/// poison the rest of the process.
-async fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().await
-}
-
-/// RAII guard around an env-var mutation. Records the prior value at
-/// construction; restores it (or removes the variable) on drop, even
-/// if the test panics.
-struct EnvGuard {
-    name: &'static str,
-    prior: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        // Safety: process-global mutation; the surrounding test holds
-        // `env_lock()` so no other env-mutating test runs concurrently.
-        let prior = std::env::var(name).ok();
-        unsafe { std::env::set_var(name, value) };
-        Self { name, prior }
-    }
-
-    fn unset(name: &'static str) -> Self {
-        let prior = std::env::var(name).ok();
-        unsafe { std::env::remove_var(name) };
-        Self { name, prior }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        // Safety: same as `set`/`unset` above — caller holds
-        // `env_lock()`.
-        unsafe {
-            match self.prior.take() {
-                Some(v) => std::env::set_var(self.name, v),
-                None => std::env::remove_var(self.name),
-            }
-        }
-    }
-}
+use tokio::sync::oneshot;
 
 /// Helper: provision a per-test Postgres database via the standard
 /// `#[djogi_test]` harness and return the per-test URL alongside the
@@ -141,7 +79,9 @@ async fn pool_post_connect_fires_once_per_physical_connection() {
 
     let pool = {
         let counter = counter.clone();
-        DjogiPool::builder(&url)
+        djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
             .max_size(1)
             .post_connect(move |client| {
                 let counter = counter.clone();
@@ -201,7 +141,9 @@ async fn pool_post_connect_error_aborts_checkout() {
     // hit must come from the lowering, not from the hook body.
     const HOOK_SENTINEL: &str = "djogi-pool-hook-failure-sentinel";
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .post_connect(|_client| {
             Box::pin(async { Err(DjogiError::Validation(HOOK_SENTINEL.into())) })
@@ -257,9 +199,8 @@ async fn pool_post_connect_error_aborts_checkout() {
 async fn pool_max_size_saturation_surfaces_pool_timeout() {
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = DjogiPool::builder(&url, Duration::from_millis(150), 5)
         .max_size(2)
-        .timeout(Duration::from_millis(150))
         .build()
         .await
         .expect("pool builds");
@@ -344,7 +285,9 @@ async fn pool_max_size_saturation_surfaces_pool_timeout() {
 #[tokio::test]
 async fn pool_with_client_returns_connection_on_ok() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -365,7 +308,9 @@ async fn pool_with_client_returns_connection_on_ok() {
 #[tokio::test]
 async fn pool_with_client_detaches_on_err() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -409,7 +354,9 @@ async fn pool_with_client_detaches_on_err() {
 #[tokio::test]
 async fn pool_with_client_detaches_on_panic() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -450,7 +397,9 @@ async fn pool_with_client_detaches_on_panic() {
 #[tokio::test]
 async fn pool_raw_with_client_copy_from_stdin_round_trips_binary_payload() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .build()
         .await
@@ -517,84 +466,6 @@ async fn pool_raw_with_client_copy_from_stdin_round_trips_binary_payload() {
 }
 
 // ---------------------------------------------------------------------------
-// from_database_config — wiring through the resolution chain
-// ---------------------------------------------------------------------------
-
-/// `from_database_config` honours `[database].max_connections` when env
-/// is unset.
-///
-/// Serialised via [`env_lock`] so the env-var mutation cannot race with
-/// the `from_database_config_env_overrides_toml` sibling. The
-/// [`EnvGuard`] restores the prior value on drop, even if the test
-/// panics.
-#[serial_test::serial]
-#[tokio::test]
-async fn from_database_config_honours_toml_max_connections() {
-    let _lock = env_lock().await;
-    let _guard = EnvGuard::unset(ENV_DATABASE_MAX_CONNECTIONS);
-
-    let (cleanup, url) = provision_test_db().await;
-
-    let cfg = djogi::config::DatabaseConfig {
-        url: url.clone(),
-        crud_log_url: None,
-        event_log_url: None,
-        max_connections: Some(13),
-        wait_timeout_ms: None,
-        connection_headroom: None,
-        dev_mode: false,
-    };
-    let pool = DjogiPool::from_database_config(&cfg)
-        .await
-        .expect("from_database_config builds");
-
-    assert_eq!(
-        pool.status().max_size,
-        13,
-        "[database].max_connections from config must reach the pool"
-    );
-
-    teardown_test_db(cleanup).await;
-}
-
-/// `DJOGI_DATABASE_MAX_CONNECTIONS` overrides the TOML field — env wins
-/// in the resolution chain.
-///
-/// Serialised via [`env_lock`] so the env-var mutation cannot race with
-/// the `from_database_config_honours_toml_max_connections` sibling. The
-/// [`EnvGuard`] restores the prior value on drop so a panic mid-test
-/// cannot leak the override into the rest of the process.
-#[serial_test::serial]
-#[tokio::test]
-async fn from_database_config_env_overrides_toml() {
-    let _lock = env_lock().await;
-    let _guard = EnvGuard::set(ENV_DATABASE_MAX_CONNECTIONS, "21");
-
-    let (cleanup, url) = provision_test_db().await;
-
-    let cfg = djogi::config::DatabaseConfig {
-        url: url.clone(),
-        crud_log_url: None,
-        event_log_url: None,
-        max_connections: Some(13),
-        wait_timeout_ms: None,
-        connection_headroom: None,
-        dev_mode: false,
-    };
-    let pool = DjogiPool::from_database_config(&cfg)
-        .await
-        .expect("from_database_config builds");
-
-    assert_eq!(
-        pool.status().max_size,
-        21,
-        "env var must beat [database].max_connections in resolution"
-    );
-
-    teardown_test_db(cleanup).await;
-}
-
-// ---------------------------------------------------------------------------
 // Public-status accessor used by the assertions above
 // ---------------------------------------------------------------------------
 
@@ -604,7 +475,9 @@ async fn from_database_config_env_overrides_toml() {
 #[tokio::test]
 async fn pool_status_exposes_deadpool_counters() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(4)
         .build()
         .await
@@ -628,7 +501,9 @@ async fn pool_status_exposes_deadpool_counters() {
 #[tokio::test]
 async fn a_cancelled_commit_never_returns_its_connection_to_the_pool() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .build()
         .await
@@ -672,7 +547,9 @@ async fn a_cancelled_commit_never_returns_its_connection_to_the_pool() {
 #[tokio::test]
 async fn a_committed_transaction_returns_its_connection_to_the_pool() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .build()
         .await
@@ -704,7 +581,9 @@ async fn a_committed_transaction_returns_its_connection_to_the_pool() {
 #[tokio::test]
 async fn a_commit_that_fails_at_the_server_closes_its_connection() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .build()
         .await
@@ -742,7 +621,9 @@ async fn a_commit_that_fails_at_the_server_closes_its_connection() {
 #[tokio::test]
 async fn an_aborted_transaction_returns_its_rolled_back_connection_to_the_pool() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .build()
         .await
@@ -782,7 +663,9 @@ async fn an_aborted_transaction_returns_its_rolled_back_connection_to_the_pool()
 #[tokio::test]
 async fn an_aborted_atomic_scope_returns_its_rolled_back_connection_to_the_pool() {
     let (cleanup, url) = provision_test_db().await;
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .build()
         .await

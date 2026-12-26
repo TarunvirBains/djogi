@@ -188,6 +188,8 @@ fn write_minimal_djogi_toml_with_cli(
 
 [database]
 url = "{db_url}"
+wait_timeout_ms = 30000
+connection_headroom = 5
 
 [server]
 host = "127.0.0.1"
@@ -1498,7 +1500,10 @@ async fn container_apply_from_prebuilt_binary(mut ctx: djogi::DjogiContext) {
     // Apply with no cargo, no source — just binary + config + artifacts + DB.
     // Apply is descriptor-free here, but still identity-bearing; on a fresh
     // test database we use single-node-dev provisioning.
+    // The pool settings come from the file alone.
     let apply_out = Command::new(&bin)
+        .env_remove("DJOGI_DATABASE_WAIT_TIMEOUT_MS")
+        .env_remove("DJOGI_DATABASE_CONNECTION_HEADROOM")
         .args(["migrations", "apply", "--single-node-dev"])
         .current_dir(&runtime_dir)
         .env("PATH", &empty_path)

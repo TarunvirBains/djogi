@@ -55,7 +55,7 @@ use crate::__bypass::RawAccessExt as _;
 use crate::config::DjogiConfig;
 use crate::context::DjogiContext;
 use crate::error::DjogiError;
-use crate::pg::pool::DjogiPool;
+use crate::pg::pool::{DjogiPool, PoolSettings};
 
 /// SQL DDL for the `djogi_ddl_audit` table. Public so tests and any
 /// future `init`-style command can replay it without going through
@@ -301,31 +301,18 @@ pub fn resolve_audit_url(config: &DjogiConfig) -> Result<String, AuditUrlError> 
     Ok(derived)
 }
 
-/// Build a `deadpool_postgres::Pool` against the audit DB URL.
-/// Returns the raw deadpool handle so it can be plumbed directly into
-/// [`super::runner::RunnerCtx::audit_pool`] /
-/// [`super::reset::ResetRequest::audit_pool`]. Audit pools deliberately
-/// use the raw deadpool type rather than [`DjogiPool`] — see the doc
-/// comment on [`super::runner::RunnerCtx::audit_pool`] for the
-/// rationale (audit-side concerns do not need `DjogiPool`'s wider
-/// invariants such as post-connect callbacks or status reporting).
-/// # Why a shared helper
-/// Both the verify CLI and the `db reset` orchestrator need to
-/// construct an audit pool from a resolved URL. Hosting the helper
-/// here keeps the inner-pool extraction (which goes through
-/// [`DjogiPool`]'s `pub(crate)` field) in one place inside the djogi
-/// crate, so adopters never see the raw `inner` accessor and djogi-cli
-/// does not need a private downcast.
-pub async fn build_audit_pool(url: &str) -> Result<deadpool_postgres::Pool, DjogiError> {
-    let djogi_pool = DjogiPool::connect(url).await?;
-    // `inner` is `pub(crate)` on `DjogiPool`; this helper lives inside
-    // the djogi crate so the access is legitimate. The raw deadpool
-    // handle is what `RunnerCtx::audit_pool` and
-    // `ResetRequest::audit_pool` both consume; passing through
-    // `DjogiPool` first ensures the same connect path the rest of the
-    // framework uses (default `max_size`, no post-connect hook) — no
-    // bespoke audit-pool tuning lives here.
-    Ok(djogi_pool.inner)
+/// Build the pool for the audit database, for
+/// [`super::runner::RunnerCtx::audit_pool`] and
+/// [`super::reset::ResetRequest::audit_pool`].
+///
+/// It uses the configured pool settings and counts against the connection
+/// budget of its database like every other pool, for as long as a clone of it
+/// is alive.
+///
+/// # Errors
+/// As [`DjogiPoolBuilder::build`](crate::pg::pool::DjogiPoolBuilder::build).
+pub async fn build_audit_pool(url: &str, settings: PoolSettings) -> Result<DjogiPool, DjogiError> {
+    settings.builder(url).build().await
 }
 
 #[cfg(test)]
@@ -695,25 +682,19 @@ mod tests {
 
     #[tokio::test]
     async fn build_audit_pool_malformed_url_surfaces_error() {
-        // Pool construction is lazy on connectivity (the deadpool
-        // builder only validates URL syntax + builds the config; no
-        // socket is opened until the first checkout). To exercise the
-        // synchronous failure path we feed a URL the underlying
-        // tokio_postgres `Config` parser rejects outright. The helper
-        // must surface a typed `DjogiError` rather than panicking or
-        // returning an `Ok(pool)` whose first use would be confusing.
-        // The runtime-failure path (URL parses, connection refused at
-        // first checkout) is covered end-to-end by
-        // `apply_plan_audit_failure_does_not_roll_back_app_db`
-        // that path holds the audit-side best-effort contract: the
-        // runner logs + skips, the app-side DDL stays committed.
-        let res = build_audit_pool("not a postgres url").await;
+        // The URL does not parse, so this fails without connecting. An audit
+        // database that is lost after the pool was built is covered by
+        // `apply_plan_audit_failure_does_not_roll_back_app_db`: the runner logs
+        // and skips, and the app-side DDL stays committed.
+        let settings = PoolSettings {
+            wait_timeout: std::time::Duration::from_secs(1),
+            connection_headroom: 2,
+            max_size: 1,
+        };
+        let res = build_audit_pool("not a postgres url", settings).await;
         match res {
             Err(_) => {} // any DjogiError variant is acceptable here
-            Ok(_) => panic!(
-                "expected build_audit_pool to fail against a malformed URL — \
-                 build() validates the tokio_postgres Config synchronously"
-            ),
+            Ok(_) => panic!("expected build_audit_pool to fail against a malformed URL"),
         }
     }
 }

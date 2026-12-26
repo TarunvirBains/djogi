@@ -59,6 +59,7 @@ use crate::__bypass::guarded_batch_execute;
 use crate::config::{MigrateConfig, PolicyConfig};
 use crate::context::{DjogiContext, PinnedCtx};
 use crate::error::{DbError, DjogiError};
+use crate::pg::pool::DjogiPool;
 use crate::types::HeerId;
 
 use super::guard::WorkspaceGuard;
@@ -1130,15 +1131,7 @@ pub struct RunnerCtx {
     ///   Tests that build `RunnerCtx` literals typically leave this
     ///   `None` — the dedicated audit-row coverage runs in
     ///   the internal reset tests.
-    ///   **Why `deadpool_postgres::Pool` and not `DjogiPool`:** the
-    ///   audit pool is not user-facing — adopters never see it, and
-    ///   the runner constructs the audit-side `DjogiContext` itself
-    ///   via `DjogiPool { inner: pool.clone() }` at the call site.
-    ///   Holding the raw pool here keeps the dependency on
-    ///   `DjogiPool`'s wider invariants (post-connect callbacks,
-    ///   status reporting) out of `RunnerCtx`'s shape — those are
-    ///   app-side concerns that do not apply to the audit DB.
-    pub audit_pool: Option<deadpool_postgres::Pool>,
+    pub audit_pool: Option<DjogiPool>,
     /// Runner identity mode for this invocation. Controls whether
     /// and how node identity is bound on the pinned migration
     /// connection before non-Phase-0 run-id generation, user SQL,
@@ -1907,23 +1900,8 @@ async fn record_ddl_audit_for_plan(
         None => None,
     };
 
-    // Construct an audit-side DjogiContext. `DjogiPool` wraps the
-    // raw deadpool pool; `inner` is `pub(crate)`, so this lives in
-    // the same crate as `pg::pool`. We clone the pool handle (an
-    // `Arc` bump under the hood — zero cost) so the runner does not
-    // disturb the caller's ownership of `runner_ctx.audit_pool`.
-    let audit_djogi_pool = crate::pg::pool::DjogiPool {
-        inner: audit_pool.clone(),
-        // Audit pools don't surface a URL — internal substrate only,
-        // never reaches the NOTIFY subscriber path. See `DjogiPool::url`
-        // doc for the contract.
-        url: None,
-        // Fresh per-process id every time the runner constructs an
-        // audit-side `DjogiPool`, so this transient handle never
-        // collides with any other pool's NOTIFY-registry slot.
-        pool_id: crate::pg::pool::next_pool_id(),
-    };
-    let mut audit_ctx = DjogiContext::from_pool(audit_djogi_pool);
+    // The clone shares the pool, so the caller keeps its own handle.
+    let mut audit_ctx = DjogiContext::from_pool(audit_pool.clone());
 
     // Bootstrap the audit table — `CREATE TABLE IF NOT EXISTS` is
     // idempotent so calling on every apply is cheap. Doing it here
@@ -5310,7 +5288,7 @@ mod tests {
 
     fn runner_ctx_for_audit_with_snapshot_path(
         plan: &MigrationPlan,
-        audit_pool: Option<deadpool_postgres::Pool>,
+        audit_pool: Option<crate::pg::pool::DjogiPool>,
         snapshot_path: Option<PathBuf>,
     ) -> RunnerCtx {
         RunnerCtx {
@@ -5448,12 +5426,7 @@ mod tests {
     }
 
     async fn unreachable_pool_context() -> DjogiContext {
-        let pool = crate::pg::pool::DjogiPool::builder("postgres://localhost:1/djogi_unreachable")
-            .timeout(Duration::from_millis(1))
-            .build()
-            .await
-            .expect("construct lazy unreachable pool");
-        DjogiContext::from_pool(pool)
+        DjogiContext::from_pool(crate::pg::pool::unreachable_pool().await)
     }
 
     fn generated_stale_phase_zero_plan() -> MigrationPlan {
@@ -6646,8 +6619,7 @@ mod tests {
         let plan = audit_plan();
         let audit_pool = ctx
             .share_pool()
-            .expect("djogi_test context should be pool-backed")
-            .inner;
+            .expect("djogi_test context should be pool-backed");
         let snapshot_path = unique_temp_path("audit-happy-path", "json");
         let cleanup_path = snapshot_path.clone();
         let runner_ctx =
@@ -6813,8 +6785,7 @@ mod tests {
         let plan = single_table_plan("audit_snapshot_none_applies");
         let audit_pool = ctx
             .share_pool()
-            .expect("djogi_test context should be pool-backed")
-            .inner;
+            .expect("djogi_test context should be pool-backed");
         // Build the runner ctx with audit_pool=Some BUT snapshot=None
         // this is the production `db reset` replay shape that the
         // pre-fix code path could not service.
@@ -6888,15 +6859,7 @@ mod tests {
         let plan = single_table_plan("audit_failure_survives");
         let snapshot_path = unique_temp_path("audit-failure-survives", "json");
         let cleanup_path = snapshot_path.clone();
-        let audit_pool = crate::pg::pool::DjogiPool::builder(
-            "postgres://djogi:djogi@127.0.0.1:1/djogi_unreachable",
-        )
-        .max_size(1)
-        .timeout(Duration::from_millis(50))
-        .build()
-        .await
-        .expect("build unreachable audit pool")
-        .inner;
+        let audit_pool = crate::pg::pool::unreachable_pool().await;
         let runner_ctx =
             runner_ctx_for_audit_with_snapshot_path(&plan, Some(audit_pool), Some(snapshot_path));
         let guard = acquire_test_workspace_guard();

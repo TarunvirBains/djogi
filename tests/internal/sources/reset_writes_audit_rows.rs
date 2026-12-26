@@ -16,7 +16,7 @@
 //   dispatch.
 //
 // Post-fix:
-// - `ResetRequest` carries an `audit_pool: Option<deadpool_postgres::Pool>`.
+// - `ResetRequest` carries an `audit_pool: Option<DjogiPool>`.
 // - `replay_one_migration` threads it through to `RunnerCtx::audit_pool`.
 // - The CLI's `run_reset` builds the pool best-effort via the new
 //   shared `djogi::migrate::resolve_audit_url` + `build_audit_pool`
@@ -263,7 +263,8 @@ async fn db_reset_with_audit_pool_writes_djogi_ddl_audit_rows() {
     //    Pre-fix this pool would have been ignored even if the caller
     //    constructed it, because `replay_one_migration` hard-coded
     //    `audit_pool: None`.
-    let audit_pool = build_audit_pool(&virgin_url)
+    let pool_settings = djogi::testing::pool_settings().expect("pool settings");
+    let audit_pool = build_audit_pool(&virgin_url, pool_settings)
         .await
         .expect("build audit pool against the virgin DB");
 
@@ -279,6 +280,7 @@ async fn db_reset_with_audit_pool_writes_djogi_ddl_audit_rows() {
         allow_checksum_drift_reset: false,
         migrate_config: MigrateConfig::default(),
         audit_pool: Some(audit_pool),
+pool_settings,
         runner_identity: Some(RunnerIdentity::SingleNodeDev),
     };
     let reset_report = reset_app_database(req)
@@ -391,6 +393,7 @@ async fn db_reset_without_audit_pool_leaves_audit_table_absent() {
         allow_checksum_drift_reset: false,
         migrate_config: MigrateConfig::default(),
         audit_pool: None,
+pool_settings: djogi::testing::pool_settings().expect("pool settings"),
         runner_identity: Some(RunnerIdentity::SingleNodeDev),
     };
     let _reset_report = reset_app_database(req)

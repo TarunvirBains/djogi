@@ -913,21 +913,23 @@ pub enum DjogiError {
         alias: String,
     },
 
-    /// A pool checkout exceeded its configured wait / create / recycle
-    /// timeout. Pairs with
-    /// [`DjogiPoolBuilder::timeout`](crate::pg::pool::DjogiPoolBuilder::timeout)
-    /// so callers can branch on saturation explicitly without inspecting
-    /// the underlying `deadpool_postgres::PoolError`.
-    /// `phase` distinguishes the deadpool timeout type:
+    /// The wait timeout passed to
+    /// [`DjogiPool::builder`](crate::pg::pool::DjogiPool::builder) ran out, so
+    /// callers can branch on saturation explicitly without inspecting the
+    /// underlying `deadpool_postgres::PoolError`.
+    /// `phase` says what was waited for:
     /// - `"wait"` — the pool is at `max_size` and no slot freed within the
     ///   configured wait window. Tune `max_size` upward or stop holding
     ///   connections across awaits unrelated to the database.
-    /// - `"create"` — `Manager::create` (opening a fresh socket) timed out.
-    ///   Network or DB-side problem, not pool sizing.
+    /// - `"create"` — opening a connection timed out. Network or DB-side
+    ///   problem, not pool sizing.
+    /// - `"post_connect"` — the
+    ///   [`post_connect`](crate::pg::pool::DjogiPoolBuilder::post_connect) hook
+    ///   did not finish.
     /// - `"recycle"` — recycling an existing object on the checkout path
     ///   timed out. Same root cause as `"create"` for `Verified`/`Clean`
     ///   recycling methods that issue queries.
-    ///   All three are saturation / slow-recovery signals: the right
+    ///   All of them are saturation / slow-recovery signals: the right
     ///   response is to back off and retry, not to fail the operation
     ///   permanently. [`DjogiError::is_transient`] returns `true` for
     ///   `PoolTimeout` so generic retry helpers that branch on
@@ -945,14 +947,17 @@ pub enum DjogiError {
     ///   still match on `PoolTimeout` explicitly, and the backoff policy
     ///   can include/exclude `PoolTimeout` retries via
     ///   `with_retryable_error_classes(...)`.
-    #[error("pool timeout ({phase})")]
+    #[error("pool timeout ({phase}) after {waited:?}: {}", pool_timeout_cause(phase, last_failure.as_deref()))]
     #[non_exhaustive]
     PoolTimeout {
-        /// Which deadpool timeout fired — `"wait"`, `"create"`, or
-        /// `"recycle"`. A `&'static str` because the set of phases is
-        /// closed and tracking the exact variant lets callers match on it
-        /// in tracing without depending on deadpool's enum.
+        /// What was waited for, as listed above. A `&'static str` lets callers
+        /// match on it without depending on deadpool's enum.
         phase: &'static str,
+        /// The wait timeout that ran out.
+        waited: std::time::Duration,
+        /// Why the last attempt to reach the server failed. `None` when no
+        /// attempt was answered, and for a checkout, which makes only one.
+        last_failure: Option<String>,
     },
 
     /// `DjogiContext::set_role` was invoked on a pool-backed context
@@ -1889,6 +1894,16 @@ impl std::fmt::Display for ErrorDiagnostic<'_> {
 }
 
 impl DjogiError {
+    /// The error of a checkout from a pool whose connections are all in use.
+    #[cfg(test)]
+    pub(crate) fn wait_timed_out() -> Self {
+        DjogiError::PoolTimeout {
+            phase: "wait",
+            waited: std::time::Duration::from_secs(1),
+            last_failure: None,
+        }
+    }
+
     /// The variant and SQLSTATE of this error, for value-free diagnostics.
     pub(crate) fn diagnostic(&self) -> ErrorDiagnostic<'_> {
         let sqlstate = match self {
@@ -1979,6 +1994,16 @@ pub(crate) fn is_lock_error(e: &DbError) -> bool {
                 || code == &SqlState::LOCK_NOT_AVAILABLE
         })
         .unwrap_or(false)
+}
+
+/// What a [`DjogiError::PoolTimeout`] says about its cause.
+fn pool_timeout_cause(phase: &str, last_failure: Option<&str>) -> String {
+    match (last_failure, phase) {
+        (Some(failure), _) => format!("last failure: {failure}"),
+        (None, "wait") => "every connection was in use".to_owned(),
+        (None, "post_connect") => "the post_connect hook did not finish".to_owned(),
+        (None, _) => "no answer".to_owned(),
+    }
 }
 
 /// Lower a `tokio_postgres::Error` into either `DjogiError::LockConflict`
@@ -2228,6 +2253,30 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_timeout_names_the_wait_and_the_cause() {
+        let text = |phase, last_failure: Option<&str>| {
+            DjogiError::PoolTimeout {
+                phase,
+                waited: std::time::Duration::from_millis(1500),
+                last_failure: last_failure.map(str::to_owned),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            text("limits", Some("refused")),
+            "pool timeout (limits) after 1.5s: last failure: refused"
+        );
+        assert_eq!(
+            text("limits", None),
+            "pool timeout (limits) after 1.5s: no answer"
+        );
+        assert_eq!(
+            text("wait", None),
+            "pool timeout (wait) after 1.5s: every connection was in use"
+        );
+    }
+
+    #[test]
     fn not_found_displays_table_name() {
         let err = DjogiError::not_found("posts");
         let msg = format!("{err}");
@@ -2417,11 +2466,11 @@ mod tests {
             "PresentationStartup display must include the usage context: {presentation_startup_msg}"
         );
         assert!(
-            DjogiError::PoolTimeout { phase: "wait" }.is_transient(),
+            DjogiError::wait_timed_out().is_transient(),
             "PoolTimeout must be transient — saturation is a retry-with-backoff condition"
         );
         assert!(
-            !DjogiError::PoolTimeout { phase: "wait" }.is_terminal(),
+            !DjogiError::wait_timed_out().is_terminal(),
             "PoolTimeout must NOT be terminal — generic retry helpers must not dead-letter it"
         );
         assert!(

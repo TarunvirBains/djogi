@@ -959,11 +959,7 @@ mod tests {
     async fn untenanted_arm_intent_is_none_despite_stale_applied_tenant() {
         use crate::auth::AuthContext;
 
-        let pool = crate::pg::pool::DjogiPool::builder("postgres://localhost/_djogi_unreachable")
-            .max_size(1)
-            .build()
-            .await
-            .expect("pool build should not connect until checkout");
+        let pool = crate::pg::pool::unreachable_pool().await;
         let mut ctx = crate::context::DjogiContext::from_pool(pool);
 
         ctx.set_auth(AuthContext::new(crate::HeerId::from_i64(1).unwrap()).with_tenant("org_a"));
@@ -982,11 +978,7 @@ mod tests {
     async fn tenant_keyed_arm_intent_is_auth_tenant_not_stale_applied() {
         use crate::auth::AuthContext;
 
-        let pool = crate::pg::pool::DjogiPool::builder("postgres://localhost/_djogi_unreachable")
-            .max_size(1)
-            .build()
-            .await
-            .expect("pool build should not connect until checkout");
+        let pool = crate::pg::pool::unreachable_pool().await;
         let mut ctx = crate::context::DjogiContext::from_pool(pool);
         ctx.set_auth(AuthContext::new(crate::HeerId::from_i64(1).unwrap()).with_tenant("org_a"));
         ctx.applied_tenant_id = Some("org_stale".to_string());

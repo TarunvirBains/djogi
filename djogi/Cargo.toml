@@ -1432,6 +1432,11 @@ path = "../tests/integration/field_wrapper_shapes.rs"
 harness = true
 
 [[test]]
+name = "pool_limits_live"
+path = "../tests/internal/pool_limits_live.rs"
+harness = true
+
+[[test]]
 name = "pool_settings"
 path = "../tests/integration/pool_settings.rs"
 harness = true

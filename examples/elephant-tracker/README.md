@@ -143,6 +143,11 @@ docker run --rm -d --name elephant-pg \
 #    run — prior row data is lost). Creates .djogi-migrations-lock in cwd
 #    while running; the file is gitignored.
 export DATABASE_URL=postgres://djogi:djogi@localhost:5432/djogi_test
+# The `djogi` commands need a wait timeout and a connection headroom. The
+# example reads them from its Djogi.toml; a command run from another directory
+# does not find that file, so export them too.
+export DJOGI_DATABASE_WAIT_TIMEOUT_MS=5000
+export DJOGI_DATABASE_CONNECTION_HEADROOM=5
 cargo djogi migrations compose --name init
 cargo djogi migrations apply
 

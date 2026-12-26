@@ -975,7 +975,7 @@ async fn run_status(workspace: &Path) -> i32 {
         }
     };
 
-    let mut ctx = match connect_and_check(&config.database.url).await {
+    let mut ctx = match connect_and_check(&config.database.url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations status", &e);
@@ -1051,8 +1051,12 @@ enum ContextOutcome {
 /// the outcome onto the documented exit-code matrix. Connects via the
 /// public `DjogiPool::connect` entry point, then hands the pool to the
 /// public `DjogiContext::from_pool` API once the version check passes.
-async fn connect_and_check(url: &str) -> ContextOutcome {
-    let pool = match djogi::pg::pool::DjogiPool::connect(url).await {
+async fn connect_and_check(url: &str, config: &djogi::config::DatabaseConfig) -> ContextOutcome {
+    let settings = match djogi::pg::pool::PoolSettings::from_env_or_config(config) {
+        Ok(settings) => settings,
+        Err(e) => return ContextOutcome::RuntimeError(e.to_string()),
+    };
+    let pool = match crate::pool::open(url, settings).await {
         Ok(p) => p,
         Err(e) => return ContextOutcome::RuntimeError(e.to_string()),
     };
@@ -1254,7 +1258,7 @@ async fn run_apply(
     };
     let mut contexts = std::collections::BTreeMap::<String, djogi::context::DjogiContext>::new();
     for (database, url) in &target_urls {
-        match connect_and_check(url).await {
+        match connect_and_check(url, &config.database).await {
             ContextOutcome::Ready(ctx) => {
                 contexts.insert(database.clone(), ctx);
             }
@@ -1891,7 +1895,7 @@ async fn apply_one_pending(
     pending_file: &DiscoveredPendingPlan,
     config: &djogi::config::DjogiConfig,
     guard: &djogi::migrate::WorkspaceGuard,
-    audit_pool: Option<&deadpool_postgres::Pool>,
+    audit_pool: Option<&djogi::pg::pool::DjogiPool>,
     mode: &FakeMode,
     runner_identity: Option<djogi::migrate::RunnerIdentity>,
 ) -> ApplyResult {
@@ -2229,7 +2233,7 @@ async fn run_attune(
         return attune_error_exit_code(&e);
     }
 
-    let mut ctx = match connect_and_check(&config.database.url).await {
+    let mut ctx = match connect_and_check(&config.database.url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations attune", &e);
@@ -2502,7 +2506,7 @@ async fn run_verify(provider: &dyn DescriptorProvider, workspace: &Path, strict:
         // server-global refusal — there is no point continuing to other
         // buckets, so we return 2 immediately.
         if !contexts.contains_key(&bucket.database) {
-            match connect_and_check(&url).await {
+            match connect_and_check(&url, &config.database).await {
                 ContextOutcome::Ready(ctx) => {
                     contexts.insert(bucket.database.clone(), ctx);
                 }
@@ -3022,7 +3026,7 @@ async fn run_rollback(
         }
     };
 
-    let mut ctx = match connect_and_check(&url).await {
+    let mut ctx = match connect_and_check(&url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations rollback", &e);
@@ -3710,7 +3714,7 @@ async fn run_repair_checksum_drift(
         }
     };
 
-    let mut ctx = match connect_and_check(&url).await {
+    let mut ctx = match connect_and_check(&url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations repair checksum-drift", &e);
@@ -3858,7 +3862,7 @@ async fn run_repair_partial_apply(
         }
     };
 
-    let mut ctx = match connect_and_check(&url).await {
+    let mut ctx = match connect_and_check(&url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations repair partial-apply", &e);
@@ -3987,7 +3991,7 @@ async fn run_repair_resume_partial(
         }
     };
 
-    let mut ctx = match connect_and_check(&url).await {
+    let mut ctx = match connect_and_check(&url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations repair resume-partial", &e);
@@ -4183,7 +4187,7 @@ async fn run_repair_snapshot_rebuild(
         }
     };
 
-    let mut ctx = match connect_and_check(&url).await {
+    let mut ctx = match connect_and_check(&url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations repair snapshot-rebuild", &e);
@@ -4368,7 +4372,7 @@ async fn run_baseline(
         }
     };
 
-    let mut ctx = match connect_and_check(&url).await {
+    let mut ctx = match connect_and_check(&url, &config.database).await {
         ContextOutcome::Ready(ctx) => ctx,
         ContextOutcome::UnsupportedVersion(e) => {
             crate::print_support_boundary_error("migrations baseline", &e);
@@ -4449,14 +4453,24 @@ mod tests {
 
     struct DatabaseUrlEnvGuard {
         _lock: std::sync::MutexGuard<'static, ()>,
-        prior: Option<String>,
+        prior: Vec<(&'static str, Option<String>)>,
     }
 
     impl DatabaseUrlEnvGuard {
+        /// Every variable that wins over the `[database]` section.
+        const VARIABLES: [&'static str; 4] = [
+            "DATABASE_URL",
+            djogi::pg::pool::ENV_DATABASE_WAIT_TIMEOUT_MS,
+            djogi::pg::pool::ENV_DATABASE_CONNECTION_HEADROOM,
+            djogi::pg::pool::ENV_DATABASE_MAX_CONNECTIONS,
+        ];
+
         fn new() -> Self {
             Self {
                 _lock: crate::test_env_lock(),
-                prior: std::env::var("DATABASE_URL").ok(),
+                prior: Self::VARIABLES
+                    .map(|name| (name, std::env::var(name).ok()))
+                    .to_vec(),
             }
         }
 
@@ -4465,15 +4479,19 @@ mod tests {
         }
 
         fn remove(&self) {
-            unsafe { std::env::remove_var("DATABASE_URL") };
+            for name in Self::VARIABLES {
+                unsafe { std::env::remove_var(name) };
+            }
         }
     }
 
     impl Drop for DatabaseUrlEnvGuard {
         fn drop(&mut self) {
-            match &self.prior {
-                Some(value) => unsafe { std::env::set_var("DATABASE_URL", value) },
-                None => unsafe { std::env::remove_var("DATABASE_URL") },
+            for (name, value) in &self.prior {
+                match value {
+                    Some(value) => unsafe { std::env::set_var(name, value) },
+                    None => unsafe { std::env::remove_var(name) },
+                }
             }
         }
     }
@@ -4527,7 +4545,8 @@ mod tests {
 
     fn write_unreachable_config(work: &std::path::Path) {
         let toml = "[database]\nurl = \"postgres://localhost:1/djogi_unreachable\"\n\
-                    max_connections = 1\ndev_mode = false\n\
+                    max_connections = 1\nwait_timeout_ms = 200\n\
+                    connection_headroom = 2\ndev_mode = false\n\
                     [server]\nhost = \"127.0.0.1\"\nport = 1234\n";
         safe_write_workspace_file(work, "Djogi.toml", toml);
     }
@@ -4598,7 +4617,7 @@ mod tests {
     #[test]
     fn database_url_env_guard_restores_prior_value() {
         let env_guard = DatabaseUrlEnvGuard::new();
-        let expected = env_guard.prior.clone();
+        let expected = env_guard.prior[0].1.clone();
         let next = if expected.as_deref() == Some("postgres://from-env/test") {
             "postgres://temporary/test"
         } else {

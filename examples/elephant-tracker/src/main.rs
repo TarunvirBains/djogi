@@ -151,7 +151,12 @@ async fn main() -> Result<()> {
     // startup; if `HEER_NODE_ID` names an unregistered node,
     // HeeRanjID's Postgres functions surface the error when ids are
     // minted.
-    let pool = djogi::pg::pool::DjogiPool::builder(&database_url)
+    // The wait timeout and the connection headroom come from `[database]` in
+    // Djogi.toml, or from the environment.
+    let config =
+        djogi::DjogiConfig::load_from_workspace(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))?;
+    let pool = djogi::pg::pool::PoolSettings::from_env_or_config(&config.database)?
+        .builder(&database_url)
         .post_connect({
             let heer_node_id = heer_node_id.clone();
             move |client| {
@@ -172,8 +177,8 @@ async fn main() -> Result<()> {
         .build()
         .await
         .context("failed to construct DjogiPool")?;
-    // Building a pool opens no connection, so ask the server for its version
-    // before the first query.
+    // Building a pool does not check the server's version, so do it before the
+    // first query.
     djogi::pg::preflight::check_postgres_version(&pool).await?;
     let mut ctx = djogi::DjogiContext::from_pool(pool);
 

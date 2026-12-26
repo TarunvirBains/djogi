@@ -19,7 +19,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use djogi::DjogiError;
-use djogi::pg::pool::DjogiPool;
 use djogi::testing::{TestDbCleanup, setup_test_db, teardown_test_db};
 use djogi::transaction::atomic;
 use tokio::sync::{Mutex, MutexGuard};
@@ -57,7 +56,9 @@ async fn pool_raw_execute_returns_connection_on_ok() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -93,7 +94,9 @@ async fn pool_raw_execute_detaches_on_err() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -142,7 +145,9 @@ async fn pool_raw_execute_detaches_on_cancellation() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -210,7 +215,9 @@ async fn pool_raw_scalar_detaches_on_post_query_decode_err() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -248,7 +255,9 @@ async fn pool_raw_execute_still_allows_session_scoped_set() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -269,7 +278,9 @@ async fn transaction_raw_execute_rejects_plain_set_after_comments() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -308,7 +319,9 @@ async fn transaction_raw_execute_allows_transaction_scoped_set_forms() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -352,7 +365,9 @@ async fn transaction_raw_ddl_rejects_session_statement_after_dollar_quoted_body(
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -399,7 +414,9 @@ async fn transaction_raw_ddl_allows_safe_batch_with_dollar_quoted_body() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -443,7 +460,9 @@ async fn transaction_raw_execute_refuses_commit_after_leading_comments() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -481,7 +500,9 @@ async fn transaction_raw_execute_refuses_start_tx_end_abort_aliases() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -522,7 +543,9 @@ async fn transaction_raw_execute_refuses_savepoint_without_poisoning() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -567,7 +590,9 @@ async fn transaction_raw_execute_returns_poison_before_transaction_control_refus
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -624,7 +649,9 @@ async fn transaction_raw_ddl_refuses_commit_after_dollar_quoted_body() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await
@@ -668,7 +695,9 @@ async fn pool_raw_ddl_still_allows_manual_transaction_control() {
     let _lock = test_lock().await;
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(2)
         .build()
         .await

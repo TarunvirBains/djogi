@@ -10,13 +10,15 @@ use std::time::Duration;
 use djogi::DjogiError;
 use djogi::config::DatabaseConfig;
 use djogi::pg::pool::{
-    DEFAULT_MAX_SIZE, ENV_DATABASE_CONNECTION_HEADROOM, ENV_DATABASE_MAX_CONNECTIONS,
+    DEFAULT_MAX_SIZE, DjogiPool, ENV_DATABASE_CONNECTION_HEADROOM, ENV_DATABASE_MAX_CONNECTIONS,
     ENV_DATABASE_WAIT_TIMEOUT_MS, PoolSettings,
 };
+use djogi::testing::pool_settings;
 use serial_test::serial;
 
 /// Nothing listens there.
 const NO_SERVER: &str = "postgres://nobody@127.0.0.1:1/nothing";
+const WAIT: Duration = Duration::from_millis(50);
 
 /// Sets the pool variables for one test and restores them afterwards.
 struct Environment(Vec<(&'static str, Option<String>)>);
@@ -167,4 +169,72 @@ fn unusable_values_are_refused_where_they_are_set() {
     file.max_connections = Some(0);
     let none = message(PoolSettings::from_env_or_config(&file));
     assert!(none.contains("max_connections under [database]"), "{none}");
+}
+
+#[tokio::test]
+#[serial]
+async fn the_builder_refuses_unusable_values_without_connecting() {
+    let refused = |wait, headroom, size: usize| async move {
+        let builder = DjogiPool::builder(NO_SERVER, wait, headroom).max_size(size);
+        message(builder.build().await)
+    };
+    assert!(refused(Duration::ZERO, 2, 5).await.contains("above zero"));
+    assert!(refused(Duration::MAX, 2, 5).await.contains("wait timeout"));
+    for headroom in [0, 1] {
+        let message = refused(WAIT, headroom, 5).await;
+        assert!(message.contains("keep at least 2"), "{message}");
+    }
+    assert!(refused(WAIT, 2, 0).await.contains(">= 1"));
+    assert!(refused(WAIT, 2, 262_144).await.contains("262143"));
+}
+
+#[tokio::test]
+#[serial]
+async fn connect_takes_its_size_and_policy_from_the_environment() {
+    {
+        let _environment = Environment::with(&[(ENV_DATABASE_MAX_CONNECTIONS, "3")]);
+        let pool = DjogiPool::connect(NO_SERVER, WAIT, 2).await.expect("built");
+        assert_eq!(pool.status().max_size, 3);
+
+        let pool = DjogiPool::builder(NO_SERVER, WAIT, 2).build().await;
+        let size = pool.expect("built").status().max_size;
+        assert_eq!(size, 5, "the builder ignores the environment");
+    }
+    let _environment = Environment::with(&[(ENV_DATABASE_MAX_CONNECTIONS, "0")]);
+    let message = message(DjogiPool::connect(NO_SERVER, WAIT, 2).await);
+    assert!(message.contains(ENV_DATABASE_MAX_CONNECTIONS), "{message}");
+}
+
+#[tokio::test]
+#[serial]
+async fn from_database_config_uses_every_setting() {
+    let mut file = config(Some(50), Some(2));
+    file.max_connections = Some(4);
+    let _environment = Environment::with(&[]);
+    let pool = DjogiPool::from_database_config(&file).await.expect("built");
+    assert_eq!(pool.status().max_size, 4);
+}
+
+#[allow(clippy::result_large_err)] // `Jail` returns `figment::Error`
+#[test]
+#[serial]
+fn the_test_harness_needs_the_settings() {
+    figment::Jail::expect_with(|jail| {
+        jail.create_file("Djogi.toml", "[database]\n")?;
+        let _environment = Environment::with(&[]);
+        let message = message(pool_settings());
+        assert!(message.contains("`wait_timeout_ms = 5000`"), "{message}");
+        assert!(message.contains("`connection_headroom = 5`"), "{message}");
+
+        jail.create_file(
+            "Djogi.toml",
+            "[database]\nwait_timeout_ms = 300\nconnection_headroom = 3\n\
+             max_connections = 7\n",
+        )?;
+        let settings = pool_settings().expect("from the file");
+        assert_eq!(settings.wait_timeout, Duration::from_millis(300));
+        assert_eq!(settings.connection_headroom, 3);
+        assert_eq!(settings.max_size, 7);
+        Ok(())
+    });
 }

@@ -218,6 +218,7 @@ async fn db_reset_replays_phase_zero_against_virgin_database() {
         // dedicated coverage lives in
         // `tests/internal/sources/reset_writes_audit_rows` per issue #118.
         audit_pool: None,
+pool_settings: djogi::testing::pool_settings().expect("pool settings"),
         runner_identity: Some(RunnerIdentity::SingleNodeDev),
     };
     let reset_report = reset_app_database(req)
@@ -385,6 +386,7 @@ async fn db_reset_refuses_checksum_drift_before_drop() {
         allow_checksum_drift_reset: false,
         migrate_config: MigrateConfig::default(),
         audit_pool: None,
+pool_settings: djogi::testing::pool_settings().expect("pool settings"),
         runner_identity: Some(RunnerIdentity::SingleNodeDev),
     };
     let first_reset = reset_app_database(reset_req)
@@ -444,6 +446,7 @@ async fn db_reset_refuses_checksum_drift_before_drop() {
         allow_checksum_drift_reset: false,
         migrate_config: MigrateConfig::default(),
         audit_pool: None,
+pool_settings: djogi::testing::pool_settings().expect("pool settings"),
         runner_identity: Some(RunnerIdentity::SingleNodeDev),
     })
     .await

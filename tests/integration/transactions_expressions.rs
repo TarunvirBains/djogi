@@ -235,7 +235,9 @@ where
         .expect("cleanup token must produce a per-test database URL");
     drop(setup_ctx);
 
-    let pool = djogi::pg::pool::DjogiPool::builder(&test_url)
+    let pool = djogi::testing::pool_settings()
+        .expect("pool settings")
+        .builder(&test_url)
         .max_size(1)
         .build()
         .await
@@ -273,9 +275,8 @@ where
         .expect("cleanup token must produce a per-test database URL");
     drop(setup_ctx);
 
-    let pool = djogi::pg::pool::DjogiPool::builder(&test_url)
+    let pool = djogi::pg::pool::DjogiPool::builder(&test_url, timeout, 5)
         .max_size(1)
-        .timeout(timeout)
         .build()
         .await
         .expect("single-connection pool with timeout must build");

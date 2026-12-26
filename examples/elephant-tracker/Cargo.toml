@@ -5,6 +5,8 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 description = "Runnable Djogi example: tracking African elephant herds across borders."
+# The README runs the example without `--bin`.
+default-run = "elephant-tracker"
 
 [dependencies]
 # Djogi core (no new feature flag needed): `Model::materialize_closure`,

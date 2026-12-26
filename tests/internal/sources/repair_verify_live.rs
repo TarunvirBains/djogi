@@ -4615,7 +4615,9 @@ async fn repair_checksum_drift_reports_advisory_lock_budget_exhaustion(
     let db = current_database(&mut ctx).await;
     let admin_url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let routed_url = splice_db_into_url(&admin_url, &db);
-    let holder_pool = djogi::pg::pool::DjogiPool::builder(&routed_url)
+    let holder_pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&routed_url)
         .max_size(1)
         .build()
         .await

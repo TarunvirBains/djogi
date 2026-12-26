@@ -73,12 +73,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tokio_postgres::NoTls;
-
 use crate::config::MigrateConfig;
 use crate::context::DjogiContext;
 use crate::error::{DbError, DjogiError};
-use crate::pg::pool::DjogiPool;
+use crate::pg::pool::{DjogiPool, PoolSettings, connect_unpooled};
 
 use super::common;
 use super::compose::{
@@ -113,6 +111,9 @@ pub struct ResetRequest<'a> {
     /// The operator's full `DATABASE_URL` — used for the localhost
     /// gate and for deriving the maintenance + reconnection URLs.
     pub database_url: &'a str,
+    /// The settings for the pool the reset replays with. Their wait timeout also
+    /// bounds its other connections.
+    pub pool_settings: PoolSettings,
     /// `Djogi.toml::profile` — production refuses unconditionally.
     pub profile: &'a str,
     /// `true` when the operator passed `--yes` (or the programmatic
@@ -141,13 +142,6 @@ pub struct ResetRequest<'a> {
     /// skipped — appropriate for adopters who have not yet provisioned
     /// the second DB OR for tests that only care about the app-side
     /// replay.
-    /// **Why a raw `deadpool_postgres::Pool`:** mirrors
-    /// [`super::runner::RunnerCtx::audit_pool`] so the replay
-    /// orchestrator can pass the pool through without re-wrapping.
-    /// See the doc on `RunnerCtx::audit_pool` for the rationale (the
-    /// audit pool is internal substrate; `DjogiPool`'s wider invariants
-    /// such as post-connect callbacks and status reporting are not
-    /// needed for the audit-side context the runner builds).
     /// **Construction.** Production callers build this via
     /// [`super::resolve_audit_url`] + [`super::build_audit_pool`]. The
     /// CLI's `db reset` glue degrades to `None` (with a warn log) if
@@ -156,7 +150,7 @@ pub struct ResetRequest<'a> {
     /// over a sibling-DB outage. Tests typically pass `None` unless
     /// they explicitly want to assert the per-segment audit-row
     /// behaviour.
-    pub audit_pool: Option<deadpool_postgres::Pool>,
+    pub audit_pool: Option<DjogiPool>,
     /// Runner node identity for identity-bearing replay operations.
     /// When `Some(RunnerIdentity::SingleNodeDev)`, the reset is
     /// allowed to proceed; Phase 0 replay provisions node 1 after
@@ -631,13 +625,16 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
     // empty map — which re-opened the for transient
     // failures (the empty map masquerades as "fresh DB with no
     // history" and the destructive drop / recreate runs anyway).
-    let historical_entries = match capture_historical_replay_entries(req.database_url).await {
-        Ok(entries) => entries,
-        Err(HistoricalCaptureError::LedgerMissing) => Vec::new(),
-        Err(HistoricalCaptureError::Transient(e)) => {
-            return Err(ResetError::HistoricalOrderCaptureFailed { source: e });
-        }
-    };
+    let historical_entries =
+        match capture_historical_replay_entries(req.database_url, req.pool_settings.wait_timeout)
+            .await
+        {
+            Ok(entries) => entries,
+            Err(HistoricalCaptureError::LedgerMissing) => Vec::new(),
+            Err(HistoricalCaptureError::Transient(e)) => {
+                return Err(ResetError::HistoricalOrderCaptureFailed { source: e });
+            }
+        };
     let prepared = prepare_replay(
         req.workspace_root,
         &database,
@@ -650,11 +647,14 @@ pub async fn reset_app_database(req: ResetRequest<'_>) -> Result<ResetReport, Re
     // connection. A fresh tokio_postgres client is opened just for
     // the two DDLs — the maintenance pool is intentionally NOT
     // cached because db reset is interactive / one-shot.
-    drop_and_create_database(&maintenance_url, &database).await?;
+    drop_and_create_database(&maintenance_url, &database, req.pool_settings.wait_timeout).await?;
 
     // 6. Connect to the freshly-created application DB and replay
     // every committed migration.
-    let pool = DjogiPool::connect(req.database_url)
+    let pool = req
+        .pool_settings
+        .builder(req.database_url)
+        .build()
         .await
         .map_err(|e| ResetError::AppConnectFailed { source: e })?;
     let mut ctx = DjogiContext::from_pool(pool);
@@ -739,7 +739,8 @@ struct HistoricalReplayEntry {
 async fn capture_historical_apply_order(
     database_url: &str,
 ) -> Result<BTreeMap<(BucketKey, String), usize>, HistoricalCaptureError> {
-    let entries = capture_historical_replay_entries(database_url).await?;
+    let entries =
+        capture_historical_replay_entries(database_url, std::time::Duration::from_secs(1)).await?;
     Ok(build_historical_order(&entries))
 }
 
@@ -756,8 +757,9 @@ fn build_historical_order(
 #[allow(clippy::disallowed_methods)]
 async fn capture_historical_replay_entries(
     database_url: &str,
+    wait_timeout: std::time::Duration,
 ) -> Result<Vec<HistoricalReplayEntry>, HistoricalCaptureError> {
-    let (client, conn) = tokio_postgres::connect(database_url, NoTls)
+    let (client, conn) = connect_unpooled(database_url, wait_timeout)
         .await
         .map_err(|e| {
             HistoricalCaptureError::Transient(DjogiError::Db(DbError::other(format!(
@@ -964,8 +966,12 @@ fn build_replay_plan(
 /// (the simple-query protocol — Postgres refuses to prepare DROP /
 /// CREATE DATABASE), and returns once both succeed.
 #[allow(clippy::disallowed_methods)]
-async fn drop_and_create_database(maintenance_url: &str, database: &str) -> Result<(), ResetError> {
-    let (client, conn) = tokio_postgres::connect(maintenance_url, NoTls)
+async fn drop_and_create_database(
+    maintenance_url: &str,
+    database: &str,
+    wait_timeout: std::time::Duration,
+) -> Result<(), ResetError> {
+    let (client, conn) = connect_unpooled(maintenance_url, wait_timeout)
         .await
         .map_err(|e| ResetError::MaintenanceConnectFailed {
             source: DjogiError::Db(DbError::other(format!(
@@ -1415,7 +1421,7 @@ async fn replay_one_migration(
     migration: PreparedMigration,
     migrate_config: &MigrateConfig,
     guard: &super::guard::WorkspaceGuard,
-    audit_pool: Option<&deadpool_postgres::Pool>,
+    audit_pool: Option<&DjogiPool>,
     runner_identity: Option<RunnerIdentity>,
 ) -> Result<(), ResetError> {
     let PreparedMigration {
@@ -1450,7 +1456,7 @@ async fn replay_one_migration(
         // we plumb it through to `RunnerCtx` so each replayed
         // migration writes one `djogi_ddl_audit` row per executed
         // segment, exactly as a regular `apply` would. `cloned()`
-        // bumps the underlying `Arc` (deadpool pools are Arc-shaped)
+        // bumps the underlying `Arc`
         // so the runner's per-segment context can take ownership of
         // its own handle without disturbing the orchestrator's. When
         // the caller passed `None` the runner's audit-write loop
@@ -1758,11 +1764,21 @@ mod tests {
             // behaviour — the focused audit-pool wire-up coverage
             // lives in the internal reset tests.
             audit_pool: None,
+            pool_settings: short_wait(),
             // Default to SingleNodeDev so existing tests pass the
             // identity gate. The dedicated identity gate tests
             // override this to None or Selected { id } to verify
             // the refusal paths.
             runner_identity: Some(RunnerIdentity::SingleNodeDev),
+        }
+    }
+
+    /// The server of these tests either answers at once or never.
+    fn short_wait() -> PoolSettings {
+        PoolSettings {
+            wait_timeout: std::time::Duration::from_secs(1),
+            connection_headroom: 2,
+            max_size: 1,
         }
     }
 
@@ -2066,6 +2082,7 @@ mod tests {
             maintenance_database: "'; DROP DATABASE main; --",
             migrate_config: MigrateConfig::default(),
             audit_pool: None,
+            pool_settings: short_wait(),
             runner_identity: Some(RunnerIdentity::SingleNodeDev),
         };
         match reset_app_database(bogus_maint).await {

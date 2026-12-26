@@ -40,6 +40,7 @@ use djogi::migrate::{
     DescriptorProvider, ResetError, ResetReport, ResetRequest, SeedError, SeedOutcome, SeedReport,
     generate_docs_with_provider, reset_app_database, run_seeds,
 };
+use djogi::pg::pool::PoolSettings;
 
 /// Resolve the workspace root from the `--workspace` flag. Default:
 /// the current working directory. Mirrors the helper in
@@ -199,7 +200,14 @@ async fn run_reset(
         eprintln!("djogi db reset: refused non-local maintenance database");
         return 2;
     }
-    let preflight_pool = match djogi::pg::pool::DjogiPool::connect(preflight_url).await {
+    let pool_settings = match PoolSettings::from_env_or_config(&config.database) {
+        Ok(settings) => settings,
+        Err(e) => {
+            eprintln!("djogi db reset: {e}");
+            return 1;
+        }
+    };
+    let preflight_pool = match crate::pool::open(preflight_url, pool_settings).await {
         Ok(p) => p,
         Err(e) => {
             eprintln!("djogi db reset: support boundary: connect to maintenance DB: {e}");
@@ -216,6 +224,7 @@ async fn run_reset(
     let req = ResetRequest {
         workspace_root: workspace,
         database_url: &config.database.url,
+        pool_settings,
         profile: &config.profile,
         confirmed,
         allow_checksum_drift_reset,
@@ -256,8 +265,7 @@ async fn run_reset(
 /// - URL resolution failure (no path component to splice; no
 ///   `CRUD_LOG_URL` / `[database].crud_log_url` override; self-audit
 ///   refusal because `database.url` already ends in `/crud_log`).
-/// - Syntactically invalid pool configuration or immediate pool
-///   construction failure.
+/// - Unusable pool settings, or immediate pool construction failure.
 ///   **Why best-effort.** The audit overlay is a defence-in-depth
 ///   mechanism: an audit row exists so a future `db reset` cannot erase
 ///   the migration history. Refusing the destructive `db reset` over an
@@ -270,13 +278,12 @@ async fn run_reset(
 ///   `record_ddl_audit_for_plan` doc).
 ///   **Operator visibility.** Degradation paths detected before replay
 ///   print a warning to stderr and also emit a `tracing::warn!` without
-///   disclosing the connection string. A syntactically valid but unreachable
-///   audit DB may not fail until the runner's first audit insert; that
-///   later path follows the runner's existing best-effort tracing warning.
+///   disclosing the connection string. An audit database that is lost later
+///   fails at the runner's audit insert, which only logs a warning.
 pub(crate) async fn resolve_audit_pool_best_effort(
     config: &DjogiConfig,
     operation: &str,
-) -> Option<deadpool_postgres::Pool> {
+) -> Option<djogi::pg::pool::DjogiPool> {
     let url = match djogi::migrate::resolve_audit_url(config) {
         Ok(u) => u,
         Err(e) => {
@@ -294,7 +301,11 @@ pub(crate) async fn resolve_audit_pool_best_effort(
             return None;
         }
     };
-    match djogi::migrate::build_audit_pool(&url).await {
+    let pool = match PoolSettings::from_env_or_config(&config.database) {
+        Ok(settings) => djogi::migrate::build_audit_pool(&url, settings).await,
+        Err(e) => Err(e),
+    };
+    match pool {
         Ok(pool) => Some(pool),
         Err(e) => {
             eprintln!(
@@ -442,7 +453,14 @@ async fn run_seed(
         return 2;
     }
     // Build a context against the routed (per-database) URL.
-    let pool = match djogi::pg::pool::DjogiPool::connect(&routed_url).await {
+    let settings = match PoolSettings::from_env_or_config(&config.database) {
+        Ok(settings) => settings,
+        Err(e) => {
+            eprintln!("djogi db seed: {e}");
+            return 1;
+        }
+    };
+    let pool = match crate::pool::open(&routed_url, settings).await {
         Ok(p) => p,
         Err(e) => {
             eprintln!("djogi db seed: connect: {e}");
@@ -612,19 +630,31 @@ pub fn cleanup_test_dbs_cmd(
         }
     };
 
+    let settings = match PoolSettings::from_env_or_config(&config.database) {
+        Ok(settings) => settings,
+        Err(e) => {
+            eprintln!("djogi db cleanup-test-dbs: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let runtime = match build_runtime("db cleanup-test-dbs") {
         Ok(r) => r,
         Err(code) => return code,
     };
-    let exit = runtime.block_on(async { run_cleanup_test_dbs(&admin_url, dry_run).await });
+    let exit = runtime
+        .block_on(async { run_cleanup_test_dbs(&admin_url, settings.wait_timeout, dry_run).await });
     ExitCode::from(exit as u8)
 }
 
 /// Async body of [`cleanup_test_dbs_cmd`]. Returns the desired exit
 /// code.
-async fn run_cleanup_test_dbs(admin_url: &str, dry_run: bool) -> i32 {
+async fn run_cleanup_test_dbs(
+    admin_url: &str,
+    wait_timeout: std::time::Duration,
+    dry_run: bool,
+) -> i32 {
     if dry_run {
-        match djogi::testing::list_orphaned_test_databases(admin_url).await {
+        match djogi::testing::list_orphaned_test_databases(admin_url, wait_timeout).await {
             Ok(candidates) => {
                 if candidates.is_empty() {
                     println!("db cleanup-test-dbs (dry run): no orphaned test databases found");
@@ -645,7 +675,7 @@ async fn run_cleanup_test_dbs(admin_url: &str, dry_run: bool) -> i32 {
             }
         }
     } else {
-        match djogi::testing::cleanup_orphaned_test_databases(admin_url).await {
+        match djogi::testing::cleanup_orphaned_test_databases(admin_url, wait_timeout).await {
             Ok(dropped) => {
                 if dropped.is_empty() {
                     println!("db cleanup-test-dbs: no orphaned test databases dropped");

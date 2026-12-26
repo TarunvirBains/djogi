@@ -464,7 +464,6 @@ name = "djogi-cli"
 version = "0.1.0-alpha.24"
 dependencies = [
  "clap",
- "deadpool-postgres",
  "djogi",
  "djogi-macros",
  "inventory",
