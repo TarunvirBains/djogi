@@ -524,6 +524,10 @@ instead — it has a native geography overload, equivalent semantics for
 the point-in-polygon case, and keeps GiST-indexed bbox prefiltering active.
 See `docs/spec/decisions.md`.
 
+Only the rows of the region queryset take part in the join: filters, `limit`
+and `none()` on it apply before the join. The [spatial guide](./spatial.md)
+has an example.
+
 `count_by_region` is scalar-count sugar — it calls
 `group_by_region(...).annotate(|f| f.id().count_star())` internally.
 

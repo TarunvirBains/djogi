@@ -871,6 +871,27 @@ let counts: Vec<(RegionKey<Neighborhood>, i64)> = Store::objects()
 rows outside every region as an `Option::None` bucket — count them as a
 first-class group.
 
+Only the rows of the region queryset take part in the join. A filter,
+`limit`, `offset`, `distinct` or row lock on it applies before the join:
+
+```rust
+// Stores in a closed neighborhood land in the `None` bucket.
+Store::objects().count_by_region(
+    |f| f.location(),
+    Neighborhood::objects().filter(|f| f.open().eq(true)),
+)
+```
+
+> **Emitted SQL:**
+> ```sql
+> LEFT JOIN (SELECT * FROM neighborhoods WHERE open = $1) AS r
+>   ON ST_Covers(r.boundary, t.location)
+> ```
+
+With `none()` every row lands in the `None` bucket. An ordering on the region
+queryset matters only together with `limit`, `offset` or `distinct_on`;
+`prefetch`, `select_related` and `cache` have no effect on it.
+
 **Why `ST_Covers`, not `ST_Contains`:** PostGIS 3.x has no
 `ST_Contains(geography, geography)` overload. `ST_Covers` has one and
 gives the boundary-inclusive point-in-polygon answer — a point on the

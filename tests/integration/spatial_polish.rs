@@ -567,6 +567,58 @@ async fn group_by_region_counts_stores_per_neighborhood(mut ctx: djogi::DjogiCon
     assert_eq!(counts.get(&None).copied(), Some(1), "outside-region bucket");
 }
 
+/// The region queryset decides which regions a row can match: a filtered,
+/// limited or `none()` region set leaves the other rows in the `None`
+/// bucket.
+#[djogi::djogi_test(extensions = ["postgis"], sync_models = [Store, Neighborhood])]
+async fn group_by_region_joins_only_the_given_regions(mut ctx: djogi::DjogiContext) {
+    let west = GeoPoint::new(37.7, -122.4).unwrap();
+    let east = GeoPoint::new(40.6, -73.8).unwrap();
+    let n1 = Neighborhood::create(&mut ctx, neighborhood("west", square_polygon(west, 0.1)))
+        .await
+        .unwrap();
+    Neighborhood::create(&mut ctx, neighborhood("east", square_polygon(east, 0.1)))
+        .await
+        .unwrap();
+    for (name, lat, lon) in [
+        ("w1", 37.7, -122.4),
+        ("w2", 37.71, -122.41),
+        ("e1", 40.6, -73.8),
+    ] {
+        Store::create(&mut ctx, store(name, lat, lon))
+            .await
+            .unwrap();
+    }
+
+    let west_only = [
+        Neighborhood::objects().filter(|f| f.name().eq("west".to_string())),
+        Neighborhood::objects()
+            .order_by(|f| f.name().desc())
+            .limit(1),
+    ];
+    for regions in west_only {
+        let mut rows = Store::objects()
+            // One bind of its own, so the region's binds must follow in order.
+            .filter(|f| f.name().neq("closed".to_string()))
+            .count_by_region(|f| f.location(), regions)
+            .fetch_all(&mut ctx)
+            .await
+            .expect("count_by_region");
+        rows.sort_by_key(|(key, _)| key.region_pk.is_none());
+        let counts: Vec<_> = rows.iter().map(|(key, n)| (key.region_pk, *n)).collect();
+        assert_eq!(counts, [(Some(n1.id), 2), (None, 1)]);
+    }
+
+    let rows = Store::objects()
+        .group_by_region(|f| f.location(), Neighborhood::objects().none())
+        .annotate(|f| f.id().count_star())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("group_by_region");
+    let counts: Vec<_> = rows.iter().map(|(key, n)| (key.region_pk, *n)).collect();
+    assert_eq!(counts, [(None, 3)]);
+}
+
 // ---------------------------------------------------------------------------
 // Scenario 8 — count_by_region
 // ---------------------------------------------------------------------------

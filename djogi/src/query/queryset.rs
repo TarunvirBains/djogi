@@ -1787,13 +1787,21 @@ impl<T: Model> QuerySet<T> {
     /// ```sql
     /// SELECT r.<pk-col> AS rk0, <aggregates>
     /// FROM <t-table> AS t
-    /// LEFT JOIN <r-table> AS r ON ST_Contains(r.<r-geo-col>, t.<t-geo-col>)
+    /// LEFT JOIN <r-table> AS r ON ST_Covers(r.<r-geo-col>, t.<t-geo-col>)
     /// GROUP BY r.<pk-col>
     /// ```
     /// The `LEFT JOIN` gives users the unassigned bucket
     /// `RegionKey { region_pk: None }` — so rows that fall outside all known
     /// regions are visible in the result, not silently dropped (which an
     /// `INNER JOIN` would do).
+    /// ## The region queryset
+    /// Only the rows of `regions` take part in the join. A filter, `limit`,
+    /// `offset`, `distinct` or row lock on it applies before the join, which
+    /// then reads `(SELECT * FROM <r-table> WHERE ... LIMIT ...) AS r`; with
+    /// `none()` every row lands in the unassigned bucket. An ordering matters
+    /// only together with `limit`, `offset` or `distinct_on`. `prefetch`,
+    /// `select_related` and `cache` have no effect, because no region row is
+    /// returned.
     /// ## Runtime warning
     /// If `R` has no GiST index on its geography column, this method warns
     /// once per process via `tracing::warn!`. A spatial JOIN without a GiST
@@ -1815,7 +1823,7 @@ impl<T: Model> QuerySet<T> {
     pub fn group_by_region<F, G, R, S>(
         self,
         field: F,
-        _regions: QuerySet<R>,
+        regions: QuerySet<R>,
     ) -> crate::query::grouped::GroupedQuerySet<T, crate::query::spatial_grouping::RegionKey<R>>
     where
         F: FnOnce(T::Fields) -> S,
@@ -1878,7 +1886,7 @@ impl<T: Model> QuerySet<T> {
         // ── Build the spatial join spec ───────────────────────────────────────
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col,
-            r_table: R::table_name(),
+            regions: crate::query::spatial_grouping::RegionRows::of(regions),
             r_geo_col,
             r_pk_col,
             r_storage: R::__djogi_table_storage(),

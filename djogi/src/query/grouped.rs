@@ -275,7 +275,7 @@ impl_into_group_key_tuple_djogi!(
 // cascading through three separate Option fields.
 
 /// Discriminated union of the three spatial group-source strategies.
-/// - `Join` — region path: LEFT JOIN + `ST_Contains` + GROUP BY region PK.
+/// - `Join` — region path: LEFT JOIN + `ST_Covers` + GROUP BY region PK.
 /// - `Cluster` — DBSCAN path: `ST_ClusterDBSCAN(...) OVER ()` window aggregate.
 /// - `Geohash` — geohash path: `ST_GeoHash(..., precision)` scalar function.
 ///   Stored as `Option<SpatialGroupSource>` on `GroupedQuerySet` and
@@ -1220,7 +1220,7 @@ mod region_namespace_tests {
             offset: None,
             spatial_source: Some(SpatialGroupSource::Join(SpatialJoinSpec {
                 t_geo_col: "note",
-                r_table: "vaults",
+                regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<Vault>::new()),
                 r_geo_col: "label",
                 r_pk_col: "id",
                 r_storage: <Vault as Model>::__djogi_table_storage(),

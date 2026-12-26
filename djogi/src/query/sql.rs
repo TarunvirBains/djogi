@@ -2171,7 +2171,7 @@ where
 /// semantics are identical to the plain grouped path — the only difference is
 /// the FROM + LEFT JOIN instead of the bare `FROM <t-table> AS t`.
 /// # Column name safety
-/// `spec.t_geo_col`, `spec.r_geo_col`, `spec.r_pk_col`, and `spec.r_table`
+/// `spec.t_geo_col`, `spec.r_geo_col`, `spec.r_pk_col` and the region table
 /// are all `&'static str` baked by the macro or read from `ModelDescriptor`
 /// field names. They are pushed as SQL text (not bound parameters) on the same
 /// basis as every other column or table name in this file. No user input flows
@@ -2231,9 +2231,7 @@ where
         crate::query::spatial_grouping::REGION_ALIAS,
     );
     acc.push_sql(" LEFT JOIN ");
-    acc.push_sql(spec.r_table);
-    acc.push_sql(" AS ");
-    acc.push_sql(region);
+    spec.regions.push(&mut acc)?;
     acc.push_sql(" ON ST_Covers(");
     acc.push_sql(region);
     acc.push_sql(".");
@@ -4768,6 +4766,40 @@ mod tests {
         }
     }
 
+    /// A region queryset with state joins as a derived table under the same
+    /// alias, and its binds precede the grouped queryset's.
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn spatial_join_reads_the_region_queryset() {
+        use crate::query::condition::{Condition, Leaf};
+        let regions = QuerySet::<FakeRegion>::new()
+            .filter(|_| Condition::Leaf(Leaf::eq_raw("active", FilterValue::Bool(true))))
+            .limit(5);
+        let spec = crate::query::spatial_grouping::SpatialJoinSpec {
+            t_geo_col: "location",
+            regions: crate::query::spatial_grouping::RegionRows::of(regions),
+            r_geo_col: "boundary",
+            r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::unclassified(
+                "Region",
+                "neighborhoods",
+            ),
+        };
+        let mut gaq = make_spatial_gaq(spec);
+        gaq.qs = gaq
+            .qs
+            .filter(|_| Condition::Leaf(Leaf::eq_raw("open", FilterValue::Bool(true))));
+        let acc = build_grouped_annotated_select(&gaq);
+        assert!(
+            acc.sql().contains(
+                "LEFT JOIN (SELECT * FROM neighborhoods WHERE active = $1 LIMIT $2) AS r \
+                 ON ST_Covers(r.boundary, t.location) WHERE t.open = $3"
+            ),
+            "{}",
+            acc.sql()
+        );
+    }
+
     /// The emitted SQL must contain `LEFT JOIN <r-table> AS r ON ST_Covers(…)`.
     /// `ST_Covers` is used rather than `ST_Contains` because the former has a
     /// native `geography` overload in PostGIS 3.x; `ST_Contains(geography,
@@ -4778,7 +4810,7 @@ mod tests {
     fn spatial_join_emits_left_join_with_st_covers() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -4806,7 +4838,7 @@ mod tests {
     fn spatial_join_groups_by_region_pk_qualified() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -4830,7 +4862,7 @@ mod tests {
     fn spatial_join_select_list_starts_with_region_pk_alias() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -4856,7 +4888,7 @@ mod tests {
     fn spatial_join_clause_order_is_correct() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -5474,7 +5506,7 @@ mod joined_filter_scope_tests {
 
         let spec = SpatialJoinSpec {
             t_geo_col: "note",
-            r_table: "vaults",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<Vault>::new()),
             r_geo_col: "label",
             r_pk_col: "id",
             r_storage: <Vault as Model>::__djogi_table_storage(),
@@ -5636,7 +5668,7 @@ mod joined_filter_scope_tests {
         // model's encrypted column.
         let spec = SpatialJoinSpec {
             t_geo_col: "label",
-            r_table: "t",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<TableT>::new()),
             r_geo_col: "token",
             r_pk_col: "id",
             r_storage: <TableT as Model>::__djogi_table_storage(),

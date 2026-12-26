@@ -108,6 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through deleted rows. `limit`, `offset`, `distinct`, `distinct_on`, row
   locks, `prefetch`, `select_related` and `cache`, which were dropped, are now
   refused with `DjogiError::Validation` (#635).
+- **Breaking: `group_by_region` and `count_by_region` join only the rows of
+  the region queryset.** Its filters, `limit`, `offset`, `distinct`, row lock
+  and `none()` were ignored, and every region took part in the join. Rows that
+  only a left-out region covers now land in the `None` bucket (#635).
 - When a `before_*` hook fails, the caller always gets the hook's own error. A
   hook on a tenant-keyed model that aborted the transaction was reported as
   `25P02`, the error of putting the previous tenant back.
