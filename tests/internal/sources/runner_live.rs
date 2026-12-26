@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use djogi::config::MigrateConfig;
+use djogi::migrate::runner::SegmentSqlExecutionModeProblem;
 use djogi::migrate::{
     AppLifecycle, AppliedSchema, BucketKey, Classification, LedgerStatus, LossyRollbackPolicy,
     MigrationPlan, PHASE_ZERO_VERSION, RollbackError, RunnerCtx, RunnerError, RunnerIdentity,
@@ -600,6 +601,54 @@ async fn split_apply_records_non_tx_progress(mut ctx: djogi::DjogiContext) {
     // Snapshot file must exist.
     assert!(snapshot_path.exists());
     safe_remove_snapshot(&snapshot_path);
+}
+
+// ── Refusal: transaction control in a later segment ───────────────────────
+
+/// The refusal comes before the first segment runs, so the same version applies
+/// once the statement is gone.
+#[djogi::djogi_test]
+async fn transaction_control_is_refused_before_any_segment_runs(mut ctx: djogi::DjogiContext) {
+    let _guard = acquire_test_workspace_guard();
+    let plan = |last: &str| {
+        split_plan(
+            vec![op(
+                "AddTable guarded",
+                "CREATE TABLE \"guarded\" (\"id\" BIGINT)",
+                "DROP TABLE \"guarded\"",
+            )],
+            vec![op("manual", last, "")],
+        )
+    };
+    let version = "V20260425000009__transaction_control";
+    for (last, expected) in [
+        ("SELECT 1; END;", "END"),
+        ("ABORT;", "ABORT"),
+        ("PREPARE TRANSACTION 'a';", "PREPARE TRANSACTION"),
+    ] {
+        let plan = plan(last);
+        let runner_ctx = make_runner_ctx(&plan, version, None, None, MigrateConfig::default());
+        let err = apply_plan(&mut ctx, &plan, &runner_ctx, &_guard)
+            .await
+            .expect_err("must refuse");
+        assert!(
+            matches!(
+                &err,
+                RunnerError::SegmentSqlExecutionModeConflict {
+                    segment_index: 1,
+                    problem: SegmentSqlExecutionModeProblem::TransactionControl { keyword },
+                    ..
+                } if *keyword == expected
+            ),
+            "{last}: {err:?}"
+        );
+    }
+
+    let plan = plan("SELECT 1;");
+    let runner_ctx = make_runner_ctx(&plan, version, None, None, MigrateConfig::default());
+    apply_plan(&mut ctx, &plan, &runner_ctx, &_guard)
+        .await
+        .expect("the refused applies left no table and no ledger row");
 }
 
 // ── Split apply: non-tx mid-step failure ──────────────────────────────────

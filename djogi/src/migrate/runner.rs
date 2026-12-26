@@ -67,7 +67,7 @@ use super::ledger::{
     VerifyError, compute_checksum, load_full_row_by_version,
 };
 use super::projection::BucketKey;
-use super::replay_plan::{LeadingShape, find_server_refused_shape, leading_shape};
+use super::replay_plan::{find_server_refused_shape, find_transaction_control};
 use super::schema::SNAPSHOT_FORMAT_VERSION;
 use super::segment::{MigrationPlan, Segment, SegmentKind};
 use super::snapshot::{SnapshotError, save_snapshot};
@@ -83,7 +83,7 @@ pub enum SegmentSqlExecutionModeProblem {
     /// statements because the runner owns every BEGIN/COMMIT boundary.
     TransactionControl {
         /// Canonical leading keyword or keyword pair, e.g. `BEGIN`,
-        /// `START TRANSACTION`, `RELEASE SAVEPOINT`.
+        /// `START TRANSACTION`, `PREPARE TRANSACTION`, `RELEASE SAVEPOINT`.
         keyword: &'static str,
     },
     /// The statement must run outside any transaction, but the plan
@@ -4102,16 +4102,9 @@ pub(super) fn preflight_segment_sql_execution_compatibility(
     Ok(())
 }
 
-/// Top-level transaction control the runner refuses in every segment.
-const TRANSACTION_CONTROL: &[LeadingShape] = &[
-    (&["BEGIN"], "BEGIN"),
-    (&["START", "TRANSACTION"], "START TRANSACTION"),
-    (&["COMMIT"], "COMMIT"),
-    (&["ROLLBACK"], "ROLLBACK"),
-    (&["SAVEPOINT"], "SAVEPOINT"),
-    (&["RELEASE", "SAVEPOINT"], "RELEASE SAVEPOINT"),
-];
-
+/// Transaction control is refused in every segment, also when it follows other
+/// statements in the same SQL text.
+///
 /// Uses the statement scan of rollback and reset, except for its rule about
 /// `DO` blocks: that one refuses any block whose text contains `COMMIT`, also
 /// one that would run.
@@ -4119,7 +4112,7 @@ fn classify_segment_sql_execution_mode_problem(
     segment_kind: SegmentKind,
     sql: &str,
 ) -> Option<SegmentSqlExecutionModeProblem> {
-    if let Some(keyword) = leading_shape(sql, TRANSACTION_CONTROL) {
+    if let Some(keyword) = find_transaction_control(sql) {
         return Some(SegmentSqlExecutionModeProblem::TransactionControl { keyword });
     }
     if segment_kind != SegmentKind::Transactional {
@@ -6410,6 +6403,99 @@ mod tests {
                 );
             }
             other => panic!("expected SegmentSqlExecutionModeConflict, got {other:?}"),
+        }
+    }
+
+    /// The refusal names the statement and does not depend on the segment kind,
+    /// on the position in the operation, on comments or on letter case.
+    #[test]
+    fn segment_sql_preflight_rejects_every_transaction_control_statement() {
+        for (sql, expected) in [
+            ("BEGIN", "BEGIN"),
+            ("BEGIN ISOLATION LEVEL SERIALIZABLE", "BEGIN"),
+            ("BEGIN WORK", "BEGIN"),
+            ("START TRANSACTION READ ONLY", "START TRANSACTION"),
+            ("COMMIT", "COMMIT"),
+            ("COMMIT WORK", "COMMIT"),
+            ("COMMIT AND CHAIN", "COMMIT"),
+            ("END", "END"),
+            ("END WORK", "END"),
+            ("end /* note */ transaction and no chain", "END"),
+            ("ROLLBACK", "ROLLBACK"),
+            ("ROLLBACK AND CHAIN", "ROLLBACK"),
+            ("ROLLBACK WORK TO SAVEPOINT a", "ROLLBACK"),
+            ("ABORT", "ABORT"),
+            ("Abort Work", "ABORT"),
+            ("SAVEPOINT a", "SAVEPOINT"),
+            ("RELEASE SAVEPOINT a", "RELEASE SAVEPOINT"),
+            ("RELEASE a", "RELEASE SAVEPOINT"),
+            ("PREPARE TRANSACTION 'a'", "PREPARE TRANSACTION"),
+            ("prepare -- note\n transaction U&'a'", "PREPARE TRANSACTION"),
+            ("COMMIT PREPARED 'a'", "COMMIT PREPARED"),
+            ("ROLLBACK PREPARED 'a'", "ROLLBACK PREPARED"),
+        ] {
+            for kind in [SegmentKind::Transactional, SegmentKind::NonTransactional] {
+                for up in [
+                    sql.to_string(),
+                    format!("-- note\nUPDATE widgets SET note = 'x';\n{sql};\nSELECT 1;"),
+                    format!(
+                        "CREATE FUNCTION f() RETURNS int LANGUAGE SQL \
+                         BEGIN ATOMIC SELECT 1; END; {sql};"
+                    ),
+                ] {
+                    let plan = single_segment_plan(kind, "manual", &up);
+                    let err = preflight_segment_sql_execution_compatibility(&plan)
+                        .expect_err("must reject");
+                    assert!(
+                        matches!(
+                            &err,
+                            RunnerError::SegmentSqlExecutionModeConflict {
+                                problem: SegmentSqlExecutionModeProblem::TransactionControl {
+                                    keyword,
+                                },
+                                ..
+                            } if *keyword == expected
+                        ),
+                        "{kind:?} {up}: {err:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Transaction words that are part of another statement are not refused.
+    #[test]
+    fn segment_sql_preflight_allows_transaction_words_inside_other_statements() {
+        for up in [
+            // A prepared statement, also one that is named `transaction`.
+            "PREPARE plan (int) AS SELECT $1",
+            "PREPARE transaction AS SELECT 1",
+            "PREPARE transaction (int) AS SELECT $1",
+            "PREPARE \"transaction\" AS SELECT 1",
+            "UPDATE widgets SET size = CASE WHEN size > 0 THEN 1 ELSE 0 END;",
+            "SELECT CASE WHEN true THEN 1\nEND; SELECT 2;",
+            "SELECT 'x; COMMIT; END; ABORT'; -- ; COMMIT;\n/* ; END; */ SELECT 2;",
+            "COMMENT ON TABLE widgets IS $$; PREPARE TRANSACTION 'a'; END;$$;",
+            "CREATE TABLE commit_log (\"end\" int, abort int, savepoint int);",
+            "DO $$ BEGIN PERFORM 1; END; $$;",
+            // The closing `END` starts a statement of the function body, and a
+            // body may hold `CASE ... END` and result columns named `end`.
+            "CREATE FUNCTION f(x int) RETURNS int LANGUAGE SQL BEGIN ATOMIC\n\
+             SELECT 1 AS end; SELECT 2 end;\n\
+             SELECT CASE WHEN x > 0 THEN 1 ELSE 0 END;\n\
+             END; SELECT 1;",
+            "create or replace procedure p() begin /* note */ atomic\n\
+             -- first\n insert into widgets default values; end;",
+            "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1; END; \
+             CREATE FUNCTION g() RETURNS int BEGIN ATOMIC SELECT 2; END;",
+        ] {
+            for kind in [SegmentKind::Transactional, SegmentKind::NonTransactional] {
+                let plan = single_segment_plan(kind, "manual", up);
+                assert!(
+                    preflight_segment_sql_execution_compatibility(&plan).is_ok(),
+                    "{kind:?} {up}"
+                );
+            }
         }
     }
 

@@ -237,26 +237,53 @@ pub(super) fn find_server_refused_shape(sql: &str) -> Option<&'static str> {
     first_statement_shape(sql, server_refused_shape)
 }
 
+/// Name the first statement in `sql` that begins, ends or prepares a
+/// transaction, or that sets, releases or returns to a savepoint.
+pub(super) fn find_transaction_control(sql: &str) -> Option<&'static str> {
+    first_statement_shape(sql, |statement| {
+        leading_shape(statement, TRANSACTION_CONTROL).or_else(|| prepare_transaction(statement))
+    })
+}
+
 /// Apply `classify` to each statement of `sql` and return the first shape.
+///
+/// The `BEGIN ATOMIC ... END` body of a created routine belongs to the statement
+/// that creates it. Every statement in the body ends with a semicolon, so the
+/// `END` that closes it is the one at the start of a statement; the `END` of a
+/// `CASE` never is.
 fn first_statement_shape(
     sql: &str,
     classify: impl Fn(&str) -> Option<&'static str>,
 ) -> Option<&'static str> {
+    const SEMICOLON: SqlToken<'_> = SqlToken::Symbol(b';');
     let mut start = 0usize;
+    let mut in_body = false;
+    let mut previous = SEMICOLON;
     let mut tokens = SqlTokens::new(sql);
     while let Some(token) = tokens.next() {
-        if token == SqlToken::Symbol(b';') {
+        if in_body {
+            in_body = previous != SEMICOLON || !token.is_word("END");
+        } else if token == SEMICOLON {
             if let Some(shape) = classify(&sql[start..tokens.idx - 1]) {
                 return Some(shape);
             }
             start = tokens.idx;
+        } else if previous.is_word("BEGIN")
+            && token.is_word("ATOMIC")
+            && leading_shape(&sql[start..], &[(&["CREATE"], "CREATE")]).is_some()
+        {
+            in_body = true;
+            // The next token starts the first statement of the body.
+            previous = SEMICOLON;
+            continue;
         }
+        previous = token;
     }
     classify(&sql[start..])
 }
 
 /// Leading key words of a statement and the shape they identify.
-pub(super) type LeadingShape = (&'static [&'static str], &'static str);
+type LeadingShape = (&'static [&'static str], &'static str);
 
 /// Statements whose leading key words alone show that the server refuses them
 /// in a transaction block. The backfill procedure commits after every batch.
@@ -288,9 +315,26 @@ const REFUSED_BY_LEADING_WORDS: &[LeadingShape] = &[
     (&["DISCARD", "ALL"], "DISCARD ALL"),
 ];
 
+/// Statements whose leading key words alone show that they control a
+/// transaction. `COMMIT`, `END`, `ROLLBACK` and `ABORT` may be followed by
+/// `WORK`, `TRANSACTION`, `AND CHAIN` or, for `ROLLBACK`, `TO` a savepoint.
+/// `PREPARE TRANSACTION` needs [`prepare_transaction`].
+const TRANSACTION_CONTROL: &[LeadingShape] = &[
+    (&["BEGIN"], "BEGIN"),
+    (&["START", "TRANSACTION"], "START TRANSACTION"),
+    (&["COMMIT", "PREPARED"], "COMMIT PREPARED"),
+    (&["COMMIT"], "COMMIT"),
+    (&["END"], "END"),
+    (&["ROLLBACK", "PREPARED"], "ROLLBACK PREPARED"),
+    (&["ROLLBACK"], "ROLLBACK"),
+    (&["ABORT"], "ABORT"),
+    (&["SAVEPOINT"], "SAVEPOINT"),
+    (&["RELEASE"], "RELEASE SAVEPOINT"),
+];
+
 /// Return the shape of the first entry whose key words start the statement.
 /// Comments between the words are ignored.
-pub(super) fn leading_shape(statement: &str, shapes: &[LeadingShape]) -> Option<&'static str> {
+fn leading_shape(statement: &str, shapes: &[LeadingShape]) -> Option<&'static str> {
     shapes.iter().find_map(|&(words, shape)| {
         let mut tokens = SqlTokens::new(statement);
         words
@@ -298,6 +342,18 @@ pub(super) fn leading_shape(statement: &str, shapes: &[LeadingShape]) -> Option<
             .all(|word| tokens.next().is_some_and(|token| token.is_word(word)))
             .then_some(shape)
     })
+}
+
+/// `PREPARE TRANSACTION 'id'` ends the transaction. A prepared statement may
+/// also be named `transaction`: `AS` or a parameter list follows its name.
+fn prepare_transaction(statement: &str) -> Option<&'static str> {
+    let mut tokens = SqlTokens::new(statement);
+    (tokens.next()?.is_word("PREPARE")
+        && tokens.next()?.is_word("TRANSACTION")
+        && !tokens
+            .next()
+            .is_some_and(|token| token.is_word("AS") || token == SqlToken::Symbol(b'(')))
+    .then_some("PREPARE TRANSACTION")
 }
 
 fn server_refused_shape(statement: &str) -> Option<&'static str> {

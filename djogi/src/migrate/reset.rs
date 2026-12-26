@@ -2569,9 +2569,13 @@ mod tests {
             "-- guard\rBEGIN;",
             "START TRANSACTION;",
             "COMMIT;",
+            "END;",
             "ROLLBACK;",
+            "ABORT;",
             "SAVEPOINT a;",
             "RELEASE SAVEPOINT a;",
+            "PREPARE TRANSACTION 'a';",
+            "SELECT 1; COMMIT;",
         ] {
             safe_write_workspace_file(
                 &work,

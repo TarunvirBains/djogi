@@ -77,6 +77,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   middle of the apply. Apply now returns
   `RunnerError::SegmentSqlExecutionModeConflict` before it runs anything. `DO`
   blocks are still left to the server (#522).
+- `djogi::migrate::apply_plan` and `djogi db reset` now find every statement
+  that controls a transaction before they run anything. The list lacked `END`,
+  `ABORT`, `PREPARE TRANSACTION` and `RELEASE` without the word `SAVEPOINT`, and
+  only the first statement of an operation was read. Such a statement was
+  refused only when the apply reached it, after earlier segments had been
+  committed. A prepared statement named `transaction`, and the
+  `BEGIN ATOMIC ... END` body of a function or procedure, are not refused by
+  this check (#522).
 - `djogi::testing::sync_models`, and with it
   `#[djogi_test(sync_models = [...])]`, installs the extensions that the indexes
   and exclusion constraints of the models depend on. A model whose
