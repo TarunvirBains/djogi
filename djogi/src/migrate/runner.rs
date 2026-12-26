@@ -67,6 +67,7 @@ use super::ledger::{
     VerifyError, compute_checksum, load_full_row_by_version,
 };
 use super::projection::BucketKey;
+use super::replay_plan::{LeadingShape, find_server_refused_shape, leading_shape};
 use super::schema::SNAPSHOT_FORMAT_VERSION;
 use super::segment::{MigrationPlan, Segment, SegmentKind};
 use super::snapshot::{SnapshotError, save_snapshot};
@@ -4101,131 +4102,32 @@ pub(super) fn preflight_segment_sql_execution_compatibility(
     Ok(())
 }
 
+/// Top-level transaction control the runner refuses in every segment.
+const TRANSACTION_CONTROL: &[LeadingShape] = &[
+    (&["BEGIN"], "BEGIN"),
+    (&["START", "TRANSACTION"], "START TRANSACTION"),
+    (&["COMMIT"], "COMMIT"),
+    (&["ROLLBACK"], "ROLLBACK"),
+    (&["SAVEPOINT"], "SAVEPOINT"),
+    (&["RELEASE", "SAVEPOINT"], "RELEASE SAVEPOINT"),
+];
+
+/// Uses the statement scan of rollback and reset, except for its rule about
+/// `DO` blocks: that one refuses any block whose text contains `COMMIT`, also
+/// one that would run.
 fn classify_segment_sql_execution_mode_problem(
     segment_kind: SegmentKind,
     sql: &str,
 ) -> Option<SegmentSqlExecutionModeProblem> {
-    let bytes = sql.as_bytes();
-    let mut idx = 0usize;
-    let first = next_sql_leading_keyword(bytes, &mut idx)?;
-    let second = next_sql_leading_keyword(bytes, &mut idx);
-    let third = next_sql_leading_keyword(bytes, &mut idx);
-    let fourth = next_sql_leading_keyword(bytes, &mut idx);
-
-    if token_eq(first, "BEGIN") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl { keyword: "BEGIN" });
+    if let Some(keyword) = leading_shape(sql, TRANSACTION_CONTROL) {
+        return Some(SegmentSqlExecutionModeProblem::TransactionControl { keyword });
     }
-    if token_eq(first, "START") && second.is_some_and(|tok| token_eq(tok, "TRANSACTION")) {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "START TRANSACTION",
-        });
-    }
-    if token_eq(first, "COMMIT") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl { keyword: "COMMIT" });
-    }
-    if token_eq(first, "ROLLBACK") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "ROLLBACK",
-        });
-    }
-    if token_eq(first, "SAVEPOINT") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "SAVEPOINT",
-        });
-    }
-    if token_eq(first, "RELEASE") && second.is_some_and(|tok| token_eq(tok, "SAVEPOINT")) {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "RELEASE SAVEPOINT",
-        });
-    }
-
     if segment_kind != SegmentKind::Transactional {
         return None;
     }
-
-    if token_eq(first, "CREATE")
-        && second.is_some_and(|tok| token_eq(tok, "INDEX"))
-        && third.is_some_and(|tok| token_eq(tok, "CONCURRENTLY"))
-    {
-        return Some(SegmentSqlExecutionModeProblem::RequiresNonTransactional {
-            statement_shape: "CREATE INDEX CONCURRENTLY",
-        });
-    }
-    if token_eq(first, "CREATE")
-        && second.is_some_and(|tok| token_eq(tok, "UNIQUE"))
-        && third.is_some_and(|tok| token_eq(tok, "INDEX"))
-        && fourth.is_some_and(|tok| token_eq(tok, "CONCURRENTLY"))
-    {
-        return Some(SegmentSqlExecutionModeProblem::RequiresNonTransactional {
-            statement_shape: "CREATE UNIQUE INDEX CONCURRENTLY",
-        });
-    }
-    if token_eq(first, "DROP")
-        && second.is_some_and(|tok| token_eq(tok, "INDEX"))
-        && third.is_some_and(|tok| token_eq(tok, "CONCURRENTLY"))
-    {
-        return Some(SegmentSqlExecutionModeProblem::RequiresNonTransactional {
-            statement_shape: "DROP INDEX CONCURRENTLY",
-        });
-    }
-
-    None
-}
-
-fn next_sql_leading_keyword<'a>(bytes: &'a [u8], idx: &mut usize) -> Option<&'a [u8]> {
-    skip_sql_leading_ws_and_comments(bytes, idx);
-    if *idx >= bytes.len() || !is_sql_ident_start(bytes[*idx]) {
-        return None;
-    }
-    let start = *idx;
-    *idx += 1;
-    while *idx < bytes.len() && is_sql_ident_continue(bytes[*idx]) {
-        *idx += 1;
-    }
-    Some(&bytes[start..*idx])
-}
-
-fn skip_sql_leading_ws_and_comments(bytes: &[u8], idx: &mut usize) {
-    loop {
-        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
-            *idx += 1;
-        }
-        if *idx + 1 < bytes.len() && bytes[*idx] == b'-' && bytes[*idx + 1] == b'-' {
-            *idx = super::replay_plan::skip_line_comment(bytes, *idx + 2);
-            continue;
-        }
-        if *idx + 1 < bytes.len() && bytes[*idx] == b'/' && bytes[*idx + 1] == b'*' {
-            *idx += 2;
-            let mut depth = 1usize;
-            while *idx < bytes.len() && depth > 0 {
-                if *idx + 1 < bytes.len() && bytes[*idx] == b'/' && bytes[*idx + 1] == b'*' {
-                    depth += 1;
-                    *idx += 2;
-                    continue;
-                }
-                if *idx + 1 < bytes.len() && bytes[*idx] == b'*' && bytes[*idx + 1] == b'/' {
-                    depth -= 1;
-                    *idx += 2;
-                    continue;
-                }
-                *idx += 1;
-            }
-            continue;
-        }
-        return;
-    }
-}
-
-fn is_sql_ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
-}
-
-fn is_sql_ident_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn token_eq(token: &[u8], expected: &str) -> bool {
-    token.eq_ignore_ascii_case(expected.as_bytes())
+    find_server_refused_shape(sql).map(|statement_shape| {
+        SegmentSqlExecutionModeProblem::RequiresNonTransactional { statement_shape }
+    })
 }
 
 /// Compute the `up`-side checksum across every segment's statements.
@@ -6409,6 +6311,52 @@ mod tests {
             }
             other => panic!("expected SegmentSqlExecutionModeConflict, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn segment_sql_preflight_names_statements_the_server_refuses_in_a_transaction() {
+        for (sql, expected) in [
+            ("VACUUM widgets", "VACUUM"),
+            (
+                "ALTER TABLE p DETACH PARTITION p1 CONCURRENTLY;",
+                "ALTER TABLE DETACH PARTITION CONCURRENTLY",
+            ),
+            (
+                "UPDATE widgets SET note = 'x'; REINDEX SCHEMA public;",
+                "REINDEX SCHEMA",
+            ),
+        ] {
+            let plan = single_segment_plan(SegmentKind::Transactional, "manual", sql);
+            let err =
+                preflight_segment_sql_execution_compatibility(&plan).expect_err("must reject");
+            assert!(
+                matches!(
+                    &err,
+                    RunnerError::SegmentSqlExecutionModeConflict {
+                        problem: SegmentSqlExecutionModeProblem::RequiresNonTransactional {
+                            statement_shape,
+                        },
+                        ..
+                    } if *statement_shape == expected
+                ),
+                "{sql}: {err:?}"
+            );
+            let plan = single_segment_plan(SegmentKind::NonTransactional, "manual", sql);
+            preflight_segment_sql_execution_compatibility(&plan)
+                .expect("allowed outside a transaction");
+        }
+    }
+
+    /// A `DO` block may mention `COMMIT` in a comment, a string or an exception
+    /// path it never reaches, so apply leaves the decision to the server.
+    #[test]
+    fn segment_sql_preflight_leaves_do_blocks_to_the_server() {
+        let plan = single_segment_plan(
+            SegmentKind::Transactional,
+            "manual do",
+            "DO $$ BEGIN RAISE NOTICE 'run COMMIT later'; END $$;",
+        );
+        preflight_segment_sql_execution_compatibility(&plan).expect("allowed");
     }
 
     #[test]

@@ -52,10 +52,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `REPACK` of the whole database or with `ANALYZE` or `CONCURRENTLY`, `CLUSTER`
   of the whole database, `REINDEX` of a schema, database or system or with
   `CONCURRENTLY`, `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY`, creating
-  or dropping a database or tablespace, `ALTER SYSTEM` and `DISCARD ALL`.
+  or dropping a database or tablespace, `ALTER DATABASE ... SET TABLESPACE`,
+  `CREATE SUBSCRIPTION` unless `connect` or `create_slot` is off,
+  `COMMIT PREPARED`, `ROLLBACK PREPARED`, `ALTER SYSTEM` and `DISCARD ALL`.
   Rollback and reset now refuse hand-written SQL holding one of them before they
   open a transaction. A partitioned table named by `REPACK`, `CLUSTER` or
-  `REINDEX` cannot be recognised from the statement text (#522).
+  `REINDEX`, and `DROP SUBSCRIPTION` or `ALTER SUBSCRIPTION`, are also refused by
+  the server in some cases, which the statement text cannot show (#522).
+- `djogi::migrate::apply_plan` uses the same statement scan for transactional
+  segments. It knew only the concurrent index forms, so another statement that
+  needs its own transaction, such as `VACUUM`, was refused by the server in the
+  middle of the apply. Apply now returns
+  `RunnerError::SegmentSqlExecutionModeConflict` before it runs anything. `DO`
+  blocks are still left to the server (#522).
 
 ## [0.1.0-alpha.22] - 2026-12-25
 
