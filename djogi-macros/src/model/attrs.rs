@@ -111,8 +111,8 @@ pub struct ModelAttrs {
     /// the macro emits a side-channel `target/djogi_rls/{table}_rls.sql` file
     /// containing `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and a
     /// `CREATE POLICY … USING (col = current_setting('app.tenant_id')::type)`
-    /// statement. the migration differ will consume this file; for now
-    /// it is hand-applied in integration tests.
+    /// statement. Nothing reads that file: no migration enables
+    /// row-level security, so apply the policy yourself (djogi#610).
     /// The column referenced by `tenant_key` must be one of: `BigInt`
     /// (HeerId), `Uuid` (RanjId), `Text`, or `Citext`. Any other SQL type
     /// triggers a span-precise compile error at the `tenant_key` attribute.

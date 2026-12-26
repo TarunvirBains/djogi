@@ -8,7 +8,7 @@ Djogi provides a **narrow authentication substrate** — typed primitives you pl
 - An [`AuthContext`](#authcontext) value type attached to [`DjogiContext`](./transactions.md).
 - [`PasswordHash`](#passwordhash) typed column behind the `auth-argon2` feature flag.
 - [Auto-`set_tenant`](#auto-set_tenant-integration) when `ctx.auth().tenant_id` is set and the model is tenant-keyed.
-- `_insecurely` bypass variants that emit a grep-able `tracing::warn!` on every call.
+- `_insecurely` variants that emit a grep-able `tracing::warn!` on every call.
 
 Explicitly **not** in scope: session stores, JWT / OIDC providers, rate limiting, MFA, cookie lifetime management, Axum extractor helpers. Those live in your application layer or a later adapter phase.
 
@@ -317,21 +317,21 @@ pub enum AuthError {
 
 `AuthError` auto-converts into `DjogiError::Auth(AuthError)` for ergonomic `?`-propagation through `atomic()` / CRUD / QuerySet code paths.
 
-## `_insecurely` bypass methods
+## `_insecurely` methods
 
-Every `with_auth` / `set_auth` has an `_insecurely` sibling that emits a `tracing::warn!` identifying the call site:
+Every `with_auth` / `set_auth` has an `_insecurely` sibling that also emits a `tracing::warn!` identifying the call site:
 
 ```rust
-// Emits: WARN auth guard bypassed via with_auth_insecurely caller=<file>:<line>
+// Emits a warning naming with_auth_insecurely and the caller.
 let ctx = ctx.with_auth_insecurely(auth);
 
 // Same, mutating form:
 ctx.set_auth_insecurely(auth);
 ```
 
-These exist for **code with manually-established safety invariants** — tests, migrations, admin tooling, service-account flows. Calling `_insecurely` inside a production request handler is a design smell: if the situation genuinely requires bypassing an auth guard, name the pattern explicitly at the caller rather than silently skipping the check.
+`with_auth` performs no check of its own, so there is nothing to bypass: the `_insecurely` form attaches the same `AuthContext` and adds the warning. Use it to mark call sites that attach an identity you established yourself (tests, migrations, admin tooling, service accounts).
 
-The same convention applies to Phase 5's tenant bypass (`_insecurely` CRUD methods on tenant-keyed models) — every bypass call site in the repo is grep-able via the `_insecurely` suffix and the `auth guard bypassed` / `tenant scope bypassed` log messages.
+Tenant-keyed models also have `_insecurely` CRUD methods. They do not bypass row-level security; see the [Tenancy guide](./tenancy.md#admin-override-using-_insecurely). All call sites are grep-able via the `_insecurely` suffix.
 
 ## Canonical users schema
 
@@ -391,6 +391,6 @@ Session management (issuing tokens, storing server-side state, expiring rows) is
 
 ## See also
 
-- [Tenancy](./tenancy.md) — `#[model(tenant_key = "...")]`, RLS policies, `set_tenant`, `_insecurely` bypass.
+- [Tenancy](./tenancy.md) — `#[model(tenant_key = "...")]`, `set_tenant`, `_insecurely` methods; you apply the RLS policy yourself.
 - [Transactions](./transactions.md) — `DjogiContext`, `atomic()`, savepoints, on_commit callbacks.
 - [Models](./models.md) — using `PasswordHash` or any custom typed field in `#[model]` structs.

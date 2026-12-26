@@ -27,7 +27,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Typed Postgres enums | 5 | `#[derive(DjogiEnum)]` |
 | Array fields with native operators | 5 | `contains` / `contained_by` / `overlap` / `len`; keeps native Postgres operators in-framework |
 | `Jsonb<T>` with unknown-field preservation | 5 | Both flat `.path::<V>("...")` and typed `#[derive(JsonbSchema)]`; keeps JSON-heavy query paths typed and native |
-| Multi-tenancy (RLS + `set_tenant`) | 5 | `#[model(tenant_key)]` + `ctx.set_tenant` |
+| Multi-tenancy (RLS + `set_tenant`) | 5 | `#[model(tenant_key)]` + `ctx.set_tenant`; you apply the RLS policy yourself (djogi#610) |
 | `_insecurely()` bypass surface | 5 | Searchable + observable via `tracing::warn!` |
 | Outbox worker + publishers | 5 | `NotifyPublisher` (Postgres NOTIFY) plus the `Publisher` trait for custom transports; exponential backoff on retryable failures. Redis / Kafka / NATS publishers are not available yet |
 | Cursor-backed streaming terminals | 5 | `QuerySet::stream` / `DjogiContext::raw_stream` over Postgres named cursors; transaction-scoped |

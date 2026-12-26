@@ -1271,9 +1271,8 @@ fn try_expand(
 /// - `Uuid` → `::uuid`
 /// - `Text` → no cast
 /// - Any other type → compile error (via `proc_macro_error` note, non-fatal).
-///   The migration differ will consume this file. Until then, the file
-///   serves as documentation and as an integration-test fixture the test can
-///   verify was created.
+///   Nothing reads this file: no migration applies it (djogi#610). It
+///   serves as documentation and as a test fixture.
 ///   The function is intentionally non-fatal on I/O errors (uses `eprintln!` not
 ///   `panic!`) so a proc macro failure due to a missing `target/` directory does
 ///   not break builds in unusual environments.

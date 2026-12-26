@@ -31,7 +31,7 @@ If you came here from the README's design-north-star section, the short version 
 | Online-safety classification | 4-tier: OnlineSafe / FastLockDestructiveGuarded / ExpandContract / OfflineOnly | Not surfaced | Not surfaced | Not surfaced |
 | Live/staged migration | Not available: `djogi live` cannot produce a plan and no live migration can run. Library building blocks only (classification, plan file and state types, chunked backfill); apply changes with `djogi migrations compose` and `apply` | Not surfaced | Not surfaced | Not surfaced |
 | Multi-DB | Postgres-only (permanent design choice) | PG / MySQL / SQLite | PG / MySQL / SQLite | PG / MySQL / SQLite |
-| Multi-tenancy / RLS | First-class via `#[model(tenant_key = "<col>")]` + auto `set_config()` | Not surfaced | Not surfaced | Not surfaced |
+| Multi-tenancy / RLS | `#[model(tenant_key = "<col>")]` + auto `set_config()`; the RLS policy is not applied by migrations (djogi#610) | Not surfaced | Not surfaced | Not surfaced |
 | JSONB typed schemas | `Jsonb<T>` + `#[derive(JsonbSchema)]` deep-path accessors | Untyped | `serde_json::Value` only | Untyped |
 | Spatial | PostGIS behind `spatial` feature; `GeoPoint` / `LineString` / `Polygon` / `MultiPoint` / `MultiPolygon` field lowering with EWKB codecs (`MultiLineString` codec exists but field lowering is not yet wired); `convex_hull` aggregate plus `area_of` / `area_of_intersection` scalar expressions | Not surfaced | sqlx types only | Not surfaced |
 | Full-text search | `#[model(fts(source = "<cols>", dictionary = "<config>"))]` → `TsVector`/`TsQuery` + GIN index | Not surfaced | Not surfaced | Not surfaced |
@@ -75,7 +75,7 @@ This section reads each project on its own design intent first, then names the a
 
 **Cot's design intent:** Cot positions itself as a full Rust web stack — model, migrations, admin, and view layer in one. Its app concept maps domain partitions across the whole framework.
 
-**Where Djogi extends the surface:** online-safety classification (live migration itself is not available); tenancy / RLS first-class; JSONB typed schemas; spatial; FTS; advisory locking with checksums and replica-safety; typed projection surface with compile-time boundary; recursive CTEs with path output; public `Q<T>` algebra with XOR; Punnu cache integration; protected fields with AES-256-GCM encryption at rest; computed fields plus a cross-type trait registry; proxy models.
+**Where Djogi extends the surface:** online-safety classification (live migration itself is not available); tenant keys and `set_tenant` (the adopter applies the RLS policy); JSONB typed schemas; spatial; FTS; advisory locking with checksums and replica-safety; typed projection surface with compile-time boundary; recursive CTEs with path output; public `Q<T>` algebra with XOR; Punnu cache integration; protected fields with AES-256-GCM encryption at rest; computed fields plus a cross-type trait registry; proxy models.
 
 **Where Cot extends the surface:** AST-driven autogeneration handles more heuristic edge cases at the migration boundary; an admin pattern comes with the framework (Djogi's admin is the planned [Maahi console](./maahi/index.md), sequenced for Phase 10 — the `admin` feature flag and `djogi-maahi` crate ship with that phase).
 
@@ -141,7 +141,7 @@ Djogi's design intent is explicit: **Rust-first** (idiomatic Rust where user cod
 | Single-DB target | Yes — Postgres-only, permanent | Multi-DB | Multi-DB | Multi-DB |
 | Postgres-native recursive (`CYCLE … USING path`, `SEARCH BREADTH/DEPTH FIRST BY`) | Yes | LCD-bound | LCD-bound | LCD-bound |
 | Advisory locks | Yes — per-`(database, app)` SHA-256 lock keys (independent buckets in one target do not contend) | Not surfaced | Not surfaced | Not surfaced |
-| RLS / `set_config()` / tenant_key | Yes — first-class | Not surfaced | Not surfaced | Not surfaced |
+| RLS / `set_config()` / tenant_key | `tenant_key` + `set_config()`; policy applied by the adopter | Not surfaced | Not surfaced | Not surfaced |
 | JSONB native operators | Yes — deep-path | Not surfaced | Via `serde_json::Value` | Not surfaced |
 | FTS (`tsvector` + GIN) | Yes — `#[model(fts(source = "<cols>", dictionary = "<config>"))]` | Not surfaced | Not surfaced | Not surfaced |
 | PostGIS / EWKB | Yes — `spatial` feature plus `convex_hull` aggregate and `area_of` / `area_of_intersection` scalar expressions | Not surfaced | sqlx types | Not surfaced |

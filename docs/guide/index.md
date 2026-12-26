@@ -29,7 +29,7 @@ For design history and items still on the horizon, see
 | [Full-Text Search](./fts.md) | `#[model(fts = "...")]`, generated `tsvector`, `QuerySet::search` terminals |
 | [Trigram Similarity](./trgm.md) | `trgm_similar_to`, `trgm_similarity`, GIN/GiST index setup (requires `trgm` feature + `pg_trgm` extension) |
 | [Spatial](./spatial.md) | `GeoPoint`, `within_km`, `order_by_distance`, PostGIS integration (requires `spatial` feature) |
-| [Tenancy](./tenancy.md) | `#[model(tenant_key)]`, RLS policy emission, `set_tenant`, `_insecurely()` bypass |
+| [Tenancy](./tenancy.md) | `#[model(tenant_key)]`, `set_tenant`, `_insecurely()` methods (you apply the RLS policy yourself) |
 | [Protected Fields](./protected-fields.md) | `#[field(protected(...))]`, Data governance, PII labeling, redaction policies, retention levels |
 | [Apps](./apps.md) | `djogi::apps!` subsystem, `#[model(app = ...)]`, retirement flow with tombstones, migration grouping |
 | [Migrations](./migrations.md) | Compose / apply / status / attune / verify / repair / baseline / rollback / db reset / db seed / docs commands; ledger; library APIs; classifications; out-of-order policy; PK-type flips |
