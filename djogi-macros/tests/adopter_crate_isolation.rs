@@ -12,7 +12,7 @@
 //! bucket has those crates reachable via direct `extern crate`
 //! resolution. A future macro-emission regression that spelled
 //! `::sassi::*` / `::heeranjid::*` / `::time::*` etc. directly instead
-//! of routing through `::djogi::*` per `feedback_macro_path_routing.md`
+//! of routing through `::djogi::*`
 //! would compile inside that bucket — the bucket can't catch the bug.
 //!
 //! # What this test does
@@ -139,8 +139,8 @@ fn fixture_compiles_with_only_djogi_as_direct_dep() {
              `::heeranjid::*` / `::time::*` / `::uuid::*` / `::inventory::*` / \
              `::serde::*` / `::tokio::*` / `::tokio_postgres::*` / \
              `::postgres_types::*` etc. \
-             directly instead of routing through `::djogi::*` per \
-             `feedback_macro_path_routing.md`. Inspect the stderr below for the \
+             directly instead of routing through `::djogi::*`. \
+             Inspect the stderr below for the \
              offending E0433 — the path appears in a macro expansion, not in \
              handwritten fixture code.\n\
              \n\

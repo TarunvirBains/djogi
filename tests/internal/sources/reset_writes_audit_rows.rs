@@ -61,7 +61,6 @@
 // # Spec / memory anchors
 //
 // - GH issue #118.
-// - CLAUDE.md "Three-Database Architecture".
 // - v3 plan §453 (audit table schema), §469.
 
 use std::collections::BTreeMap;

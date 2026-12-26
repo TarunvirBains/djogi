@@ -128,7 +128,7 @@ pub enum TopCommand {
     /// **Read-only.** Schema never opens a Postgres connection;
     /// the inventory walk is fully in-process.
     Schema {
-        /// Output format. `json` is the only value in v0.1.0;
+        /// Output format. `json` is the only value in 0.1.0-alpha.24;
         /// `openapi` and `markdown` are reserved.
         #[arg(long, value_enum, default_value_t = SchemaFormat::Json)]
         format: SchemaFormat,
@@ -146,7 +146,8 @@ pub enum TopCommand {
     Analyze {
         /// Output format. `human` (default) prints one line per table;
         /// `json` emits a deterministic, sorted array of
-        /// `{table, recommendation}` objects suitable for CI
+        /// `{table_name, n_live_tup, n_dead_tup, last_analyze, partition_count,
+        /// recommendation}` objects suitable for CI
         /// dashboards.
         #[arg(long, value_enum, default_value_t = AnalyzeFormat::Human)]
         format: AnalyzeFormat,
@@ -319,10 +320,10 @@ pub enum DbCommand {
     },
     /// Drop orphaned `djogi_test_<uuid>` databases left over from
     /// crashed `#[djogi_test]` runs (SIGKILL / OOM / panic-after-spawn
-    /// before teardown could fire). Triple-gated identical to
-    /// `db reset` — localhost (override via `--allow-non-localhost`),
-    /// non-production profile, explicit `--yes` (waived under
-    /// `--dry-run`).
+    /// before teardown could fire). Gated on a localhost database URL (override
+    /// with `--allow-non-localhost`), a non-production `profile` in
+    /// `Djogi.toml`, and `--yes` (waived under `--dry-run`). Unlike `db reset`,
+    /// it does not check `DJOGI_ENV` or the server version.
     /// Exit codes: 0 on success, 1 on error (config / connect / SQL),
     /// 2 on gate refusal (non-localhost, production profile, missing
     /// `--yes` without `--dry-run`).
@@ -553,15 +554,16 @@ pub enum MigrationsCommand {
     /// `--single-node-dev` (dev mode, binds node 1). Mutually exclusive.
     /// Falls back to `HEER_NODE_ID` env var when neither flag is set.
     /// Refuses without identity for non-dev operations (exit 2).
-    /// For previewing pending work without executing it, use
-    /// `djogi migrations status`.
-    /// If the command is interrupted after recording a ledger row with
-    /// a terminal status (`applied`, `faked`, `baseline`), re-running
-    /// reports `VersionAlreadyApplied` (exit 2). For non-terminal
+    /// `djogi migrations status` shows the recorded ledger rows; it does not
+    /// compare them with the migration files on disk.
+    ///
+    /// Re-running skips a version whose ledger status is terminal (`applied`,
+    /// `faked`, `baseline`) and reports it as already applied. For non-terminal
     /// statuses (`failed`, `rolled_back`), the stale row is removed and
-    /// re-apply proceeds automatically. If the snapshot is missing or
-    /// stale, reconcile it with `djogi migrations attune` or
+    /// re-apply proceeds automatically. If the snapshot is missing or stale,
+    /// reconcile it with `djogi migrations attune` or
     /// `repair snapshot-rebuild`.
+    ///
     /// Requires PostgreSQL 19 or later — exits with code 2 if the
     /// server is below the minimum.
     Apply {
@@ -1143,7 +1145,7 @@ fn dispatch_command(
 ///    application models (build an adopter-linked `djogi` and run from it;
 ///    the standalone binary can still `migrations apply`); or
 /// 2. this *is* their adopter-linked `djogi` but the linker dropped an
-///    unreferenced model crate (ensure every `#[derive(Model)]` crate is
+///    unreferenced model crate (ensure every `#[model]` crate is
 ///    referenced via `link_models` / `djogi_main!`).
 ///    The first line is kept verbatim in sync with the troubleshooting
 ///    anchor in `docs/guide/adopter-cli.md` ("no djogi models are registered
@@ -1166,7 +1168,7 @@ pub(crate) fn print_zero_descriptor_diagnostic(command: &str) {
     eprintln!("    already-composed pending artifacts.");
     eprintln!();
     eprintln!("  • If this IS your adopter-linked `djogi`: ensure your bin references");
-    eprintln!("    every crate that defines `#[derive(Model)]` (link_models / djogi_main!),");
+    eprintln!("    every crate that defines `#[model]` (link_models / djogi_main!),");
     eprintln!("    or the linker may have dropped an unreferenced model crate.");
 }
 

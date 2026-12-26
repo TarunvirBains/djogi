@@ -117,8 +117,7 @@ pub fn verify_snapshot(json_bytes: &[u8], signature: &[u8; 32], key: &[u8; 32]) 
 /// a [`SnapshotKeyError`]. When the variable is unset, returns `Ok(None)`
 /// callers treat that as "use the no-op key sentinel".
 /// # Implementation notes
-/// Hex parsing is hand-rolled via a byte loop; per the djogi-wide rule
-/// (`feedback_no_regex_in_djogi.md`) and to avoid a transitive dependency
+/// Hex parsing is hand-rolled via a byte loop; per the djogi-wide rule and to avoid a transitive dependency
 /// on the `hex` crate for two dozen lines of decode logic. Match arms cover
 /// the three ASCII ranges explicitly and reject everything else.
 pub fn load_signing_key_from_env() -> Result<Option<[u8; 32]>, SnapshotKeyError> {

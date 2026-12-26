@@ -7,7 +7,7 @@
 //! owns the data layer and leaves HTTP routing, middleware, and rendering to your
 //! framework. There are no per-framework Cargo features: keep a pool in your shared
 //! state and build a [`DjogiContext`] per request. First-party adapters are planned.
-//! # Crate layout at a glance
+//! # Main modules
 //! | Module | Role |
 //! |--------------|------|
 //! | `config` | `DjogiConfig` loaded from `Djogi.toml` + env (figment). |
@@ -15,7 +15,7 @@
 //! | `descriptor` | `ModelDescriptor` and friends — the single source of truth about every registered model. Populated by `#[model]` via `inventory::submit!`. |
 //! | `error` | `DjogiError` — the one error type returned by every `Model` method. |
 //! | `model` | The `Model` trait the macro implements for every user struct. |
-//! | `query` | Filter AST: public API is `Condition` + `FieldRef` (plus `QuerySet<T>` and `OrderExpr`). Low-level enums (`Leaf`, `LookupOp`, `FilterValue`) live under `djogi::query::internal` for advanced/custom emitters. |
+//! | `query` | Filter AST: public API is `Q<T>` + `FieldRef` (plus `QuerySet<T>` and `OrderExpr`). Low-level enums (`Leaf`, `LookupOp`, `FilterValue`) live under `djogi::query::internal` for advanced/custom emitters. |
 //! | `relation` | Relation field types — `ForeignKey<T>`, `OneToOneField<T>`, resolved-cache wrappers, `OnDelete`, `RelationPath` and `ManyToMany`. |
 //! | `types` | `DateTime`, `Date`, and re-exports of `HeerId`/`RanjId` — the canonical types imported via `prelude`. |
 //! # Recommended usage
@@ -105,8 +105,7 @@ pub use migrate::{DescriptorProvider, InventoryDescriptorProvider};
 pub use visage_boundary::DjogiVisageOf;
 
 // 4 — `SassiBootHook` re-export so `#[model]`-emitted
-// `inventory::submit!` blocks can spell `::djogi::SassiBootHook` per
-// `feedback_macro_path_routing.md` (macro paths route through djogi only).
+// `inventory::submit!` blocks can spell `::djogi::SassiBootHook`.md` (macro paths route through djogi only).
 // GH #125 — re-exported under `#[doc(hidden)]` to keep this link-time
 // machinery off the v0.1.0 adopter-facing surface. The type itself is
 // already `#[doc(hidden)]` at its definition site (`cache::boot`); the
@@ -134,7 +133,7 @@ pub mod __private {
     /// Macro-emitted code routes `Decimal` through
     /// `::djogi::__private::rust_decimal::Decimal` so adopter crates do not
     /// need a direct `rust_decimal` dependency — only `djogi` needs it.
-    /// Per `feedback_macro_path_routing.md`: macro paths route through
+    /// Macro paths route through
     /// `::djogi::*` only; the macro never names upstream crates directly.
     pub use rust_decimal;
     pub use serde;
@@ -165,7 +164,7 @@ pub mod __private {
     /// directly importing `tokio_postgres::*` or `postgres_types::*` — this
     /// keeps the macro output decoupled from the exact crate versions and
     /// allows Djogi to add wrapper types without changing the macro-emitted
-    /// call sites. See `feedback_macro_path_routing.md` for the rationale.
+    /// call sites.
     pub use bytes;
 
     /// Storage-identity metadata emitted by `#[model]`: the
@@ -297,8 +296,7 @@ pub mod __private {
     /// Sealed projection-entry discriminant for the
     /// [`DjogiVisage::PROJECTIONS`](crate::DjogiVisage::PROJECTIONS)
     /// trait constant. Re-exported here so macro-emitted code routes
-    /// through `::djogi::__private::ProjectionEntry` per
-    /// `feedback_macro_path_routing.md` — adopter code never names this
+    /// through `::djogi::__private::ProjectionEntry` — adopter code never names this
     /// type. #231. See the module-level docs on
     /// [`crate::visage::projection`] for the convention seal.
     pub use crate::visage::projection::ProjectionEntry;
@@ -344,7 +342,7 @@ pub mod __private {
     /// the public surface — `djogi::ModelHooks` for the trait one
     /// implements, `djogi::hooks::HasHooks` for trait bounds — and never
     /// touches this module.
-    /// Per `feedback_macro_path_routing.md`: macro-emitted paths route
+    /// Macro-emitted paths route
     /// through `::djogi::*` only; the macro never reaches into
     /// `::heeranjid::*` / `::time::*` / `::uuid::*` / etc. directly.
     pub mod hooks {
@@ -355,8 +353,7 @@ pub mod __private {
 
     /// Sealed macro-support surface for `#[model]`-emitted CRUD
     /// bodies. Routed through `__private` so macro paths spell
-    /// `::djogi::__private::MacroSupportExt` per
-    /// `feedback_macro_path_routing.md`. Sealed; no stability guarantee.
+    /// `::djogi::__private::MacroSupportExt`. Sealed; no stability guarantee.
     pub use crate::context::macro_support::{MacroSupportExt, MacroSupportExtBase};
 
     /// `tracing` re-export for macro-generated `_insecurely()` warn! calls.
@@ -383,7 +380,7 @@ pub mod __private {
     /// `crate::query::filter::clauses_into_condition` ↔ `Q::Condition(_)`
     /// indirectly via `filter_struct(my_filter)`; the helper exists at
     /// this path so macro-emitted code can route through
-    /// `::djogi::__private::query::*` per `feedback_macro_path_routing.md`.
+    /// `::djogi::__private::query::*`.
     /// Additions (consumed by PR2b's direct-`Q<T>` SQL
     /// walker and PR2d's macro override):
     /// - `SqlEmitContext` — the parent-table-threading context PR2d's
@@ -439,8 +436,7 @@ pub mod __private {
         // `::djogi::__private::query::portable_emit::*`. The helpers
         // themselves live at `crate::query::portable::emit::*` (a
         // hidden public submodule); the re-export here keeps macro
-        // path-routing through `::djogi::*` per
-        // `feedback_macro_path_routing.md`.
+        // path-routing through `::djogi::*`.
         pub use crate::query::portable::emit as portable_emit;
     }
 
@@ -659,7 +655,7 @@ pub use visage::{DjogiVisage, PresentationFailure, VisageError};
 ///   through the `#[djogi::deliberately_bypass_convention_with_raw_sql]`
 ///   attribute — pulling them through the prelude would lose the
 ///   "escape hatch is djogi's `unsafe`" framing. See
-///   [`docs/spec/raw-sql-escape-hatches.md`](https://github.com/tarunvir/djogi/blob/main/docs/spec/raw-sql-escape-hatches.md).
+///   [`docs/spec/raw-sql-escape-hatches.md`](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/raw-sql-escape-hatches.md).
 /// - **Migration substrate.** Items under `djogi::migrate::*` are reached
 ///   explicitly when an adopter wraps the migration runner from app code;
 ///   the CLI is the canonical surface for routine use.

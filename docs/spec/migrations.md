@@ -243,7 +243,7 @@ If the apps/database-domains subsystem is enabled, migrations may be grouped by 
 
 Although cross-**database** foreign keys are rejected, cross-**app** foreign keys within the **same** database target are fully supported. When a `compose` produces multiple buckets at the same version and one bucket's tables reference another bucket's tables via foreign keys, Djogi automatically derives the dependency graph from the foreign-key targets and emits it into each pending plan.
 
-**Pending format "2".** The pending JSON format was bumped from `"1"` to `"2"` with the addition of a `depends_on` field on [`PendingPlan`](https://docs.rs/djogi/latest/djogi/migrate/struct.PendingPlan.html). Each bucket's pending plan lists the app labels (within the same database) whose migrations must apply before this bucket. The list is sorted, deduplicated, and the empty string (`""`) names the global bucket. Example:
+**Pending format "2".** The pending JSON format was bumped from `"1"` to `"2"` with the addition of a `depends_on` field on [`PendingPlan`](../../djogi/src/migrate/compose.rs). Each bucket's pending plan lists the app labels (within the same database) whose migrations must apply before this bucket. The list is sorted, deduplicated, and the empty string (`""`) names the global bucket. Example:
 
 ```json
 {
@@ -389,8 +389,8 @@ to close.
 **Constraint naming.** Each projected CHECK becomes a table-level constraint
 named `<table>_<column>_check`, deterministic from `(table, column)`. The
 naming function lives at `djogi/src/migrate/sql.rs::check_constraint_name` and
-truncates to Postgres' 63-byte identifier limit by appending an 8-char hex
-digest to a 54-byte stem.
+truncates to Postgres' 63-byte identifier limit by appending an underscore and
+a 16-character hex digest to a 46-byte stem.
 
 **IR shape — `SetCheck { from, to }`.** Each `ColumnChange::SetCheck` entry
 carries both the prior CHECK expression (`from`) and the target CHECK
@@ -467,7 +467,7 @@ constraint validation default (per the `Two-phase constraint validation
 default (Phase 7.5)` decision row) — `ADD CONSTRAINT … NOT VALID` followed
 by a separate `VALIDATE CONSTRAINT` step under `ShareUpdateExclusiveLock` —
 is the intended live-plan rollout shape. It is not available: live migration
-cannot run in this release (see the note below). DROP is always catalog-only.
+cannot run in this release. DROP is always catalog-only.
 
 **Inline CHECK on CREATE TABLE.** The SQL emitter renders the projected
 CHECK inline on the column definition using the
@@ -522,14 +522,14 @@ The temporal arms are covered by `field_type_check_for_date_emits_year_upper_bou
 and `field_type_check_for_timestamptz_emits_year_upper_bound` (unit tests),
 `project_column_emits_year_check_for_non_fk_date_column` /
 `..._timestamptz_column` (projection wiring tests), and the
-`tests/internal/phase8_5_c2_187_temporal_year_check.rs` integration test.
+`tests/internal/sources/temporal_year_check.rs` integration test.
 The integer widening end-to-end coverage lives in
-`tests/internal/phase8_5_c2_190_integer_widening.rs`. The Decimal arm and
+`tests/internal/sources/integer_widening.rs`. The Decimal arm and
 the adopter `#[field(check)]` AND-merge contract are covered by
 `field_type_check_for_decimal_numeric_emits_structural_bounds`,
 `project_column_emits_decimal_structural_check_for_non_fk_numeric_column`,
 the `combine_check_expressions_*` projection unit tests, and
-`tests/internal/phase8_5_c2_105_188_check_decimal.rs`.
+`tests/internal/sources/check_decimal.rs`.
 
 ### 10.6.2 Adopter `#[field(check = "<sql>")]` (djogi#105)
 
@@ -759,7 +759,7 @@ new sides of the transition.
 
 **Migration to Route B (centralized HeeRanjID validator).** The CHECK
 expressions projected here live inside djogi and track HeeRanjID's bit
-layout. A future HeeRanjID release will ship `IMMUTABLE PARALLEL SAFE`
+layout. A future HeeRanjID release may provide `IMMUTABLE PARALLEL SAFE`
 Postgres validator functions:
 
 ```sql
@@ -793,11 +793,11 @@ module. Catalog assertions, round-trip behaviour, OOB rejection of
 structurally-malformed IDs (negative BIGINT for HeerId; UUIDv4 / UUIDv7
 / non-RFC4122-variant UUIDs for RanjId), and Custom-PK skip behaviour
 for FK targets live in
-`tests/internal/phase8_5_c2_189_strict_id_check.rs`. Macro-time type
+`tests/internal/sources/strict_id_check.rs`. Macro-time type
 validation is exercised by
-`djogi-macros/tests/compile_fail/c2_189_strict_id_check_wrong_type.rs`
+`djogi-macros/tests/compile_fail/strict_id_check_wrong_type.rs`
 and
-`djogi-macros/tests/compile_pass/c2_189_strict_id_check.rs`.
+`djogi-macros/tests/compile_pass/strict_id_check.rs`.
 
 ### 10.7 Ledger and Locking
 
@@ -852,7 +852,7 @@ Advisory lock contract:
 - key derivation: `SHA-256("djogi:advisory_lock:" || database || "\0" || app)`, with the first 8 digest bytes interpreted as a big-endian signed 64-bit integer (Postgres `bigint`)
 - prefix: the `djogi:advisory_lock:` byte prefix scopes the keyspace so adopter-side advisory locks that hash arbitrary identifiers cannot collide with Djogi's keys
 - acquired before reading the pending set for the bucket
-- session-scoped — the design intent is that the holder pins a single session (e.g. a dedicated non-pooled `tokio_postgres::Client`) for the full `apply` / `rollback` / `repair` window so pool reuse cannot silently swap the holder; the repair commands pin via `ctx.pin_for_migration()` (one physical session for the full lock + mutation window); the `apply` and `rollback` runners acquire the lock through a pool-backed `DjogiContext` and per-operation checkouts are not yet pinned — pinning for those paths is a release-gate hardening item (track ahead of v0.1.0 publish)
+- session-scoped — the holder pins a single session (e.g. a dedicated non-pooled `tokio_postgres::Client`) for the full `apply` / `rollback` / `repair` window so pool reuse cannot silently swap the holder; the `apply`, `rollback`, `fake`, `baseline`, seed and repair paths pin via `ctx.pin_for_migration()` (one physical session for the full lock and mutation window)
 - released in a finally-equivalent cleanup path
 
 ### 10.8 Apply, Rollback, Repair, and Adoption

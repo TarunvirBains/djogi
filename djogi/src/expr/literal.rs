@@ -140,7 +140,7 @@ impl From<crate::types::RanjIdDesc> for Expr<crate::types::RanjIdDesc> {
 }
 
 // `time::Duration` maps to `ExprNode::IntervalLiteral` rather than
-// `FilterValue::*` because `tokio-postgres` / `postgres-types` does not ship
+// `FilterValue::*` because `tokio-postgres` / `postgres-types` does not provide
 // a `ToSql` impl for `time::Duration`. The emitter binds the microsecond
 // count as an interval parameter (`$n::interval`), keeping the value out of
 // the query text.

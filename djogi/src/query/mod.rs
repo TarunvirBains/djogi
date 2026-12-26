@@ -19,15 +19,11 @@
 //! they are not peer public API with `Q` / `FieldRef`. Treat paths inside
 //! `internal` as unstable — variant names, payload shapes, and the
 //! module layout can shift across phases without a semver bump.
-//! # Substrate — Q<T> alongside Condition
-//! `Condition` is the legacy filter tree; `Q<T>` is the
-//! public algebra. The refactor introduces `Q<T>` as an
-//! additive surface first so adopters can compose against the new shape
-//! while the substrate swap completes. The internal `Condition` enum
-//! is retired and every `QuerySet<T>::filter` routes through `Q<T>`.
-//! Both types remain reachable; `pub use condition::Condition` stays in
-//! place so existing
-//! `FieldRef::eq` / `gt` / `ilike` etc. callers continue compiling.
+//! # Substrate
+//!
+//! `Q<T>` is the public predicate algebra and every `QuerySet<T>::filter` routes
+//! through it. The older `Condition` filter tree is reachable only as
+//! `djogi::query::internal::Condition`.
 
 pub mod aggregate;
 pub mod annotate;

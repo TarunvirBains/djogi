@@ -1,7 +1,7 @@
 // Compile-fail fixture for `#[computed(sql = "...", stored)]`.
 //
 // The `stored` keyword is **always rejected** at parse time with a
-// deferral message per `feedback_anchored_deferrals` — the
+// deferral message — the
 // migration differ has not yet accumulated long-running stability
 // evidence post-publish, so generating column DDL from
 // `#[computed(stored)]` is out of scope for v0.1.0.

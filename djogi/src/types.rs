@@ -2,8 +2,7 @@
 //! Every `#[model]` struct pulls these in via `djogi::prelude::*`, so users
 //! never need per-field imports for the framework's canonical types. The
 //! aliases (`DateTime`, `Date`) pin the project to the `time` crate — the
-//! framework explicitly avoids `chrono` (see CLAUDE.md "Dependencies
-//! excluded").
+//! framework explicitly avoids `chrono` (see the project decisions spec).
 //! # Naming aliases
 //! `HeerIdRecencyBiased` / `RanjIdRecencyBiased` are spec-§3.5a-mandated
 //! public aliases over heeranjid's internal `HeerIdDesc` / `RanjIdDesc`.
@@ -62,7 +61,7 @@ pub type DateTime = time::OffsetDateTime;
 pub type Date = time::Date;
 
 // Sassi cache-surface re-exports for macro-emitted code (1).
-// Per `feedback_macro_path_routing.md`, proc-macro-emitted impls must
+// Proc-macro-emitted impls must
 // route through `::djogi::*` paths only — never `::sassi::*` directly.
 // The macro emits `impl ::djogi::types::Cacheable for {Model}` and the
 // matching `DeltaSyncCacheable` impl through `sassi-codegen` with
@@ -83,7 +82,7 @@ pub use sassi::{BasicPredicate, DeltaSyncCacheable, MonotonicWatermark};
 // Sassi predicate inspection re-exports.
 // Macro-emitted `impl Model::__djogi_emit_field_predicate` blocks live in
 // adopter crates and must spell Sassi types through `::djogi::types::*`
-// (not `::sassi::*` directly), per `feedback_macro_path_routing.md`. PR2d
+// (not `::sassi::*` directly). PR2d
 // emits the override; PR2a adds the re-exports so the macro emission
 // compiles when PR2d lands.
 // - `Field<T, V>` — the Sassi field accessor `__make_djogi_field` constructs

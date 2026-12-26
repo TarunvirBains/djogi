@@ -428,7 +428,7 @@ mod tests {
 
     // ── Cache-boundary projection: Jsonb<T>::to_jsahibon ──────────────────
     // Per the MirJzSON spec, `Jsonb<T>::to_jsahibon()` is the explicit
-    // cache-boundary helper: callers that need to ship `Jsonb<T>` through
+    // cache-boundary helper: callers that need to send `Jsonb<T>` through
     // a Sassi/Punnu cache (where the wire-side downcast goes through
     // `sassi::JSahibON`, not `serde_json::Value`) reach for this method
     // rather than letting the conversion happen implicitly. The tests

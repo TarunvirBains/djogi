@@ -1,12 +1,12 @@
 //! Runtime model descriptors — emitted by `#[model]` via `inventory`,
 //! consumed by the migration system, `djogi docs`,
-//! RLS generation, and the partitioning analyzer.
+//! and the partitioning analyzer.
 //! # Why `ModelDescriptor` is the single source of truth
 //! The framework has several consumers that need to reason about a model's
 //! schema at runtime or build time: the migration differ compares the live
 //! set of `ModelDescriptor`s against `schema_snapshot.json`; `djogi docs`
-//! turns them into markdown; the RLS generator produces `CREATE POLICY`
-//! statements from `tenant_key`. A planned admin console is meant to render
+//! turns them into markdown. `tenant_key` is recorded here, but no consumer
+//! applies a row-level security policy from it. A planned admin console is meant to render
 //! columns from the same descriptors.
 //! Rather than each subsystem re-parsing `#[model]` attributes, the proc
 //! macro emits one `inventory::submit!(ModelDescriptor { ... })` per model
@@ -1817,7 +1817,7 @@ mod tests {
     }
 
     /// `default_filter_sql` defaults to `None` for every non-proxy descriptor.
-    /// Mirror of `proxy_for_field_defaults_to_none` — the two fields ship
+    /// Mirror of `proxy_for_field_defaults_to_none` — the two fields are
     /// together and share the no-op default convention.
     #[test]
     fn default_filter_sql_field_defaults_to_none() {
@@ -2391,7 +2391,7 @@ pub struct FieldDescriptor {
     ///   CHECK projected here lives inside djogi and tracks HeeRanjID's
     ///   bit layout (verified against `~/projects/HeeRanjID/heeranjid/src`
     ///   at the time this attribute landed). A future HeeRanjID release
-    ///   will ship `IMMUTABLE PARALLEL SAFE` Postgres validator functions
+    ///   may provide `IMMUTABLE PARALLEL SAFE` Postgres validator functions
     ///   (`heeranjid.is_valid_heerid(BIGINT)` /
     ///   `heeranjid.is_valid_ranjid(UUID)`); when those land, djogi will
     ///   migrate to projecting `CHECK (heeranjid.is_valid_heerid(<col>))`
@@ -2530,7 +2530,7 @@ pub const fn field_descriptor(
         // BIGINT / UUID never inherit a HeerRanjID CHECK; the family
         // dispatch correctly maps them to `None`.
         strict_id_check: false,
-        // Djogi#220) — adopter
+        // Adopter
         // `#[field(type_change_using = "<expr>")]` USING clause for
         // non-default-cast column type changes. `None` for every field
         // that does not opt in. The macro stores the verbatim
@@ -2572,10 +2572,10 @@ impl Default for DefaultVolatility {
 }
 
 /// Sensitivity classification for protected fields.
-/// Drives downstream policy: redaction (logs / the planned admin UI), codec
-/// selection (at-rest encryption), retention (purge cadence). Ordered
+/// Metadata only today: nothing redacts, selects a codec or purges data from
+/// this value. Ordered
 /// from least to most sensitive — `None` is the explicit "ordinary
-/// field" marker. Logging consumers compare ordinals to gate field
+/// field" marker. Consumers may compare ordinals to gate field
 /// exposure, so the variant order is part of the contract.
 /// `#[non_exhaustive]` so future regulatory classes (e.g. PHI / payment
 /// data) can be added without breaking downstream matches.
@@ -2871,8 +2871,8 @@ pub struct ModelDescriptor {
     pub is_through: bool,
 
     // ── Full-Text Search ──────────────────────────────────
-    /// Full-text search configuration when `#[model(fts = { source = "...",
-    /// dictionary = "..." })]` is set.
+    /// Full-text search configuration when `#[model(fts(source = "...",
+    /// dictionary = "..."))]` is set.
     /// `None` for every model that does not declare an FTS column (the
     /// default). `Some(spec)` means a `GENERATED ALWAYS AS` tsvector column
     /// is expected in the schema and a GIN index should accompany it.

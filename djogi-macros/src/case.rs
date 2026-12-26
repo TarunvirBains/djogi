@@ -12,7 +12,7 @@
 //! functions — pulling them into one place eliminates drift.
 //! # No regex
 //! All conversions use byte-level predicates (`u8::is_ascii_uppercase`,
-//! etc.) and no regex-engine dependency per `feedback_no_regex_in_djogi`.
+//! etc.) and no regex-engine dependency.
 
 use proc_macro2::Span;
 
@@ -64,7 +64,7 @@ impl RenameAll {
     /// (`InMaintenance`, `Active`, etc.). If you have a snake_case identifier
     /// (struct field names), use [`RenameAll::apply_to_field`] instead.
     /// Input must be a valid Rust identifier (ASCII). Non-ASCII input has
-    /// undefined behaviour — out-of-scope per `feedback_no_regex_in_djogi`.
+    /// undefined behaviour — out-of-scope.
     pub(crate) fn apply(self, name: &str) -> String {
         match self {
             RenameAll::SnakeCase => pascal_to_snake(name),
@@ -100,7 +100,7 @@ impl RenameAll {
     ///   as they do for PascalCase input — the byte-level operations are neutral
     ///   to the boundary style.
     ///   Input must be a valid Rust identifier (ASCII). Non-ASCII input has
-    ///   undefined behaviour — out-of-scope per `feedback_no_regex_in_djogi`.
+    ///   undefined behaviour — out-of-scope.
     pub(crate) fn apply_to_field(self, name: &str) -> String {
         match self {
             RenameAll::SnakeCase => name.to_owned(),

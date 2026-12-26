@@ -58,7 +58,7 @@
 // non-RFC4122 UUID. The only way to exercise OOB write rejection is via
 // `raw_execute`, which lives behind the bypass attribute. Tests that reach
 // for raw access live under `tests/internal/`; adopter-shaped integration
-// tests stay raw-free per CLAUDE.md.
+// tests stay raw-free.
 //
 // # Spec anchors
 //

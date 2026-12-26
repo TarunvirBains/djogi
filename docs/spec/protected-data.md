@@ -71,7 +71,7 @@ struct.
   descriptor-pass visibility.
 - **(e) `codec = "..."` must name a value in the framework's
   compile-time codec registry.** The registry is populated with built-in codecs;
-  **codecs ship with the framework, not adopter code.**
+  **codecs are part of the framework, not adopter code.**
 
 ### Field annotation vocabulary
 
@@ -201,8 +201,8 @@ Examples of supported codec categories:
 
 - encrypted-at-rest columns
 - tokenized fields (not available; `aes256_gcm_v1` is the only codec)
-- custom serialized payloads
-- format-preserving wrappers
+- custom serialized payloads (not available)
+- format-preserving wrappers (not available)
 
 The codec contract belongs in Djogi because:
 
@@ -215,7 +215,7 @@ Field codecs are a data-layer concern, not an HTTP or UI concern.
 The compile-time registry provides the lookup the macro
 uses at expansion time to validate `protected(codec = "<id>")`. The
 registry is keyed by the codec identifier string and resolved through
-the `FieldCodec` trait. **The registry is closed: codecs ship with
+the `FieldCodec` trait. **The registry is closed: codecs are part of
 the framework, not adopter code.**
 
 ---

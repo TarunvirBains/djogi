@@ -35,8 +35,8 @@ In scope:
 - The published crates: `djogi`, `djogi-macros`, and `djogi-cli`
 - Generated migration SQL — escape, injection, and
   least-privilege concerns
-- Auth substrate (`PasswordHash`, `AuthContext`, RLS policy
-  generation)
+- Auth substrate (`PasswordHash`, `AuthContext`, tenant scoping).
+  Djogi applies no row-level security policy (djogi#610)
 
 Out of scope:
 

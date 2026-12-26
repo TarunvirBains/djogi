@@ -269,7 +269,7 @@ This is the single biggest functional gap in the current Djogi spec. Real applic
 
 This section previously argued for replacing Dioxus with HTMX + Askama for the admin renderer. The planned Phase 10 decision is Maahi (Djogi's admin console) as a Dioxus full-stack application. Pure-Rust component tree, type-safe server functions, desktop-renderer reach (`dioxus-desktop`), and richer interactivity ergonomics outweighed the bundle-size advantages of HTMX + Askama for djogi's adopter profile. The intended carve-out is a future `djogi-maahi` workspace crate behind an `admin` feature flag; that crate and feature are not available in v0.1.0-alpha.
 
-See [`docs/spec/maahi/`](./maahi/index.md) for the authoritative Maahi spec. A `djogi-light-admin` (HTMX + Askama only, no WASM toolchain) is parked in [`docs/roadmap/future-work.md`](../roadmap/future-work.md) if real demand surfaces.
+See [`docs/spec/maahi/`](./maahi/index.md) for the authoritative Maahi spec. A `djogi-light-admin` (HTMX + Askama only, no WASM toolchain) is an unscheduled idea if real demand surfaces.
 
 ---
 
@@ -382,7 +382,7 @@ Benefits:
 
 ### What Djogi's Current Spec Covers
 
-- Build-time drift detection via `build.rs`
+- Drift detection via `djogi migrations compose` and `verify`
 - Auto-generation of up/down SQL pairs
 - Schema snapshot (`schema_snapshot.json`) as source of truth
 - `djogi migrations apply` CLI dispatcher (also available as library `djogi::migrate::apply_plan`)
@@ -653,6 +653,5 @@ pub struct RecentVehicle;
 - Multi-database routing (`using()`) — single Postgres target
 - Multi-table inheritance — too much implicit magic
 - File/Image fields — Djogi is an ORM, not file storage
-- GIS fields — separate concern (PostGIS extension could be a future add-on)
 - CompositePrimaryKey — even Django 6.0 doesn't support FK to composite PK
 - Dynamic signal registry — use trait-based hooks instead

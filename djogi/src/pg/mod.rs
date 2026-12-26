@@ -1,7 +1,7 @@
 //! Internal Postgres substrate — `SqlAccumulator`, `DjogiPool`, and `PgConnection`.
-//! This module is `pub(crate)` — it is an implementation detail of the framework,
-//! not part of the public API. Macro-emitted code routes through `::djogi::__private::pg`
-//! (re-exported from `lib.rs`), not through `::djogi::pg` directly.
+//! Mostly an implementation detail of the framework. Macro-emitted code routes
+//! through `::djogi::__private::pg` (re-exported from `lib.rs`), not through
+//! `::djogi::pg` directly.
 //! # Module layout
 //! | Submodule | Contents |
 //! |-------------------|------------------------------------------------------------------|

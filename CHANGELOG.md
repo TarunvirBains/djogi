@@ -571,7 +571,7 @@ These are open in this release. Check your code against them before relying on i
 
 - **Whole-row exports refuse encrypted columns.** `as_mvt` / `as_geobuf`
   terminals validate the queryset and annotation operands and refuse a model
-  that projects a column encrypted at rest — the export would ship its
+  that projects a column encrypted at rest — the export would export its
   ciphertext — with `DjogiError::ProtectedOperand` before the `none()`
   short-circuit. `OperandUse` gains `RowExport`.
 
@@ -1022,7 +1022,7 @@ These are open in this release. Check your code against them before relying on i
 ### Changed
 
 - **CLI packaging:** the `cargo-djogi` crate is removed. `djogi-cli` now
-  ships both the `djogi` and `cargo-djogi` executables, so `cargo install
+  provides both the `djogi` and `cargo-djogi` executables, so `cargo install
   djogi-cli` provides both the canonical `djogi` command and the
   `cargo djogi` developer wrapper. There is no longer a separate
   `cargo-djogi` package (#417).
@@ -1043,12 +1043,12 @@ These are open in this release. Check your code against them before relying on i
   longer label Djogi a web framework. The `web-framework` keyword is replaced
   by `postgresql` and the `web-programming` category is dropped, so the
   published metadata describes a Postgres data engine. Djogi's core is
-  web-framework-agnostic and ships no per-framework features; first-party
+  web-framework-agnostic and has no per-framework features; first-party
   framework adapters, the shell, the admin console, and automatic CRUD history
   are planned (#553).
 - Documentation corrections: the README attributes model generation to
   `#[model(...)]` rather than the no-op `#[derive(Model)]` stub, the adoption
-  matrix lists the shipped `DjogiAuth` / `AuthContext` substrate instead of the
+  matrix lists the available `DjogiAuth` / `AuthContext` substrate instead of the
   nonexistent `EnvAuth` and `SessionStore`, and the specs and guides no longer
   describe `register_app!`, `App::routes()`, `DjogiAuth::from_request`, or
   `Polygon::with_rings`, none of which exist (`Polygon::with_holes` is the real
@@ -1218,7 +1218,7 @@ These are open in this release. Check your code against them before relying on i
   operator-supplied reason even for file-derived rollback plans with no
   in-memory lossy markers, so the rolled-back ledger note keeps the
   audit trail promised by the public API.
-- docs: remove stale deferral claims for the shipped migration CLI
+- docs: remove stale deferral claims for the available migration CLI
   surface (`apply`, `verify`, `repair`, `baseline`, `rollback`, and
   `db reset`) across roadmap/spec/guide pages.
 - breaking: `RollbackError::DownStatementFailed` now carries
@@ -1229,7 +1229,7 @@ These are open in this release. Check your code against them before relying on i
 - breaking: `RollbackError` gains `ChecksumDrift { side, ledger,
   on_disk, .. }` plus the exported `RollbackChecksumSide` tag; callers
   with exhaustive matches must add the new arm. This guard assumes the
-  harmonized committed-SQL checksum domain shipped in the #421 line.
+  harmonized committed-SQL checksum domain introduced in the #421 line.
 - breaking: `RollbackError::Runner` changed from the tuple variant
   `Runner(RunnerError)` to the struct variant `Runner { source,
   live_db_committed }`; callers that constructed or matched it
@@ -1347,7 +1347,7 @@ These are open in this release. Check your code against them before relying on i
 
 ### Changed
 
-- docs: rewrote the README to be adopter-facing and capability-oriented — it now describes what ships as of this release rather than the build chronology, and all repository links are absolute so they resolve from the crates.io rendering
+- docs: rewrote the README to be adopter-facing and capability-oriented — it now describes what this release provides rather than the build chronology, and all repository links are absolute so they resolve from the crates.io rendering
 - docs: `djogi-macros` and `djogi-cli` now publish distinct crates.io landing pages describing each crate's role, instead of sharing the workspace README
 - docs: removed dev-process scaffolding (phase/cluster references, review-round and model-finding provenance) from the published crate surface — source comments, doc-comments rendered on docs.rs, diagnostic strings, and `Cargo.toml` comments now read in timeless, behavior-oriented terms; internal test and compile-fixture names were likewise made descriptive
 
@@ -1499,11 +1499,11 @@ your data schema as Rust structs and the framework derives the surrounding data
 machinery — ORM, migrations, audit trail, shell bindings, JSONB schema handling,
 and (opt-in) an admin console. Djogi is Postgres-only by design and targets
 Postgres 18 or later. The HTTP layer is intentionally out of scope; per-framework
-integrations ship behind sub-feature flags so adopters keep whichever Rust web
+integrations are provided behind sub-feature flags so adopters keep whichever Rust web
 framework fits their app.
 
 *Correction (#553): the introduction above overstated this release. Shell
-bindings, the admin console, and automatic CRUD history were not shipped, no
+bindings, the admin console, and automatic CRUD history were not included, no
 per-framework Cargo features exist, and Djogi is a data engine rather than a
 web framework. Framework adapters, the shell, the admin console, and automatic
 CRUD history are planned.*
@@ -1630,7 +1630,7 @@ CRUD history are planned.*
 - Transactional outbox via `#[model(events)]` — every `create` / `save` /
   `delete` inside a `DjogiContext` scope appends to a paired outbox table;
   outbox worker primitives, exponential-backoff retry, a `Publisher` trait,
-  and a `pg_notify`-backed reference publisher ship behind feature flags.
+  and a `pg_notify`-backed reference publisher are provided behind feature flags.
 
 #### Authentication and multi-tenancy
 
@@ -1760,7 +1760,9 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.22...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.24...HEAD
+[0.1.0-alpha.24]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.24
+[0.1.0-alpha.23]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.23
 [0.1.0-alpha.22]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.22
 [0.1.0-alpha.21]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.21
 [0.1.0-alpha.20]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.20

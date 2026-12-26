@@ -1129,7 +1129,7 @@ pub struct RunnerCtx {
     ///   [`super::resolve_audit_url`] + [`super::build_audit_pool`].
     ///   Tests that build `RunnerCtx` literals typically leave this
     ///   `None` — the dedicated audit-row coverage runs in
-    ///   `tests/internal/sources/phase8_5_c2_118_*`.
+    ///   the internal reset tests.
     ///   **Why `deadpool_postgres::Pool` and not `DjogiPool`:** the
     ///   audit pool is not user-facing — adopters never see it, and
     ///   the runner constructs the audit-side `DjogiContext` itself
@@ -1809,8 +1809,8 @@ async fn apply_plan_inner(
 /// (`crud_log_url` vs. `url`). We construct a fresh
 /// [`DjogiContext`] from `runner_ctx.audit_pool` — NEVER from the
 /// app-side context — so a query routed here cannot accidentally
-/// run against the app DB. See CLAUDE.md "Three-Database
-/// Architecture".
+/// run against the app DB. See the three-database
+/// architecture in the configuration spec.
 /// # Failure-mode rationale
 /// Three steps can fail: the audit-DDL bootstrap, individual
 /// `INSERT` calls, and the implicit pool checkout each `DjogiContext`

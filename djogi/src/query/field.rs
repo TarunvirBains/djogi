@@ -133,7 +133,7 @@ impl<M: Model, V> FieldRef<M, V> {
 
 /// Macro-only entry points. **Not** part of the stable public API.
 /// `djogi-macros` emits calls into this module from user-crate code
-/// that `#[derive(Model)]` expands — the items here are `pub` only so
+/// that `#[model]` expands — the items here are `pub` only so
 /// cross-crate codegen can reach them. The double-underscore prefix
 /// and `#[doc(hidden)]` marker signal to tooling and reviewers that
 /// downstream code must not call these directly; the macro is the
@@ -160,7 +160,7 @@ pub mod __macro_support {
     /// - `prefix = Some("department")` + `column = "name"` → produces a
     /// `FieldRef` whose column string is `"department.name"`.
     /// The only supported caller is the `{Model}Fields` / `{Visage}Fields`
-    /// accessor emitted by `#[derive(Model)]` in the user's crate.
+    /// accessor emitted by `#[model]` in the user's crate.
     /// Panics if `column` (or `prefix`, when `Some`) violates any rule in
     /// [`crate::ident::assert_plain_ident`]: empty, over 63 bytes,
     /// leading digit, a non-identifier byte, or a reserved Postgres
@@ -5568,7 +5568,7 @@ impl<M: Model, T> FieldRef<M, Jsonb<T>> {
     /// `T` must implement [`JsonbSchema`](crate::jsonb::JsonbSchema) (done
     /// by adding `#[derive(JsonbSchema)]` to the schema struct). If `T`
     /// does not implement `JsonbSchema` the compiler reports a trait-bound
-    /// error at the `#[derive(Model)]` site.
+    /// error at the `#[model]` site.
     /// The flat [`path`](Self::path) escape hatch remains available when you
     /// need dynamic paths or types outside the cast-matrix allowlist.
     /// # Example
@@ -5952,7 +5952,7 @@ impl<M: crate::model::Model, G: crate::geo::GeographyValue> FieldRef<M, G> {
     /// `geography` so the typed `Polygon` decode in `fetch_all` accepts
     /// the column.
     /// # Why an aggregate
-    /// PostGIS does not ship a one-shot convex-hull aggregate. The
+    /// PostGIS does not provide a one-shot convex-hull aggregate. The
     /// canonical pattern is `ST_ConvexHull(ST_Collect(...))` where
     /// `ST_Collect` is the actual aggregate (folding the per-row geometries
     /// into a single multi-geometry) and `ST_ConvexHull` is a scalar

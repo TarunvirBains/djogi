@@ -24,7 +24,7 @@
 //! table (archival "copy-then-delete" patterns, bulk migrations between
 //! tables, data-pipeline stages) had to drop to `ctx.raw_execute(...)`
 //! before this module — the same shape that motivates the
-//! "raw SQL is djogi's `unsafe`" cultural framing in `CLAUDE.md`. Closing
+//! "raw SQL is djogi's `unsafe`" cultural framing. Closing
 //! the gap moves the pattern out of the bypass attribute and into the
 //! typed surface.
 //! # How

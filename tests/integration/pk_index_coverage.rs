@@ -14,7 +14,7 @@
 //   → AppliedSchema index list → assertion
 //
 // The assertions are made via `project_from_inventory()` (the typed
-// projection surface) rather than raw catalog queries, per the CLAUDE.md
+// projection surface) rather than raw catalog queries, per the
 // "tests must use djogi structs, not raw escape hatches" rule.
 //
 // Companion unit test: `projection.rs::tests::

@@ -26,7 +26,7 @@
 // - djogi#173 issue body (closing-condition checklist).
 // - `docs/guide/transactions.md` §"Concurrent reads —
 //   `clone_for_concurrent_reads`".
-// - `feedback_djogi_local_postgres.md` — `#[djogi_test]` provisions a
+// - `#[djogi_test]` provisions a
 //   fresh DB per test.
 
 use djogi::prelude::*;

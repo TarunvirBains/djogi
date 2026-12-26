@@ -24,7 +24,7 @@
 //! forward-compatibility choice:
 //! - **Enum-level.** Downstream matches MUST include a wildcard arm, so
 //!   introducing a new variant in a future release is not a breaking change.
-//!   Djogi is pre-publish today, but + adds filter-layer errors (type
+//!   Djogi is in prerelease, and later versions may add filter-layer errors (type
 //!   coercion, invalid operator) that will live here.
 //! - **Variant-level.** Downstream destructuring patterns MUST use `..`, and
 //!   struct-expression *construction* from outside this crate is blocked
@@ -663,10 +663,11 @@ pub enum DjogiError {
     /// Known triggers include
     /// [`VisageError::UnresolvedRelation`](crate::visage::VisageError), raised
     /// when a relation-nesting visage is projected from a model whose
-    /// relation fields were not `prefetch()`-ed or `select_related()`-ed,
+    /// relation fields are not resolved, which is always the case for a fetched
+    /// model (djogi#680),
     /// and [`VisageError::PresentationCodec`](crate::visage::VisageError)
     /// from fallible protected-field presentation codecs.
-    /// Introduces this variant so the visage-scoped
+    /// The variant lets the visage-scoped
     /// reverse-FK / M2M accessors can flow a fallible peer-visage conversion
     /// through `?` without losing the VisageError structure. The
     /// `#[from]` shorthand on the inner type produces the
@@ -760,7 +761,7 @@ pub enum DjogiError {
     #[error("lock conflict: {0}")]
     LockConflict(#[source] DbError),
 
-    /// `QuerySet::stream` or `DjogiContext::raw_stream` was called on a
+    /// `QuerySet::stream` or `RawAccessExt::raw_stream` was called on a
     /// pool-backed context (i.e. outside an `atomic()` scope).
     /// Postgres named cursors are transaction-local — they require an open
     /// transaction to exist. Calling `stream` on a pool-backed context is a
@@ -1197,7 +1198,7 @@ pub enum DjogiError {
     /// referenced an unknown constraint. issue
     /// #169) introduces this variant.
     /// "Unknown" means the constraint name was not found on any
-    /// `#[derive(Model)]`-emitted [`crate::DeferrabilitySpec`]
+    /// `#[model]`-emitted [`crate::DeferrabilitySpec`]
     /// inventory entry. The lookup uses the conventional
     /// `<table>_<column>_fkey` shape (`{table}_{column}_fkey`,
     /// truncated to Postgres' 63-byte identifier limit when
@@ -1214,7 +1215,7 @@ pub enum DjogiError {
     /// [`DjogiError::is_transient`] — retrying cannot turn an
     /// unknown name into a known one.
     #[error(
-        "unknown constraint name {0:?} — no `#[derive(Model)]`-declared FK \
+        "unknown constraint name {0:?} — no `#[model]`-declared FK \
          registers under that name. Expected names follow the convention \
          `<table>_<column>_fkey` (truncated to 63 bytes for long names)"
     )]
@@ -1299,7 +1300,7 @@ pub enum DjogiError {
     #[error(
         "conflicting DeferrabilitySpec inventory entries for \
          {model_type_name}.{field_name}: \
-         first = {first:?}, second = {second:?}. Two `#[derive(Model)]` \
+         first = {first:?}, second = {second:?}. Two `#[model]` \
          emissions disagree on `(deferrable, initially_deferred)`; \
          resolve the duplicate model definition at the source"
     )]
@@ -1329,7 +1330,7 @@ pub enum DjogiError {
     /// `<expected_table>_<field>_fkey` would then surface as
     /// [`UnknownConstraintName`](Self::UnknownConstraintName)
     /// instead of the actual root cause (the missing descriptor).
-    /// `#[derive(Model)]` emits the descriptor + the deferrability
+    /// `#[model]` emits the descriptor + the deferrability
     /// spec side by side, so an orphan spec only fires under
     /// pathological partial-emission conditions — typically a
     /// hand-written `inventory::submit!` outside the macro.
@@ -1338,7 +1339,7 @@ pub enum DjogiError {
     #[error(
         "orphan DeferrabilitySpec for {model_type_name}.{field_name}: \
          no matching ModelDescriptor is registered in the inventory. \
-         `#[derive(Model)]` emits both side by side; the orphan \
+         `#[model]` emits both side by side; the orphan \
          indicates a hand-written `inventory::submit!` outside the \
          macro or a partial-emit bug"
     )]
@@ -1385,9 +1386,8 @@ pub enum DjogiError {
         second_field: String,
     },
 
-    /// `QuerySet::merge_into` was invoked on a transaction-backed context. (issue #173)
-    /// introduces this variant alongside the typed concurrent-reads
-    /// helper.
+    /// `DjogiContext::clone_for_concurrent_reads` was called on a
+    /// transaction-backed context.
     /// A transaction owns one Postgres connection; cloning the
     /// context for concurrent reads would either hand out aliasing
     /// access to the same connection (Postgres protocol violation)

@@ -1273,7 +1273,7 @@ mod tests {
 
     // Minimal `Model` stub so we can construct a `JsonbPathRef<M, V>`
     // and inspect the cast on the resulting leaf without pulling in
-    // `#[derive(Model)]` or a real model registration.
+    // `#[model]` or a real model registration.
     struct StubModel;
     impl crate::model::__sealed::Sealed for StubModel {}
     #[allow(clippy::manual_async_fn)]

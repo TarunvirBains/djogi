@@ -312,7 +312,7 @@ The query API is expected to support efficient Postgres forms for the workload s
 
 This contract is why Djogi owns its `ConditionBuilder` and later expression IR directly instead of treating advanced query power as an optional wrapper around raw SQL.
 
-### 5.9 Pair-Tuple Window Functions — Expr Support and V1 Restrictions
+### 5.10 Pair-Tuple Window Functions — Expr Support and V1 Restrictions
 
 The pair-tuple annotation surface (`JoinedQuerySet::annotate`) supports
 window functions (`RowNumber`, `Rank`, `DenseRank`) with both

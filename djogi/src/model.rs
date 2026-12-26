@@ -25,7 +25,7 @@
 //! `DjogiContext` only holds `Send` data (a `DjogiPool`, which is `Arc`-backed
 //! and `Send`, or an open `tokio_postgres` transaction client, which is `Send`).
 //! ## Single-value `Pk`
-//! The associated `Pk` type is a single SQL-bindable value (`Encode + Type`).
+//! The associated `Pk` type is a single SQL-bindable value (`postgres_types::{ToSql, FromSql}`).
 //! Composite primary keys (`#[model(pk = ["field_a", "field_b"])]`) are
 //! declared in `PkType::Composite` for the descriptor but are not supported
 //! yet: they require a different `get` signature backed by the
@@ -444,7 +444,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     // The runtime check is the deliberate trade-off: a compile-time
     // gate would require either an extra trait the macro implements
     // only when `tree_edge` is set, or generic-bounded specialization
-    // (unstable). Pre-1.0 we ship the runtime gate; B5's lihaaf
+    // (unstable). Pre-1.0 we use the runtime gate; B5's lihaaf
     // compile-fail fixture covers the type-level error case for the
     // explicit-path API (`QuerySet::tree_descendants` with a mismatched
     // `RelationPath`).

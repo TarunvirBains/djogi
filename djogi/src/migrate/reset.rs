@@ -13,7 +13,7 @@
 //!    typed [`ResetError::Refused`] so the operator-facing message is
 //!    actionable.
 //! # Logging-DB isolation
-//! Per CLAUDE.md, the CRUD-log and event-log databases survive every
+//! The CRUD-log and event-log databases survive every
 //! `db reset` invocation. Today the runner is single-context
 //! so this module only operates on the application DB; the seam is
 //! documented at [`reset_app_database`] for the day the three-database
@@ -1756,7 +1756,7 @@ mod tests {
             migrate_config: MigrateConfig::default(),
             // Gate / URL / replay tests do not assert audit-row
             // behaviour — the focused audit-pool wire-up coverage
-            // lives in `tests/internal/sources/phase8_5_c2_118_*`.
+            // lives in the internal reset tests.
             audit_pool: None,
             // Default to SingleNodeDev so existing tests pass the
             // identity gate. The dedicated identity gate tests

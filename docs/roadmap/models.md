@@ -6,8 +6,8 @@
 > this document was designed against — relations (`ForeignKey<T>`,
 > `OneToOneField<T>`, explicit-through M2M), eager loading, typed JSONB,
 > typed enums, arrays, GeoPoint + spatial geometries, full-text search,
-> RLS via `tenant_key`, partitioned tables (`partition_by`), and
-> protected-data attrs. The authoritative current API lives in
+> the `tenant_key` attribute (without any row-level security policy,
+> djogi#610), and protected-data attrs. The authoritative current API lives in
 > [`docs/guide/models.md`](../guide/models.md) and the
 > feature-specific guides ([Relations](../guide/relations.md),
 > [JSONB](../guide/jsonb.md), [Spatial](../guide/spatial.md), etc.).
@@ -348,7 +348,7 @@ In Phase 1, use a plain `HeerId` or `i64` field to store a foreign ID manually. 
 
 ### `Jsonb<T>` — Phase 5
 
-`Jsonb<T>` is a JSONB column with a typed Rust schema. The field validates its data before any write. Unknown fields (present in the database but absent from the schema) are preserved across every `save()`.
+`Jsonb<T>` is a JSONB column with a typed Rust schema. Djogi does not validate the data before a write; call your validator yourself. Unknown fields (present in the database but absent from the schema) are preserved across every `save()`.
 
 ```rust
 use djogi::prelude::*;

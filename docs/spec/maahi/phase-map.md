@@ -64,7 +64,7 @@ Maahi v1 comes with operator-side CLI fallbacks where notification flows would o
 
 ## Open Questions
 
-- **Bundle delivery in production.** `planned `djogi admin` build` produces a WASM bundle; whether Djogi releases ship a pre-bundled artifact for adopters who don't run a build pipeline is open. Pre-bundling tightens release coupling but reduces adoption friction.
+- **Bundle delivery in production.** `planned `djogi admin` build` produces a WASM bundle; whether Djogi releases include a pre-bundled artifact for adopters who don't run a build pipeline is open. Pre-bundling tightens release coupling but reduces adoption friction.
 - **Component re-use across `dioxus-desktop`.** The renderer choice keeps the desktop path open. Whether Phase 10 publishes a desktop-shell crate, leaves it to adopters, or formally defers to a follow-up phase is open.
 - **List-view streaming for large result sets.** Pagination is fine for thousands of rows; tens of millions argues for cursor-based streaming with virtualized rendering. v1 defaults to offset pagination; cursor mode is an open question.
 - **Inline diff display on edits.** Showing "what changed" alongside a save confirmation is a quality-of-life feature with non-trivial implementation cost (capturing the pre-image, rendering the diff). Deferred unless there's demand.

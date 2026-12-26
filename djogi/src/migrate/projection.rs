@@ -2254,8 +2254,8 @@ fn project_primary_key(pk: &PkType) -> PrimaryKeySchema {
 pub(crate) fn pk_default_sql(pk: &PkType) -> Option<String> {
     // Function names match HeerRanjId 0.3.x's installed schema:
     // `heerid_next()` (asc HeerId) and `ranjid_next()` (asc RanjId)
-    // ship from `generate_heerid.sql` / `generate_ranjid.sql`;
-    // `heerid_next_desc()` and `ranjid_next_desc()` ship from
+    // come from `generate_heerid.sql` / `generate_ranjid.sql`;
+    // `heerid_next_desc()` and `ranjid_next_desc()` come from
     // `desc_generators.sql`. The earlier `generate_id*` /
     // `generate_ranj_id*` names do not exist in the installed schema,
     // so any migration touching these PK kinds would have failed at
@@ -4111,7 +4111,7 @@ mod tests {
     // ── temporal year-bounds CHECK projection ──────────────────
     // `field_type_check` projects a year ±9999 CHECK on `Date` and
     // `Timestamptz` columns to match `time::Date` and
-    // `time::OffsetDateTime` representable range. These arms ship
+    // `time::OffsetDateTime` representable range. These arms are
     // active because `FieldSqlType::Date` and
     // `FieldSqlType::Timestamptz` each have a single Rust source type
     // that lowers to them, so dispatching on `FieldSqlType` alone is
@@ -4619,7 +4619,7 @@ mod tests {
     }
 
     // ── temporal year-bounds projection (live wiring) ──────────
-    // The Date and Timestamptz arms of `field_type_check` ship active
+    // The Date and Timestamptz arms of `field_type_check` are active
     // `FieldSqlType::Date` has a single Rust source type
     // (`time::Date`) and `FieldSqlType::Timestamptz` has a single Rust
     // source type (`time::OffsetDateTime`), so dispatching on
@@ -6373,7 +6373,7 @@ mod tests {
     /// [`FieldDescriptor`] manually with `indexed: false, unique: true`,
     /// mirroring the post-fix `framework_field_descriptor` emission.
     /// Because the descriptor is constructed directly (not via the
-    /// `#[derive(Model)]` proc-macro), this test proves that
+    /// `#[model]` proc-macro), this test proves that
     /// `project_from_iters` does not synthesise an `_id_idx` entry when
     /// the descriptor carries `indexed: false` — it does NOT detect drift
     /// in `framework_field_descriptor` itself (e.g., a future regression

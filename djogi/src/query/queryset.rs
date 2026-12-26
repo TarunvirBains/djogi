@@ -279,7 +279,7 @@ pub struct QuerySet<T: Model> {
     /// where it actually matters.
     /// # Why `Arc`-cheap cloning
     /// `sassi::Punnu<T>` is `Arc`-internal
-    /// (`sassi-reference/sassi/src/punnu/pool.rs` lines 112–122 — the
+    /// (the
     /// struct holds a single `Arc<PunnuInner<T>>` and `Clone` clones
     /// the `Arc`). The boxed [`CacheTarget`] underneath similarly
     /// clones a single `Arc<dyn ...>` handle. Binding a queryset to a
@@ -2398,7 +2398,7 @@ impl_into_distinct_columns_djogi_tuple!(A, B, C, D, E, F);
 // preserve Q::Portable / Q::Compound / Q::Negated reducible forms, so
 // cache and refresh gates accept them.
 // Path-routing note (non-emitted code):
-// Per `feedback_macro_path_routing.md`, path-routing governs macro-EMITTED
+// Path-routing governs macro-EMITTED
 // code only. This impl block is non-emitted framework code; it may spell
 // `sassi::BasicPredicate` directly.
 
@@ -2622,7 +2622,7 @@ impl<T: crate::model::Model> QuerySet<T> {
 // moved to `impl<T: Model> QuerySet<T>` — extraction is purely
 // structural (no DeltaSyncCacheable behaviour needed).
 // Path-routing note (non-emitted code):
-// Per `feedback_macro_path_routing.md`, path-routing governs macro-EMITTED
+// Path-routing governs macro-EMITTED
 // code only. This impl block is non-emitted framework code; it may spell
 // `sassi::Punnu`, `sassi::DeltaRefreshHandle`, `crate::auth::AuthContext`,
 // `crate::pg::pool::DjogiPool`, and `sassi::BasicPredicate` directly.

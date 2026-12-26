@@ -21,7 +21,7 @@
 //! Each [`SchemaDelta`] carries a [`Classification`]:
 //! - `NoOp` — schemas are equal (no operations).
 //! - `Additive` — every op is non-destructive: new tables, new
-//!   nullable columns, new indexes, new enum variants. Safe to ship.
+//!   nullable columns, new indexes, new enum variants. Safe to apply.
 //! - `Reversible` — contains operations that are destructive in one
 //!   direction but have a clean inverse (e.g. a `RenameTable` whose
 //!   inverse is the symmetric rename). The runner treats reversible

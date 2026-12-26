@@ -53,7 +53,7 @@ If you came here from the README's design-north-star section, the short version 
 | Typed projections / partial-model views | Full: per-projection `{Proj}::filter()` + Fields/Filter accessors, SELECT narrowing, FK/M2M traversal via `expose(...)`, sealed `DjogiVisageOf<M>` boundary (Djogi calls these *visages*) | Minimal — no typed projection surface | Partial: `#[derive(FromQueryResult)]` + custom select gives a typed result shape; no per-projection filter API or relation traversal | Partial: tuple select (`select((id, name))`) is typed but unnamed — no field methods on the projection, no relation surface |
 | PK extensibility | `PrimaryKey` / `PrimaryKeyDbGen` / `PrimaryKeyClientGen` traits + `djogi::primary_key!` macro | Macro-based | Hand-written | Hand-written |
 | Apps subsystem (schema-domain partitioning) | `djogi::apps!` + `AppRegistry` with `renamed_from` / `tombstone` lifecycle | Apps concept supported | Not surfaced | Not surfaced |
-| Bulk ops | `bulk_create` (pre-allocated PKs), `bulk_update`, `bulk_upsert` with dirty-tracking | Limited | Limited | Hand-written multi-row INSERT |
+| Bulk ops | `bulk_create`, `bulk_update`, `bulk_upsert` with dirty-tracking | Limited | Limited | Hand-written multi-row INSERT |
 | Transactions | `atomic()` w/ savepoints + FIFO `on_commit` callbacks + RLS / tenant scope snapshot/restore | Explicit txn API | Explicit txn API | Explicit txn API |
 | MSRV | 1.95+ (2024 edition) | Pre-publish | Pre-publish re-verify | Pre-publish re-verify |
 
@@ -77,7 +77,7 @@ This section reads each project on its own design intent first, then names the a
 
 **Where Djogi extends the surface:** online-safety classification (live migration itself is not available); tenant keys and `set_tenant` (the adopter applies the RLS policy); JSONB typed schemas; spatial; FTS; advisory locking with checksums and replica-safety; typed projection surface with compile-time boundary; recursive CTEs with path output; public `Q<T>` algebra with XOR; Punnu cache integration; protected fields with AES-256-GCM encryption at rest; computed fields plus a cross-type trait registry; proxy models.
 
-**Where Cot extends the surface:** AST-driven autogeneration handles more heuristic edge cases at the migration boundary; an admin pattern comes with the framework (Djogi's admin is the planned [Maahi console](./maahi/index.md), sequenced for Phase 10 — the `admin` feature flag and `djogi-maahi` crate ship with that phase).
+**Where Cot extends the surface:** AST-driven autogeneration handles more heuristic edge cases at the migration boundary; an admin pattern comes with the framework (Djogi's admin is the planned [Maahi console](./maahi/index.md), sequenced for Phase 10 — the `admin` feature flag and `djogi-maahi` crate arrive with that phase).
 
 ### Relative to SeaORM
 
@@ -174,7 +174,7 @@ Routed to post-v0.1.0 with issue numbers where available:
 
 - **#138** — field accessor property-style API (`.field_name` syntax deferred).
 - Stored computed columns — `#[computed(sql = "...", stored)]` deferred (Postgres irreversibility).
-- Adopter-defined field-group composition — built-in `#[model(auditable)]` / `#[model(soft_deletable)]` ship today (Phase 8 §T2.4 / §T2.6 attribute surface; the prior `#[derive(Auditable)]` / `#[derive(SoftDeletable)]` derives were retired in the same task). A public extension trait letting adopters compose new field-groups (e.g., `Versioned`, `Approved`) is deferred 8.5+.
+- Adopter-defined field-group composition — built-in `#[model(auditable)]` / `#[model(soft_deletable)]` are available today (Phase 8 §T2.4 / §T2.6 attribute surface; the prior `#[derive(Auditable)]` / `#[derive(SoftDeletable)]` derives were retired in the same task). A public extension trait letting adopters compose new field-groups (e.g., `Versioned`, `Approved`) is deferred 8.5+.
 - Constraint / index name interpolation — pattern-substitution ownership ambiguous; deferred 8.5.
 - Distributed placement / residency — no node affinity, shard routing, or topology semantics in v0.1.0 (Phase 11+).
 - Cross-target FK moves — no first-class pattern; classified `OfflineOnly`.
@@ -184,10 +184,10 @@ Routed to post-v0.1.0 with issue numbers where available:
 
 **Performance smoke-benchmarked, not yet perf-guaranteed (publish-gate analysis pending in Phase 8.5 pre-publish housekeeping):**
 
-- materialized-closure scalability at 5000+ nodes (smoke bench: `tests/integration/phase8_zero_tree_query_bench.rs`);
-- `array_append` cost for path accumulation (smoke bench: `tests/integration/phase8_zero_tree_query_bench.rs`);
-- window-function performance with 1000+ rows (smoke bench: `tests/internal/sources/phase8_zero_cluster_c_bench.rs`);
-- pool builder overhead at 64+ concurrent acquirers (smoke bench: `tests/internal/sources/phase8_zero_pool_bench.rs`).
+- materialized-closure scalability at 5000+ nodes (smoke bench: `tests/integration/tree_query_bench.rs`);
+- `array_append` cost for path accumulation (smoke bench: `tests/integration/tree_query_bench.rs`);
+- window-function performance with 1000+ rows (smoke bench: `tests/internal/sources/bench.rs`);
+- pool builder overhead at 64+ concurrent acquirers (smoke bench: `tests/internal/sources/pool_bench.rs`).
 
 ---
 

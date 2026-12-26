@@ -53,7 +53,7 @@ pub enum SchemaError {
     },
     #[error("failed to serialize schema document: {0}")]
     Serialize(#[from] serde_json::Error),
-    #[error("no models registered — link the binary against a crate that uses #[derive(Model)]")]
+    #[error("no models registered — link the binary against a crate that uses #[model]")]
     NoModelsRegistered,
 }
 
@@ -106,7 +106,7 @@ struct RelationEntry {
 /// Writes to `output` if `Some`, otherwise to stdout. Returns
 /// [`SchemaError::NoModelsRegistered`] if the inventory is empty
 /// almost always operator error (the binary was linked without a
-/// crate that uses `#[derive(Model)]`).
+/// crate that uses `#[model]`).
 pub fn run(
     format: SchemaFormat,
     models: &[&'static ModelDescriptor],

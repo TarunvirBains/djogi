@@ -272,7 +272,7 @@ without a `cargo djogi verify` command) is explicit and documented. (T11, G-19)
   generated SQL.
 
 Why irreducible: interactive detection does not work in CI. Heuristic detection has a nonzero
-false-positive rate and no system has been willing to ship it. Explicit annotation requires
+false-positive rate and no system has been willing to adopt it. Explicit annotation requires
 developer discipline. None is safe but puts the burden entirely on the operator.
 
 Djogi chose explicit annotation (`#[field(renamed_from)]`, `#[model(renamed_from)]`), validated
@@ -514,7 +514,7 @@ refusal semantics that prevent accidental history rewriting, and dry-run support
 most systems are built in environments where "we do not make mistakes in production" is the de
 facto policy rather than "mistakes happen and the tooling should help you recover."
 
-Djogi inherits the design intention to ship first-class repair. The research gives it the two
+Djogi inherits the design intention to provide first-class repair. The research gives it the two
 best blueprints: Flyway's three-operation model and Prisma's state-machine refusal semantics.
 (T03)
 

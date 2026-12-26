@@ -45,7 +45,7 @@
 // bench exercises the spatial surface. The window bench technically does
 // not need `spatial`, but co-locating both benches in one file
 // keeps the bench fixture single-file and matches how the two
-// surfaces ship together.
+// surfaces live together.
 
 use std::time::{Duration, Instant};
 

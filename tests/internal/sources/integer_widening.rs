@@ -34,8 +34,7 @@
 // type's representable range, which is unreachable through the typed
 // surface. The only way to exercise OOB write rejection or decode-side
 // error is via `raw_execute`. Tests that reach for raw access live under
-// `tests/internal/`; adopter-shaped integration tests stay raw-free per
-// CLAUDE.md.
+// `tests/internal/`; adopter-shaped integration tests stay raw-free.
 //
 // # Spec anchors
 //

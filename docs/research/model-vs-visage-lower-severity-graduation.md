@@ -126,7 +126,7 @@ security-by-default direction. With the current per-field rule, a
 developer who adds a new sensitive field (`password_hash`, `api_key`,
 internal-only flag, business-secret pricing) must explicitly opt
 **in** to each transport scope. With a struct-level default, the new
-field would inherit the default scope set and ship into transport
+field would inherit the default scope set and pass into transport
 visages unless the developer remembers to opt **out**. The forgetting
 case is the dangerous one; the current design makes forgetting safe
 (field omitted from transport) rather than dangerous (field leaked).
@@ -372,7 +372,7 @@ one visage struct per `(Model, Scope)` pair for every model that
 goes through `#[model]`, including M2M through-models. There is no
 mechanism today to suppress visage emission per-model. Confirmed
 phantom-suppression: for a through-model with no fields carrying
-`#[field(expose(...))]`, the emitted visages still ship as types
+`#[field(expose(...))]`, the emitted visages are still emitted as types
 in the user's crate — they are minimal (framework columns only:
 `id`, `created_at`, `updated_at`) but they are present.
 

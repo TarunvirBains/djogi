@@ -8,7 +8,7 @@
 // composer emits the domain name in the column-type slot.
 //
 // The diagnostic spells out the full byte-shape rule in plain English
-// per the project-wide no-regex policy in CLAUDE.md.
+// per the project-wide no-regex policy.
 
 use djogi::prelude::*;
 

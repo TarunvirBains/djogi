@@ -1,4 +1,4 @@
-//! Postgres typed-surface newtypes —).
+//! Postgres typed-surface newtypes.
 //! This module owns the Rust newtypes that wrap Postgres column types
 //! `postgres-types` does not encode natively (or whose native encoding
 //! does not fit the typed surface djogi wants to expose). Each newtype
@@ -14,10 +14,7 @@
 //! | `std::net::IpAddr` | `INET` | `network` | |
 //! | [`CidrAddr`] | `CIDR` | `network` | |
 //! | [`MacAddr`] | `MACADDR` | `network` | |
-//! Additional newtypes (a typed `DOMAIN` discriminator and similar
-//! coverage gaps) ship in follow-on dispatches. The module is
-//! structured so each newtype is
-//! independently `#[cfg]`-gateable when it lands; the Interval and
+//! Each newtype is independently `#[cfg]`-gateable; the Interval and
 //! Range newtypes are unconditional because the wire codecs depend
 //! only on stdlib byte primitives plus the element type's own `ToSql` /
 //! `FromSql` impl. The `network` family is feature-gated per the
@@ -32,8 +29,7 @@
 //! # Path routing
 //! Adopter code reaches these types through `djogi::Interval` (re-exported
 //! from `djogi::types`, also surfaced through `djogi::prelude::*`).
-//! Macro-emitted code routes through `::djogi::*` per
-//! `feedback_macro_path_routing.md`.
+//! Macro-emitted code routes through `::djogi::*`.
 
 use bytes::{BufMut, BytesMut};
 use postgres_types::{FromSql, IsNull, ToSql, Type, to_sql_checked};

@@ -814,9 +814,8 @@ pub fn validate(spec: &ProtectedSpec, field: &syn::Field) -> syn::Result<()> {
         && !is_known_codec(id)
     {
         let valid = if KNOWN_CODEC_IDS.is_empty() {
-            "(none). The registry will be populated in future \
-             phases — codecs ship with the framework, not adopter \
-             code."
+            "(none). Codecs are provided by the framework, not by \
+             adopter code."
                 .to_string()
         } else {
             KNOWN_CODEC_IDS.join(", ")

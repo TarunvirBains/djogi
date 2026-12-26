@@ -177,7 +177,7 @@ Maahi's hydrated WASM client requires sassi's `runtime-wasm` feature; sassi WASM
 
 ## Phase boundary
 
-Cache substrate is a Phase 10 v1 deliverable; the eight integration points above ship together. Phase 10.5 candidates include:
+Cache substrate is a Phase 10 v1 deliverable; the eight integration points above are delivered together. Phase 10.5 candidates include:
 
 - Collection-aggregate caches for batched FK label rendering (the `Punnu<BlockedSet>`-style wrapper pattern from sassi spec §3.1.1 Doctrine B)
 - Per-session metrics dashboards via `sassi::PunnuMetrics` — operator-facing cache hit rate / eviction / fetch latency surfaced in the admin UI

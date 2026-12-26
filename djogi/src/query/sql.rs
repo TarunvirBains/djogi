@@ -4107,7 +4107,7 @@ mod tests {
         assert!(sql.contains("FROM fakes"), "got: {sql}");
         // The target table name does NOT appear in a FROM position.
         // (Using a defensive substring check rather than a regex per
-        // the no-regex rule in CLAUDE.md.)
+        // the no-regex rule.)
         assert!(
             !sql.contains("FROM fake_targets"),
             "INSERT...SELECT emitted FROM target table — sql: {sql}"

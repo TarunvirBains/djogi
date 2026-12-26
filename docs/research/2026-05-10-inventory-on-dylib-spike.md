@@ -194,7 +194,7 @@ because it bakes stdlib in.
 This confirms that **`.init_array` constructors run at dlopen time**,
 which matches the inventory crate's README: *"Elements brought in by a
 dynamically loaded library are registered at the time that dlopen
-occurs."* For Phase 9 plugin loading, an adopter could ship a model
+occurs."* For Phase 9 plugin loading, an adopter could release a model
 crate as a dylib that, when `dlopen`'d by the Rhai shell, deposits its
 `#[derive(Model)]`-generated `inventory::submit!` entries into djogi's
 registry.
@@ -252,7 +252,7 @@ a per-platform smoke test if any of them target macOS or Windows.
 - **Platform caveats observed:**
   - Linux x86_64 only verified. macOS / Windows / iOS / Android
     expected to work per the inventory crate's platform support
-    matrix, but lihaaf and Phase 9 should ship per-platform smoke
+    matrix, but lihaaf and Phase 9 should run per-platform smoke
     tests if those targets are in their support set.
   - `LD_LIBRARY_PATH` plumbing is required for the prefer-dynamic
     dylib at run time (must include both the deps dir holding

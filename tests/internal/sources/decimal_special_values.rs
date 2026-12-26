@@ -40,8 +40,7 @@
 // to land a Postgres NUMERIC special value in any of the three columns
 // is to hand-craft `INSERT … NUMERIC 'NaN'` / `numrange ('NaN', X)` /
 // `ARRAY['NaN'::numeric, ...]` via `raw_execute`. Hand-crafted SQL
-// belongs under `tests/internal/`; integration tests stay raw-free
-// per CLAUDE.md.
+// belongs under `tests/internal/`; integration tests stay raw-free.
 //
 // # Spec anchors
 //

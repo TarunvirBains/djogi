@@ -1,6 +1,6 @@
 // adopter custom scalar opts into direct portable ordering.
 //
-// PR3 deliberately does NOT ship a blanket `impl<T: PartialOrd + ToSql + ...>
+// PR3 deliberately does NOT provide a blanket `impl<T: PartialOrd + ToSql + ...>
 // DjogiPortableOrd for T` because that would silently include `Option<U>`
 // (whose Rust ordering doesn't match SQL three-valued NULL semantics) and
 // any future foreign type. The trait is sealed by absence of a blanket

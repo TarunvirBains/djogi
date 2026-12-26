@@ -27,18 +27,13 @@
 //! `LIMIT`, no `OFFSET`, no `GROUP BY`. Ungrouped aggregates always
 //! collapse to exactly one result row regardless of cardinality, so
 //! those clauses would be meaningless / syntax errors. Grouped
-//! aggregates (`annotate(|f| f.col.count()).group_by(...)`) ship in a
-//! later phase; Task 4's scalar path stays single-row by design.
-//! # Empty short-circuit
-//! `QuerySet::none()` on the upstream queryset is honoured — the
-//! terminal short-circuits to a sentinel value without issuing any
-//! SQL. For `COUNT`-shaped aggregates the sentinel is `0`; for
-//! `MIN`/`MAX` it would be `NULL` in SQL (the queryset matched no
-//! rows), but we cannot conjure a `V` at the Rust level without a
-//! trait bound. Task 4 uses the straightforward version: structural-
-//! empty querysets still run the SQL and Postgres returns `NULL` /
-//! `0` / `0.0` per the per-aggregate rules. If a later task adds
-//! zero-value defaults per `Out`, it will close this gap additively.
+//! aggregates go through `annotate(...)` and `group_by(...)` instead.
+//!
+//! # Empty querysets
+//!
+//! `QuerySet::none()` does not short-circuit an aggregate: the SQL still runs
+//! and Postgres returns its empty-set result (`0` for counts, `NULL` for
+//! `SUM`, `AVG`, `MIN` and `MAX`).
 
 #![allow(clippy::manual_async_fn)]
 

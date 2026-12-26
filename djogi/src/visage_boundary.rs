@@ -17,7 +17,7 @@
 //! outside the supported surface, and the framework trusts the pairing a
 //! visage states.
 //! # Path routing
-//! The sealed sub-trait is re-exported through `djogi::__private::Sealed`
+//! The sealed sub-trait is re-exported through `djogi::__private::VisageSealed`
 //! so the `#[model]` proc macro can emit the two impls (`Sealed<M>` +
 //! `DjogiVisageOf<M>`) without the user's crate needing a direct
 //! `djogi::visage_boundary` import: macro output goes through

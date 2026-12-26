@@ -771,8 +771,7 @@ pub fn expand(
     // state already AND-composed / appended.
     // Non-proxy models emit nothing here — the trait's default impls
     // (`None` / empty `Vec`) inline to a no-op at every `QuerySet::new()`
-    // call site. Zero-cost for the common case per the lens (`feedback_
-    // decision_priorities.md`).
+    // call site. Zero-cost for the common case.
     // The default-filter override threads the lowered SQL fragment
     // through `Condition::__from_raw_sql_fragment` — the
     // `#[doc(hidden)]` constructor that wraps the `pub(crate)`
@@ -933,7 +932,7 @@ pub fn expand(
     // 2. `model_attrs.soft_deletable` is already read by path-routing (see
     // `soft_deletable::expand`) so reading it here adds zero new state.
     // Path routing: `::djogi::SoftDeletable` follows the macro-path-routing
-    // convention (`feedback_macro_path_routing.md`) — public re-export path,
+    // convention — public re-export path,
     // no `__private` indirection needed because the trait is not sealed via a
     // private token.
     // -------------------------------------------------------------------------
@@ -984,7 +983,7 @@ pub fn expand(
     // `DjogiField`.
     // # Path routing
     // The override spells Sassi inspection types through
-    // `::djogi::types::*` (per `feedback_macro_path_routing.md`),
+    // `::djogi::types::*`,
     // emit helpers through `::djogi::__private::query::portable_emit::*`,
     // and all error / context types through
     // `::djogi::__private::query::*` so the impl block compiles in
@@ -1007,8 +1006,7 @@ pub fn expand(
     // can take `&mut ctx` without a simultaneous immutable borrow. The
     // `__djogi_auth_present` bool also captures the `is_some()` result
     // before the clone so no second borrow is needed in the `None` arm.
-    // Path routing: bare `Option` paths are spelled `::std::option::Option::*`
-    // per the `feedback_macro_path_routing` convention; temp bindings are
+    // Path routing: bare `Option` paths are spelled `::std::option::Option::*`; temp bindings are
     // prefixed `__djogi_` to avoid colliding with user-chosen field names.
     // Tracing path: `::tracing::warn!` is used bare here. The `tracing` crate
     // is a workspace dependency of `djogi` and is re-exported via

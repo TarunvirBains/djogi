@@ -1,13 +1,14 @@
 //! `djogi db` and `djogi docs` subcommand glue
-//! Three leaves:
+//! Leaves:
 //! - `db reset` — drops, recreates, and replays committed migrations
 //!   for the application database. Triple-gated (localhost +
 //!   non-production profile + explicit `--yes`) per the brief.
 //! - `db seed` — runs operator-authored SQL fixtures from
 //!   `seeds/<database>/`. Localhost-or-`--allow-non-localhost`.
+//! - `db cleanup-test-dbs` — drops orphaned `djogi_test_*` databases.
 //! - `docs` — renders per-model markdown reference pages from the
 //!   descriptor inventory.
-//!   All three flow through public APIs in `djogi::migrate` (or
+//!   All flow through public APIs in `djogi::migrate` (or
 //!   `::config`) so integration tests can exercise the underlying logic
 //!   without spawning subprocesses.
 //! # Exit codes
@@ -265,7 +266,7 @@ async fn run_reset(
 ///   blocked by a sibling-DB outage. The runner's own audit-write loop
 ///   already follows the same stance: a `Some(audit_pool)` whose first
 ///   `INSERT` fails is logged + skipped without rolling back the
-///   committed app DDL (see [`super::audit`]'s
+///   committed app DDL (see the `djogi::migrate::audit` module's
 ///   `record_ddl_audit_for_plan` doc).
 ///   **Operator visibility.** Degradation paths detected before replay
 ///   print a warning to stderr and also emit a `tracing::warn!` without
@@ -510,7 +511,7 @@ fn print_seed_report(report: &SeedReport) {
 /// `djogi_test_<uuid>` databases left behind by `#[djogi_test]` runs
 /// killed by SIGKILL / OOM / panic-after-spawn before
 /// [`djogi::testing::teardown_test_db`] could fire.
-/// Triple-gated identical to `db reset`:
+/// Gates:
 /// 1. **Localhost.** `DjogiConfig::database.url` MUST resolve to
 ///    `127.0.0.1` / `localhost` / `[::1]`, unless the operator passed
 ///    `--allow-non-localhost` to override (parity with `db seed`'s

@@ -28,7 +28,7 @@
 //!   CTO-required additive async surface (#231
 //!   reconciliation FIX_BEFORE_BETA-1).
 //!
-//! Per `feedback_no_raw_execute_in_tests.md`: every test uses
+//! Every test uses
 //! `#[djogi_test(sync_models = [...])]` and goes through the typed
 //! surface (`Model::create`, `VisageQuerySet`); no `raw_*` escapes.
 

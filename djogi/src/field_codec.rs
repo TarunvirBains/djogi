@@ -6,10 +6,10 @@
 //! compile time. Runtime registration is *not* exposed: a codec that
 //! could be added at adopter-runtime would also be unavailable when the
 //! descriptor differ runs at macro-expansion time, and a missing codec
-//! at differ-time means a protected field could ship referencing an
+//! at differ-time means a protected field could be deployed referencing an
 //! identifier that simply does not exist. That outcome is silent
 //! at-rest data corruption, so the framework treats codecs as code,
-//! not data — the only way to add a codec is to ship a new release of
+//! not data — the only way to add a codec is a new release of
 //! Djogi with that codec wired into the static registry below. The
 //! macro (`#[field(protected(codec = "<id>"))]`) calls
 //! [`is_registered`] during expansion; an unknown identifier is a
@@ -31,7 +31,7 @@
 //! [`aes::Aes256GcmV1`], an AEAD codec that encrypts `String` fields into
 //! `Vec<u8>` ciphertext using AES-256-GCM. The codec ID
 //! `"aes256_gcm_v1"` is registered in the runtime [`REGISTRY`] and the
-//! macro-side [`crate::__private::protected::KNOWN_CODEC_IDS`] slice.
+//! macro crate keeps a matching list of identifiers.
 
 use crate::migrate::OnlineSafetyClassification;
 

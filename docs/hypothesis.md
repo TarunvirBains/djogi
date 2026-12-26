@@ -11,7 +11,7 @@ MVT (Model-View-Template) is the visible structure, but Django's real value came
 - **DRY (Don't Repeat Yourself):** Define your data schema exactly once in `models.py`. Django then automatically derives the database migrations, the Python ORM API, and the Admin UI.
 - **Loose Coupling:** Keep model logic, HTTP handling, and rendering from collapsing into one pile of code.
 - **Security by Default:** Treat security as framework work rather than optional app glue.
-- **Batteries Included:** Ship admin, auth, sessions, and ORM workflows together so ordinary applications can move quickly.
+- **Batteries Included:** Provide admin, auth, sessions, and ORM workflows together so ordinary applications can move quickly.
 
 Those are still good goals. Djogi agrees with them where they apply to the data layer and to reusable tooling derived from it. Djogi is not trying to become a Rust version of Django's full application shell.
 
@@ -67,4 +67,4 @@ Djogi rejects the parts that now cost more than they save:
 
 The result is not "Rust Django." It is a Postgres-native Rust data layer with strong model ergonomics, generated tooling, and explicit boundaries.
 
-Djogi may ship optional admin or shell surfaces, but those are adapters built on top of the model/query runtime. They do not change the core claim: Djogi owns the data layer and its derivation chain, not the whole web application.
+Djogi may provide optional admin or shell surfaces, but those are adapters built on top of the model/query runtime. They do not change the core claim: Djogi owns the data layer and its derivation chain, not the whole web application.

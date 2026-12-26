@@ -16,7 +16,7 @@
 | [Models](./models.md) | Implemented (Phases 3–7.5) | [Models](../guide/models.md), [Relations](../guide/relations.md), [Spatial](../guide/spatial.md), [JSONB](../guide/jsonb.md) |
 | [Querying](./querying.md) | Implemented (Phase 2 + 4 + 6.5) | [Queries](../guide/queries.md), [Expressions](../guide/expressions.md), [Aggregation](../guide/query-aggregation.md) |
 | [Security](./security.md) | Implemented (Phases 5 + 5.5) | [Auth](../guide/auth.md), [Tenancy](../guide/tenancy.md) |
-| [CLI](./cli.md) | Implemented — `apply --fake` is a flag on the apply command; `baseline` and `rollback` ship as `djogi migrations baseline` / `djogi migrations rollback` | [Migrations](../guide/migrations.md) |
+| [CLI](./cli.md) | Implemented — `apply --fake` is a flag on the apply command; `baseline` and `rollback` are available as `djogi migrations baseline` / `djogi migrations rollback` | [Migrations](../guide/migrations.md) |
 | [Future work](./future-work.md) | Mixed — some items implemented, some still future | Cross-reference per item; this doc still useful for not-yet-implemented scope expansions |
 
 ## Why the roadmap docs are kept

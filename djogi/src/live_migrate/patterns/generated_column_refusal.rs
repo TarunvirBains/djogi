@@ -1,5 +1,5 @@
 //! Documentation-only marker — `generated_column_replacement` does
-//! not ship as a pattern.
+//! not exist as a pattern.
 //! # Why this module exists
 //! A reader scanning the [`patterns`](super) directory might
 //! reasonably expect a `generated_column_replacement.rs` next to

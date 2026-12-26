@@ -196,7 +196,7 @@ fn generate_default_impl(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> 
             // Route their defaults through `<T as PrimaryKey>::sentinel()`
             // so an ambient (non-`id`) field of such a type still
             // initialises in the generated `Default` impl. Custom PK types
-            // emitted by `djogi::primary_key!` ship their own `impl Default`
+            // emitted by `djogi::primary_key!` provide their own `impl Default`
             // delegating to `sentinel()`, so they fall through to the
             // default branch without needing a name match.
             if is_builtin_pk_type(&f.ty) {

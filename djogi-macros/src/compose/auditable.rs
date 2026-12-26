@@ -1,6 +1,5 @@
 //! `#[model(auditable)]` — emit the `Auditable` trait impl plus the
 //! `__djogi_auditable_populate` helper invoked from `Model::create`.
-//! .4.
 //! # 2026-05-03 design pivot
 //! An earlier design used `#[derive(Auditable)]` as the opt-in
 //! surface; the current design supersedes it with `#[model(auditable)]` per spec
@@ -90,8 +89,7 @@
 //! `::djogi::Auditable`, not through `::djogi::__private::*`. The
 //! `HasHooks` impl uses the `__private` route because `HasHooks` is
 //! supertrait-sealed via `__private::hooks::Sealed`; `Auditable` is
-//! not, so the canonical public path is correct. See
-//! `feedback_macro_path_routing.md` for the full routing convention.
+//! not, so the canonical public path is correct.
 
 use crate::model::attrs::ModelAttrs;
 use proc_macro2::TokenStream;

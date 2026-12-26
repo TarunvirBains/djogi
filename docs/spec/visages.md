@@ -176,7 +176,7 @@ Djogi generates conversions from model to visage. The macro
 dispatches on whether the visage nests a peer visage through
 a relation field:
 
-- Scalar-only visage (no `expose(scope = "Peer")` entries) —
+- Scalar-only visage (no `expose(scope -> Peer)` entries) —
   `impl From<&Model> for Visage`. Infallible; straight-line
   construction.
 - Relation-nesting visage (at least one `expose(scope -> Peer)`

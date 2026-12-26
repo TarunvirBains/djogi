@@ -22,7 +22,7 @@
 //!    `reverse_relation.rs`.
 //! 3. An `inventory::submit!` block registering a
 //!    [`djogi::relation::registry::ReverseRelationMarker`] with
-//!    `RelationKind::M2M` so 's projection generator can walk
+//!    `RelationKind::M2M` so the visage projection generator can walk
 //!    every declared M2M direction in the same pass it walks
 //!    reverse-FK / reverse-O2O accessors.
 //! # Why one direction per invocation

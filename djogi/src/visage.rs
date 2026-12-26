@@ -320,8 +320,7 @@ pub trait DjogiVisage:
 /// `crate::visage::private::Sealed` directly. The single externally
 /// reachable path is `::djogi::__private::DjogiVisageSealed`
 /// (re-exported through the `#[doc(hidden)] __private` convention
-/// boundary), and macro-emitted code routes through that path per
-/// `feedback_macro_path_routing.md`. `pub(crate)` is the
+/// boundary), and macro-emitted code routes through that path. `pub(crate)` is the
 /// visibility floor `lib.rs` needs to `pub use`-route the trait
 /// through `__private` while keeping the `crate::visage::private`
 /// path itself non-public — `pub mod private` would expose a
@@ -443,7 +442,8 @@ pub enum VisageError {
     /// related rows beside the model and do not fill its relation field.
     #[error(
         "visage of {model}.{field} for scope `{scope}` failed: \
-         relation is not resolved (call .prefetch() before projecting)"
+         relation is not resolved (a fetched model does not carry its related rows; \
+         relation-nesting visages cannot yet be built from one, see djogi#680)"
     )]
     UnresolvedRelation {
         /// Name of the owning model (`struct` ident).

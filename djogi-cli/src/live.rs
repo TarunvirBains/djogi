@@ -225,7 +225,7 @@ impl From<PlanFileError> for LiveCmdError {
 
 // ── Top-level dispatch ────────────────────────────────────────────────
 
-/// Top-level entry point invoked by [`crate::main`]. Builds a runtime,
+/// Top-level entry point of the `live` subcommand. Builds a runtime,
 /// drives the async dispatch, and folds the resulting [`LiveCmdError`]
 /// to an [`ExitCode`] via [`LiveCmdError::exit_code`].
 pub fn dispatch(cmd: LiveCmd) -> ExitCode {
@@ -324,8 +324,7 @@ fn resolve_workspace(workspace: Option<PathBuf>) -> PathBuf {
 }
 
 /// Reject a `live run --allow-raw-dangerous` invocation that lacks a
-/// `--justify "<reason>"` value. The pairing rule comes from
-/// applies to `--allow-raw-dangerous`.
+/// `--justify "<reason>"` value.
 fn require_justify_for_dangerous(
     allow_raw_dangerous: bool,
     justify: Option<&str>,
@@ -418,8 +417,7 @@ fn force_allowed_in_env() -> bool {
 /// `min` is also accepted as an alias for `m` so operators familiar
 /// with `humantime`-style strings can write `10min`. The numeric prefix
 /// must be one or more ASCII digits; the unit is one of the suffixes
-/// above. Trailing whitespace is rejected — the input is the entire
-/// flag value.
+/// above. Leading and trailing whitespace is trimmed before parsing.
 /// Implementation note: no regex engine, no third-party humantime
 /// crate. Byte-level walk per project policy.
 /// Returns the input echoed back inside the error string so operators

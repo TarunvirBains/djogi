@@ -4781,8 +4781,7 @@ mod tests {
     ///    the symlink at the project root (per project
     ///    memory rule).
     /// 2. `<workspace>/../HeeRanjID/docs/migrations/asc-to-desc.md`
-    ///    the sibling-workspace layout (per CLAUDE.md
-    ///    "Workspace Layout" section).
+    ///    the sibling-workspace layout.
     ///    Returns `None` if neither path resolves to an existing
     ///    file. Caller skips the test with a clear message.
     fn locate_playbook_md() -> Option<std::path::PathBuf> {

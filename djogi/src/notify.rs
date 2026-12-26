@@ -7,7 +7,7 @@
 //! `pg_notify('djogi_<table>', '{"kind":"<action>","id":"<pk>"}')` inside
 //! the parent transaction. Subscribers decode that payload and surface
 //! `ModelEvent<M> { kind, id }`. Adopters re-fetch the full row via
-//! `M::find(...)` when they need the columns; the slim id-only payload
+//! `M::get(...)` when they need the columns; the slim id-only payload
 //! sidesteps the 8000-byte `pg_notify` cap.
 //! # Lifecycle
 //! The strong-reference contract: subscribers hold the listener alive,
@@ -71,7 +71,7 @@ pub enum EventKind {
 
 /// Decoded notification event for model `M`.
 /// Carries only the row's primary key — adopters re-fetch the full row
-/// via `M::find(ctx, event.id).await?` when they need the columns. The
+/// via `M::get(ctx, event.id).await?` when they need the columns. The
 /// id-only payload sidesteps the 8000-byte `pg_notify` cap.
 #[derive(Debug, Clone)]
 pub struct ModelEvent<M: crate::model::Model> {

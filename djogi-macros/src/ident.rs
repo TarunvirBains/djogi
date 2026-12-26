@@ -38,7 +38,7 @@
 //! `assert_user_supplied_ident`. See `docs/spec/reserved-identifiers.md`
 //! for the inventory.
 //! # No regex
-//! Per the project-wide rule in `CLAUDE.md` / `docs/spec/decisions.md`,
+//! Per the project-wide rule in `docs/spec/decisions.md`,
 //! no regex engine is used. The byte-level checks below are pure
 //! `u8::is_ascii_alphabetic` / `u8::is_ascii_alphanumeric` + sorted
 //! const-slice `binary_search` for the reserved-keyword lookup.
@@ -250,7 +250,7 @@ pub fn check_one(column: &str, span: proc_macro2::Span) -> syn::Result<()> {
 }
 
 /// Run the same four-rule validator on a `#[model(table = "...")]`
-/// value. 's `OuterRef::as_qualified_expr` pushes
+/// value. `OuterRef::as_qualified_expr` pushes
 /// `Model::table_name()` directly into emitted SQL as `<table>.<col>`;
 /// every historical `FROM <table>` emission does the same. Without
 /// parse-time validation, a hostile `table = "foo; DROP TABLE x; --"`
@@ -821,7 +821,7 @@ mod tests {
     fn domain_name_diagnostic_carries_byte_shape_rule() {
         // The error message must spell out the byte-shape rule so
         // adopters can fix the declaration without consulting the
-        // Postgres docs. Per CLAUDE.md `feedback_no_regex_in_djogi`,
+        // Postgres docs. By project rule,
         // the rule is stated in plain English, not as regex notation.
         let err = classify_domain("").expect_err("empty must be rejected");
         assert!(

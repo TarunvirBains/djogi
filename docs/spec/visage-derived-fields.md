@@ -326,7 +326,7 @@ Validations performed at parse time:
    (top-level) are rejected. Postgres is case-insensitive for
    unquoted identifiers and keywords; the parser matches in either
    case via byte comparison against a sorted const slice — no
-   regex (see `feedback_no_regex_in_djogi.md`).
+   regex.
 3. **Reserved `$N` placeholders.** Any token consisting of a literal
    `$` byte followed by one or more ASCII digit bytes is reserved
    for future cross-model references and rejects at parse time with
@@ -563,8 +563,9 @@ pub struct Consignment {
 `ForeignKey<T>::resolved()` returns `Option<&T>` (per
 `djogi/src/relation/foreign_key.rs:149`), so the adopter explicitly
 threads the `Option` through `.ok_or(...)?` to surface
-`VisageError::UnresolvedRelation` when the relation was not
-pre-loaded via `.prefetch(...)` / `.select_related(...)`. The tail
+`VisageError::UnresolvedRelation` when the relation is not
+resolved. A fetched model never has it resolved: `.prefetch(...)` and
+`.select_related(...)` return the related rows beside the model (djogi#680). The tail
 `Ok::<_, ::djogi::VisageError>(...)` is **Shape 5** (bare `Ok(...)`
 at the outermost tail) under the [fallibility detection](#fallibility-detection-syntactic-tail-not-type)
 rules — the surrounding `TryFrom<&Consignment>` impl is emitted with
@@ -1275,7 +1276,7 @@ emit derived expressions. Adding it requires:
    column entries in the outer SELECT.
 2. The peer-projection path validates that any column the derived
    `sql` references is either a column on the parent table or a
-   column on a prefetched / select-related relation; otherwise it
+   column on a relation joined by the query; otherwise it
    rejects with `E_DJG_VDF_011` at predicate-emit time.
 3. The hydration path materialises derived columns into the visage
    struct via the existing `FromPgRow` machinery (already correct
@@ -1315,8 +1316,8 @@ it is meant as text.
 
 Cross-model references, when designed:
 
-- Will likely take the form `$<ref>` where `<ref>` resolves a
-  prefetched / select-related relation.
+- Will likely take the form `$<ref>` where `<ref>` names a
+  joined relation.
 - Will require co-design with the Tier 2 predicate work because
   cross-model derived predicates need both SELECT and WHERE
   emission to align.
@@ -1814,7 +1815,7 @@ issue or named future phase.
    [E_DJG_VDF_009](#error-taxonomy) aggregate rejection — without it,
    aggregates inside `#[derived]` `sql` continue to fail at parse
    time. Tracking: future phase (no earlier scheduling commitment,
-   ahead of which a `docs/spec/aggregate-annotations.md` spec lands).
+   and a separate aggregate-annotation spec would come first).
 3. **Filter / order-by on derived fields from `VisageQuerySet`.**
    Tier 2 / Tier 3 work; see [Capability tiers](#capability-tiers).
 4. **Cross-model `$N` references.** Reserved syntax only;
@@ -1880,8 +1881,7 @@ phase and not visible to adopters.
 - SQL token-level scan (no full parse): statement-separator check,
   leading-keyword check, `$N` rejection, aggregate detection. Tokeniser
   shape: byte-walk handling single-quoted strings, dollar-quoted
-  strings, and bare identifiers. See the no-regex discipline in
-  `feedback_no_regex_in_djogi.md`.
+  strings, and bare identifiers. This follows the no-regex discipline.
 
 ### Stage 2 — visage-side descriptor inventory
 
@@ -2106,7 +2106,7 @@ mechanical.
 
 ### Stage 8 — documentation (HARD CLOSING CONDITION)
 
-Per `feedback_issue_docs_required_for_public_api.md`, this feature
+This feature
 does not land without the full documentation chain. Every item below
 is a hard closing condition; the issue does not close while any item
 remains unchecked.
@@ -2227,7 +2227,7 @@ debt the framework's docs convention exists to prevent.
 
 ### Stage 10 — integration tests
 
-- Per [feedback_no_raw_execute_in_tests.md], every integration test
+- Every integration test
   uses `#[djogi_test(sync_models = [...])]` and the typed surface;
   no `raw_*` escapes. One pin test per new raw API only — there are
   no new raw APIs in this work.
@@ -2289,7 +2289,7 @@ catching downstream errors.
    Alternative: allow the overlap but reject only the specific
    derived entry whose SQL doesn't fit the relation projector. Spec
    rejects the alternative because it requires the relation projector
-   to exist; the simpler per-scope rejection lets Tier 1 ship before
+   to exist; the simpler per-scope rejection lets Tier 1 land before
    the cluster.
 9. **`PROJECTION_LIST` vs runtime walk.** Spec emits
    `PROJECTION_LIST` as a static `&'static str` at macro time.
@@ -2311,7 +2311,7 @@ helper's surface. See [Test helper:
 
 ## Out of scope (named future work)
 
-The following ship as anchored deferrals to named future phases.
+The following are recorded as anchored deferrals to named future phases.
 
 - **Tier 2: predicate use of derived fields.** Filtering on derived
   expressions through `VisageQuerySet`. Anchored to the visage
@@ -2324,8 +2324,8 @@ The following ship as anchored deferrals to named future phases.
   per-query aggregates land on `QuerySet` / `VisageQuerySet` via
   `.annotate(...)` (Shape Q); per-row aggregates land on the
   `#[derived]` helper attribute with an explicit `aggregate = true`
-  marker (Shape V); never on a model field. Implementation spec
-  (`docs/spec/aggregate-annotations.md`) lands when this work is
+  marker (Shape V); never on a model field. An implementation spec
+  would be written when this work is
   scheduled and amends the locked rules rather than supplanting them.
 - **Cross-model `$N` references.** Locked grammar; design pending.
 - **Relation-form derived intersection.** Anchored to the
@@ -2352,8 +2352,7 @@ attribute. That shape conflated three concepts:
   column from computed entries.
 
 The conflation forced compile cliffs in the consignment scenario
-(see the audit at `docs/spec/visage-derived-fields-ux-audit.md` for
-the four-cliff walkthrough). The reshape to a struct-level
+(four separate cliffs). The reshape to a struct-level
 `#[derived]` attribute and a sealed `ProjectionEntry` collapses the
 naming and locates derivations at the projection definition site.
 

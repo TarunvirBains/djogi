@@ -1,5 +1,5 @@
 //! `IntentFile` reader + precedence resolver.
-//! Adopters ship `.djogi/intent.json` at the workspace root carrying
+//! Adopters keep `.djogi/intent.json` at the workspace root carrying
 //! human-readable rationale for models and fields. The file is
 //! side-channel — its contents never reach the schema, migrations, or
 //! runtime; only `djogi docs` reads it, merging the rationale into the

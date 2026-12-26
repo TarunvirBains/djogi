@@ -32,7 +32,7 @@
 //
 // - v3 plan brief.
 // - Implementation plan (see the project's granular plan document).
-// - `feedback_djogi_local_postgres.md` — `#[djogi_test]` provisions a
+// - `#[djogi_test]` provisions a
 //   fresh DB per test.
 
 use djogi::DjogiError;

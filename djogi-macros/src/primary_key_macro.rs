@@ -5,7 +5,7 @@
 //!   `Hash`, `serde::Serialize`, `serde::Deserialize`). `PartialOrd` /
 //!   `Ord` are required by 2's auto-emitted
 //!   `Cacheable::Id` bound (`Hash + Eq + Clone + Ord + Send + Sync +
-//! 'static` — `sassi-reference/sassi/src/cacheable.rs:60`); serde
+//! 'static`); serde
 //!   derives keep the newtype usable as a transparent envelope wrapper
 //!   in adopter-side JSON I/O without reaching for an explicit
 //!   `serde` dep;
@@ -14,9 +14,9 @@
 //!   `DEFAULT_SQL` populated from the declaration attributes;
 //! - `ToSql` / `FromSql` delegation to the inner type — the newtype
 //!   encodes on the wire exactly as `<Inner>` does;
-//! - `impl PrimaryKeyDbGen for <Name>` when `bulk_sql = "..."` is present
-//!   `generate_many` executes `bulk_sql` with the batch count as `$1`
-//!   and decodes each row's first column as the inner type;
+//! - `impl PrimaryKeyDbGen for <Name>`, always: `generate_many` executes
+//!   `bulk_sql` with the batch count as `$1` when set; otherwise it calls the
+//!   `generate` closure, or evaluates `default_sql` once per row;
 //! - `impl PrimaryKeyClientGen for <Name>` when `generate = |...| expr`
 //!   is present — the emitted body calls the closure expression once per
 //!   invocation and wraps the result in the newtype.
@@ -31,9 +31,10 @@
 //!     // generate = || some_client_side_id_generator();
 //! }
 //! ```
-//! `sql_type` and `default_sql` are required. `bulk_sql` is required for
-//! DB-backed generators (it is what `generate_many` calls). `generate`
-//! opts the type into client-side generation.
+//! `sql_type` and `default_sql` are required. `bulk_sql` is optional; without
+//! it `generate_many` evaluates `default_sql` once per row, so a generator that
+//! needs its own batch form should set it. `generate` opts the type into
+//! client-side generation.
 //! See `docs/spec/primary-keys.md` §3.5b for the user-facing prose and
 //! the "when do I reach for this?" decision tree.
 
@@ -304,8 +305,8 @@ pub fn expand(input: TokenStream) -> TokenStream {
             ::std::cmp::PartialEq,
             ::std::cmp::Eq,
             // 2 — `Cacheable::Id: Hash + Eq + Clone + Ord + Send +
-            // Sync + 'static` (`sassi-reference/sassi/src/cacheable.rs:60`). The
-            // auto-emitted `impl Cacheable for {Model}` from `#[derive(Model)]`
+            // Sync + 'static`. The
+            // auto-emitted `impl Cacheable for {Model}` from `#[model]`
             // sets `type Id = <user PK type>`, so the PK must satisfy `Ord` for
             // the impl to type-check. The macro accepts whatever inner type the
             // adopter declared (no parse-time validation of `sql_type` against
@@ -317,7 +318,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
             // the derive cost is zero in practice. Adopter responsibility:
             // don't declare a `primary_key!` whose inner Rust type lacks `Ord`,
             // or the resulting Cacheable auto-emit will fail with a bound
-            // error at the `#[derive(Model)]` site that uses the PK. The
+            // error at the `#[model]` site that uses the PK. The
             // built-in PK types (HeerId, HeerIdDesc, RanjId, RanjIdDesc,
             // Serial) already implement `Ord` upstream (heeranjid + std), so
             // the existing per-PK Cacheable variants in
@@ -330,7 +331,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
         )]
         // Route serde through `::djogi::__private::serde` so adopters never
         // need a direct `serde` dependency — matches the other macro-
-        // emitted derive paths across the crate (`feedback_macro_path_routing`).
+        // emitted derive paths across the crate.
         #[serde(crate = "::djogi::__private::serde")]
         #[serde(transparent)]
         #vis struct #name(pub #inner);

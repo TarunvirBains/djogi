@@ -63,8 +63,7 @@
 //!   as `Expr<bool>` without adding any compile-time guarantees.
 //!   Adding stub `Q::FullText` / `Q::Spatial` variants whose only job is
 //!   to carry an `Expr<bool>` would split one escape hatch across three
-//!   variants without buying type safety. The lens (six axes per
-//!   `feedback_decision_priorities.md`) lands cleanly here: idiomatic
+//!   variants without buying type safety. The lens (six axes) lands cleanly here: idiomatic
 //!   Rust + simple-to-use both prefer the smaller variant set, and no
 //!   axis pulls the other direction (scalability / completeness /
 //!   security / production-stability are all neutral on the choice).
@@ -83,8 +82,8 @@
 //! `Q::Portable`. The 2 SQL-only operators (`Regex`, `IRegex` — Postgres
 //! POSIX `~` / `~*`) stay djogi-side as
 //! `Q::Regex(field, pattern, case_sensitive)`.
-//! The split is load-bearing per `decisions.md` rows 107 + 108 and the
-//! `feedback_no_regex_in_djogi.md` memory anchor. Lifting `Regex` /
+//! The split is load-bearing per `decisions.md` rows 107 + 108.
+//! Lifting `Regex` /
 //! `IRegex` to `BasicPredicate` would require a Rust regex engine,
 //! which the framework forbids. Lihaaf compile-fail fixture
 //! `lookup_op_regex_lifted_to_basic_predicate.rs` locks
@@ -158,7 +157,7 @@ pub enum Q<T: Model> {
     /// server-side; no Rust regex engine is linked. Lifting this
     /// variant to `Q::Portable(BasicPredicate::Field(_))` would require
     /// a Rust regex engine and is forbidden — see `decisions.md`
-    /// row 107 and `feedback_no_regex_in_djogi.md`. Lihaaf compile-fail
+    /// row 107. Lihaaf compile-fail
     /// fixture `lookup_op_regex_lifted_to_basic_predicate.rs`
     /// locks the rule at the type level.
     Regex(FieldRef<T, String>, String, /* case_sensitive */ bool),
@@ -453,7 +452,7 @@ impl<T: Model> From<crate::array::ArrayOverlapLeaf> for Q<T> {
 // composes through `QuerySet::filter` without a separate
 // `filter_expr` call.
 // 6. The `{Model}Filter` programmatic builder — emitted by the
-// `#[derive(Model)]` macro alongside the existing `ModelFilter`
+// `#[model]` macro alongside the existing `ModelFilter`
 // impl. The bridge consumes the stored `FilterClause` vector and
 // lazily reconstructs portable Q leaves for the conservative cases
 // the macro can prove from model metadata. Unsupported fields,
@@ -478,14 +477,14 @@ mod sealed_into_q {
 }
 
 /// Macro-only seal extension for `{Model}Filter` types.
-/// `#[derive(Model)]` emits an `impl IntoQ<#model_ty> for #filter_name`
+/// `#[model]` emits an `impl IntoQ<#model_ty> for #filter_name`
 /// alongside the existing `ModelFilter` impl. To satisfy the
 /// crate-private `sealed_into_q::Sealed` supertrait from a user crate,
 /// the emitted code routes through `::djogi::__private::seal_model_filter_for_into_q!`
 /// which expands to a single `impl Sealed for #filter_name` line.
 /// Adopter code cannot call this macro directly — it lives in
 /// `__private` and is only reachable from the proc-macro's emitted
-/// output (per `feedback_macro_path_routing.md`).
+/// output.
 #[doc(hidden)]
 pub use sealed_into_q::Sealed as __SealedIntoQ;
 
@@ -553,7 +552,7 @@ impl<T: Model> IntoQ<T> for crate::query::visage_queryset::VisageExists {
 }
 
 // ── Macro-emitted `IntoQ<T>` for `{Model}Filter` ────────────────────────────
-// The `#[derive(Model)]` macro emits an `IntoQ<#model_ty>` impl for
+// The `#[model]` macro emits an `IntoQ<#model_ty>` impl for
 // each `{Model}Filter` it generates. The impl keeps the filter's
 // `FilterClause` vector as the single source of truth, reconstructs
 // conservative portable leaves lazily, and uses `Q::Condition(_)` as

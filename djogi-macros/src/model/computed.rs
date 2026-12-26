@@ -11,8 +11,8 @@
 //! emitter cross-references computed names against regular
 //! field names for collision detection.
 //! # Field-level annotation, not struct-level
-//! Per the lens (`feedback_decision_priorities.md`, plan §7 #7
-//! resolved 2026-05-03): field-level annotation matches canonical
+//!
+//! Field-level annotation matches canonical
 //! Rust derive conventions (`#[serde(skip)]`, `#[doc = "..."]`) and
 //! keeps locality of reasoning — the computed declaration sits next
 //! to its sibling fields. The struct-level alternative
@@ -21,14 +21,14 @@
 //! split the computed declaration from its return type.
 //! # Stored variant (`#[computed(sql, stored)]`)
 //! Always rejected at parse time with an explicit deferral
-//! message per `feedback_anchored_deferrals` — the migration differ
+//! message — the migration differ
 //! has not yet accumulated long-running stability evidence post-
 //! publish, so generating column DDL from a computed attribute is
 //! out of scope for v0.1.0. Adopters who need stored computed
-//! columns ship a non-stored computed for now and revisit when the
+//! columns use a non-stored computed for now and revisit when the
 //! deferral lifts.
 //! # No regex
-//! Per `feedback_no_regex_in_djogi` — every parser path uses byte-
+//! Every parser path uses byte-
 //! level checks against `syn`-parsed tokens; the SQL fragment is
 //! captured verbatim as a `String` and emitted into the descriptor
 //! as a `&'static str` literal at expand time. A byte walk refuses
@@ -188,7 +188,7 @@ fn parse_computed_args(
                      the migration differ has not yet accumulated 6+ months \
                      of long-running stability evidence, so generating \
                      column DDL from `#[computed(stored)]` is out of scope \
-                     for now; ship a non-stored computed (drop the `stored` \
+                     for now; use a non-stored computed (drop the `stored` \
                      keyword)",
                 ));
             }
@@ -198,7 +198,7 @@ fn parse_computed_args(
                     nv,
                     "`stored` computed columns are not yet supported — \
                      neither `stored` (flag) nor `stored = ...` shapes are \
-                     accepted; ship a non-stored computed",
+                     accepted; use a non-stored computed",
                 ));
             }
             Meta::NameValue(nv) if nv.path.is_ident("sql") => {
@@ -279,11 +279,9 @@ fn parse_computed_args(
 // `Vehicle::computed().total_price()` for an `Expr<f64>` that composes
 // in `.annotate()` / `.filter_expr()` / `.order_by()`. For a Rust-side
 // computation, adopters write a plain inherent method with any name
-// of their choosing — no macro-emitted boilerplate to override.
-// Per the lens (`feedback_decision_priorities.md`, plan §7 #8 resolved
-// 2026-05-03): production stability + simple-to-use both apply; on
+// of their choosing — no macro-emitted boilerplate to override. Production stability and simple use both apply; on
 // this decision the deciding consideration is that a home-grown
-// arithmetic SQL parser would ship bug-for-bug copies of Postgres
+// arithmetic SQL parser would carry bug-for-bug copies of Postgres
 // semantics (rounding divergence between Rust `f64` and Postgres
 // `numeric`, NULL-coalescing edge cases, integer overflow semantics).
 // Removing the stub honors that resolution — there is no auto-derived

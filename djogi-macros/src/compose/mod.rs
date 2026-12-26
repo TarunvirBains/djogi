@@ -1,4 +1,4 @@
-//! Composition macros —.
+//! Composition macros.
 //! This module groups the composition surfaces. The
 //! `Auditable` opt-in pivoted from a derive macro to the `#[model(auditable)]`
 //! attribute (spec line 1037, locked 2026-05-03); later

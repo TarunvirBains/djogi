@@ -476,7 +476,7 @@ the correct design.
 
 ### I-25 · Baseline and fake are first-class flows
 
-**Decision (P7D §Baseline Adoption):** "Baseline adoption is mandatory. Djogi should ship:
+**Decision (P7D §Baseline Adoption):** "Baseline adoption is mandatory. Djogi should provide:
 `cargo djogi migrate baseline <version>` / `cargo djogi migrate --fake <version>`"
 
 **Status: Validated**

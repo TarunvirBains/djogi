@@ -26,8 +26,7 @@
 // `docs/spec/` §674 — DeltaRefreshHandle knobs. Production-stability
 // motivation: silent LRU thrashing degrades cache hit rate without notifying
 // adopters; the always-on warn surfaces undersized `lru_size` configs before
-// they cause observable performance regressions (`feedback_decision_priorities.md`
-// — production stability > simplicity).
+// they cause observable performance regressions (production stability > simplicity).
 //
 // # Implementation choice
 //

@@ -218,8 +218,7 @@ fn validate_table_ident(table: &str) -> Result<(), BackfillError> {
 /// would unbound the chunk) or a stray placeholder (which the runner
 /// would not bind) is caught up front rather than producing a runtime
 /// "unbound parameter" error mid-run.
-/// The check is a byte-level scan over the template (no regex per
-/// CLAUDE.md). The walker treats `$<digit>` as a placeholder token:
+/// The check is a byte-level scan over the template (no regex). The walker treats `$<digit>` as a placeholder token:
 /// - `$1` is the only accepted placeholder. Anything else (`$2`, `$3`,
 ///   `$10`, …) is an unbound parameter and rejected.
 /// - `$<non-digit>` is left alone. Postgres dollar-quoted string

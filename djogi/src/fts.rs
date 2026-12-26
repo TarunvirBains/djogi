@@ -6,7 +6,7 @@
 //! Postgres does not expose `Type::TS_VECTOR` / `Type::TS_QUERY` as named
 //! constants in `postgres-types` 0.2, so we match the wire type via
 //! `Type::TSVECTOR` / `Type::TSQUERY` (the lowercase variants that the crate
-//! does ship). If those variants are not present in the linked version of
+//! provides). If those variants are not present in the linked version of
 //! `postgres-types`, the fallback path encodes both as `TEXT` with an explicit
 //! SQL cast at the query site.
 //! # Why not derive ToSql/FromSql from postgres-types?
@@ -21,7 +21,7 @@
 //! the migration differ. They are declared here alongside the
 //! wire types so the full FTS story lives in one module.
 //! # Path routing
-//! These types are re-exported from `djogi::types::fts` and from the crate
+//! These types are re-exported from the crate
 //! root (`djogi::TsVector`, `djogi::TsQuery`). Macro-emitted code routes
 //! through `::djogi::TsVector` / `::djogi::TsQuery` — it never imports
 //! from this module directly.
@@ -141,7 +141,7 @@ impl<'a> FromSql<'a> for TsVector {
 /// ```
 /// # Dictionary handling
 /// The dictionary name is supplied at the model level via
-/// `#[model(fts = { source = "...", dictionary = "english" })]`. The
+/// `#[model(fts(source = "...", dictionary = "english"))]`. The
 /// query layer combines the model's dictionary name with the `TsQuery`
 /// value to emit `to_tsquery('english', $1)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,8 +219,7 @@ impl<'a> FromSql<'a> for TsQuery {
 /// A valid dictionary name is a plain ASCII identifier: it starts with an
 /// ASCII letter or underscore, continues with ASCII letters, digits, or
 /// underscores, and is at most 63 bytes long (Postgres's `NAMEDATALEN - 1`
-/// cap). No regex engine is used — the rule is spelled out byte-by-byte per
-/// `feedback_no_regex_in_djogi`.
+/// cap). No regex engine is used — the rule is spelled out byte-by-byte.
 /// Returns `Ok(())` when the name is valid, `Err(description)` otherwise.
 /// The error string is embedded directly into proc-macro diagnostic messages.
 /// Dictionary names are embedded into SQL as `to_tsquery('<name>', $n)` with
@@ -304,7 +303,7 @@ pub fn parse_source_columns(source: &str) -> Result<Vec<String>, String> {
 // ── FtsDescriptor ─────────────────────────────────────────────────────────────
 
 /// Runtime FTS configuration emitted into `ModelDescriptor` by
-/// `#[model(fts = { source = "...", dictionary = "..." })]`.
+/// `#[model(fts(source = "...", dictionary = "..."))]`.
 /// # migration differ note
 /// **Changing `dictionary` is a column-type alteration.** The GENERATED
 /// ALWAYS AS expression embeds the dictionary name literally:

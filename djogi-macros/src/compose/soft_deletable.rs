@@ -70,8 +70,6 @@
 //! `djogi/src/compose.rs` module docs for the full rationale). The
 //! emitted impl therefore routes through the public re-export
 //! `::djogi::SoftDeletable`, not through `::djogi::__private::*`.
-//! See `feedback_macro_path_routing.md` for the full routing
-//! convention.
 
 use crate::model::attrs::ModelAttrs;
 use proc_macro2::TokenStream;

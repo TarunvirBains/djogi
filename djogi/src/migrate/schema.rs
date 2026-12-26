@@ -132,7 +132,7 @@ pub struct TableSchema {
     pub exclusion_constraints: Vec<ExclusionConstraintSchema>,
 
     /// Full-text search configuration when the model carries
-    /// `#[model(fts = { source = "...", dictionary = "..." })]`.
+    /// `#[model(fts(source = "...", dictionary = "..."))]`.
     /// Snapshot is the single place the differ reads to detect
     /// dictionary changes (which require a generated-column rebuild
     /// see [`crate::fts::FtsDescriptor`] notes).

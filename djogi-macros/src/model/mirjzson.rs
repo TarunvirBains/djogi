@@ -27,7 +27,7 @@
 //! - `Jsonb<T>` (the typed-schema sibling) is **not** subject to this
 //!   gate. The typed schema IS the justification.
 //! # No regex
-//! Per `feedback_no_regex_in_djogi.md`: detection uses byte-level
+//! Detection uses byte-level
 //! checks (`str::eq_ignore_ascii_case`, `str::trim`, last-segment
 //! ident comparison) and a sorted const placeholder slice with
 //! `iter().any(...)`. No `regex` engine, no regex notation in

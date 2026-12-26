@@ -143,7 +143,7 @@ impl std::fmt::Display for VerifyError {
             VerifyError::AuditPoolUnreachable { message, .. } => write!(
                 f,
                 "audit DB unreachable: {message} \
-                 (set DJOGI_CRUD_LOG_URL or check Djogi.toml::database.url)",
+                 (set CRUD_LOG_URL or check the [database] section of Djogi.toml)",
             ),
             VerifyError::Config(message) => write!(f, "config load: {message}"),
             VerifyError::SymlinkSnapshot { path } => write!(
@@ -169,7 +169,7 @@ impl std::error::Error for VerifyError {
     }
 }
 
-/// `djogi verify` entry point — consumed by `main.rs::TopCommand::Verify`.
+/// `djogi verify` entry point — consumed by the top-level command dispatch.
 /// `workspace`: optional workspace-root override. Defaults to
 /// `std::env::current_dir()`.
 /// Returns:

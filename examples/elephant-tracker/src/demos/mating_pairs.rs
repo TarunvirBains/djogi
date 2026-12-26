@@ -125,7 +125,7 @@
 //! score = (1 - F) × territory_overlap_pct × age_compatibility
 //! ```
 //!
-//! All three factors ship here.
+//! All three factors are here.
 //!
 //! - **Kinship `(1 - F)`** comes from the typed pair-tuple
 //!   closure self-join above (Step 3).

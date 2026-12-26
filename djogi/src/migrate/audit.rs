@@ -2,7 +2,7 @@
 //! the application database, written to the `crud_log_url` audit DB so
 //! that `djogi db reset` (which targets only the app DB) cannot erase
 //! the audit trail.
-//! # Three-database awareness (CLAUDE.md "Three-Database Architecture")
+//! # Three-database awareness
 //! Djogi maintains three separate connection pools at runtime — `url`
 //! (application data), `crud_log_url` (per-model `_logs` mirrors AND
 //! the migration audit ledger), and `event_log_url` (request /
@@ -49,7 +49,6 @@
 //!   no row reached `djogi_ddl_audit` from a real CLI invocation.
 //! # Spec / memory anchors
 //! - v3 plan §453 (audit table schema), §469 (audit cluster boundary).
-//! - CLAUDE.md "Three-Database Architecture".
 //! - issue #118 (production CLI wire-up).
 
 use crate::__bypass::RawAccessExt as _;
@@ -138,7 +137,7 @@ pub async fn record_ddl(
 /// concatenated. We pick uppercase to match the `crud_log` column
 /// convention in `djogi_schema_migrations` siblings (the ledger
 /// `checksum_up` is lowercase by historical accident; new audit
-/// surfaces ship uppercase to make the two visually distinguishable
+/// surfaces use uppercase to make the two visually distinguishable
 /// in operator logs).
 /// # Why a hand-rolled encoder
 /// Djogi prohibits adding regex, base16, hex, or similar single-purpose

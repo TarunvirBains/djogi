@@ -23,7 +23,7 @@
 // workaround adopters reach for today and route to the named GH issue.
 //
 // Every scenario uses `#[djogi::djogi_test(sync_models = [...])]` and the
-// typed surface only — no raw_* escape hatches (per CLAUDE.md). When a gap
+// typed surface only — no raw_* escape hatches. When a gap
 // is still live, the scenario body falls back to a typed workaround (a
 // separate query, an `.is_not_null()` predicate, etc.) — never to raw SQL.
 

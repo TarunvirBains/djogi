@@ -8,7 +8,11 @@
 > `djogi db reset / seed` and `djogi docs`. The
 > authoritative current CLI surface lives in
 > [`docs/guide/migrations.md`](../guide/migrations.md). This roadmap
-> document is preserved as design history.
+> document is preserved as design history. Commands and flags that the binary does
+> not have include `djogi plan`, `repartition`, `rls`, `check-docs`, `new`,
+> `init`, `live status`, the `docs` flags `--output-dir` and `--format`, the
+> `analyze` flags `--table` and `--threshold-bloat`, and the `db reset` flags
+> `--wipe-crud-logs` and `--wipe-all-logs`. `docs` writes to `target/djogi-docs/`.
 
 `djogi` is the current Djogi command-line interface. This roadmap also preserves historical and planned command sketches; use the user guides for authoritative current syntax. Install it once:
 

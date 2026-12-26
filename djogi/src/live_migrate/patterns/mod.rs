@@ -8,7 +8,7 @@
 //! payload, identical between any two runs of the compose pipeline
 //! over the same descriptor inputs.
 //! # Pattern catalogue
-//! Nine patterns ship, paired with one documentation-only
+//! Nine patterns exist, paired with one documentation-only
 //! module that records why a tenth never will:
 //! - [`nullable_not_null`] — nullable add followed by backfill plus
 //!   `SET NOT NULL` finalize.
@@ -46,7 +46,7 @@
 //! trigger) and route the resulting change through
 //! [`replacement_column`] instead.
 //! [`generated_column_refusal`] is a marker-only module that records
-//! this decision next to the patterns that *do* ship, so a future
+//! this decision next to the patterns that *do* exist, so a future
 //! reader who searches the patterns directory does not waste cycles
 //! re-deriving why the pattern is missing.
 //! # Idempotent-predicate contract (§3)
@@ -60,7 +60,7 @@
 //! contains an idempotent shape (`IS NULL`, `IS DISTINCT FROM`, or
 //! a similar self-cancelling clause).
 //! Transforms whose chunk semantics cannot prove idempotency do not
-//! ship as patterns at all — the classifier routes them to
+//! exist as patterns at all — the classifier routes them to
 //! [`OnlineSafetyClassification::OfflineOnly`](crate::migrate::OnlineSafetyClassification::OfflineOnly)
 //! per the v3 plan rather than letting them masquerade as
 //! ExpandContract.

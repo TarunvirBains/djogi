@@ -90,7 +90,7 @@ JSON-aware diffing — changes to both regular model fields and nested `Jsonb<T>
 //   { path: "engine.turbo.boost_psi",  before: 15.0,     after: 18.5    },
 // ]
 ```
-Redaction in diffs (Phase 6.5 — see [Protected Data Metadata & Field Codecs](./protected-data.md)): fields annotated with `#[field(sensitive)]` or `#[field(redact_in(logs))]` have their before/after values replaced with a masked marker in `changes` and `snapshot`. Fields declared with `#[field(codec = "...")]` are captured in their codec-encoded form — the CRUD log never sees plaintext. This keeps the audit trail complete (which field changed, when, by whom) without the log database becoming a secondary plaintext store of sensitive data.
+Redaction in diffs (Phase 6.5 — see [Protected Data Metadata & Field Codecs](./protected-data.md)): fields annotated with `#[field(protected(...))]` as sensitive are intended to have their before/after values replaced with a masked marker in `changes` and `snapshot`. Fields declared with `#[field(codec = "...")]` are captured in their codec-encoded form — the CRUD log never sees plaintext. This keeps the audit trail complete (which field changed, when, by whom) without the log database becoming a secondary plaintext store of sensitive data.
 
 CRUD delivery semantics by profile:
 

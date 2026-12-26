@@ -81,8 +81,8 @@ pub enum Condition {
     /// so the fragment that reaches this variant cannot smuggle SQL
     /// from runtime input — the only construction path is the macro.
     /// # Why an escape-hatch variant rather than a full IR lowering
-    /// Per the lens (`feedback_decision_priorities.md`, plan §7 #5
-    /// resolved 2026-05-03): macro-only constructor + a sealed inner
+    ///
+    /// A macro-only constructor and a sealed inner
     /// payload for the initial landing. Migration to the typed
     /// `Q<T>` IR is a semver-minor change at the
     /// enum-variant level. Constructing one outside the crate goes
@@ -419,7 +419,7 @@ impl Leaf {
 /// stay djogi-side as `Q::Regex(field, pattern, case_sensitive)` in
 /// the public algebra. Lifting them to `BasicPredicate` would require
 /// a Rust regex engine, which the framework forbids per `decisions.md`
-/// rows 107 + 108 and `feedback_no_regex_in_djogi.md`.
+/// rows 107 + 108.
 /// The partition is locked by:
 /// - The lihaaf compile-fail fixture
 ///   `djogi-macros/tests/compile_fail/lookup_op_regex_lifted_to_basic_predicate.rs`
@@ -519,7 +519,7 @@ impl LookupOp {
     // partition test in the `tests` module and by future cluster
     // integrations that need the source-side tag (e.g. Punnu
     // cache eligibility checks). Keeping the API loaded but
-    // dormant per `feedback_atomic_commits.md` — the §660 split
+    // dormant — the §660 split
     // documentation comes later; the consumers land later.
     #[allow(dead_code)]
     pub(crate) fn source_class(self) -> LookupOpSourceClass {
@@ -891,8 +891,8 @@ mod tests {
     // Locks the Rust-evaluable vs SQL-only split documented on
     // [`LookupOp`]. Every variant is tagged via
     // `source_class()` and the test verifies the exact 15-vs-2 partition.
-    // The partition is load-bearing per `decisions.md` rows 107 + 108
-    // and `feedback_no_regex_in_djogi.md`: lifting `Regex` / `IRegex`
+    // The partition is load-bearing per `decisions.md` rows 107 + 108:
+    // lifting `Regex` / `IRegex`
     // to sassi would require a Rust regex engine, which the framework
     // forbids. The lihaaf compile-fail fixture
     // `djogi-macros/tests/compile_fail/lookup_op_regex_lifted_to_basic_predicate.rs`

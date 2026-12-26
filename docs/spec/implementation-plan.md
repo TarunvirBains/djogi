@@ -18,7 +18,7 @@
 
 ## Guiding Principles
 
-1. **Each phase produces a usable, testable crate** — not a waterfall of unshippable code
+1. **Each phase produces a usable, testable crate** — not a waterfall of unreleasable code
 2. **The model macro system (`djogi-macros`) is the foundation** — descriptor generation and model metadata land before higher-level APIs
 3. **Raw SQL escape hatch is included in Phase 1** — the framework must never trap the developer
 4. **Tests against real Postgres** — no mocking the database; use the `#[djogi_test]` harness (which spins up a per-test database and runs the runtime helper Phase 0 install with the default node seed/GUCs). The earlier-phase mention of `sqlx::test` is historical — `sqlx` was retired in Phase 5-Zero.
@@ -69,7 +69,7 @@ Every workstream should review new public API against the idiomatic-Rust guardra
   - [ ] `#[model(...)]` attribute macro owns struct rewriting and field injection, with `#[derive(Model)]` reserved for trait generation only
   - [ ] Or Phase 1 requires explicit framework fields in user structs, with injection deferred
 - [ ] Freeze the minimal `ModelDescriptor` format used by both runtime and future migration diffing
-- [ ] Define the first shippable slice as "single-table model, default primary key, basic CRUD, raw SQL, real Postgres tests"
+- [ ] Define the first releasable slice as "single-table model, default primary key, basic CRUD, raw SQL, real Postgres tests"
 
 **Deliverable:** Macro architecture decision recorded, with Phase 1 narrowed to an implementable slice.
 
@@ -105,7 +105,7 @@ Every workstream should review new public API against the idiomatic-Rust guardra
 - [ ] Generate `ModelDescriptor` and register via `inventory::submit!`
 - [ ] Minimal Phase 1 slice: support the default HeerId primary key path first
 - [ ] Defer `#[model(pk = Serial)]`, `#[model(pk = RanjId)]`, `#[model(pk = None)]`, and composite keys until the default path is stable
-  - [ ] For `0.1.0`, interpret this as: composite **primary** keys remain deferred, while composite **unique constraints/indexes** are expected to ship through the migration/index metadata path
+  - [ ] For `0.1.0`, interpret this as: composite **primary** keys remain deferred, while composite **unique constraints/indexes** are expected to go through the migration/index metadata path
 
 ### 1b: Field Types
 
@@ -386,7 +386,7 @@ This phase is also where Djogi should prefer typed value wrappers and closed int
 ### 5i: Full-Text Search
 
 - [ ] `tsvector` field type (`TsVector`) + `tsquery` predicate type (`TsQuery`)
-- [ ] Model-level `#[model(fts = { source = "title, body", dictionary = "english" })]` generates a `GENERATED ALWAYS AS` column + GIN index
+- [ ] Model-level `#[model(fts(source = "title, body", dictionary = "english"))]` generates a `GENERATED ALWAYS AS` column + GIN index
 - [ ] Query-site `.filter(|m| m.search.matches(query("planet earth")))` produces `@@` match predicates
 - [ ] `ts_rank` / `ts_rank_cd` as aggregate helpers for ranking result ordering
 - [ ] Dictionary choice surfaced in migration diffs (so dictionary changes show up as an alteration)
@@ -513,7 +513,7 @@ Filenames are `V<YYYYMMDDHHMMSS>__<slug>.sdjql` plus `.down.sdjql`. Every Phase 
 
 - [ ] `build.rs` reads `target/djogi_models.json` and diffs against `schema_snapshot.json`
       (nothing writes the file yet, so this comparison never runs)
-- [x] Emits compiler warning (not error) when drift detected
+- [ ] Emits compiler warning (not error) when drift detected (not implemented: nothing writes `target/djogi_models.json`)
 - [x] Never mutates migration files or snapshots directly
 - [x] Stages pending composition artifacts under `target/djogi_pending/` for explicit CLI review
 
@@ -716,7 +716,7 @@ typed in-memory pool with cross-runtime predicate semantics via the sassi siblin
 > `0.1.0-beta.2` revision (metadata, postcard wire, Punnu entries export) but
 > that revision has **not** been published. The 8eta predicate substrate is
 > intentionally allowed to land in Sassi `main` before the next Sassi beta
-> publish, so beta.2 (or its successor) can ship as a single bundled release;
+> publish, so beta.2 (or its successor) can be released as a single bundled release;
 > the eventual `sassi = "0.1"` crates.io flip in `djogi`'s `Cargo.toml`
 > happens at the start of 8.5 publish housekeeping, not before.
 
@@ -800,20 +800,20 @@ The dylib coupling is gated on a research spike that validates (a) `cargo rustc 
 
 - [x] **Spike artifact:** [`docs/research/2026-05-10-inventory-on-dylib-spike.md`](../research/2026-05-10-inventory-on-dylib-spike.md). 2026-05-10 outcome: **`GO_NATIVE`** — `cargo rustc -p djogi --lib --release --crate-type=dylib` produces working `libdjogi.so`; cross-DSO inventory propagation confirmed (`LIHAAF_SPIKE_TOTAL=2`, `BOTH_SUBMISSIONS_VISIBLE`); `libloading::Library::new` dlopen path confirmed for Phase 9 shell. **No djogi `Cargo.toml` changes required.** The four contingencies in `docs/spec/shell.md` §13.13 (`GO_WITH_MANIFEST` / `GO_WITH_WORKAROUND` / `RUNTIME_INCOMPATIBLE` / `NO_GO`) are retained as defensive design for revalidation cadence (next revalidation: every Rust toolchain MSRV bump + every 6 months absent other triggers)
 - [ ] **API smoke step:** the spike artifact MUST include a runtime smoke test for the Rhai surface §9a depends on. Test exercises: (1) `Engine::compile(<bad_syntax>)` returns `ParseError` with line + column position; (2) `Engine::eval_ast(<good_ast>)` runs a registered model-binding function end-to-end; (3) `Engine::set_strict_variables(true)` causes mistyped identifier references to surface as parse-time errors before any runtime dispatch; (4) `OnVarFn` resolver receives the expected `(name, index, &EvalContext)` callback signature. Validates the spec's API claims against the Rhai version djogi-shell pins. Failure here surfaces a Rhai-API drift before §9a implementation begins
-- [x] **Coordination with lihaaf:** lihaaf consumes the same dylib for its own reasons; spike runs once and feeds both Phase 9 and lihaaf's v0.1 spec (`docs/spec/lihaaf-v0.1.md`, TBD)
+- [x] **Coordination with lihaaf:** lihaaf consumes the same dylib for its own reasons; spike runs once and feeds both Phase 9 and lihaaf's v0.1 spec (the spec in the lihaaf repository)
 - [x] **Contingency outcome (selected 2026-05-10):** `GO_NATIVE`. Other outcomes named for revalidation completeness (per `docs/spec/shell.md` §13.13):
   - `GO_NATIVE` — best case; no `Cargo.toml` changes needed (**selected**)
   - `GO_WITH_MANIFEST` — djogi's `[lib]` adds `crate-type = ["lib", "dylib"]`
   - `GO_WITH_WORKAROUND` — djogi exposes `pub fn lihaaf_inventory_collect_<T>()` per-collection re-exports; shared naming convention with lihaaf; spike must evaluate `linkme` / `ctor` / manual init alternatives before locking in the workaround
   - `RUNTIME_INCOMPATIBLE` — build succeeds but dylib fails at runtime (TLS init, loader compat, global-init races); same scoping as `NO_GO` but different remediation
-  - `NO_GO` — Phase 9 is statically-linked; dylib-dependent items deferred until toolchain blocker resolves (parse-vs-eval split, djqry authoring loop, ergonomics work all still ship; only the dylib-dependent items defer)
+  - `NO_GO` — Phase 9 is statically-linked; dylib-dependent items deferred until toolchain blocker resolves (parse-vs-eval split, djqry authoring loop, ergonomics work all still proceed; only the dylib-dependent items defer)
 
 **Phase ordering (sequencing constraints).** Phase 9 milestones depend on upstream work landing in a specific order:
 
 - **Phase 8ε wrap (set_role + snapshot signing + djogi verify) must complete before §9a implementation begins.** Rationale: the shell uses `DjogiContext`'s post-8ε surface for transaction-scoped role propagation in REPL transactions. §9a code that reaches into a pre-8ε `DjogiContext` would need rewrite when 8ε lands
 - **`lihaaf v0.1` spec must land with self-review and independent review before any precompiled-Rhai-plugin (§9a-Plugins) work begins.** Rationale: the cross-harness boundary (lihaaf is Rust-only; Phase 9 owns Rhai test fixtures) needs both specs in agreement before either harness commits to ownership
 - **Inventory-on-dylib spike must complete before §9a implementation begins.** Already gated above; recorded here for completeness
-- **`rhai-dylib` audit (per shell.md §13.12) must complete before §9a-Plugins implementation begins.** Audit `PASS` enables §9a-Plugins; `FAIL` defers §9a-Plugins indefinitely (source-form Rhai modules ship regardless via the standard `.import` path)
+- **`rhai-dylib` audit (per shell.md §13.12) must complete before §9a-Plugins implementation begins.** Audit `PASS` enables §9a-Plugins; `FAIL` defers §9a-Plugins indefinitely (source-form Rhai modules work regardless via the standard `.import` path)
 - **§9b (Static Query Analyzer) and §9c (djqry SQL override registry) have no dependency on the dylib coupling.** They can land in parallel with §9a once Phase 8ε wraps
 
 ### 9a: Shell (Rhai REPL)
@@ -906,7 +906,7 @@ When a multi-hop macro-query compiles to a plan that is significantly worse than
 
 **Goal:** Auto-generated admin console (Maahi) with its own visage-grant RBAC layer (visages remain pure compile-time projections — Maahi is the runtime authorization system that consumes them), multi-tenancy-aware, with a first-class security floor (CSRF triple stack, session rotation, server-side write enforcement, visibility-aware `Label` trait, inline-bulk approval threshold).
 
-The full design is in [`docs/spec/maahi/`](./maahi/index.md). Maahi comes as the `djogi-maahi` workspace crate behind the existing `admin` feature flag; per the carve-out reasoning in `CLAUDE.md`, Maahi is the lone admin-tier exception to the one-djogi-crate rule.
+The full design is in [`docs/spec/maahi/`](./maahi/index.md). Maahi comes as the `djogi-maahi` workspace crate behind the existing `admin` feature flag; Maahi is the lone admin-tier exception to the one-djogi-crate rule.
 
 ### 10a: Crate Substrate + Auth
 

@@ -1006,8 +1006,7 @@ fn try_expand(
 
     // Alphabetise by generated name — deterministic emission means minor
     // reorderings in the user's source do not produce spurious migration
-    // diffs. Matches the `visage_map` alphabetisation per
-    // `feedback_verify_api_shape_conventions.md`.
+    // diffs. Matches the `visage_map` alphabetisation.
     named_index_specs.sort_by(|a, b| a.0.cmp(&b.0));
     let index_spec_tokens: Vec<TokenStream> =
         named_index_specs.into_iter().map(|(_, ts)| ts).collect();

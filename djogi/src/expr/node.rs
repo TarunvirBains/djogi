@@ -465,8 +465,7 @@ pub(crate) enum ExprNode {
     /// GENERATED ALWAYS AS tsvector column (typically `"search"`). The
     /// dictionary name is embedded into the SQL as a literal token (e.g.
     /// `to_tsquery('english', $1)`) because it is a Postgres configuration
-    /// name, not a user value — it came from `#[model(fts = { dictionary = "..."
-    /// })]` and was validated at macro parse time. The query text is bound
+    /// name, not a user value — it came from `#[model(fts(dictionary = "..."))]` and was validated at macro parse time. The query text is bound
     /// as a parameter.
     /// The emitter renders: `<column> @@ to_tsquery('<dictionary>', $n)`
     TsMatch {
