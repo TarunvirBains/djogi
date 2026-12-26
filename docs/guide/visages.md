@@ -112,9 +112,9 @@ The conversion uses the related rows as they were fetched. After you change a
 foreign key, fetch the row again before you convert it.
 
 A related model with a tenant key can be hidden by its row security policy. A
-read outside `atomic()` sets no tenant, so where the policy applies to the
-connecting role, an optional relation to such a model is `None` on every row
-there. See [Tenancy](./tenancy.md).
+read outside `atomic()` carries no tenant, so where the policy applies to the
+connecting role, an optional relation to such a model is `None`, or the query
+fails. See [Tenancy](./tenancy.md#interaction-with-force-row-level-security).
 
 Converting the model itself (`VehiclePublic::try_from(&row.row)`) returns
 `UnresolvedRelation` as soon as a nested relation is set, because a model holds
@@ -280,8 +280,8 @@ pub enum VisageError {
 
 `UnresolvedRelation` fires when a set relation was not loaded.
 `RelatedRowMissing` fires when a required relation was loaded and no visible
-row was found. The `#[non_exhaustive]` attribute means you must write `_ => ...` when matching:
-later releases may add variants.
+row was found. The `#[non_exhaustive]` attribute means you must write
+`_ => ...` when matching: later releases may add variants.
 
 ## Shared-contract crate pattern
 

@@ -133,8 +133,14 @@ ALTER TABLE posts FORCE ROW LEVEL SECURITY;
 
 With `FORCE ROW LEVEL SECURITY`, every connection — including application roles —
 must satisfy the policy. `set_tenant` supplies the value the policy compares
-against. With the GUC unset, `current_setting(..., true)` returns `NULL`, the
-comparison is not true, and reads return no rows without raising an error.
+against. A read with no tenant set, such as one outside `atomic()`, returns no
+tenant's rows, in one of two ways. On a connection that never set the GUC,
+`current_setting(..., true)` returns `NULL`, the comparison is not true, and the
+read returns no rows without raising an error. On a connection where an earlier
+transaction set it, it reads as an empty string afterwards; a policy that casts
+it, as the `::bigint` above does, then fails the query with an error. A pooled
+connection can be in either state. A relation to such a table, loaded by
+`prefetch` or `select_related`, is therefore absent, or the query fails.
 
 > **Note on superusers.** `FORCE ROW LEVEL SECURITY` covers the **owner**
 > bypass but does NOT cover Postgres **superusers** — superuser bypass is a
