@@ -284,9 +284,13 @@ with a presentation codec for the scope.
 
 ## Redacted fields
 
-A [redaction policy](./protected-fields.md#redaction-policies) does not reach a
-derived entry: its `sql` and `rust` expressions can put the field's stored
-value into a visage, and nothing refuses that.
+A derived entry bypasses the presentation codec that a
+[redaction policy](./protected-fields.md#redaction-policies) requires. As for an
+encrypted field, an `sql` that only names a redacted column, in any spelling
+PostgreSQL resolves to it, is a compile error (`E_DJG_VDF_018`), also on a proxy
+that does not declare the column. Nothing else is checked: an expression built
+from the column still compiles (`sql = "upper(email)"` returns the value), and
+so does a `rust` expression such as `model.email.clone()`.
 
 ## Per-audience JSONB schemas
 

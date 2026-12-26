@@ -341,6 +341,19 @@ impl StorageFields {
                 quote! { #events }
             }
         };
+        // A proxy's list continues with its parent's; an owner's is the
+        // trait default.
+        let redactions = model_attrs.proxy_for.as_ref().map(|parent| {
+            quote! {
+                const REDACTIONS: &'static ::djogi::__private::Redactions =
+                    &::djogi::__private::Redactions::new(
+                        Self::REDACTED_COLUMNS,
+                        ::core::option::Option::Some(
+                            <#parent as ::djogi::__private::StorageModel>::REDACTIONS,
+                        ),
+                    );
+            }
+        });
         let parity = match &model_attrs.proxy_for {
             Some(parent) => self.emit_proxy_parity(name, parent, table),
             None => TokenStream::new(),
@@ -356,6 +369,7 @@ impl StorageFields {
                 #table_columns
                 const STORAGE_EVENTS: bool = #events;
                 const REDACTED_COLUMNS: &'static [&'static str] = &[#(#redacted_columns),*];
+                #redactions
                 type CacheClassification = #cache_classification;
                 type EventClassification = #event_classification;
             }

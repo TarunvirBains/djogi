@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `materialize_closure` on `objects_including_deleted()` to include
   soft-deleted rows. Rows written by earlier versions are not removed: clear the
   closure table and materialize it again (#706).
+- **Breaking: a `#[derived]` entry whose `sql` only names a column with a
+  redaction policy no longer compiles** (`E_DJG_VDF_018`, as for encrypted
+  columns). Expose the field with a presentation codec instead. An expression
+  built from the column, such as `upper(email)`, still compiles and can return
+  the value (#707).
 
 ### Added
 

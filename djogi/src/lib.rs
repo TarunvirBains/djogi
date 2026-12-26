@@ -174,10 +174,11 @@ pub mod __private {
     /// its parent, and a visage's to refuse embedding a model that stores an
     /// encrypted column or declares a redaction policy.
     pub use crate::storage_identity::{
-        StorageColumn, StorageModel, StorageReference, TableStorage,
+        Redactions, StorageColumn, StorageModel, StorageReference, TableStorage,
         any_encrypted as storage_any_encrypted, codec_eq as storage_codec_eq,
         contains as storage_contains, find_column as storage_find_column,
-        reads_encrypted as storage_reads_encrypted, str_eq as storage_str_eq,
+        reads_encrypted as storage_reads_encrypted, reads_redacted as storage_reads_redacted,
+        str_eq as storage_str_eq,
     };
 
     pub mod pg {

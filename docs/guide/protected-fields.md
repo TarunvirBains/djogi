@@ -97,10 +97,13 @@ Use `Identity` to reveal the value to one scope on purpose. The visage's
 A relation field with a policy cannot be embedded in a visage, and a visage
 cannot embed the whole of a model that has a redacted field.
 
-The policy covers visages only. The model's own `Debug` and `Serialize`, its
-outbox events, and the expressions you write in `#[derived(...)]` can still
-contain the value. A proxy must repeat its parent's policy, or it does not
-compile.
+The policy covers visages only. The model's own `Debug` and `Serialize` and its
+outbox events can still contain the value. A proxy must repeat its parent's
+policy, or it does not compile.
+
+A `#[derived(...)]` entry whose `sql` only names a redacted column does not
+compile. An `sql` expression built from the column (`upper(email)`) and a `rust`
+expression that reads it still compile and can contain the value.
 
 ## Presentation Codecs
 

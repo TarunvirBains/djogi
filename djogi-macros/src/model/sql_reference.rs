@@ -4,13 +4,16 @@
 //! and `#[computed]` expressions, generated columns, type-change `USING`
 //! expressions, index and exclusion expressions. No field codec runs on
 //! what such SQL reads, so an expression that only names a column encrypted
-//! at rest would return, copy or compare its ciphertext.
+//! at rest would return, copy or compare its ciphertext. A `#[derived]`
+//! expression that only names a column with a redaction policy would
+//! likewise put the stored value into a visage unredacted.
 //!
 //! [`parse`] recognises that shape: one column (or one whole row) of the
 //! table, in any spelling PostgreSQL resolves to it. [`expand_checks`] turns
 //! each such expression into a compile-time assertion against the columns of
 //! the table's storage owner, so a proxy that does not declare an encrypted
-//! column cannot name it either.
+//! column cannot name it either. Redaction policies are checked for
+//! `#[derived]` only, along the whole proxy chain.
 //!
 //! # What counts as only naming a column
 //!
@@ -480,11 +483,18 @@ struct Site {
     span: Span,
     /// What reading the ciphertext here does, and what to write instead.
     consequence: &'static str,
+    /// Whether the SQL's result leaves the database in a visage, so that a
+    /// redaction policy applies to it.
+    presented: bool,
 }
 
 const DERIVED_CONSEQUENCE: &str = "the visage would carry the stored ciphertext, and its `rust` \
      expression the decrypted value, without the presentation codec `expose(...)` requires \
      (E_DJG_VDF_018). \
+     Expose the field itself with a presentation codec instead, or derive a value that does not \
+     return the stored one, such as `<column> IS NOT NULL`";
+const REDACTED_CONSEQUENCE: &str = "the visage would carry the stored value, without the \
+     presentation codec `expose(...)` requires (E_DJG_VDF_018). \
      Expose the field itself with a presentation codec instead, or derive a value that does not \
      return the stored one, such as `<column> IS NOT NULL`";
 const COMPUTED_CONSEQUENCE: &str = "a query would read or compare the stored ciphertext as a \
@@ -499,14 +509,15 @@ const INDEX_CONSEQUENCE: &str =
 const EXCLUSION_CONSEQUENCE: &str = "the constraint's operators would compare ciphertext";
 
 /// The compile-time assertions that no attribute SQL of the model only names
-/// data encrypted at rest.
+/// data encrypted at rest, and no `#[derived]` SQL only names a redacted
+/// column.
 ///
 /// `struct_item` must still hold only the user-declared fields, with their
 /// `#[field(...)]` attributes, aligned positionally with `field_attrs`. The
-/// result is empty for a model whose table cannot hold an encrypted column:
-/// one that declares none and is not a proxy. A proxy is checked against the
-/// columns of its table's storage owner, which its own declaration need not
-/// list.
+/// result is empty for a model whose table cannot hold an encrypted or a
+/// redacted column: one that declares neither and is not a proxy. A proxy is
+/// checked against the columns of its table's storage owner, which its own
+/// declaration need not list.
 ///
 /// The direct checks in [`super::protected::validate_encrypted_field_roles`]
 /// run first and own the plain spellings of an exclusion operand.
@@ -523,7 +534,10 @@ pub(super) fn expand_checks(
             .as_ref()
             .is_some_and(|protected| protected.codec.is_some())
     };
-    if model_attrs.proxy_for.is_none() && !field_attrs.iter().any(is_encrypted) {
+    let is_proxy = model_attrs.proxy_for.is_some();
+    let may_encrypt = is_proxy || field_attrs.iter().any(is_encrypted);
+    let may_redact = is_proxy || field_attrs.iter().any(FieldAttrs::is_redacted);
+    if !may_encrypt && !may_redact {
         return TokenStream::new();
     }
 
@@ -534,6 +548,7 @@ pub(super) fn expand_checks(
             sql: entry.sql.clone(),
             span: entry.sql_span,
             consequence: DERIVED_CONSEQUENCE,
+            presented: true,
         });
     }
     for (name, entry) in computed {
@@ -542,6 +557,7 @@ pub(super) fn expand_checks(
             sql: entry.sql.clone(),
             span: entry.sql_span,
             consequence: COMPUTED_CONSEQUENCE,
+            presented: false,
         });
     }
     for (field, attrs) in struct_item.fields.iter().zip(field_attrs) {
@@ -554,6 +570,7 @@ pub(super) fn expand_checks(
                 sql: generated.value(),
                 span: generated.span(),
                 consequence: GENERATED_CONSEQUENCE,
+                presented: false,
             });
         }
         if let Some(using) = &attrs.type_change_using {
@@ -570,6 +587,7 @@ pub(super) fn expand_checks(
                     sql: using.clone(),
                     span,
                     consequence: TYPE_CHANGE_CONSEQUENCE,
+                    presented: false,
                 });
             }
         }
@@ -581,6 +599,7 @@ pub(super) fn expand_checks(
                 sql: sql.clone(),
                 span: index.head_span,
                 consequence: INDEX_CONSEQUENCE,
+                presented: false,
             });
         }
     }
@@ -591,6 +610,7 @@ pub(super) fn expand_checks(
                 sql: element.expr.clone(),
                 span: element.span,
                 consequence: EXCLUSION_CONSEQUENCE,
+                presented: false,
             });
         }
     }
@@ -599,58 +619,106 @@ pub(super) fn expand_checks(
     sites
         .iter()
         .filter_map(|site| {
+            let redaction = may_redact && site.presented;
+            if !may_encrypt && !redaction {
+                return None;
+            }
             let parsed = parse(&site.sql)?;
-            Some(emit_check(model, site, &parsed.reference))
+            Some(emit_check(
+                model,
+                site,
+                &parsed.reference,
+                may_encrypt,
+                redaction,
+            ))
         })
         .collect()
 }
 
-fn emit_check(model: &syn::Ident, site: &Site, reference: &SqlReference) -> TokenStream {
+/// The assertion for one site: `encryption` and `redaction` say which of the
+/// two the SQL is checked for. A column that is both reports the encryption.
+fn emit_check(
+    model: &syn::Ident,
+    site: &Site,
+    reference: &SqlReference,
+    encryption: bool,
+    redaction: bool,
+) -> TokenStream {
     let Site {
         attribute,
         sql,
         span,
         consequence,
+        ..
     } = site;
     let sql = sql.trim();
-    let (reference, message) = match reference {
-        SqlReference::UnicodeEscaped => (
-            quote! { UnicodeEscaped },
+    // Every token carries the SQL's span: the error points there, and no lint
+    // takes the braces below for the author's.
+    let span = *span;
+    let escaped = matches!(reference, SqlReference::UnicodeEscaped);
+    let reference = match reference {
+        SqlReference::Name(name) => quote_spanned! {span=> Name(#name) },
+        SqlReference::Column(name) => quote_spanned! {span=> Column(#name) },
+        SqlReference::Member { row, member } => {
+            quote! { Member { row: #row, member: #member } }
+        }
+        SqlReference::WholeRow => quote_spanned! {span=> WholeRow },
+        SqlReference::UnicodeEscaped => quote_spanned! {span=> UnicodeEscaped },
+    };
+    let message = |stored: &str, data: &str, consequence: &str| {
+        if escaped {
             format!(
                 "model `{model}`: the SQL of {attribute}, `{sql}`, holds a Unicode-escaped \
-                 identifier (`U&\"...\"`), and the table stores a column encrypted at rest. \
+                 identifier (`U&\"...\"`), and the table stores {stored}. \
                  Escaped names are not decoded here, so the SQL could name that column \
                  unnoticed; write the identifier without escapes"
-            ),
-        ),
-        named => {
-            let reference = match named {
-                SqlReference::Name(name) => quote! { Name(#name) },
-                SqlReference::Column(name) => quote! { Column(#name) },
-                SqlReference::Member { row, member } => {
-                    quote! { Member { row: #row, member: #member } }
-                }
-                SqlReference::WholeRow | SqlReference::UnicodeEscaped => quote! { WholeRow },
-            };
-            (
-                reference,
-                format!(
-                    "model `{model}`: the SQL of {attribute}, `{sql}`, only names stored data \
-                     that is encrypted at rest (the column, or a whole row holding it): \
-                     {consequence}"
-                ),
+            )
+        } else {
+            format!(
+                "model `{model}`: the SQL of {attribute}, `{sql}`, only names stored data \
+                 that {data} (the column, or a whole row holding it): {consequence}"
             )
         }
     };
-    quote_spanned! {*span=>
-        const _: () = {
-            if ::djogi::__private::storage_reads_encrypted(
-                <#model as ::djogi::__private::StorageModel>::STORAGE_TABLE,
-                <#model as ::djogi::__private::StorageModel>::TABLE_COLUMNS,
-                ::djogi::__private::StorageReference::#reference,
+    let table =
+        quote_spanned! {span=> <#model as ::djogi::__private::StorageModel>::STORAGE_TABLE };
+    let columns =
+        quote_spanned! {span=> <#model as ::djogi::__private::StorageModel>::TABLE_COLUMNS };
+    let reference = quote_spanned! {span=> ::djogi::__private::StorageReference::#reference };
+    let mut checks = Vec::new();
+    if encryption {
+        let message = message(
+            "a column encrypted at rest",
+            "is encrypted at rest",
+            consequence,
+        );
+        checks.push(quote_spanned! {span=>
+            if ::djogi::__private::storage_reads_encrypted(#table, #columns, #reference,) {
+                ::core::panic!("{}", #message);
+            }
+        });
+    }
+    if redaction {
+        let message = message(
+            "a column with a redaction policy",
+            "has a redaction policy",
+            REDACTED_CONSEQUENCE,
+        );
+        checks.push(quote_spanned! {span=>
+            if ::djogi::__private::storage_reads_redacted(
+                #table,
+                #columns,
+                <#model as ::djogi::__private::StorageModel>::REDACTIONS,
+                #reference,
             ) {
                 ::core::panic!("{}", #message);
             }
+        });
+    }
+    // Chained, so that one declaration is reported once.
+    quote_spanned! {span=>
+        const _: () = {
+            #(#checks)else*
         };
     }
 }
@@ -836,6 +904,28 @@ mod tests {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect()
+    }
+
+    /// Redaction applies to what a visage presents: `#[derived]`, and not the
+    /// SQL that stays in the database.
+    #[test]
+    fn redaction_is_checked_for_derived_sql_only() {
+        let expanded = checks(
+            quote! { table = "vaults", indexes(index(expr = "(email)")) },
+            quote! {
+                #[derived(name = copied, ty = "String", scopes = [public], sql = "email", rust = "String::new()")]
+                pub struct Vault {
+                    #[field(protected(sensitivity = "pii", rationale = "contact", redaction = "mask"))]
+                    pub email: String,
+                }
+            },
+        );
+        assert_eq!(
+            expanded.matches("storage_reads_redacted(").count(),
+            1,
+            "{expanded}"
+        );
+        assert!(!expanded.contains("storage_reads_encrypted"), "{expanded}");
     }
 
     /// The assertion is emitted for a table that can hold an encrypted
