@@ -269,7 +269,7 @@ Behind the `auth-argon2` feature flag:
 
 ```toml
 [dependencies]
-djogi = { version = "0.1.0-alpha.24", features = ["auth-argon2"] }
+djogi = { version = "0.1.0-alpha.25", features = ["auth-argon2"] }
 ```
 
 ```rust
