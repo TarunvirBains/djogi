@@ -45,6 +45,27 @@ pub use one_to_one::{OneToOneField, OneToOneFieldResolved};
 pub use path::{RelationKind, RelationPath};
 pub use prefetch::PrefetchedRow;
 
+/// Push what a loader joins for a relation's target: its table, or for a
+/// proxy with a `default_filter` the derived table `(SELECT * FROM <table>
+/// WHERE <filter>)`. The filter names its columns without a qualifier, so it
+/// is applied where the target's table is the only one in scope. The caller
+/// adds the alias, and the soft-delete condition to its `ON` clause.
+fn push_target_rows(
+    acc: &mut crate::pg::accumulator::SqlAccumulator,
+    table: &'static str,
+    target: &'static crate::descriptor::ModelDescriptor,
+) {
+    let Some(filter) = target.default_filter_sql else {
+        acc.push_sql(table);
+        return;
+    };
+    acc.push_sql("(SELECT * FROM ");
+    acc.push_sql(table);
+    acc.push_sql(" WHERE ");
+    acc.push_sql(filter);
+    acc.push_sql(")");
+}
+
 /// Macro-only entry points. **Not** part of the stable public API.
 /// `djogi-macros` emits calls into this module from user-crate code that
 /// `#[model]` expands — the items here are `pub` only so cross-crate

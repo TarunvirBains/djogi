@@ -358,6 +358,8 @@ where
         // SELECT t.col_1, t.col_2, ..., t.col_N, p.id AS __djogi_parent_id
         // FROM <parent_table> p
         // LEFT JOIN <target_table> t ON t.id = p.<source_column>
+        // (for a proxy with a default filter, the target is
+        // `(SELECT * FROM <target_table> WHERE <filter>) t`)
         // WHERE p.id IN ($1, $2, ..., $N)
         // Target columns come FIRST in the canonical `FromPgRow::COLUMN_LIST`
         // order so `FromPgRow::from_pg_row` decodes them positionally
@@ -378,7 +380,6 @@ where
         // `Target::descriptor().fields` rather than using `t.*` to keep
         // the wire shape stable across migrations that might list user
         // columns before framework columns (the `accounts` case).
-        let target_table = <Target as Model>::table_name();
         let target_descriptor = <Target as Model>::descriptor();
         let target_fields = target_descriptor.fields;
         let mut acc = SqlAccumulator::new("SELECT ");
@@ -399,7 +400,7 @@ where
         acc.push_sql(" FROM ");
         acc.push_sql(parent_table);
         acc.push_sql(" p LEFT JOIN ");
-        acc.push_sql(target_table);
+        super::push_target_rows(&mut acc, <Target as Model>::table_name(), target_descriptor);
         acc.push_sql(" t ON t.id = p.");
         acc.push_sql(source_column);
         // Soft-delete composition: if the target is soft-deletable, scope

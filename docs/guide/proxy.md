@@ -180,6 +180,16 @@ The append rule keeps one consistent ordering rule across every queryset
 shape (proxy or non-proxy) — adopters never need to remember whether their
 `.order_by(...)` replaces or composes.
 
+## Relations that point at a proxy
+
+`prefetch`, `select_related` and the accessors of `many_to_many!` and the
+reverse macros apply the proxy's `default_filter` to the rows they load. For a
+`ForeignKey<ActiveVehicle>` that points at an inactive vehicle,
+`row.get(...)` returns `None`, as for a missing row.
+
+`ActiveVehicle::get(...)`, `refresh_from_db` and `ForeignKey::fetch` read one
+row by its primary key and do **not** apply the default filter.
+
 ## Bulk operations
 
 `ActiveVehicle::objects().delete()` AND-composes the default filter into the

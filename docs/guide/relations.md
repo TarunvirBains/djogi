@@ -165,6 +165,11 @@ let rows: Vec<JoinedRow<Vehicle>> = Vehicle::objects()
 // LEFT JOIN owners ON vehicles.owner_id = owners.id
 ```
 
+Both apply the default filters of the related model: a soft-deleted row, or a
+row outside a [proxy's](./proxy.md) `default_filter`, comes back as `None`. An
+accessor from `many_to_many!` leaves such a row out. `.fetch(&mut ctx)` reads
+by primary key and applies neither filter.
+
 **Single-hop** prefetch / select_related is supported. Chained multi-hop
 (`.prefetch(VehicleRelated::owner().then(OwnerRelated::address()))`)
 is not available.

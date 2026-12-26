@@ -157,6 +157,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the queryset inside `Exists` and `Subquery`, lateral joins, tree queries and
   `group_by_region`. Code that uses `none()` to deny access should be checked
   for these uses (#603, #635).
+- **Relations that point at a proxy model apply its `default_filter`.**
+  `prefetch` and `select_related` returned rows the filter leaves out; they now
+  return `None` for them. The accessors of `many_to_many!` returned such rows
+  and soft-deleted ones, and failed with `NotFound` for a target hidden by a
+  row policy; they now skip all three. `get`, `refresh_from_db` and
+  `ForeignKey::fetch` still read by primary key alone.
 
 ## [0.1.0-alpha.24] - 2026-12-25
 

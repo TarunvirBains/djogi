@@ -142,6 +142,9 @@ impl<T: Model> ForeignKey<T> {
     /// opportunistic resolution inside a handler where a prefetch was not
     /// arranged upstream; otherwise `prefetch`/`select_related` are the
     /// scalable options.
+    /// Like `T::get`, it reads the row by its key alone: a proxy's
+    /// `default_filter` and the soft-delete filter do not apply. `prefetch`
+    /// and `select_related` apply both.
     pub async fn fetch(
         &self,
         ctx: &mut crate::context::DjogiContext,

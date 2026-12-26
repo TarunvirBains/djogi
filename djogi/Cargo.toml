@@ -685,6 +685,11 @@ path = "../tests/integration/compose_auditable.rs"
 harness = true
 
 [[test]]
+name = "proxy_relation_loaders"
+path = "../tests/integration/proxy_relation_loaders.rs"
+harness = true
+
+[[test]]
 name = "compose_softdeletable"
 path = "../tests/integration/compose_softdeletable.rs"
 harness = true

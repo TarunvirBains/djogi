@@ -188,7 +188,10 @@ where
     /// through table collecting target PKs for rows whose `this_fk` matches
     /// `self.pk_value()`, then one against `Target` with a `WHERE id IN
     /// (...)` filter. The `many_to_many!` macro emits
-    /// exactly this shape on behalf of the user.
+    /// this on behalf of the user, reading one target per junction row.
+    /// Targets come from `Target::objects()`, so a row its default filters
+    /// leave out (a proxy's `default_filter`, the soft-delete filter) or a
+    /// row policy hides is not returned.
     /// # Context
     /// Takes `&'ctx mut DjogiContext`. The body re-borrows the context across
     /// the two sequential queries; `DjogiContext`'s inner variant is
