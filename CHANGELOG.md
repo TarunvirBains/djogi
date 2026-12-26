@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.25] - 2026-12-26
+
 ### Changed
 
 - **Breaking: Djogi does not run until you set a wait timeout and a connection
@@ -1875,7 +1877,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.24...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.25...HEAD
+[0.1.0-alpha.25]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.25
 [0.1.0-alpha.24]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.24
 [0.1.0-alpha.21]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.21
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18

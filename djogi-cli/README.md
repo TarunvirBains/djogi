@@ -53,8 +53,8 @@ Descriptor-dependent commands (`compose`, `verify`, `schema`, `docs`) require an
 
 ```toml
 [dependencies]
-djogi = "0.1.0-alpha.24"
-djogi-cli = "0.1.0-alpha.24"
+djogi = "0.1.0-alpha.25"
+djogi-cli = "0.1.0-alpha.25"
 ```
 
 And a tiny binary entry point named `djogi` (`src/bin/djogi.rs`). The `djogi_main!` macro *generates* a `main` that references one model type per linked crate — forcing the linker to retain each crate's model inventory — then runs the CLI:
