@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Documentation and help text now match the code: live migration is not
   available, no build-time model drift warning or CRUD audit logging exists,
-  and aggregate legality checks cover only three combinations. The redundant
-  `homepage` manifest field is removed.
+  and aggregate legality checks cover only three combinations. No migration
+  applies a row-level security policy for `tenant_key` (#610), and the
+  `_insecurely` methods do not bypass one. The redundant `homepage` manifest
+  field is removed.
 
 ### Fixed
 
