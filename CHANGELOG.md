@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuilds the indexes with the built-in operator class, or drop the listed
   constraints and indexes on 18, run `pg_upgrade`, and create them again with
   the same definitions on 19. The getting-started guide has the details (#522).
+- The getting-started and pool guides, the pool documentation and the
+  `elephant-tracker` example now call
+  `djogi::pg::preflight::check_postgres_version` once at startup. Building a pool
+  opens no connection and does not check the server version, so an application
+  that skips the call is not refused by a server older than 19 (#522).
 - The compile error for `#[field(stored = ...)]` no longer attributes the
   `STORED`-only rule to PostgreSQL. PostgreSQL 18 added `VIRTUAL` generated
   columns; Djogi emits only `STORED` ones.

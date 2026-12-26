@@ -211,6 +211,24 @@ https://github.com/TarunvirBains/heeranjid-sql/blob/main/README.md and
 the open sibling issue that tracks an explicit provisioning playbook:
 https://github.com/TarunvirBains/HeeRanjID/issues/49.
 
+### Checking the server version at startup
+
+Building a pool opens no connection, so it cannot tell that the server is too
+old. Check the version once, right after you build the pool:
+
+```rust
+let pool = djogi::DjogiPool::connect(&database_url).await?;
+djogi::pg::preflight::check_postgres_version(&pool).await?;
+```
+
+On a server older than PostgreSQL 19 the check returns
+`DjogiError::UnsupportedPostgresVersion`, whose message names both versions:
+`PostgreSQL 18.6 is below the minimum supported version 19. Upgrade to
+PostgreSQL 19 or later`. The CLI runs the same check for every command that asks
+the server for its version. The library does not run it by itself: an application
+that skips the check is not refused, and runs on a server version that Djogi is
+not tested with.
+
 ---
 
 ## 4. Create the Table

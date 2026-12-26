@@ -172,6 +172,9 @@ async fn main() -> Result<()> {
         .build()
         .await
         .context("failed to construct DjogiPool")?;
+    // Building a pool opens no connection, so ask the server for its version
+    // before the first query.
+    djogi::pg::preflight::check_postgres_version(&pool).await?;
     let mut ctx = djogi::DjogiContext::from_pool(pool);
 
     match cli.cmd {

@@ -94,12 +94,16 @@ fn evaluate_version(version_num: u32) -> Result<PreflightReport, DjogiError> {
 /// [`DjogiError::UnsupportedPostgresVersion`] when the server is below
 /// the floor.
 /// # When to call
-/// Call once per top-level CLI command, immediately after pool
-/// construction and before the first SQL statement that could produce a
-/// confusing secondary failure. Do NOT call inside library functions
-/// that may be invoked multiple times per operation (e.g. inside
-/// `apply_plan` per migration) — the CLI entry point is the
-/// enforcement boundary.
+/// Call it once at application startup, immediately after building the
+/// pool: no pool constructor opens a connection, and none runs this check.
+/// The CLI does the same once per command that needs the server. Do NOT
+/// call it inside library functions that may be invoked multiple times per
+/// operation (e.g. inside `apply_plan` per migration); the entry point of
+/// the program is the enforcement boundary.
+/// ```ignore
+/// let pool = djogi::DjogiPool::connect(&database_url).await?;
+/// djogi::pg::preflight::check_postgres_version(&pool).await?;
+/// ```
 /// # Errors
 /// - [`DjogiError::UnsupportedPostgresVersion`] — server major version
 ///   is below [`MINIMUM_PG_MAJOR`].
