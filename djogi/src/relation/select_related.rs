@@ -57,6 +57,7 @@ use crate::model::Model;
 use crate::pg::accumulator::SqlAccumulator;
 use crate::pg::decode::FromJoinedPgRow;
 use crate::relation::joined_row::JoinedRow;
+use crate::relation::prefetch::RelatedMap;
 use std::any::Any;
 use std::collections::HashMap;
 use tokio_postgres::Row as PgRow;
@@ -363,12 +364,11 @@ pub(crate) fn decode_joined_row<T: Model + FromJoinedPgRow>(
     paths: &[ErasedSelectRelated],
 ) -> Result<JoinedRow<T>, DjogiError> {
     let parent = <T as FromJoinedPgRow>::from_joined_pg_row(row, "")?;
-    let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> =
-        HashMap::with_capacity(paths.len());
+    let mut relations: RelatedMap = HashMap::with_capacity(paths.len());
     for path in paths {
         let prefix = format!("{CHILD_ALIAS_PREFIX}{}.", path.source_column);
         if let Some(child_box) = (path.decoder)(row, &prefix)? {
-            relations.insert(path.source_column, child_box);
+            relations.insert(path.source_column, Some(child_box));
         }
     }
     Ok(JoinedRow::new(parent, relations))
@@ -454,7 +454,8 @@ where
         // each boxed target moves into exactly one row.
         for (jr, slot) in joined.iter_mut().zip(aligned) {
             if let Some(child_box) = slot {
-                jr.relations_mut().insert(prefetch.source_column, child_box);
+                jr.relations_mut()
+                    .insert(prefetch.source_column, Some(child_box));
             }
         }
     }

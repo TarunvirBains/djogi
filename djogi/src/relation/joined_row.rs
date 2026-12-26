@@ -55,8 +55,7 @@
 
 use crate::model::Model;
 use crate::relation::path::RelationPath;
-use std::any::Any;
-use std::collections::HashMap;
+use crate::relation::prefetch::RelatedMap;
 
 /// Post-`select_related` wrapper pairing a main-query row with joined
 /// relations.
@@ -89,10 +88,10 @@ pub struct JoinedRow<T: Model> {
     pub row: T,
     /// Joined child rows, keyed by
     /// [`RelationPath::source_column`](crate::relation::RelationPath::source_column).
-    /// Entries are present only for paths whose LEFT JOIN resolved to
-    /// a live child row; missed joins (NULL FK or orphan target) are
-    /// absent here and [`get`](JoinedRow::get) returns `None` for them.
-    relations: HashMap<&'static str, Box<dyn Any + Send + Sync>>,
+    /// An entry is `None` when the relation was requested and no row was
+    /// found: the foreign key is NULL, or the target is hidden or gone. A
+    /// relation that was not requested has no entry.
+    relations: RelatedMap,
 }
 
 impl<T: Model + std::fmt::Debug> std::fmt::Debug for JoinedRow<T> {
@@ -101,7 +100,12 @@ impl<T: Model + std::fmt::Debug> std::fmt::Debug for JoinedRow<T> {
         // map as its key set. The map values cannot be formatted
         // generically but the source-column keys are strings and
         // useful on their own for debugging which joins attached.
-        let keys: Vec<&&'static str> = self.relations.keys().collect();
+        let keys: Vec<&&'static str> = self
+            .relations
+            .iter()
+            .filter(|(_, row)| row.is_some())
+            .map(|(column, _)| column)
+            .collect();
         f.debug_struct("JoinedRow")
             .field("row", &self.row)
             .field("joined_relations", &keys)
@@ -124,6 +128,7 @@ impl<T: Model> JoinedRow<T> {
     pub fn get<Target: Model + 'static>(&self, path: RelationPath<T, Target>) -> Option<&Target> {
         self.relations
             .get(path.source_column())
+            .and_then(Option::as_ref)
             .and_then(|b| b.downcast_ref::<Target>())
     }
 
@@ -131,10 +136,7 @@ impl<T: Model> JoinedRow<T> {
     /// [`apply_select_related`](crate::relation::select_related::apply_select_related).
     /// Not part of the public API — rows originate from the terminal
     /// method, never from user code.
-    pub(crate) fn new(
-        row: T,
-        relations: HashMap<&'static str, Box<dyn Any + Send + Sync>>,
-    ) -> Self {
+    pub(crate) fn new(row: T, relations: RelatedMap) -> Self {
         Self { row, relations }
     }
 
@@ -144,9 +146,7 @@ impl<T: Model> JoinedRow<T> {
     /// `select_related`-driven main query. Both code paths key on
     /// `RelationPath::source_column`, so stitching from either side is
     /// a straightforward HashMap insert.
-    pub(crate) fn relations_mut(
-        &mut self,
-    ) -> &mut HashMap<&'static str, Box<dyn Any + Send + Sync>> {
+    pub(crate) fn relations_mut(&mut self) -> &mut RelatedMap {
         &mut self.relations
     }
 }
@@ -157,6 +157,8 @@ mod tests {
     use crate::descriptor::ModelDescriptor;
     use crate::relation::path::{RelationKind, RelationPath};
     use crate::types::HeerId;
+    use std::any::Any;
+    use std::collections::HashMap;
     use std::future::Future;
 
     // Same stub-Model pattern as the sibling modules in `relation/`.
@@ -224,8 +226,11 @@ mod tests {
         // works without touching a real DB or emitting SQL.
         let row = Parent;
         let child = Child;
-        let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> = HashMap::new();
-        relations.insert("child_id", Box::new(child) as Box<dyn Any + Send + Sync>);
+        let mut relations: RelatedMap = HashMap::new();
+        relations.insert(
+            "child_id",
+            Some(Box::new(child) as Box<dyn Any + Send + Sync>),
+        );
         let jr: JoinedRow<Parent> = JoinedRow::new(row, relations);
 
         let path: RelationPath<Parent, Child> =
@@ -248,8 +253,11 @@ mod tests {
         // Debug output should name the joined-relation columns so
         // operators can see which relations attached at a glance
         // parity with PrefetchedRow's Debug shape.
-        let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> = HashMap::new();
-        relations.insert("child_id", Box::new(Child) as Box<dyn Any + Send + Sync>);
+        let mut relations: RelatedMap = HashMap::new();
+        relations.insert(
+            "child_id",
+            Some(Box::new(Child) as Box<dyn Any + Send + Sync>),
+        );
         let jr: JoinedRow<Parent> = JoinedRow::new(Parent, relations);
         let debug = format!("{jr:?}");
         assert!(
@@ -264,8 +272,10 @@ mod tests {
         // into a JoinedRow after the main JOIN decode finishes. Pins
         // that the crate-private hook exists and mutates the map.
         let mut jr: JoinedRow<Parent> = JoinedRow::new(Parent, HashMap::new());
-        jr.relations_mut()
-            .insert("child_id", Box::new(Child) as Box<dyn Any + Send + Sync>);
+        jr.relations_mut().insert(
+            "child_id",
+            Some(Box::new(Child) as Box<dyn Any + Send + Sync>),
+        );
         let path: RelationPath<Parent, Child> =
             RelationPath::new("child_id", "children", RelationKind::ForeignKey);
         assert!(
