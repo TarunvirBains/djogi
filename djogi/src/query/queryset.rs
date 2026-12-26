@@ -2788,6 +2788,7 @@ where
     /// [`PortablePredicateError::UnsupportedRefreshModifiers`] when it sets
     /// `limit`, `offset`, `distinct`, a row lock, `prefetch` or
     /// `select_related`, as [`QuerySet::refresh_into`] does.
+    // The `Err` variant hands the queryset back, as [`QuerySet::refresh_into`] does.
     #[allow(clippy::result_large_err)]
     pub fn refresh_into(
         self,
