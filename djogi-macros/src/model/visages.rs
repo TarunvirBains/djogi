@@ -753,7 +753,7 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
             // define new codecs without changing the macro.
             ScopeMembership::Scalar => {
                 let debug_name = crate::syn_util::column_name_from_ident(fname);
-                if ctx.encrypted_field(fname).is_some() {
+                if ctx.encrypted_field(fname).is_some() || attrs.is_redacted() {
                     any_redacted = true;
                     debug_entries.push(quote! {
                         .field(#debug_name, &::core::format_args!("<redacted>"))
