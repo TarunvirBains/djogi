@@ -14,13 +14,15 @@
 //! - **Scalar-only** visage (no relation-form entries): `impl From<&Model>`
 //!   infallible straight-line construction.
 //! - **Relation-nesting** visage (at least one `expose(scope -> Peer)`
-//!   entry on a relation field): `impl TryFrom<&Model>` with
-//!   `Error = VisageError`. Optional FK relations emit
-//!   `Option<PeerVisage>` and route the resolved relation through
-//!   `<PeerVisage as TryFrom<&Target>>::try_from` only when `Some`.
+//!   entry on a relation field): `TryFrom<&PrefetchedRow<Model>>`,
+//!   `TryFrom<&JoinedRow<Model>>` and `TryFrom<&Model>`, all with
+//!   `Error = VisageError` and one shared body. A fetched row carries the
+//!   related rows; a bare model carries only keys.
+//!   A NULL optional relation is `None` and needs no loading. A set relation
+//!   that was not loaded is `VisageError::UnresolvedRelation`. A loaded
+//!   relation with no visible row is `None` when optional and
+//!   `VisageError::RelatedRowMissing` when required.
 //!
-//!   A fetched model never has its relation fields resolved, so this conversion
-//!   returns `VisageError::UnresolvedRelation` for it (djogi#680).
 //! ## `expose(scope -> Peer)` grammar
 //! Selects one of two embed shapes based on the peer path's last segment:
 //! - **Narrow visage** — last segment is a `{Model}{Scope}` shape
@@ -840,16 +842,16 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
             }
 
             // Relation form on relation field — optional relations emit
-            // `pub field: Option<PeerVisage>`, with the init match-folding
-            // `src.field.resolved()` through the peer's fallible
+            // `pub field: Option<PeerVisage>`. The related row comes from the
+            // conversion's source and goes through the peer's fallible
             // `TryFrom<&Target>` impl.
             // Full-peer vs narrow embed:
             // - If the user wrote `expose(scope -> Department)` and the
             // relation's target ident is `Department`, embed the full
-            // peer model (clone the resolved target).
+            // peer model (clone the related row).
             // - Otherwise (path's last segment doesn't match the target
             // ident), treat as a narrow visage and route through
-            // `<Peer as TryFrom<&Target>>::try_from(resolved)?`.
+            // `<Peer as TryFrom<&Target>>::try_from(row)?`.
             ScopeMembership::RelationEmbed { exposure, nullable } => {
                 has_relation_entry = true;
                 let debug_name = crate::syn_util::column_name_from_ident(fname);
@@ -907,39 +909,47 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                     }
                 };
 
+                let target = &relation_info.target_type;
+                let column = &debug_name;
+                let refuse = |variant: &str| {
+                    let variant = format_ident!("{variant}");
+                    quote! {
+                        return ::std::result::Result::Err(::djogi::VisageError::#variant {
+                            model: #source_name_str,
+                            field: #fname_str,
+                            scope: #scope,
+                        })
+                    }
+                };
+                let not_loaded = refuse("UnresolvedRelation");
+                let related = quote! {
+                    ::djogi::__private::RelatedRows::related::<#target>(__djogi_rows, #column)
+                };
                 if nullable {
+                    // A NULL key needs no loading. A set key that was not
+                    // loaded is an error, because `None` would say there is no
+                    // related row.
                     user_fields.push(quote! { pub #fname: ::std::option::Option<#peer_path>, });
                     user_inits.push(quote! {
-                        #fname: match src.#fname.as_ref() {
-                            ::std::option::Option::Some(__djogi_rel) => match __djogi_rel.resolved() {
-                                ::std::option::Option::Some(__djogi_peer) => {
+                        #fname: match src.#fname {
+                            ::std::option::Option::None => ::std::option::Option::None,
+                            ::std::option::Option::Some(_) => match #related {
+                                ::djogi::__private::RelatedRow::Loaded(__djogi_peer) => {
                                     ::std::option::Option::Some(#peer_init_expr)
                                 }
-                                ::std::option::Option::None => {
-                                    return ::std::result::Result::Err(
-                                        ::djogi::VisageError::UnresolvedRelation {
-                                            model: #source_name_str,
-                                            field: #fname_str,
-                                            scope: #scope,
-                                        }
-                                    );
-                                }
+                                ::djogi::__private::RelatedRow::Missing => ::std::option::Option::None,
+                                ::djogi::__private::RelatedRow::NotLoaded => #not_loaded,
                             },
-                            ::std::option::Option::None => ::std::option::Option::None,
                         },
                     });
                 } else {
+                    let missing = refuse("RelatedRowMissing");
                     user_fields.push(quote! { pub #fname: #peer_path, });
                     user_inits.push(quote! {
-                        #fname: {
-                            let __djogi_peer = src.#fname.resolved().ok_or(
-                                ::djogi::VisageError::UnresolvedRelation {
-                                    model: #source_name_str,
-                                    field: #fname_str,
-                                    scope: #scope,
-                                }
-                            )?;
-                            #peer_init_expr
+                        #fname: match #related {
+                            ::djogi::__private::RelatedRow::Loaded(__djogi_peer) => #peer_init_expr,
+                            ::djogi::__private::RelatedRow::Missing => #missing,
+                            ::djogi::__private::RelatedRow::NotLoaded => #not_loaded,
                         },
                     });
                 }
@@ -1087,7 +1097,51 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
     // conversion impl to surface `Result<Self, VisageError>` so `?`
     // propagation reaches the boxed codec error path.
     let needs_try_from = has_relation_entry || any_fallible || has_try_codec;
-    let conv_impl = if needs_try_from {
+    let conv_impl = if has_relation_entry {
+        // One body behind the three conversions, so they cannot differ. No
+        // derived entry reaches it: `#[derived]` is refused in a scope that
+        // nests a relation.
+        quote! {
+            const _: () = {
+                fn __djogi_present<__DjogiRows: ::djogi::__private::RelatedRows>(
+                    src: &#source,
+                    __djogi_rows: &__DjogiRows,
+                ) -> ::std::result::Result<#proj_name, ::djogi::VisageError> {
+                    ::std::result::Result::Ok(#proj_name {
+                        #(#fw_inits)*
+                        #(#user_inits)*
+                        #(#derived_field_inits)*
+                    })
+                }
+                impl ::std::convert::TryFrom<&#source> for #proj_name {
+                    type Error = ::djogi::VisageError;
+                    fn try_from(src: &#source) -> ::std::result::Result<Self, Self::Error> {
+                        __djogi_present(src, &::djogi::__private::NoRelatedRows)
+                    }
+                }
+                impl ::std::convert::TryFrom<&::djogi::relation::PrefetchedRow<#source>>
+                    for #proj_name
+                {
+                    type Error = ::djogi::VisageError;
+                    fn try_from(
+                        src: &::djogi::relation::PrefetchedRow<#source>,
+                    ) -> ::std::result::Result<Self, Self::Error> {
+                        __djogi_present(&src.row, src)
+                    }
+                }
+                impl ::std::convert::TryFrom<&::djogi::relation::JoinedRow<#source>>
+                    for #proj_name
+                {
+                    type Error = ::djogi::VisageError;
+                    fn try_from(
+                        src: &::djogi::relation::JoinedRow<#source>,
+                    ) -> ::std::result::Result<Self, Self::Error> {
+                        __djogi_present(&src.row, src)
+                    }
+                }
+            };
+        }
+    } else if needs_try_from {
         quote! {
             impl ::std::convert::TryFrom<&#source> for #proj_name {
                 type Error = ::djogi::VisageError;

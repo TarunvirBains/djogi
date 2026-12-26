@@ -79,6 +79,12 @@ use crate::relation::prefetch::RelatedMap;
 /// missed (NULL FK or hidden or missing target), the map carries an empty
 /// entry for that source column — [`get`](JoinedRow::get) returns `None`,
 /// matching the prefetch wrapper's contract.
+///
+/// # Building a visage
+///
+/// A visage that nests a related visage converts from this row with
+/// `TryFrom`. The conversion uses the related rows as they were fetched. After
+/// you change a foreign key, fetch the row again before you convert it.
 pub struct JoinedRow<T: Model> {
     /// The parent-query row, decoded via
     /// [`FromJoinedPgRow::from_joined_pg_row`] with an empty prefix.

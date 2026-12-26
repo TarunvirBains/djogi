@@ -147,6 +147,12 @@ pub(crate) type AlignedTargets = Vec<ResolvedTargetSlot>;
 /// `Box<dyn Any + Send + Sync>` lets the map carry heterogeneous target
 /// types without a variadic generic; `Send + Sync` propagates through so
 /// `Vec<PrefetchedRow<T>>` can cross async task boundaries.
+///
+/// # Building a visage
+///
+/// A visage that nests a related visage converts from this row with
+/// `TryFrom`. The conversion uses the related rows as they were fetched. After
+/// you change a foreign key, fetch the row again before you convert it.
 pub struct PrefetchedRow<T: Model> {
     /// The main-query row, as returned by the underlying
     /// [`fetch_all`](crate::query::QuerySet::fetch_all) path. Relation
