@@ -453,15 +453,16 @@ mod tenant_setup_tests {
     /// in the macro crate covers the generated methods.
     #[test]
     fn every_statement_follows_tenant_setup() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Cargo runs a package's unit tests in the package directory.
+        let root = Path::new("src");
         let mut paths = Vec::new();
-        sources(&root, &mut paths);
+        sources(root, &mut paths);
         let mut statements = 0;
         let mut missing = Vec::new();
         let mut used = std::collections::BTreeSet::new();
         for path in paths {
             let name = path
-                .strip_prefix(&root)
+                .strip_prefix(root)
                 .expect("a path under src")
                 .to_string_lossy()
                 .replace('\\', "/");
