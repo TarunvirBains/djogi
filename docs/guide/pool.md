@@ -77,8 +77,8 @@ It takes the size from `DJOGI_DATABASE_MAX_CONNECTIONS` and the policy from
 the environment nor a file.
 
 Building a pool connects to the server once to read its connection limits, so a
-wrong address or a refused login is reported there. It does not check the
-server's version. Call `check_postgres_version` once at startup to refuse a
+wrong address or a refused login is reported there (with `on_oversize = "warn"`
+it is only logged). It does not check the server's version. Call `check_postgres_version` once at startup to refuse a
 server older than PostgreSQL 19 before the application serves requests:
 
 ```rust
@@ -149,7 +149,7 @@ short enough that an overloaded service sheds its queue. It also decides how
 long a start waits for a database that is not there.
 
 `PoolTimeout` is **transient** (`is_transient()` is `true`), so the retry
-helpers back off and retry it.
+helpers retry it; `retry_on_conflict_with_backoff` waits between attempts.
 
 The wait timeout does not limit queries. Use PostgreSQL's `statement_timeout`
 for that, for example in the `post_connect` hook.
@@ -171,7 +171,9 @@ pauses 250 ms between attempts. Pools of one role that wait for the same databas
 attempts, and each keeps to its own wait.
 
 Every other error is returned at once: a wrong password, a missing database, a
-TLS refusal, or a server that does not speak PostgreSQL.
+TLS refusal, or a server that does not speak PostgreSQL. With
+`on_oversize = "warn"` no failure to read the limits fails the build, these
+included: it is logged, and the first checkout reports the problem.
 
 When the wait is over, the error is a `PoolTimeout` with the phase `"limits"`
 (or `"create"` for a connection outside a pool) that names the last failure:

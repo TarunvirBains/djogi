@@ -1230,10 +1230,10 @@ where
 
 /// Re-run `closure` up to `attempts` times on lock / serialization
 /// conflicts.
-/// Classifies errors via [`crate::DjogiError::is_transient`] — SQLSTATEs
-/// `40001`, `40P01`, `55P03` are considered retryable. Every other
-/// error (constraint violations, not-found, etc.) surfaces on the first
-/// call. This helper retries immediately; use
+/// Classifies errors via [`crate::DjogiError::is_transient`]: lock conflicts,
+/// SQLSTATEs `40001`, `40P01`, `55P03`, `53300` and `PoolTimeout` are
+/// retryable. Every other error (constraint violations, not-found, etc.)
+/// surfaces on the first call. This helper retries immediately; use
 /// [`retry_on_conflict_with_backoff`] when production contention or
 /// [`crate::DjogiError::PoolTimeout`] should sleep before retrying.
 pub async fn retry_on_conflict<F, R>(

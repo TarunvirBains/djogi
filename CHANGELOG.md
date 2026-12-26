@@ -9,6 +9,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0-alpha.25] - 2026-12-26
 
+### Upgrading from 0.1.0-alpha.24
+
+**Every installation needs two new settings.** Without them nothing connects to
+PostgreSQL.
+
+Add to `Djogi.toml`:
+
+```toml
+[database]
+wait_timeout_ms = 5000    # longest wait for a connection; above 0
+connection_headroom = 5   # connections to leave free for others; at least 2
+```
+
+or set in the environment, which wins over the file. The outbox relay reads
+only the environment:
+
+```bash
+export DJOGI_DATABASE_WAIT_TIMEOUT_MS=5000
+export DJOGI_DATABASE_CONNECTION_HEADROOM=5
+```
+
+In code, pass both. `DjogiPool::from_database_config` keeps its signature and
+reads the settings above:
+
+```rust
+// before
+DjogiPool::connect(&url).await?;
+DjogiPool::builder(&url).timeout(Duration::from_secs(5)).build().await?;
+// after
+DjogiPool::connect(&url, Duration::from_secs(5), 5).await?;
+DjogiPool::builder(&url, Duration::from_secs(5), 5).build().await?;
+```
+
+The other breaking changes, each described below:
+
+- **Pools.** A pool that does not fit the database's connection limits is
+  refused, building a pool connects to the server, an unusable
+  `max_connections` is an error, the outbox relay and `live daemon` need at
+  least 2 connections, and several pool, audit and test-harness APIs changed.
+- **Visages.** A redacted field needs a presentation codec in every scope that
+  exposes it, a proxy must repeat the redaction policy of each column it maps,
+  and a nesting visage converts from fetched rows.
+- **Queries.** Tree queries, region grouping, aggregates, groups, pairs,
+  `in_bulk` and subqueries now honour the queryset they are given. A second
+  `having`, aggregate `filter` or `qualify` adds a condition, a second
+  `on_conflict_*` or `left_join_closure_pair` is refused, and `refresh_into`
+  refuses modifiers it cannot apply.
+- **Behaviour to check.** An attached auth context's tenant replaces one set by
+  hand, `none()` returns no rows everywhere, relations to a proxy model apply
+  its `default_filter`, and `djogi db seed` runs in the database your
+  configured URL names instead of one called `main`.
+
 ### Changed
 
 - **Breaking: Djogi does not run until you set a wait timeout and a connection
@@ -18,33 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and tests that use `#[djogi_test]`. Commands that never connect are not
   affected (#685).
 
-  Add to `Djogi.toml`:
-
-  ```toml
-  [database]
-  wait_timeout_ms = 5000    # longest wait for a connection; above 0
-  connection_headroom = 5   # connections to leave free for others; at least 2
-  ```
-
-  or set in the environment, which wins over the file. The outbox relay reads
-  only the environment:
-
-  ```bash
-  export DJOGI_DATABASE_WAIT_TIMEOUT_MS=5000
-  export DJOGI_DATABASE_CONNECTION_HEADROOM=5
-  ```
-
-  In code, pass both. `DjogiPool::from_database_config` keeps its signature and
-  reads the settings above:
-
-  ```rust
-  // before
-  DjogiPool::connect(&url).await?;
-  DjogiPool::builder(&url).timeout(Duration::from_secs(5)).build().await?;
-  // after
-  DjogiPool::connect(&url, Duration::from_secs(5), 5).await?;
-  DjogiPool::builder(&url, Duration::from_secs(5), 5).build().await?;
-  ```
+  The lines to add, and the new `connect` and `builder` calls, are under
+  "Upgrading from 0.1.0-alpha.24" above.
 
   **The headroom** is the number of connections Djogi leaves to everything it
   cannot see: other instances, `psql`, backups. The minimum is 2. We recommend 5
@@ -65,9 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: building a pool connects to the server once** to read these
   limits. If the server is unreachable, is starting or has no free slot, the
   build tries again until the wait timeout is over and then fails with the last
-  reason. With `on_oversize = "warn"` it goes on without the check. Errors that
-  waiting cannot fix, such as a wrong password or a missing database, are
-  returned at once.
+  reason. Errors that waiting cannot fix, such as a wrong password or a missing
+  database, are returned at once. With `on_oversize = "warn"` none of these
+  fail the build: they are logged and the pool is built without the check.
 - **Breaking: `max_connections` must be usable when it is set.** Zero in
   `Djogi.toml`, and an empty, zero or unparseable `DJOGI_DATABASE_MAX_CONNECTIONS`
   are errors. Before, they silently selected the next source or a pool of 5. The
@@ -94,8 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test harness. Before, a server that accepted a connection and did not answer
   could block them forever. `PoolTimeout` has the new phases `"limits"` and
   `"post_connect"`.
-- The outbox relay and `live daemon` refuse a pool of fewer than 2 connections.
-  They use two at a time and would wait for themselves.
+- **Breaking:** the outbox relay and `live daemon` refuse a pool of fewer than 2
+  connections. They use two at a time and would wait for themselves.
 - The connection headroom must also cover the notification listener, which keeps
   one connection open outside the pool. This was not documented.
 - **Breaking: a tree query sees only the rows of the queryset it starts
@@ -183,6 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller needs.
 - `VisageError::RelatedRowMissing`: a required related row was requested but is
   hidden or does not exist (#680).
+- `djogi::testing::pool_settings` returns the pool settings the test harness uses
+  (#685).
 
 ### Fixed
 
@@ -200,7 +229,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `live daemon` resumes backfills. Its query for waiting plans failed at every
   poll with a parameter type error that was only logged.
 - A connection refused because a limit is reached (SQLSTATE 53300) keeps its
-  code and counts as transient, so the retry helpers with backoff retry it.
+  code and counts as transient, so the retry helpers retry it.
 - `distinct()` and `distinct_on(...)` apply to annotated querysets, `as_mvt`
   and `as_geobuf`. The duplicate rows were returned (#603).
 
@@ -238,9 +267,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and soft-deleted ones, and failed with `NotFound` for a target hidden by a
   row policy; they now skip all three. `get`, `refresh_from_db` and
   `ForeignKey::fetch` still read by primary key alone.
-
-### Security
-
 - Visages returned the stored value of fields declared with a redaction policy
   but no presentation codec. If you exposed such a field in an earlier release,
   treat the value as disclosed to whoever could read that visage (#679).

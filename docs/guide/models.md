@@ -976,7 +976,7 @@ for desc in inventory::iter::<djogi::ModelDescriptor> {
 
 ## Protected Fields and Presentation Codecs
 
-Field values can be transformed when projecting to different visage scopes. Use `#[field(protected(...))]` with `per_scope` to declare which codecs apply per scope; the generated visage struct's conversion method (`From<&Model>` or `TryFrom<&Model>`) transparently applies the codec.
+Field values can be transformed when projecting to different visage scopes. Use `#[field(protected(...))]` with `per_scope` to declare which codecs apply per scope; the generated visage struct's conversion method (`From<&Model>`, or for a nesting visage `TryFrom` from a fetched row or `&Model`) transparently applies the codec.
 
 **Data Governance:** Beyond presentation codecs, `protected(...)` is the central home for all data governance metadata (sensitivity, rationale, redaction, and retention). See the [Protected Fields Guide](./protected-fields.md) for the complete grammar and validation rules.
 
