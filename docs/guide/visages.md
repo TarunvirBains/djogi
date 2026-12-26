@@ -83,17 +83,45 @@ let public: UserPublic = UserPublic::from(&user);
 axum::Json(public) // send to a public API consumer
 ```
 
-Relation-nesting visages (at least one `expose(scope -> Peer)`
-on a relation field) get a fallible `impl TryFrom<&Model>`, which returns
-`VisageError::UnresolvedRelation { model, field, scope }` when the relation
-field carries no loaded row.
+A visage that nests a related visage (`expose(scope -> Peer)` on a relation
+field) is built from a row that carries the related rows. Load every relation
+the visage nests, then convert the fetched row:
 
-**Converting a fetched model is not available for these visages.** A
-`ForeignKey<T>` field never carries a loaded row, and `.prefetch()` and
-`.select_related()` return the related rows beside the model without filling
-the field, so `try_from` on a fetched model returns `UnresolvedRelation`.
-Fetch the related row and build the response from the scalar visages of both
-models.
+```rust
+let rows = Vehicle::objects()
+    .select_related(VehicleRelated::owner())
+    .fetch_all_joined(&mut ctx)
+    .await?;
+let vehicles: Vec<VehiclePublic> = rows
+    .iter()
+    .map(VehiclePublic::try_from)
+    .collect::<Result<_, _>>()?;
+```
+
+`.prefetch(...)` with `fetch_all_prefetched` works the same way. The
+conversion is a fallible `TryFrom` with `Error = VisageError`:
+
+| The relation | Required | Optional |
+|---|---|---|
+| is NULL | cannot happen | `None` |
+| was loaded | the nested visage | the nested visage |
+| was loaded, but the row is soft-deleted, filtered out, hidden by a row security policy, or gone | `VisageError::RelatedRowMissing` | `None` |
+| was not loaded | `VisageError::UnresolvedRelation` | `VisageError::UnresolvedRelation` |
+
+The conversion uses the related rows as they were fetched. After you change a
+foreign key, fetch the row again before you convert it.
+
+A related model with a tenant key can be hidden by its row security policy. A
+read outside `atomic()` carries no tenant, so where the policy applies to the
+connecting role, an optional relation to such a model is `None`, or the query
+fails. See [Tenancy](./tenancy.md#interaction-with-force-row-level-security).
+
+Converting the model itself (`VehiclePublic::try_from(&row.row)`) returns
+`UnresolvedRelation` as soon as a nested relation is set, because a model holds
+only the key.
+
+Djogi loads one level of relations, so nest one level. For more, build the
+inner visage from its own query.
 
 ## Scalar form vs relation form
 
@@ -241,14 +269,19 @@ pub enum VisageError {
         field: &'static str,
         scope: &'static str,
     },
+    RelatedRowMissing {
+        model: &'static str,
+        field: &'static str,
+        scope: &'static str,
+    },
     // ...
 }
 ```
 
-The variant fires when a relation field's `.resolved()` returns
-`None`, which is always the case for a `ForeignKey<T>` field. The
-`#[non_exhaustive]` attribute means you must write `_ => ...` when matching:
-later releases may add variants.
+`UnresolvedRelation` fires when a set relation was not loaded.
+`RelatedRowMissing` fires when a required relation was loaded and no visible
+row was found. The `#[non_exhaustive]` attribute means you must write
+`_ => ...` when matching: later releases may add variants.
 
 ## Shared-contract crate pattern
 

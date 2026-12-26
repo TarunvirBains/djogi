@@ -20,7 +20,7 @@ are not available.
 
 | Declaration | Purpose | Accessor shape |
 |---|---|---|
-| `pub owner_id: ForeignKey<Owner>` | Many-to-one | `.fetch(&mut ctx)` / `.resolved()` / prefetch via `{Model}Related` |
+| `pub owner_id: ForeignKey<Owner>` | Many-to-one | `.fetch(&mut ctx)` / prefetch via `{Model}Related` |
 | `pub user_id: OneToOneField<User>` | One-to-one (unique on the FK column) | same surface as `ForeignKey<T>` |
 | `reverse_one_to_many!(Parent, name -> Child by fk)` | Reverse of a `ForeignKey` | per-relation trait method `parent.name(&mut ctx) -> Vec<Child>` |
 | `reverse_one_to_one!(Parent, name -> Child by fk)` | Reverse of a `OneToOneField` | per-relation trait method `parent.name(&mut ctx) -> Option<Child>` |
@@ -87,13 +87,21 @@ let owner: Owner = vehicle.owner_id.fetch(&mut ctx).await?;
 with `DjogiError::NotFound` if the FK points at a row that no longer
 exists (stale reference). The `ctx` argument is a `&mut DjogiContext`
 — construct one via `DjogiContext::from_pool(pool)` for pool-backed use,
-or receive it from an enclosing transaction scope. Use `.resolved()` to
-access an already-prefetched row without issuing SQL:
+or receive it from an enclosing transaction scope.
+
+A `ForeignKey<T>` holds only the key, so it never carries the related row. To
+read a row an eager load already fetched, without issuing SQL, ask the fetched
+row (see [Eager Loading](#eager-loading)):
 
 ```rust
-match vehicle.owner_id.resolved() {
-    Some(owner) => /* prefetch already hydrated this */,
-    None => /* not loaded — call .fetch(...) or prefetch() upstream */,
+let rows = Vehicle::objects()
+    .prefetch(VehicleRelated::owner())
+    .fetch_all_prefetched(&mut ctx)
+    .await?;
+
+match rows[0].get(VehicleRelated::owner()) {
+    Some(owner) => println!("{}", owner.name),
+    None => println!("no visible owner"),
 }
 ```
 
@@ -170,6 +178,9 @@ row outside a [proxy's](./proxy.md) `default_filter`, comes back as `None`. An
 accessor from `many_to_many!` leaves such a row out. `.fetch(&mut ctx)` reads
 by primary key and applies neither filter.
 
+A visage that nests a related visage is built from these rows; see
+[Visages](./visages.md#converting-a-model-to-a-visage).
+
 **Single-hop** prefetch / select_related is supported. Chained multi-hop
 (`.prefetch(VehicleRelated::owner().then(OwnerRelated::address()))`)
 is not available.
@@ -206,7 +217,7 @@ pub struct Profile {
 ```
 
 `OneToOneField<T>` is a thin newtype over `ForeignKey<T>`: same runtime
-shape, same `.fetch(&mut ctx)` / `.resolved()` / prefetch surface. The
+shape, same `.fetch(&mut ctx)` / prefetch surface. The
 distinction exists so the macro can:
 
 - emit a singular reverse accessor (see below — one `Option<Profile>`, not a `Vec<Profile>`)

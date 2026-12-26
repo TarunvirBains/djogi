@@ -119,6 +119,11 @@ use tokio_postgres::types::FromSql;
 /// only need to touch one declaration.
 pub(crate) type ResolvedTargetSlot = Option<Box<dyn Any + Send + Sync>>;
 
+/// The related rows an eager-load terminal attached to one row, keyed by
+/// source column. `None` records that the relation was requested and no row
+/// was found; an absent key means it was never requested.
+pub(crate) type RelatedMap = HashMap<&'static str, ResolvedTargetSlot>;
+
 /// Per-prefetch-path aligned result vector — position `i` carries the
 /// resolved-target slot for parent row `i`. The loader produces one of
 /// these per registered path; [`apply_prefetches`] zips them row-wise
@@ -142,6 +147,12 @@ pub(crate) type AlignedTargets = Vec<ResolvedTargetSlot>;
 /// `Box<dyn Any + Send + Sync>` lets the map carry heterogeneous target
 /// types without a variadic generic; `Send + Sync` propagates through so
 /// `Vec<PrefetchedRow<T>>` can cross async task boundaries.
+///
+/// # Building a visage
+///
+/// A visage that nests a related visage converts from this row with
+/// `TryFrom`. The conversion uses the related rows as they were fetched. After
+/// you change a foreign key, fetch the row again before you convert it.
 pub struct PrefetchedRow<T: Model> {
     /// The main-query row, as returned by the underlying
     /// [`fetch_all`](crate::query::QuerySet::fetch_all) path. Relation
@@ -151,10 +162,10 @@ pub struct PrefetchedRow<T: Model> {
     pub row: T,
     /// Resolved relations, keyed by
     /// [`RelationPath::source_column`](crate::relation::RelationPath::source_column).
-    /// Entries are absent for paths where the FK was NULL or the target
-    /// row was missing; in either case [`PrefetchedRow::get`] returns
-    /// `None`.
-    relations: HashMap<&'static str, Box<dyn Any + Send + Sync>>,
+    /// An entry is `None` when the relation was requested and no row was
+    /// found: the foreign key is NULL, or the target is hidden or gone. A
+    /// relation that was not requested has no entry.
+    relations: RelatedMap,
 }
 
 impl<T: Model + std::fmt::Debug> std::fmt::Debug for PrefetchedRow<T> {
@@ -163,7 +174,12 @@ impl<T: Model + std::fmt::Debug> std::fmt::Debug for PrefetchedRow<T> {
         // values cannot be formatted generically, but the source-column
         // keys are strings and useful on their own for debugging which
         // prefetches attached to this row.
-        let keys: Vec<&&'static str> = self.relations.keys().collect();
+        let keys: Vec<&&'static str> = self
+            .relations
+            .iter()
+            .filter(|(_, row)| row.is_some())
+            .map(|(column, _)| column)
+            .collect();
         f.debug_struct("PrefetchedRow")
             .field("row", &self.row)
             .field("resolved_relations", &keys)
@@ -186,16 +202,19 @@ impl<T: Model> PrefetchedRow<T> {
     pub fn get<Target: Model + 'static>(&self, path: RelationPath<T, Target>) -> Option<&Target> {
         self.relations
             .get(path.source_column())
+            .and_then(Option::as_ref)
             .and_then(|b| b.downcast_ref::<Target>())
+    }
+
+    /// The related rows, for a generated visage conversion.
+    pub(crate) fn relations(&self) -> &RelatedMap {
+        &self.relations
     }
 
     /// Crate-private constructor used by [`apply_prefetches`]. Not part
     /// of the public API — rows originate from the terminal method,
     /// never from user code.
-    pub(crate) fn new(
-        row: T,
-        relations: HashMap<&'static str, Box<dyn Any + Send + Sync>>,
-    ) -> Self {
+    pub(crate) fn new(row: T, relations: RelatedMap) -> Self {
         Self { row, relations }
     }
 }
@@ -588,16 +607,15 @@ where
     // Zip per-path aligned results back into per-row `HashMap`s.
     let mut out: Vec<PrefetchedRow<T>> = Vec::with_capacity(rows.len());
     for (i, row) in rows.into_iter().enumerate() {
-        let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> =
-            HashMap::with_capacity(per_path_results.len());
+        let mut relations: RelatedMap = HashMap::with_capacity(per_path_results.len());
         for (source_column, aligned) in per_path_results.iter_mut() {
             // `aligned[i]` is the slot for row `i`. Take it out of the
             // vector so each boxed target is moved into its row exactly
-            // once — no cloning of the outer Box, no shared ownership.
-            if let Some(slot) = aligned.get_mut(i)
-                && let Some(boxed_target) = slot.take()
-            {
-                relations.insert(*source_column, boxed_target);
+            // once — no cloning of the outer Box, no shared ownership. An
+            // empty slot is kept: the relation was requested, and no row was
+            // found.
+            if let Some(slot) = aligned.get_mut(i) {
+                relations.insert(*source_column, slot.take());
             }
         }
         out.push(PrefetchedRow::new(row, relations));
@@ -683,13 +701,29 @@ mod tests {
         // works without touching a real DB.
         let row = Parent;
         let child = Child;
-        let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> = HashMap::new();
-        relations.insert("child_id", Box::new(child) as Box<dyn Any + Send + Sync>);
+        let mut relations: RelatedMap = HashMap::new();
+        relations.insert(
+            "child_id",
+            Some(Box::new(child) as Box<dyn Any + Send + Sync>),
+        );
         let pr: PrefetchedRow<Parent> = PrefetchedRow::new(row, relations);
 
         let path: RelationPath<Parent, Child> =
             RelationPath::new("child_id", "children", RelationKind::ForeignKey);
         assert!(pr.get(path).is_some(), "resolved child should be present");
+    }
+
+    #[test]
+    fn prefetched_row_treats_an_empty_slot_as_no_row() {
+        // A requested relation with no row is not returned and not listed.
+        let mut relations: RelatedMap = HashMap::new();
+        relations.insert("child_id", None);
+        let row: PrefetchedRow<Parent> = PrefetchedRow::new(Parent, relations);
+        let path: RelationPath<Parent, Child> =
+            RelationPath::new("child_id", "children", RelationKind::ForeignKey);
+        assert!(row.get(path).is_none());
+        let debug = format!("{row:?}");
+        assert!(!debug.contains("child_id"), "{debug}");
     }
 
     #[test]
@@ -707,8 +741,11 @@ mod tests {
     fn prefetched_row_debug_lists_relation_keys() {
         // Debug output should name the resolved-relation columns so
         // operators can see which prefetches attached at a glance.
-        let mut relations: HashMap<&'static str, Box<dyn Any + Send + Sync>> = HashMap::new();
-        relations.insert("child_id", Box::new(Child) as Box<dyn Any + Send + Sync>);
+        let mut relations: RelatedMap = HashMap::new();
+        relations.insert(
+            "child_id",
+            Some(Box::new(Child) as Box<dyn Any + Send + Sync>),
+        );
         let pr: PrefetchedRow<Parent> = PrefetchedRow::new(Parent, relations);
         let debug = format!("{pr:?}");
         assert!(

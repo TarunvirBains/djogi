@@ -56,15 +56,15 @@ visage through a relation field:
 impl From<&User> for UserPublic
 
 // Relation-nesting visage (at least one `expose(scope -> Peer)`
-// entry on a `ForeignKey<T>` / `OneToOneField<T>` field). Returns
-// `VisageError::UnresolvedRelation { model, field, scope }` when
-// the relation field carries no loaded row. Presently that is always
-// so for a fetched model: prefetch and select_related return the
-// related rows beside the model.
-impl TryFrom<&Vehicle> for VehiclePublic {
+// entry on a `ForeignKey<T>` / `OneToOneField<T>` field). Built from a
+// row that carries the related rows. A bare model holds only keys, so
+// converting it fails once a nested relation is set.
+impl TryFrom<&PrefetchedRow<Vehicle>> for VehiclePublic {
     type Error = djogi::VisageError;
     // ...
 }
+impl TryFrom<&JoinedRow<Vehicle>> for VehiclePublic { /* same */ }
+impl TryFrom<&Vehicle> for VehiclePublic { /* same */ }
 ```
 
 `VisageError` is `#[non_exhaustive]` so additional variants can be added without a breaking change. Callers
@@ -181,11 +181,15 @@ a relation field:
   construction.
 - Relation-nesting visage (at least one `expose(scope -> Peer)`
   on a `ForeignKey<T>` / `OneToOneField<T>` field) —
-  `impl TryFrom<&Model> for Visage` with
-  `type Error = djogi::VisageError`. Returns
-  `VisageError::UnresolvedRelation { model, field, scope }` when
-  the relation field carries no loaded row, which is presently
-  always so for a fetched model.
+  `impl TryFrom` from `&PrefetchedRow<Model>`, `&JoinedRow<Model>`
+  and `&Model` with `type Error = djogi::VisageError`, and one body
+  behind the three. A NULL optional relation is `None`. A set
+  relation that was not loaded is
+  `VisageError::UnresolvedRelation { model, field, scope }`, optional
+  relations included. A loaded relation with no visible row is
+  `None` when optional and
+  `VisageError::RelatedRowMissing { model, field, scope }` when
+  required.
 
 Scalar-only visages also satisfy `TryFrom<&Model>` via the stdlib
 blanket `impl<T, U> TryFrom<U> for T where U: Into<T>` with
@@ -197,7 +201,7 @@ scalar-only peer without the emitter knowing the peer's shape.
 Optional additive support later:
 
 - owned conversion variants
-- user-defined fallible transforms beyond `UnresolvedRelation`
+- user-defined fallible transforms beyond the relation errors
 
 The point is to replace handwritten mapping layers that are repetitive and prone to drift.
 
@@ -233,8 +237,9 @@ visage_scopes(support = Support)  // on User → generates UserSupport
 ### Infallibility
 
 A custom scope visage is infallible (`From<&Model>`) when no field in that scope uses
-`try_presentation_codec`. If any field in the scope uses `try_presentation_codec`, the
-generated visage implements `TryFrom<&Model>` instead.
+`try_presentation_codec` and it nests no related visage. If any field in the scope uses
+`try_presentation_codec`, the generated visage implements `TryFrom<&Model>` instead; a
+visage that nests a relation has the fallible conversions listed above.
 
 ### Framework Fields
 

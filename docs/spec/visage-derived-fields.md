@@ -20,8 +20,8 @@ else.
 
 A visage is not a "narrowed model" with optional add-ons grafted on
 afterwards. A visage **is** a projection — a deterministic mapping from
-model state (and optionally resolved relation state) to an
-audience-shaped output. Every visage equals one projection; the
+model state (and, for a nesting visage, the related rows fetched with
+it) to an audience-shaped output. Every visage equals one projection; the
 projection equals the visage.
 
 Under this framing, a visage's projection is a list of *entries*. Each
@@ -524,63 +524,42 @@ compile-time check exists for this gap.
 
 ### Relation references
 
-The `rust` expression may reference resolved relations on `model`
-via the existing relation-resolution surface. Note that this section
-assumes a different example model in which the relation field is an
-actual `ForeignKey<Site>` (the [motivating scenario](#motivating-scenario)
-above keeps `inbound_site` / `outbound_site` as scalar `Site` values
-to focus on the simplest case; the example below shows the relation
-case explicitly):
+The `rust` expression sees only `model: &Model`. A `ForeignKey<T>`
+holds the related row's key and never the row itself, so an expression
+cannot read a related row: `.prefetch(...)` and `.select_related(...)`
+return related rows beside the model, in `PrefetchedRow` and
+`JoinedRow`. To put related rows in a response, use a nesting visage
+(`expose(scope -> PeerVisage)`) in another scope; a derived entry and
+a relation-form exposure cannot share a scope (`E_DJG_VDF_010`).
+
+The key of a relation is on the model, so an expression can use it:
 
 ```rust
-// Hypothetical alternative shape with FK-typed relation fields.
 #[derive(Model, Debug, Clone)]
-#[model(table = "consignments")]
+#[model(table = "consignments", no_default)]
 #[derived(
-    name   = shipper_country,
+    name   = shipper_key,
     ty     = String,
     scopes = [admin],
-    sql    = "(SELECT country FROM sites WHERE id = consignments.outbound_site_id)",
+    sql    = "outbound_site::text",
     rust   = "Ok::<_, ::djogi::VisageError>(
-                model.outbound_site
-                     .resolved()
-                     .ok_or(::djogi::VisageError::UnresolvedRelation {
-                         model:  \"Consignment\",
-                         field:  \"outbound_site\",
-                         scope:  \"admin\",
-                     })?
-                     .country
-                     .clone()
+                model.outbound_site.key().to_string()
               )",
 )]
 pub struct Consignment {
-    #[field(expose(admin))]
     pub outbound_site: ForeignKey<Site>,
     // ...
 }
 ```
 
-`ForeignKey<T>::resolved()` returns `Option<&T>` (per
-`djogi/src/relation/foreign_key.rs:149`), so the adopter explicitly
-threads the `Option` through `.ok_or(...)?` to surface
-`VisageError::UnresolvedRelation` when the relation is not
-resolved. A fetched model never has it resolved: `.prefetch(...)` and
-`.select_related(...)` return the related rows beside the model (djogi#680). The tail
-`Ok::<_, ::djogi::VisageError>(...)` is **Shape 5** (bare `Ok(...)`
-at the outermost tail) under the [fallibility detection](#fallibility-detection-syntactic-tail-not-type)
-rules — the surrounding `TryFrom<&Consignment>` impl is emitted with
-an outer `?` after the splice block, and the inner `.ok_or(...)?`
-propagates through the outer block's `Result`. `VisageError:
-From<VisageError>` is reflexively held, so the `?` desugaring
-type-checks.
+The tail `Ok::<_, ::djogi::VisageError>(...)` is **Shape 5** (bare
+`Ok(...)` at the outermost tail) under the
+[fallibility detection](#fallibility-detection-syntactic-tail-not-type)
+rules — the surrounding `TryFrom<&Consignment>` impl is emitted with an
+outer `?` after the splice block.
 
-The SQL path independently handles the join via the adopter's
-expression and is not subject to the same Rust-side
-relation-resolution restriction.
-
-Relation references in `rust` are *not* validated at macro time
-against the model's known relation set; a missing relation surfaces
-as a Rust compile error at `model.<rel>.resolved()`.
+The SQL expression is the adopter's own and may join related tables
+itself; the two expressions must still produce the same value.
 
 ---
 
@@ -808,23 +787,20 @@ existing read-only surface for free.
 
 ### `From<&Model>` and `TryFrom<&Model>` emission
 
-The macro emits exactly one of two conversion impls per visage. The
-decision composes with the existing scalar-vs-relation-form rule in
-`djogi-macros/src/model/visages.rs`:
+The conversions a visage gets depend on whether it nests a related
+visage, and otherwise on fallibility. This composes with the
+scalar-vs-relation-form rule in `djogi-macros/src/model/visages.rs`:
 
-| Visage shape | Derived fallibility | Emitted impl |
+| Visage shape | Derived fallibility | Emitted impls |
 |---|---|---|
-| Scalar-only, no derived | n/a | `impl From<&Model>` (existing) |
-| Scalar-only, all-infallible derived | infallible | `impl From<&Model>` |
-| Scalar-only, any fallible derived | fallible | `impl TryFrom<&Model, Error = VisageError>` |
-| Relation-nesting (any `expose(scope -> Peer)`), no derived | n/a | `impl TryFrom<&Model, Error = VisageError>` (existing) |
-| Relation-nesting, any derived (fallible or not) | irrelevant | `impl TryFrom<&Model, Error = VisageError>` |
+| Scalar-only, no derived | n/a | `From<&Model>` |
+| Scalar-only, all-infallible derived | infallible | `From<&Model>` |
+| Scalar-only, any fallible derived | fallible | `TryFrom<&Model, Error = VisageError>` |
+| Relation-nesting (any `expose(scope -> Peer)`), no derived | n/a | `TryFrom` from `&PrefetchedRow<Model>`, `&JoinedRow<Model>` and `&Model`, `Error = VisageError` |
+| Relation-nesting with a derived entry in the same scope | n/a | refused at compile time (`E_DJG_VDF_010`) |
 
-In other words, `TryFrom` wins if either:
-
-- the visage embeds a peer visage via `#[field(expose(scope -> Peer))]`
-  (existing rule), or
-- at least one derived entry is fallible (new rule).
+So a scalar-only visage gets `TryFrom` when a derived entry is fallible
+(or a presentation codec is), and a nesting visage always does.
 
 A scalar-only visage with all-infallible derived entries continues
 to enjoy `impl From<&Model>` — the new feature does not regress the
@@ -1660,10 +1636,10 @@ coexist on the same model without conflict.
 
 ### Foreign-key and one-to-one relation traversal
 
-A derived entry's `rust` expression may reference resolved relations
-on `model` (see [Relation references](#relation-references)). The
-SQL expression may reference the relation's columns via a subquery
-or join; the framework does not parse the SQL to validate this and
+A derived entry's `rust` expression cannot read a related row: it
+sees `model: &Model`, which holds only the relation's key (see
+[Relation references](#relation-references)). The SQL expression may
+reference the relation's columns via a subquery or join; the framework does not parse the SQL to validate this and
 relies on Postgres to surface any reference errors at query time.
 
 Relation-form *visage embedding* (a peer visage projected inline)

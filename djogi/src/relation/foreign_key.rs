@@ -1,32 +1,28 @@
 //! `ForeignKey<T>` — the many-to-one relation primitive.
-//! Stores only the target's PK until `.fetch()` (or a future
-//! `prefetch`/`select_related` call) populates a cached `T`. The
+//! Stores only the target's PK. It never holds the related row. The
 //! wrapper round-trips through postgres_types as the target's PK type — the
 //! DB column is nothing but a PK-typed foreign key, and the runtime
-//! carries no row data on the unresolved wrapper.
-//! # Why the unresolved and resolved shapes are separate types
-//! `ForeignKey<T>` is constructed wherever the user hands the framework
-//! a foreign-key value: form data, a fresh `Vehicle` being inserted, a
-//! row decode of a plain `SELECT`. In those paths there is
-//! deliberately no cached child — the struct fits in a register (it
-//! holds only `T::Pk`) and stays `Copy` when the PK is `Copy`.
-//! `ForeignKeyResolved<T>` is the post-eager-load shape.
-//! Task 4 (`prefetch`) and Task 5 (`select_related`) produce these
-//! after issuing the extra SELECT / LEFT JOIN, so the `Option<Box<T>>`
-//! box only exists on rows that actually carry a cached child.
-//! Keeping the two separate avoids a common ORM footgun: a
-//! single relation type that *sometimes* carries a child leads to
-//! ambiguous code ("did this `.fk.owner` hit the DB or not?"). Here
-//! the type tells you: if it's `ForeignKey<T>`, it definitely hasn't;
-//! if it's `ForeignKeyResolved<T>`, a prefetch ran and `resolved()` /
-//! `expect_resolved()` are the API.
+//! carries no row data on the wrapper.
+//!
+//! # Where related rows are
+//!
+//! `.fetch()` returns the target row from its own query. The eager loaders
+//! return related rows beside the model, not inside it:
+//! [`PrefetchedRow::get`](crate::relation::PrefetchedRow::get) after
+//! `.prefetch(...)` and [`JoinedRow::get`](crate::relation::JoinedRow::get)
+//! after `.select_related(...)`. A visage that nests a related visage
+//! converts from those row types. [`ForeignKey::resolved`] is therefore
+//! always `None`.
+//!
+//! [`ForeignKeyResolved<T>`] is a wrapper that can hold a row. No djogi
+//! loader produces one.
+//!
 //! # postgres_types wiring
 //! Both `ForeignKey<T>` and `ForeignKeyResolved<T>` encode/decode as
 //! `T::Pk`. `ForeignKey<T>` additionally implements `ToSql`/`FromSql`
 //! directly so it can appear in row decode and in bind-parameter
-//! arrays. `ForeignKeyResolved<T>` is constructed by the prefetch layer
-//! internally; user code receives it as the field type on a prefetched
-//! view struct, never binds it back into another query.
+//! arrays.
+//!
 //! Row decode is handled by the macro-emitted
 //! [`FromPgRow::from_pg_row`](crate::pg::decode::FromPgRow::from_pg_row) impl
 //! which calls `row.try_get(i)` positionally. `ForeignKey<T>` is decoded
@@ -39,7 +35,9 @@ use std::marker::PhantomData;
 
 /// Strongly-typed PK-only reference to a related model.
 /// Transport-shaped: wraps just the target's PK. Holds no cached row
-/// data — eager loading produces a [`ForeignKeyResolved<T>`] instead.
+/// data: eager loading returns related rows beside the model, in
+/// [`PrefetchedRow`](crate::relation::PrefetchedRow) and
+/// [`JoinedRow`](crate::relation::JoinedRow).
 /// The `PhantomData<fn() -> T>` marker makes `ForeignKey<T>` covariant
 /// in `T` without implying ownership of a `T` value. That shape is the
 /// right variance for a "logical reference to a T" — it matches the
@@ -126,12 +124,13 @@ impl<T: Model> ForeignKey<T> {
         self.key.clone()
     }
 
-    /// Always `None` on the unresolved wrapper.
+    /// Always `None`: a `ForeignKey<T>` holds only the key.
+    ///
     /// Present as a method on both `ForeignKey` and `ForeignKeyResolved`
     /// so generic code that handles either shape can call `.resolved()`
-    /// uniformly. Callers who need a cached child must go through
-    /// `prefetch()` / `select_related()` and receive a
-    /// [`ForeignKeyResolved<T>`].
+    /// uniformly. To read a related row, call [`fetch`](Self::fetch), or
+    /// load it with `.prefetch(...)` or `.select_related(...)` and ask the
+    /// returned row with `get`.
     #[inline]
     pub fn resolved(&self) -> Option<&T> {
         None
@@ -351,12 +350,13 @@ impl<M: Model, T: Model> crate::expr::OuterRef<M, ForeignKey<T>> {
 }
 
 // ---------------------------------------------------------------------------
-// Post-fetch / post-prefetch resolved wrapper.
+// Resolved wrapper.
 // ---------------------------------------------------------------------------
 
-/// Post-eager-load variant of [`ForeignKey<T>`] that carries a cached child.
-/// Produced by `QuerySet::prefetch` and
-/// `QuerySet::select_related`. Never constructed by
+/// Variant of [`ForeignKey<T>`] that can carry a cached child.
+/// No djogi loader produces one: `.prefetch(...)` and `.select_related(...)`
+/// return related rows in [`PrefetchedRow`](crate::relation::PrefetchedRow)
+/// and [`JoinedRow`](crate::relation::JoinedRow). Never constructed by
 /// user code directly — the `new` constructor is `pub(crate)` on purpose.
 pub struct ForeignKeyResolved<T: Model> {
     key: T::Pk,

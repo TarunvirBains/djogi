@@ -472,6 +472,11 @@ path = "../tests/integration/visage_traversal_live.rs"
 harness = true
 
 [[test]]
+name = "visage_nesting_live"
+path = "../tests/integration/visage_nesting_live.rs"
+harness = true
+
+[[test]]
 name = "visage_traversal_shape"
 path = "../tests/internal/visage_traversal_shape.rs"
 harness = true

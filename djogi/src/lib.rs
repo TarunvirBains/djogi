@@ -126,6 +126,7 @@ pub use crate::cache::SassiBootHook;
 /// importing `tokio_postgres` / `postgres_types` directly.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::relation::related::{NoRelatedRows, RelatedRow, RelatedRows};
     pub use futures;
     pub use inventory;
     pub use postgres_types;
@@ -815,13 +816,13 @@ pub mod prelude {
     };
     pub use crate::visage::{DjogiVisage, PresentationFailure, VisageError};
     pub use djogi_macros::Model;
-    // Relation wrappers — unresolved (`ForeignKey`, `OneToOneField`) are
-    // what user model structs declare; resolved (`ForeignKeyResolved`,
-    // `OneToOneFieldResolved`) are what prefetched view structs receive,
-    // and `OnDelete` is used at the `#[field(on_delete = ...)]` site. All
-    // five belong in the prelude because a model defining any relation
-    // needs the unresolved wrapper, and any handler consuming a
-    // prefetched row needs the resolved wrapper.
+    // Relation items. Model structs declare `ForeignKey` and `OneToOneField`,
+    // which hold only the key, and `OnDelete` is used at the
+    // `#[field(on_delete = ...)]` site. Eager loaders return related rows in
+    // `PrefetchedRow` and `JoinedRow`, not in the foreign key.
+    // `ForeignKeyResolved` and `OneToOneFieldResolved` can hold a row, but no
+    // djogi loader produces one. A handler reads loaded rows with `get` on the
+    // row types.
     pub use crate::primary_key::{PrimaryKey, PrimaryKeyClientGen, PrimaryKeyDbGen};
     pub use crate::relation::{
         ForeignKey, ForeignKeyResolved, JoinedRow, ManyToMany, OnDelete, OneToOneField,

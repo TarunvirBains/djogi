@@ -327,7 +327,7 @@ No lazy loading. No surprise queries. All related data is loaded explicitly.
 
 ### `.prefetch(ModelRelated::relation())`
 
-Issues one `IN (...)` query per prefetched relation — never N+1. After `fetch_all()`, the related records are resolved in memory and accessible via `.resolved()`.
+Issues one `IN (...)` query per prefetched relation — never N+1. `fetch_all_prefetched()` returns each row with its related records in memory, read with `.get(...)`.
 
 ```rust
 use crate::apps::posts::models::{Comment, CommentRelated};
@@ -336,13 +336,13 @@ let comments = Comment::objects()
     .filter(|f| f.post_id.eq(post.id))
     .prefetch(CommentRelated::post())
     .prefetch(CommentRelated::author())
-    .fetch_all(&mut ctx).await?;
+    .fetch_all_prefetched(&mut ctx).await?;
 
-// After prefetch, resolved() is free — no additional query
+// After prefetch, get() is free — no additional query
 for comment in &comments {
-    let post = comment.post_id.resolved();    // Option<&Post>
-    let author = comment.author_id.resolved(); // Option<&User>
-    println!("{}: {}", author.map(|u| u.username.as_str()).unwrap_or("unknown"), comment.body);
+    let post = comment.get(CommentRelated::post());     // Option<&Post>
+    let author = comment.get(CommentRelated::author()); // Option<&User>
+    println!("{}: {}", author.map(|u| u.username.as_str()).unwrap_or("unknown"), comment.row.body);
 }
 ```
 

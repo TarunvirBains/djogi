@@ -165,6 +165,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a policy that is embedded in a visage: remove it from `expose(...)` or
   move the policy to the peer's fields. A proxy must repeat the redaction
   policy of each column it maps (#679).
+- **Breaking: a visage that nests a related visage now converts from fetched
+  rows.** Convert the `PrefetchedRow` or `JoinedRow` that
+  `fetch_all_prefetched` or `fetch_all_joined` returns, after loading every
+  relation the visage nests. Every conversion of a set relation used to fail
+  with `UnresolvedRelation`. Remove a hand-written `From` or `TryFrom` from
+  either row type for such a visage; it now conflicts with the generated one
+  (#680).
 
 ### Added
 
@@ -174,6 +181,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DjogiConfig` and `PoolSettings` are exported from the crate root.
 - `DjogiPoolBuilder::require_min_size` refuses a pool that is smaller than the
   caller needs.
+- `VisageError::RelatedRowMissing`: a required related row was requested but is
+  hidden or does not exist (#680).
 
 ### Fixed
 

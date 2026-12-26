@@ -23,11 +23,11 @@ let cars = Vehicle::objects()
     .prefetch(VehicleRelated::fuel_type())
     .fetch_all_prefetched(&mut ctx).await?;
 
-let owner = cars[0].owner_id.resolved();   // -> Option<&Owner>, free after prefetch
+let owner = cars[0].get(VehicleRelated::owner());   // Option<&Owner>, no query
 ```
 No lazy loading. No surprise queries. The developer always knows when the DB is hit.
 
-Transport nesting: when a relation is surfaced through an [audience visage](./visages.md), it must point to a named visage of the related model (e.g. `#[field(expose(public = "UserSummary"))]` on `owner_id`), not at the raw persistence struct. Visage nesting and relation prefetch are independent — prefetch decides when the relation is loaded; the visage decides what shape it takes at a transport boundary.
+Transport nesting: when a relation is surfaced through an [audience visage](./visages.md), it must point to a named visage of the related model (e.g. `#[field(expose(public = "UserSummary"))]` on `owner_id`), not at the raw persistence struct. Visage nesting and relation prefetch are independent — prefetch decides when the relation is loaded; the visage decides what shape it takes at a transport boundary. A visage that nests a related visage converts from the fetched row that carries the relation (`PrefetchedRow` or `JoinedRow`).
 
 Foreign-key boundary:
 
