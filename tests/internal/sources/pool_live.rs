@@ -199,7 +199,9 @@ async fn pool_post_connect_error_aborts_checkout() {
 async fn pool_max_size_saturation_surfaces_pool_timeout() {
     let (cleanup, url) = provision_test_db().await;
 
-    let pool = DjogiPool::builder(&url, Duration::from_millis(150), 5)
+    // The wait timeout also bounds connecting to the server, so it has to leave
+    // a slow machine time for that; the third checkout waits all of it.
+    let pool = DjogiPool::builder(&url, Duration::from_secs(2), 5)
         .max_size(2)
         .build()
         .await

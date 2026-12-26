@@ -1245,8 +1245,12 @@ async fn retry_on_conflict_with_backoff_retries_pool_timeout_and_recovers(
     mut ctx: djogi::DjogiContext,
 ) {
     let _ = &mut ctx;
+    // The wait timeout also bounds connecting to the server, while the pool is
+    // built and for its one connection, so it has to leave a slow machine time
+    // for that. The timeout the test is about is certain at any length: the
+    // connection is held until it has happened.
     run_single_connection_fixture_with_timeout(
-        Duration::from_millis(50),
+        Duration::from_secs(2),
         |pool, mut retry_ctx| async move {
             let (ready_tx, ready_rx) = oneshot::channel::<()>();
             let (release_tx, release_rx) = oneshot::channel::<()>();
@@ -1279,7 +1283,7 @@ async fn retry_on_conflict_with_backoff_retries_pool_timeout_and_recovers(
                 async move |ctx| {
                     c.fetch_add(1, Ordering::SeqCst);
                     match Account::objects().count(ctx).await {
-                        Err(err @ DjogiError::PoolTimeout { .. }) => {
+                        Err(err @ DjogiError::PoolTimeout { phase: "wait", .. }) => {
                             if let Some(tx) = release_tx.take() {
                                 let _ = tx.send(());
                             }

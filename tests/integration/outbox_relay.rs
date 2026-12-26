@@ -101,8 +101,9 @@ async fn the_relay_publishes_with_a_pool_of_two() {
     }
 
     let mut command = relay(&cleanup.test_url().expect("URL"));
+    // Nothing here waits the timeout out; it has to cover connecting.
     command
-        .env("DJOGI_DATABASE_WAIT_TIMEOUT_MS", "500")
+        .env("DJOGI_DATABASE_WAIT_TIMEOUT_MS", "30000")
         .env("DJOGI_DATABASE_CONNECTION_HEADROOM", "2")
         .env("DJOGI_DATABASE_MAX_CONNECTIONS", "2");
     let running = Running(command.spawn().expect("start the relay"));
