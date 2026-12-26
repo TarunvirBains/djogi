@@ -32,15 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or migrate the old data with a supported major-upgrade procedure
   (`docker compose down -v` deletes the Compose volumes and everything in them,
   so use it only to reset a throwaway database) (#522).
-- **Upgrading an existing PostgreSQL 18 database: `pg_upgrade` refuses
-  `btree_gist` indexes on `inet` and `cidr` columns.** A Djogi schema holds such
-  indexes when the database has `btree_gist` installed (Djogi installs it for an
-  `exclusion(...)` constraint that uses a comparison operator) and an `inet` or
-  `cidr` column is in such a constraint or has `#[field(index = "gist")]`.
-  `pg_upgrade --check` stops and lists them. Either dump and restore, which
-  rebuilds the indexes with the built-in operator class, or drop the listed
-  constraints and indexes on 18, run `pg_upgrade`, and create them again with
-  the same definitions on 19. The getting-started guide has the details (#522).
+- **Upgrading an existing PostgreSQL 18 database: check `btree_gist` indexes on
+  `inet` and `cidr` columns.** On 18 these indexes can hide rows from a query:
+  with IPv6 addresses, `<` and `<>` through such an index returned no rows where
+  a sequential scan returned them, and an exclusion constraint using `<>`
+  accepted conflicting rows. `pg_upgrade` refuses a cluster that has them. A
+  Djogi schema holds such indexes when the database has `btree_gist` installed
+  (Djogi installs it for an `exclusion(...)` constraint that uses a comparison
+  operator) and an `inet` or `cidr` column is in such a constraint or has
+  `#[field(index = "gist")]`. Build them again on 18 with the built-in `inet_ops`
+  operator class, which also makes `pg_upgrade` accept the cluster, or dump and
+  restore. The getting-started guide has a query that lists them, the statements
+  that repair them, and the steps after `pg_upgrade` (#522).
 - The getting-started and pool guides, the pool documentation and the
   `elephant-tracker` example now call
   `djogi::pg::preflight::check_postgres_version` once at startup. Building a pool

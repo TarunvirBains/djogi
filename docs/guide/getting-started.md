@@ -68,21 +68,75 @@ which does not start on it. For a fresh database, give the service a new named
 volume. To keep the data, migrate it with a dump and restore or with
 `pg_upgrade`.
 
-`pg_upgrade` refuses a cluster that has `btree_gist` indexes on `inet` or `cidr`
-columns, because PostgreSQL 19 indexes those types with its own operator class.
-A Djogi schema holds such indexes when `btree_gist` is installed (Djogi installs
-it for an `exclusion(...)` constraint that uses a comparison operator such as
-`=`) and an `inet` or `cidr` column is in such a constraint or has
-`#[field(index = "gist")]`. `pg_upgrade --check` stops and writes the names of
-the affected indexes to a report file. Choose one of these:
+#### `btree_gist` indexes on `inet` and `cidr` columns
 
-- Dump the database with `pg_dump` and restore it into PostgreSQL 19. The
-  restored indexes use the built-in operator class; there is nothing to change.
-- Before `pg_upgrade`, drop the listed exclusion constraints
-  (`ALTER TABLE ... DROP CONSTRAINT`) and indexes (`DROP INDEX`) on 18. After
-  the upgrade, create them again on 19 with the same definitions. Nothing
-  enforces a dropped constraint until it is back, so stop writes to those tables
-  for that window.
+Look for these indexes first, because they return wrong results on
+PostgreSQL 18 and `pg_upgrade` refuses a cluster that has them. A Djogi schema
+holds them when `btree_gist` is installed (Djogi installs it for an
+`exclusion(...)` constraint that uses a comparison operator such as `=`) and an
+`inet` or `cidr` column is in such a constraint or has
+`#[field(index = "gist")]`. This query lists them:
+
+```sql
+SELECT DISTINCT i.indrelid::regclass AS "table", i.indexrelid::regclass AS "index",
+       c.conname AS "exclusion constraint"
+FROM pg_index i
+JOIN pg_opclass o ON o.oid = ANY (i.indclass)
+LEFT JOIN pg_constraint c ON c.conindid = i.indexrelid AND c.contype = 'x'
+WHERE o.opcname IN ('gist_inet_ops', 'gist_cidr_ops');
+```
+
+What goes wrong, as seen on PostgreSQL 18.6 with 200 IPv6 addresses:
+
+- **Queries miss rows.** `ip < '2001:db8::64'` returned 99 rows without the
+  index and none through it; `ip <> '2001:db8::64'` returned 199 and none. `<`
+  on a `cidr` column of IPv6 networks missed its rows too. Equality, and the
+  same conditions on IPv4 addresses, returned the right rows in that test.
+- **Exclusion constraints let conflicting rows in.** A constraint with
+  `room WITH =, ip WITH <>` accepted two different IPv6 addresses for one room.
+  Check the data of every constraint that compares such a column with `<`, `<=`,
+  `>`, `>=` or `<>`.
+
+Repair them on 18 by building the index again with `inet_ops`, the operator
+class that PostgreSQL 19 uses by default for both types:
+
+```sql
+-- A plain index. CONCURRENTLY keeps the table writable; run each statement
+-- outside a transaction block.
+CREATE INDEX CONCURRENTLY hosts_ip_new ON hosts USING gist (ip inet_ops);
+DROP INDEX CONCURRENTLY hosts_ip_idx;
+ALTER INDEX hosts_ip_new RENAME TO hosts_ip_idx;
+
+-- An exclusion constraint. This locks the table until it commits.
+BEGIN;
+ALTER TABLE leases DROP CONSTRAINT leases_one_host;
+ALTER TABLE leases ADD CONSTRAINT leases_one_host
+    EXCLUDE USING gist (room WITH =, ip inet_ops WITH =);
+COMMIT;
+```
+
+`ADD CONSTRAINT` fails and names two of the rows when conflicting rows are
+already in the table; correct them and run the block again. Afterwards the
+queries are right on 18, `pg_upgrade --check` accepts the cluster, and on 19 the
+definitions are the ones Djogi generates, so committed migrations need no
+change.
+
+A dump and restore also rebuilds the indexes with `inet_ops`, but it does not
+correct the data: when conflicting rows are in the table, the restore reports an
+error for the exclusion constraint and leaves it out.
+
+#### Moving the data
+
+- **Dump and restore.** Use the `pg_dump` of PostgreSQL 19 against the 18 server.
+- **`pg_upgrade`.** It keeps the old version of each extension and writes
+  `update_extensions.sql`; run that file on the new cluster. PostGIS has its own
+  [upgrade steps](https://postgis.net/docs/postgis_administration.html#upgrading).
+  If the database uses a locale provider other than `libc`, the PostgreSQL
+  release notes ask you to reindex full-text search and `pg_trgm` indexes
+  afterwards.
+
+Read the [PostgreSQL 19 release notes](https://www.postgresql.org/docs/19/release-19.html)
+for the other changes, before you upgrade.
 
 ### Cargo.toml
 
