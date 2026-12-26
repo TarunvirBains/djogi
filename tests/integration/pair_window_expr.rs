@@ -362,3 +362,55 @@ async fn order_by_pair_expr_desc_rejects_array_length_at_fetch_time(mut ctx: djo
          with DjogiError::Validation, got: {result:?}"
     );
 }
+
+/// A limit set before `self_pairs()` applies to each side, so two of the
+/// three items form two ordered pairs.
+#[djogi::djogi_test(sync_models = [Item])]
+async fn self_pairs_reads_the_selected_rows(mut ctx: djogi::DjogiContext) {
+    for (name, score) in [("alpha", 10), ("beta", 20), ("gamma", 30)] {
+        Item::create(
+            &mut ctx,
+            Item {
+                name: name.to_string(),
+                score,
+                group_id: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let top_two = || Item::objects().order_by(|f| f.score().desc()).limit(2);
+
+    let mut names: Vec<(String, String)> = top_two()
+        .self_pairs()
+        .fetch_all(&mut ctx)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(l, r)| (l.name, r.name))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            ("beta".to_string(), "gamma".to_string()),
+            ("gamma".to_string(), "beta".to_string()),
+        ]
+    );
+
+    let count = top_two().self_pairs().count(&mut ctx).await.unwrap();
+    assert_eq!(count, 2);
+
+    let ranked: PairRankRows = top_two()
+        .self_pairs()
+        .annotate(|lf, _rf| {
+            RowNumber::new()
+                .order_by_pair_expr_desc(PairSide::Left, lf.score().as_expr() * Expr::literal(1i32))
+                .alias("rn")
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .unwrap();
+    assert_eq!(ranked.len(), 2);
+}

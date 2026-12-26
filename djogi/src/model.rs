@@ -775,6 +775,10 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     ///   correct total. `TRUNCATE` the closure table first only when
     ///   stale rows for *deleted* edges must be purged (the helper
     ///   does not garbage-collect rows whose path no longer exists).
+    /// - **Default filters do not apply.** The walk reads the whole source
+    ///   table, soft-deleted rows included, unlike
+    ///   [`Model::tree_descendants`]. Filter the closure table's sources
+    ///   when you read it.
     /// # Required closure-table schema
     /// The closure table **must** carry a unique constraint on
     /// `(source_column, ancestor_column, depth_column)` — Postgres

@@ -214,6 +214,67 @@ Both forms override any prior `.distinct` / `.distinct_on`.
 (`SELECT COUNT(*) FROM (SELECT DISTINCT ON ...)`) so the count reflects
 the deduplicated row set, not the raw one.
 
+### With annotations, aggregates and groups
+
+`.annotate(...)` computes its values over every row the filter accepts.
+Duplicates are removed next, and `limit` / `offset` page what is left:
+
+```rust
+// One row per status: the largest order, plus the total of all orders.
+let rows: Vec<(Order, i64)> = Order::objects()
+    .distinct_on(|f| f.status())
+    .order_by(|f| vec![f.status().asc(), f.amount().desc()])
+    .annotate(|f| f.amount().sum())
+    .fetch_all(&mut ctx)
+    .await?;
+// SELECT DISTINCT ON (status) t.id, ..., (SUM(amount) OVER ())::BIGINT AS __djogi_agg_0
+// FROM orders AS t ORDER BY status ASC, amount DESC
+```
+
+`.qualify(...)` filters that page by a window annotation. Every `.qualify`
+condition must hold, as with `.filter`.
+
+`.aggregate(...)`, `.group_by(...)`, `self_pairs()` / `cross_join_with(...)`,
+`.in_bulk(...)` and subqueries read only the rows the queryset returns.
+`distinct`, `limit`, `offset` and row locks apply first, in a derived table:
+
+```rust
+// The sum of the two largest orders.
+let top_two: i64 = Order::objects()
+    .order_by(|f| f.amount().desc())
+    .limit(2)
+    .aggregate(|f| f.amount().sum())
+    .fetch_one(&mut ctx)
+    .await?;
+// SELECT (SUM(amount))::BIGINT
+// FROM (SELECT * FROM orders ORDER BY amount DESC LIMIT $1) AS orders
+```
+
+After `limit`, `offset`, `distinct` or a row lock the groups are built from
+that derived table, so `group_by(|f| f.id())` no longer lets the grouped
+`order_by` and `having` name the model's other columns (SQLSTATE `42803`). Add
+those columns to the group key.
+
+`.count()` and `.exists()` ignore `limit`, `offset`, `order_by` and row
+locks: they answer for every match, not for one page.
+
+The VALUES joins (`join_values`, `left_join_values`, `cross_join_values`) are
+different: they refuse `distinct` and row locks, and `limit` / `offset` page
+the joined pairs.
+
+`prefetch`, `select_related` and `cache` decide what is loaded beside a
+row. They have no effect on a query that returns something else, such as an
+aggregate, or on `.annotate(...)` and pair queries.
+
+PostgreSQL rejects these combinations:
+
+- an ordering that does not start with the `distinct_on` keys, including the
+  `default_order` of a proxy model (SQLSTATE `42P10`);
+- a row lock together with `distinct` or `distinct_on`, under `aggregate`,
+  `group_by` and in a subquery as for `fetch_all` (`0A000`);
+- plain `distinct()` with `order_by_distance`, because `SELECT DISTINCT` orders
+  only by selected columns (`42P10`).
+
 ---
 
 ## Row-level locking
@@ -955,6 +1016,9 @@ a `created_at` window.
 - `.on_conflict_do_update_where(target, |t| ..., |t| ...)` adds a conflict-time
   `WHERE` guard.
 
+A statement has one `ON CONFLICT` clause. Calling a second `on_conflict_*`
+method makes the terminals return `DjogiError::Validation`.
+
 Use `ConflictTarget::columns(...)`, `ConflictTarget::columns_of(...)`, or
 `ConflictTarget::constraint(...)` to choose the arbiter. Inside `DO UPDATE`,
 `field.excluded()` references `EXCLUDED.field`, while plain target-side field
@@ -1162,12 +1226,19 @@ Surface notes:
   model (typically the output of `Model::materialize_closure::<C>`). The
   per-pair `GROUP BY l.id, r.id` is auto-emitted because the closure-pair
   annotations report `requires_closure_pair_join()` at validation time.
+  A pair query joins one closure table: a second call makes the terminal
+  return `DjogiError::Validation`.
 - **`PairClosureKinshipSum<C>`** is the typed annotation slot for the
   Wright F sum. Other pair-shaped aggregates live in `djogi::query` next
   to it; adopters can add their own by implementing the
   `PairClosureAnnotation` trait. The aggregate output lands under the
   framework-reserved `__djogi_agg_0` alias and decodes to the
   `(_, _, T)` slot of the `Vec<((L, R), T)>` terminal.
+- **`distinct`, `limit`, `offset` and row locks** set on a side's queryset
+  pick that side's rows before the pairs are formed. A `.limit(...)` after
+  `.self_pairs()` limits the pairs. `self_pairs()` copies the queryset to
+  both sides and each side runs its own copy, so give a limited queryset an
+  `order_by` that decides every tie.
 - **`.include_equal_pk()`** opts in to the `l.id = r.id` self-pair —
   useful for diagonal kinship lookups; the default `WHERE l.id <> r.id`
   drops them.
@@ -1289,6 +1360,12 @@ For adopters who need to inspect whether a queryset is
 cache-eligible ahead of binding, `QuerySet::try_portable()` returns
 the same `Result<PortableQuerySet<T>, ...>` as `.cache(...)` but
 without consuming the pool handle.
+
+`QuerySet::refresh_into(...)` keeps a Punnu up to date with every row the
+filter accepts. A queryset that also sets `limit`, `offset`, `distinct`, a row
+lock, `prefetch` or `select_related` is handed back with
+`PortablePredicateError::UnsupportedRefreshModifiers` before the subscription
+starts.
 
 ---
 

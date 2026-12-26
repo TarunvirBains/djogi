@@ -1260,28 +1260,99 @@ pub(crate) fn push_rows_as<T: Model>(
         return Ok(());
     }
     crate::query::protected::check_queryset(qs)?;
-    acc.push_sql("(SELECT ");
-    match &qs.distinct {
-        DistinctMode::None => {}
-        DistinctMode::Plain => acc.push_sql("DISTINCT "),
-        DistinctMode::On(cols) => {
-            acc.push_sql("DISTINCT ON (");
-            acc.push_csv(cols.iter().copied());
+    render_rows_as(
+        acc,
+        qs,
+        alias.unwrap_or(T::table_name()),
+        SqlEmitContext::root(),
+    )
+}
+
+/// The derived table of [`push_rows_as`], with its operands rendered in
+/// `ctx` and not checked here: the caller has checked them in the scope of
+/// the statement around it.
+pub(crate) fn render_rows_as<T: Model>(
+    acc: &mut SqlAccumulator,
+    qs: &QuerySet<T>,
+    alias: &'static str,
+    ctx: SqlEmitContext,
+) -> Result<(), PortablePredicateError> {
+    acc.push_sql("(");
+    push_select_prefix(acc, &qs.distinct);
+    acc.push_sql("* FROM ");
+    acc.push_sql(T::table_name());
+    if !q_is_vacuously_true(&qs.condition) {
+        acc.push_sql(" WHERE ");
+        emit_q::<T>(acc, &qs.condition, ctx)?;
+    }
+    // Without a modifier that depends on it, the ordering cannot change
+    // which rows there are.
+    if qs.picks_rows() {
+        push_order_limit_offset(acc, qs, ctx);
+        qs.lock.push_tail(acc);
+    }
+    acc.push_sql(") AS ");
+    acc.push_sql(alias);
+    Ok(())
+}
+
+/// Push the rows of the one queryset a statement folds or groups: the
+/// `FROM` item and, for a queryset that picks its rows by the filter alone,
+/// the `WHERE` clause rendered in `scope`. A queryset with `distinct`,
+/// `limit`, `offset` or a row lock is a derived table that already holds
+/// its filter ([`push_rows_as`]).
+fn push_source<T: Model>(
+    acc: &mut SqlAccumulator,
+    qs: &QuerySet<T>,
+    alias: Option<&'static str>,
+    scope: &OperandScope,
+) -> Result<(), PortablePredicateError> {
+    push_source_table(acc, qs, alias)?;
+    push_source_where(acc, qs, scope)
+}
+
+/// The `FROM` item of [`push_source`], for a statement that joins another
+/// relation before its `WHERE`.
+pub(crate) fn push_source_table<T: Model>(
+    acc: &mut SqlAccumulator,
+    qs: &QuerySet<T>,
+    alias: Option<&'static str>,
+) -> Result<(), PortablePredicateError> {
+    if qs.picks_rows() {
+        return push_rows_as(acc, qs, alias);
+    }
+    acc.push_sql(T::table_name());
+    if let Some(alias) = alias {
+        acc.push_sql(" AS ");
+        acc.push_sql(alias);
+    }
+    Ok(())
+}
+
+/// The `WHERE` clause of [`push_source`]: nothing for a derived table.
+fn push_source_where<T: Model>(
+    acc: &mut SqlAccumulator,
+    qs: &QuerySet<T>,
+    scope: &OperandScope,
+) -> Result<(), PortablePredicateError> {
+    if qs.picks_rows() {
+        return Ok(());
+    }
+    push_where_in(acc, qs, scope)
+}
+
+/// `SELECT `, `SELECT DISTINCT ` or `SELECT DISTINCT ON (<keys>) `; the
+/// caller pushes the select list next.
+fn push_select_prefix(acc: &mut SqlAccumulator, distinct: &DistinctMode) {
+    match distinct {
+        DistinctMode::None => acc.push_sql("SELECT "),
+        DistinctMode::Plain => acc.push_sql("SELECT DISTINCT "),
+        DistinctMode::On(columns) => {
+            acc.push_sql("SELECT DISTINCT ON (");
+            acc.push_csv(columns.iter().copied());
             acc.push_sql(") ");
         }
     }
-    acc.push_sql("* FROM ");
-    acc.push_sql(T::table_name());
-    if qs.picks_rows() {
-        push_tail(acc, qs)?;
-    } else {
-        // Without a modifier that depends on it, the ordering cannot change
-        // which rows there are.
-        push_where(acc, qs)?;
-    }
-    acc.push_sql(") AS ");
-    acc.push_sql(alias.unwrap_or(T::table_name()));
-    Ok(())
 }
 
 fn push_order_limit_offset<T: Model>(
@@ -1310,9 +1381,13 @@ fn push_order_limit_offset<T: Model>(
 }
 
 /// Build `in_bulk`'s `SELECT <columns> FROM <table> WHERE [(<filter>) AND]
-/// id IN (...)`: the queryset's filter — which carries a proxy or
+/// id IN (...) [FOR ...]`: the queryset's filter — which carries a proxy or
 /// soft-delete default filter — AND-composed with the primary-key list,
 /// the filter's binds first.
+/// With `distinct`, a limit or an offset, `<table>` is a derived table that
+/// applies them, the filter and any row lock before the keys are matched.
+/// A lock on its own stays on this statement, so it locks only the
+/// requested rows.
 pub(crate) fn build_in_bulk_select<T: Model + FromPgRow>(
     qs: &QuerySet<T>,
     ids: Vec<T::Pk>,
@@ -1321,12 +1396,17 @@ where
     T::Pk: Clone,
 {
     crate::query::protected::check_queryset(qs)?;
+    let derived = qs.narrows_rows();
     let mut acc = SqlAccumulator::new("SELECT ");
     acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
     acc.push_sql(" FROM ");
-    acc.push_sql(T::table_name());
+    if derived {
+        push_rows_as(&mut acc, qs, None)?;
+    } else {
+        acc.push_sql(T::table_name());
+    }
     acc.push_sql(" WHERE ");
-    if has_consumer_where(qs) {
+    if !derived && has_consumer_where(qs) {
         acc.push_sql("(");
         push_checked_predicate(&mut acc, &qs.condition, &OperandScope::of::<T>())?;
         acc.push_sql(") AND ");
@@ -1334,6 +1414,9 @@ where
     acc.push_sql("id IN (");
     acc.push_list_binds(ids.iter().cloned());
     acc.push_sql(")");
+    if !derived {
+        qs.lock.push_tail(&mut acc);
+    }
     Ok(acc)
 }
 
@@ -1445,25 +1528,9 @@ pub(crate) fn build_select_in<T: Model + FromPgRow>(
     // models with non-default column ordering (user-defined columns
     // declared before framework columns) do not guarantee. Baking the
     // canonical list pins the order regardless of migration shape.
-    match &qs.distinct {
-        DistinctMode::None => {
-            acc.push_sql("SELECT ");
-            acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
-            acc.push_sql(" FROM ");
-        }
-        DistinctMode::Plain => {
-            acc.push_sql("SELECT DISTINCT ");
-            acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
-            acc.push_sql(" FROM ");
-        }
-        DistinctMode::On(cols) => {
-            acc.push_sql("SELECT DISTINCT ON (");
-            acc.push_csv(cols.iter().copied());
-            acc.push_sql(") ");
-            acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
-            acc.push_sql(" FROM ");
-        }
-    }
+    push_select_prefix(&mut acc, &qs.distinct);
+    acc.push_sql(<T as FromPgRow>::COLUMN_LIST);
+    acc.push_sql(" FROM ");
     acc.push_sql(T::table_name());
     push_tail_in(&mut acc, qs, scope)?;
     Ok(acc)
@@ -1806,9 +1873,10 @@ pub(crate) fn emit_aggregate_with_window_and_cast(
 
 /// Build `SELECT <agg> FROM <table> [WHERE ...]` — the scalar-aggregate
 /// terminal for [`crate::query::aggregate::AggregateQuery::fetch_one`].
-/// No `ORDER BY`, no `LIMIT`, no `OFFSET`, no `GROUP BY` — ungrouped
-/// aggregates collapse to exactly one result row regardless of the
-/// underlying cardinality, so those clauses would be meaningless.
+/// The outer query has no `ORDER BY`, `LIMIT` or `OFFSET`, because an
+/// ungrouped aggregate returns one row. When the queryset sets `distinct`,
+/// a limit, an offset or a row lock, `<table>` is a derived table that
+/// applies them before the aggregate reads any row.
 /// The aggregate expression is emitted via [`emit_aggregate_with_cast`]
 /// so integer `SUM` / `AVG` results narrow back to the typed `Out`
 /// the decoder expects. `WHERE` uses the shared [`push_where`] helper so
@@ -1829,8 +1897,7 @@ pub(crate) fn build_aggregate_select<T: Model>(
     let mut acc = SqlAccumulator::new("SELECT ");
     emit_aggregate_with_cast(&mut acc, agg)?;
     acc.push_sql(" FROM ");
-    acc.push_sql(T::table_name());
-    push_where(&mut acc, qs)?;
+    push_source(&mut acc, qs, None, &OperandScope::of::<T>())?;
     Ok(acc)
 }
 
@@ -1893,7 +1960,9 @@ where
     // by `push_columns` land AFTER the canonical prefix and are
     // ignored by `FromPgRow::from_pg_row` (whose column-count assert
     // is `>= N_COLS`, not `==`).
-    acc.push_sql("SELECT ");
+    // PostgreSQL computes the window annotations before it removes
+    // duplicates, so `distinct` does not change their values.
+    push_select_prefix(&mut acc, &qs.distinct);
     for (i, col) in <T as FromPgRow>::COLUMNS.iter().enumerate() {
         if i > 0 {
             acc.push_sql(", ");
@@ -2017,7 +2086,8 @@ where
 {
     let scope = annotated_scope::<T>().with_outputs(outputs);
     crate::query::protected::check_queryset_in(&scope, qs)?;
-    let mut acc = SqlAccumulator::new("SELECT ");
+    let mut acc = SqlAccumulator::new("");
+    push_select_prefix(&mut acc, &qs.distinct);
     let desc = T::descriptor();
 
     for (i, col) in <T as FromPgRow>::COLUMNS.iter().enumerate() {
@@ -2104,15 +2174,12 @@ where
     gaq.aggregates
         .push_columns_bare_after(&mut acc, has_key_columns);
 
+    // The rows the queryset held before `.group_by`. Group keys and
+    // aggregate columns here are bare. Keep the original relation name
+    // visible for qualified OuterRefs in the source filters. Spatial
+    // sources above own their separate join aliases.
     acc.push_sql(" FROM ");
-    acc.push_sql(T::table_name());
-    // Group keys and aggregate columns here are bare. Keep the original
-    // relation name visible for qualified OuterRefs in the source filters.
-    // Spatial sources above own their separate join aliases.
-
-    // WHERE from the upstream queryset (filters set before .group_by)
-    let filter_scope = gaq.clause_scopes().filter;
-    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
+    push_source(&mut acc, &gaq.qs, None, &gaq.clause_scopes().filter)?;
 
     // GROUP BY
     acc.push_sql(" GROUP BY ");
@@ -2209,9 +2276,11 @@ where
 
     // FROM <t-table> AS t
     acc.push_sql(" FROM ");
-    acc.push_sql(T::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(crate::query::spatial_grouping::DATA_ALIAS);
+    push_source_table(
+        &mut acc,
+        &gaq.qs,
+        Some(crate::query::spatial_grouping::DATA_ALIAS),
+    )?;
 
     // LEFT JOIN <r-table> AS r ON ST_Covers(r.<r-geo-col>, t.<t-geo-col>)
     // LEFT JOIN so unmatched rows (no containing region) appear in the result
@@ -2251,8 +2320,7 @@ where
     // WHERE from the upstream queryset — qualifies t.<col> references so
     // they don't collide with r.<col> under the JOIN. The filter renders next
     // to the region, from the scope the grouped terminal validated it in.
-    let filter_scope = gaq.clause_scopes().filter;
-    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
+    push_source_where(&mut acc, &gaq.qs, &gaq.clause_scopes().filter)?;
 
     // GROUP BY r.<pk-col>
     acc.push_sql(" GROUP BY ");
@@ -2356,14 +2424,14 @@ where
     acc.push_bind(spec.minpoints);
     acc.push_sql(") OVER () AS ");
     acc.push_sql(CLUSTER_ID_COLUMN);
+    // The upstream queryset picks the rows BEFORE clustering.
     acc.push_sql(" FROM ");
-    acc.push_sql(T::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(crate::query::spatial_grouping::DATA_ALIAS);
-
-    // WHERE from the upstream queryset — prunes BEFORE clustering.
-    let filter_scope = gaq.clause_scopes().filter;
-    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
+    push_source(
+        &mut acc,
+        &gaq.qs,
+        Some(crate::query::spatial_grouping::DATA_ALIAS),
+        &gaq.clause_scopes().filter,
+    )?;
 
     acc.push_sql(") AS t");
 
@@ -2431,15 +2499,14 @@ where
     // Aggregate columns follow.
     gaq.aggregates.push_columns_bare(&mut acc);
 
-    // FROM <table> AS t
+    // The upstream queryset's rows, as t.
     acc.push_sql(" FROM ");
-    acc.push_sql(T::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(crate::query::spatial_grouping::DATA_ALIAS);
-
-    // WHERE from the upstream queryset.
-    let filter_scope = gaq.clause_scopes().filter;
-    push_where_in(&mut acc, &gaq.qs, &filter_scope)?;
+    push_source(
+        &mut acc,
+        &gaq.qs,
+        Some(crate::query::spatial_grouping::DATA_ALIAS),
+        &gaq.clause_scopes().filter,
+    )?;
 
     // GROUP BY the computed cell, by its output ordinal.
     acc.push_sql(" GROUP BY ");
@@ -2464,9 +2531,9 @@ where
 /// "table" [WHERE ...]) AS sub`
 /// - `DistinctMode::On(cols)` → `SELECT COUNT(*) FROM (SELECT DISTINCT ON
 /// (cols) * FROM "table" [WHERE ...] ORDER BY cols [, user-ordering]) AS sub`
-///   `ORDER BY` / `LIMIT` / `OFFSET` from the queryset are intentionally not
-///   emitted on the **outer** count — they don't affect total cardinality and
-///   including them only slows the query. For `DISTINCT ON` the inner ORDER
+///   `LIMIT` / `OFFSET` from the queryset are intentionally not emitted:
+///   the count is the total number of matches, which is what a pager needs
+///   beside one page of rows. For `DISTINCT ON` the inner ORDER
 ///   BY is required by Postgres (the `ON` column list must be a prefix of
 ///   `ORDER BY`); we prepend the distinct columns and then append any
 ///   user-supplied ordering so the emitted SQL is syntactically valid and
@@ -3491,6 +3558,38 @@ mod tests {
         let acc = build_select(&qs);
         let sql = acc.sql();
         assert!(sql.contains("ORDER BY title ASC NULLS LAST"), "got: {sql}");
+    }
+
+    #[test]
+    fn in_bulk_without_modifiers_is_unchanged() {
+        let qs: QuerySet<Fake> = QuerySet::new()
+            .filter(|_| Condition::Leaf(Leaf::eq_raw("active", FilterValue::Bool(true))));
+        let acc = build_in_bulk_select(&qs, vec![7, 8]).expect("in_bulk select");
+        assert_eq!(
+            acc.sql(),
+            "SELECT id FROM fakes WHERE (active = $1) AND id IN ($2, $3)"
+        );
+    }
+
+    #[test]
+    fn in_bulk_reads_limited_rows() {
+        let qs: QuerySet<Fake> = QuerySet::new().limit(5).select_for_update();
+        let acc = build_in_bulk_select(&qs, vec![7, 8]).expect("in_bulk select");
+        assert_eq!(
+            acc.sql(),
+            "SELECT id FROM (SELECT * FROM fakes LIMIT $1 FOR UPDATE) AS fakes \
+             WHERE id IN ($2, $3)"
+        );
+    }
+
+    #[test]
+    fn in_bulk_keeps_the_row_lock() {
+        let qs: QuerySet<Fake> = QuerySet::new().select_for_update();
+        let acc = build_in_bulk_select(&qs, vec![7]).expect("in_bulk select");
+        assert_eq!(
+            acc.sql(),
+            "SELECT id FROM fakes WHERE id IN ($1) FOR UPDATE"
+        );
     }
 
     #[test]
@@ -4803,6 +4902,70 @@ mod tests {
             ),
             "{}",
             acc.sql()
+        );
+    }
+
+    /// A limited queryset is joined as a derived table, and its filter
+    /// renders once.
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn spatial_join_reads_limited_rows() {
+        let mut gaq = make_spatial_gaq(crate::query::spatial_grouping::SpatialJoinSpec {
+            t_geo_col: "location",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
+            r_geo_col: "boundary",
+            r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::unclassified(
+                "Region",
+                "neighborhoods",
+            ),
+        });
+        gaq.qs = QuerySet::new()
+            .filter(|_| Condition::Leaf(Leaf::eq_raw("active", FilterValue::Bool(true))))
+            .limit(2);
+        let acc = build_grouped_annotated_select(&gaq);
+        let sql = acc.sql();
+        assert!(
+            sql.contains(
+                " FROM (SELECT * FROM fakes WHERE active = $1 LIMIT $2) AS t \
+                 LEFT JOIN neighborhoods AS r ON ST_Covers(r.boundary, t.location) GROUP BY r.id"
+            ),
+            "got: {sql}"
+        );
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn cluster_reads_limited_rows() {
+        let mut gaq = make_cluster_gaq(crate::query::spatial_grouping::ClusterSpec {
+            t_geo_col: "location",
+            eps_degrees: 0.004491,
+            minpoints: 3,
+        });
+        gaq.qs = QuerySet::new().limit(2);
+        let acc = build_grouped_annotated_select(&gaq);
+        let sql = acc.sql();
+        assert!(
+            sql.contains(
+                " AS cluster_id FROM (SELECT * FROM fakes LIMIT $3) AS t) AS t GROUP BY cluster_id"
+            ),
+            "got: {sql}"
+        );
+    }
+
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn geohash_reads_limited_rows() {
+        let mut gaq = make_geohash_gaq(crate::query::spatial_grouping::GeohashSpec {
+            t_geo_col: "location",
+            precision: 5,
+        });
+        gaq.qs = QuerySet::new().limit(2);
+        let acc = build_grouped_annotated_select(&gaq);
+        let sql = acc.sql();
+        assert!(
+            sql.contains(" FROM (SELECT * FROM fakes LIMIT $2) AS t GROUP BY 1"),
+            "got: {sql}"
         );
     }
 

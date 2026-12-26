@@ -393,3 +393,75 @@ async fn wright_f_path_multiplicity_doubles_term(mut ctx: djogi::DjogiContext) {
          multiplicity (4 × 4 × 0.5^5 = 0.5)",
     );
 }
+
+/// A limit set before `self_pairs()` narrows the kinship candidates, and the
+/// per-pair grouping still returns whole rows.
+#[djogi::djogi_test(sync_models = [MatingNode, MatingAncestry])]
+async fn kinship_pairs_read_the_selected_rows(mut ctx: djogi::DjogiContext) {
+    let parent = seed(&mut ctx, "a_parent", None, None).await;
+    let child = seed(&mut ctx, "b_child", Some(&parent), None).await;
+    seed(&mut ctx, "c_other", None, None).await;
+
+    MatingNode::materialize_closure::<MatingAncestry>(
+        &mut ctx,
+        djogi::query::MaterializeClosureOptions::default(),
+    )
+    .await
+    .expect("materialize closure");
+
+    let pairs: Vec<((MatingNode, MatingNode), f64)> = MatingNode::objects()
+        .order_by(|f| f.label().asc())
+        .limit(2)
+        .self_pairs()
+        .left_join_closure_pair::<MatingAncestry>()
+        .annotate(|_l, _r| PairClosureKinshipSum::<MatingAncestry>::new())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("kinship over limited sides");
+
+    assert_eq!(pairs.len(), 2, "two selected nodes form two ordered pairs");
+    for ((l, r), f) in &pairs {
+        assert!([parent.id, child.id].contains(&l.id));
+        assert!([parent.id, child.id].contains(&r.id));
+        assert_f_close(*f, 0.25, "parent and child");
+    }
+}
+
+/// A pair query joins one closure table, so every terminal refuses a second
+/// `left_join_closure_pair` before any SQL.
+#[djogi::djogi_test(sync_models = [MatingNode, MatingAncestry])]
+async fn a_second_closure_pair_is_refused_by_every_terminal(mut ctx: djogi::DjogiContext) {
+    let twice = MatingNode::objects()
+        .self_pairs()
+        .left_join_closure_pair::<MatingAncestry>()
+        .left_join_closure_pair::<MatingAncestry>();
+    let refused = |error: djogi::DjogiError| {
+        assert!(
+            matches!(&error, djogi::DjogiError::Validation(message)
+                if message.contains("left_join_closure_pair")),
+            "{error:?}"
+        );
+    };
+
+    refused(
+        twice
+            .clone()
+            .fetch_all(&mut ctx)
+            .await
+            .expect_err("fetch_all must refuse"),
+    );
+    refused(
+        twice
+            .clone()
+            .count(&mut ctx)
+            .await
+            .expect_err("count must refuse"),
+    );
+    refused(
+        twice
+            .annotate(|_l, _r| PairClosureKinshipSum::<MatingAncestry>::new())
+            .fetch_all(&mut ctx)
+            .await
+            .expect_err("the annotated fetch_all must refuse"),
+    );
+}

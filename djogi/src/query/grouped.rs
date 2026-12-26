@@ -521,13 +521,17 @@ impl<T: Model, K: IntoGroupKeyTuple + Clone, A: crate::query::annotate::IntoAggr
 impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTuple>
     GroupedAnnotatedQuerySet<T, K, A>
 {
-    /// Set the `LIMIT` for the grouped query.
+    /// Return at most `n` groups. A second call replaces the first.
+    /// A `limit` set before `group_by` is separate: it picks the rows that
+    /// are grouped.
     pub fn limit(mut self, n: u64) -> Self {
         self.limit = Some(n);
         self
     }
 
-    /// Set the `OFFSET` for the grouped query.
+    /// Skip the first `n` groups. A second call replaces the first. An
+    /// `offset` set before `group_by` is separate, as for
+    /// [`limit`](Self::limit).
     pub fn offset(mut self, n: u64) -> Self {
         self.offset = Some(n);
         self
@@ -609,14 +613,12 @@ impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTup
     /// and every grouped builder again before it renders a clause.
     pub(crate) fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::OperandUse;
-        use crate::query::protected::{
-            check_column, check_expr, check_orderings, check_queryset_in,
-        };
+        use crate::query::protected::{check_column, check_expr, check_orderings, check_source};
         let GroupedScopes {
             filter: filter_scope,
             grouped: scope,
         } = self.clause_scopes();
-        check_queryset_in(&filter_scope, &self.qs)?;
+        check_source(&filter_scope, &self.qs)?;
         self.keys.__check_operands(&scope)?;
         if let GroupingMode::Sets(sets) = &self.grouping {
             for column in sets.iter().flatten() {
@@ -1157,6 +1159,43 @@ mod tests {
     }
 
     // P1-2 — arity-3 key tuple: same check.
+    #[test]
+    fn group_by_reads_distinct_rows() {
+        use crate::query::sql::build_grouped_annotated_select;
+        let org: FieldRef<Fake, i64> = FieldRef::new("org_id");
+        let amount: FieldRef<Fake, i64> = FieldRef::new("amount");
+        let qs: QuerySet<Fake> = QuerySet::new().distinct();
+        let gaq = qs.group_by(|_| org).annotate(|_| amount.sum());
+        let acc = build_grouped_annotated_select(&gaq).expect("grouped select");
+        assert!(
+            acc.sql()
+                .contains(" FROM (SELECT DISTINCT * FROM fakes) AS fakes GROUP BY org_id"),
+            "got: {}",
+            acc.sql()
+        );
+    }
+
+    #[test]
+    fn group_by_filters_once_when_limited() {
+        use crate::query::condition::{Condition, FilterValue, Leaf};
+        use crate::query::sql::build_grouped_annotated_select;
+        let org: FieldRef<Fake, i64> = FieldRef::new("org_id");
+        let amount: FieldRef<Fake, i64> = FieldRef::new("amount");
+        let qs: QuerySet<Fake> = QuerySet::new()
+            .filter(|_| Condition::Leaf(Leaf::eq_raw("active", FilterValue::Bool(true))))
+            .limit(2);
+        let gaq = qs.group_by(|_| org).annotate(|_| amount.sum()).limit(5);
+        let acc = build_grouped_annotated_select(&gaq).expect("grouped select");
+        assert!(
+            acc.sql().ends_with(
+                " FROM (SELECT * FROM fakes WHERE active = $1 LIMIT $2) AS fakes \
+                 GROUP BY org_id LIMIT $3"
+            ),
+            "got: {}",
+            acc.sql()
+        );
+    }
+
     #[test]
     fn having_on_arity_three_key_emits_having_clause() {
         use crate::query::sql::build_grouped_annotated_select;

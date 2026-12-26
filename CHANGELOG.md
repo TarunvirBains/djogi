@@ -112,6 +112,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the region queryset.** Its filters, `limit`, `offset`, `distinct`, row lock
   and `none()` were ignored, and every region took part in the join. Rows that
   only a left-out region covers now land in the `None` bucket (#635).
+- **Breaking: `distinct`, `limit`, `offset` and row locks now pick the rows
+  that aggregates, groups, pairs, `in_bulk` and subqueries read.** They were
+  ignored, so `.limit(2).aggregate(...)` folded the whole table and
+  `Subquery::new(qs.order_by(...).limit(1), ...)` failed when more than one
+  row matched. The statement now reads a derived table that applies them; a
+  queryset without them renders the same SQL as before. `count()` and
+  `exists()` still ignore `limit` and `offset`, and now say so. Because the
+  modifiers now apply, statements that ran while they were ignored can fail in
+  PostgreSQL: `aggregate` over an ordering that does not start with the
+  `distinct_on` keys, including a proxy's `default_order`; a row lock with
+  `distinct` under `aggregate`, `group_by` or in a subquery; plain `distinct()`
+  with `order_by_distance` under `aggregate` or `group_by`; and, after `limit`,
+  a grouped `order_by` or `having` that names a column outside the group key,
+  also with `group_by(id)` (#603).
 - **Breaking: a second `having(...)` on a grouped query and a second
   `filter(...)` on an aggregate expression add a condition**, joined by
   `AND`. The last call silently replaced the earlier ones, so
@@ -120,6 +134,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: a second `qualify(...)` adds a condition.** It replaced the
   first one, so rows the first condition excluded came back. This applies to
   annotated querysets, annotated pairs, `as_mvt` and `as_geobuf` (#629).
+- **Breaking: a second `on_conflict_*` call on one statement and a second
+  `left_join_closure_pair` call are refused** with `DjogiError::Validation`.
+  The last call silently replaced the earlier one (#629).
+- **Breaking: `refresh_into` refuses a queryset with `limit`, `offset`,
+  `distinct`, a row lock, `prefetch` or `select_related`**, which it dropped:
+  a refresh subscription follows every row the filter accepts. It returns the
+  queryset with the new `PortablePredicateError::UnsupportedRefreshModifiers`.
+  `PortableQuerySet::refresh_into` returns the same `Result` as
+  `QuerySet::refresh_into` (#635).
 - When a `before_*` hook fails, the caller always gets the hook's own error. A
   hook on a tenant-keyed model that aborted the transaction was reported as
   `25P02`, the error of putting the previous tenant back.
@@ -146,6 +169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll with a parameter type error that was only logged.
 - A connection refused because a limit is reached (SQLSTATE 53300) keeps its
   code and counts as transient, so the retry helpers with backoff retry it.
+- `distinct()` and `distinct_on(...)` apply to annotated querysets, `as_mvt`
+  and `as_geobuf`. The duplicate rows were returned (#603).
 
 ### Security
 

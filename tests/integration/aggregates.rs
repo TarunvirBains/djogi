@@ -40,6 +40,7 @@
 // addition; once it lands, these two tests should be updated to match the
 // original plan wording.
 
+use djogi::cache::Cacheable;
 use djogi::expr::FrameBound;
 use djogi::prelude::*;
 
@@ -656,6 +657,218 @@ async fn seed_status_orders(ctx: &mut djogi::DjogiContext) {
     ] {
         Order::create(ctx, o).await.expect("create order");
     }
+}
+
+/// `distinct_on` keeps one row per status. The annotation is still computed
+/// over all three rows, because PostgreSQL evaluates window functions before
+/// it removes duplicates.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn annotated_distinct_on_keeps_one_row_per_key(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+
+    let rows: Vec<(Order, i64)> = Order::objects()
+        .distinct_on(|f| f.status())
+        .order_by(|f| vec![f.status().asc(), f.amount().desc()])
+        .annotate(|f| f.amount().sum())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("annotated distinct_on must succeed");
+
+    let seen: Vec<(String, i64, i64)> = rows
+        .into_iter()
+        .map(|(o, total)| (o.status, o.amount, total))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![("ok".to_string(), 20, 35), ("pending".to_string(), 5, 35)]
+    );
+}
+
+/// `limit` counts the rows that remain after duplicates are removed.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn annotated_distinct_on_applies_limit_after_dedup(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+
+    let rows: Vec<(Order, i64)> = Order::objects()
+        .distinct_on(|f| f.status())
+        .order_by(|f| vec![f.status().asc(), f.amount().desc()])
+        .limit(2)
+        .annotate(|f| f.amount().sum())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("annotated distinct_on with a limit must succeed");
+
+    let statuses: Vec<String> = rows.into_iter().map(|(o, _)| o.status).collect();
+    assert_eq!(statuses, vec!["ok".to_string(), "pending".to_string()]);
+}
+
+/// A scalar aggregate folds exactly the rows the queryset would return.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn scalar_aggregate_reads_the_selected_rows(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+
+    let distinct: i64 = Order::objects()
+        .distinct_on(|f| f.status())
+        .order_by(|f| vec![f.status().asc(), f.amount().desc()])
+        .aggregate(|f| f.amount().sum())
+        .fetch_one(&mut ctx)
+        .await
+        .expect("aggregate over distinct rows must succeed");
+    assert_eq!(distinct, 25, "20 for `ok` plus 5 for `pending`");
+
+    let top_two: i64 = Order::objects()
+        .order_by(|f| f.amount().desc())
+        .limit(2)
+        .aggregate(|f| f.amount().sum())
+        .fetch_one(&mut ctx)
+        .await
+        .expect("aggregate over limited rows must succeed");
+    assert_eq!(top_two, 30);
+
+    let locked: i64 = Order::objects()
+        .select_for_update()
+        .aggregate(|f| f.amount().sum())
+        .fetch_one(&mut ctx)
+        .await
+        .expect("aggregate over locked rows must succeed");
+    assert_eq!(locked, 35);
+}
+
+/// A row lock applies to the rows an aggregate reads: with `nowait`, the
+/// aggregate fails while another transaction holds one of them.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn a_locking_aggregate_takes_the_row_locks(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+    let mut holder = ctx.begin().await.expect("begin the holder");
+    Order::objects()
+        .select_for_update()
+        .fetch_all(&mut holder)
+        .await
+        .expect("lock every order");
+
+    let mut other = ctx.begin().await.expect("begin the other");
+    let refused = Order::objects()
+        .select_for_update()
+        .nowait()
+        .aggregate(|f| f.amount().sum())
+        .fetch_one(&mut other)
+        .await;
+    assert!(
+        matches!(refused, Err(djogi::DjogiError::LockConflict(_))),
+        "{refused:?}"
+    );
+    other.rollback().await.expect("rollback");
+    holder.rollback().await.expect("rollback");
+}
+
+/// Grouping folds exactly the rows the queryset would return.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn group_by_reads_the_selected_rows(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+
+    let distinct: Vec<(String, i64)> = Order::objects()
+        .distinct_on(|f| f.status())
+        .order_by(|f| vec![f.status().asc(), f.amount().desc()])
+        .group_by(|f| f.status())
+        .annotate(|f| f.amount().sum())
+        .order_by(|k, _a| k.asc())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("group_by over distinct rows must succeed");
+    assert_eq!(
+        distinct,
+        vec![("ok".to_string(), 20), ("pending".to_string(), 5)]
+    );
+
+    let top_two: Vec<(i64, i64)> = Order::objects()
+        .order_by(|f| f.amount().desc())
+        .limit(2)
+        .group_by(|f| f.org_id())
+        .annotate(|f| f.amount().sum())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("group_by over limited rows must succeed");
+    assert_eq!(top_two, vec![(1, 30)]);
+}
+
+/// `in_bulk` returns the requested rows that the queryset selects.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn in_bulk_returns_only_selected_rows(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+    let ids: Vec<djogi::HeerId> = Order::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("fetch orders")
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    let found = Order::objects()
+        .order_by(|f| f.amount().desc())
+        .limit(1)
+        .in_bulk(&mut ctx, ids)
+        .await
+        .expect("in_bulk over a limited queryset must succeed");
+    let amounts: Vec<i64> = found.values().map(|o| o.amount).collect();
+    assert_eq!(amounts, vec![20]);
+}
+
+/// Subqueries read exactly the rows their queryset selects.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn subqueries_read_the_selected_rows(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+
+    let largest = Order::objects()
+        .filter_expr(|f| {
+            let top = Order::objects().order_by(|o| o.amount().desc()).limit(1);
+            f.amount()
+                .as_expr()
+                .eq(Subquery::new(top, f.amount()).as_expr())
+        })
+        .fetch_all(&mut ctx)
+        .await
+        .expect("scalar subquery with a limit must succeed");
+    assert_eq!(largest.len(), 1);
+    assert_eq!(largest[0].amount, 20);
+
+    let beyond = Order::objects()
+        .filter_expr(|_| Exists::new(Order::objects().offset(3)).as_expr())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("exists with an offset must succeed");
+    assert!(beyond.is_empty(), "only three orders exist: {beyond:?}");
+}
+
+/// A correlated subquery with an ordering and a limit picks its row anew for
+/// every outer row.
+#[djogi::djogi_test(sync_models = [Order, Run])]
+async fn correlated_subquery_takes_the_first_row_per_outer_row(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+    for r in [run(1, 1, 20), run(1, 2, 10), run(2, 1, 5)] {
+        Run::create(&mut ctx, r).await.expect("create run");
+    }
+
+    let at_the_top = Run::objects()
+        .filter_expr(|r| {
+            let largest = Order::objects()
+                .filter_expr(|o| {
+                    o.org_id()
+                        .as_expr()
+                        .eq(RunOuterRef::partition_id().as_qualified_expr())
+                })
+                .order_by(|o| o.amount().desc())
+                .limit(1);
+            r.amount()
+                .as_expr()
+                .eq(Subquery::new(largest, Order::fields().amount()).as_expr())
+        })
+        .order_by(|r| r.partition_id().asc())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("a correlated subquery with a limit must succeed");
+    let amounts: Vec<i64> = at_the_top.into_iter().map(|r| r.amount).collect();
+    assert_eq!(amounts, vec![20, 5]);
 }
 
 /// A row must meet the condition of every `qualify` call.

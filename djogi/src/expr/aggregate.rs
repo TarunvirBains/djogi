@@ -295,6 +295,7 @@ impl<Out> AggregateExpr<Out, ValueAgg> {
     }
 
     /// Promote this aggregate to a windowed aggregate via a [`WindowBuilder`].
+    /// A second call replaces the window.
     #[must_use = "AggregateExpr is a value — dropping discards the window spec"]
     pub fn over<F>(mut self, f: F) -> Self
     where
@@ -326,7 +327,8 @@ impl<Out> AggregateExpr<Out, OrderedSetAgg> {
         self
     }
 
-    /// Override the `WITHIN GROUP (ORDER BY ...)` target.
+    /// Override the `WITHIN GROUP (ORDER BY ...)` target. The aggregate has
+    /// one target, so a second call replaces it.
     #[must_use = "AggregateExpr is a value — dropping discards the WITHIN GROUP target"]
     pub fn within_group_order_by(mut self, target: crate::query::order::OrderExpr) -> Self {
         if let ExprNode::Aggregate {
@@ -350,7 +352,8 @@ impl<Out> AggregateExpr<Out, HypotheticalSetAgg> {
         self
     }
 
-    /// Override the `WITHIN GROUP (ORDER BY ...)` target.
+    /// Override the `WITHIN GROUP (ORDER BY ...)` target. The aggregate has
+    /// one target, so a second call replaces it.
     #[must_use = "AggregateExpr is a value — dropping discards the WITHIN GROUP target"]
     pub fn within_group_order_by(mut self, target: crate::query::order::OrderExpr) -> Self {
         if let ExprNode::Aggregate {

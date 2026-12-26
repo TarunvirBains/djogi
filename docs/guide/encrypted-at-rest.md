@@ -173,8 +173,9 @@ never a value; nothing reaches the database.
 
 A plain `distinct()` is the exception: it is not covered by operand
 validation. `SELECT DISTINCT` compares every column the query projects,
-encrypted ones included (`distinct().count()` compares every column of the
-table). Every compared row carries its model's primary key, so the comparison
+encrypted ones included (`distinct().count()`, and an aggregate, a group, a
+pair query, `in_bulk` or a subquery over a `distinct()` queryset, compare
+every column of the table). Every compared row carries its model's primary key, so the comparison
 never merges two rows.
 
 Column references resolve the way PostgreSQL resolves the SQL they are

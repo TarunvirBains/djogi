@@ -28,13 +28,13 @@ help: the following other types implement trait `djogi::query::annotate::PlainAn
 1135 |   impl_into_aggregate_tuple!(arity = 4, types = [(A, 0), (B, 1), (C, 2), (D, 3),]);
      |   -------------------------------------------------------------------------------- in this macro invocation
 note: required by a bound in `annotate::<impl QuerySet<T>>::annotate`
-    --> djogi/src/query/annotate.rs:1349:12
+    --> djogi/src/query/annotate.rs:1354:12
      |
 1315 | impl<T: Model> QuerySet<T> {
 ...
-1346 |     pub fn annotate<F, A>(self, f: F) -> AnnotatedQuerySet<T, A>
+1351 |     pub fn annotate<F, A>(self, f: F) -> AnnotatedQuerySet<T, A>
 ...
-1349 |         A: PlainAnnotationTuple,
+1354 |         A: PlainAnnotationTuple,
      |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `annotate::<impl QuerySet<T>>::annotate`
      = note: the full name for the type has been written to '$LONGTYPE_FILE'
      = note: consider using `--verbose` to print the full type name to the console

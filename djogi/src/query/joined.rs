@@ -384,15 +384,17 @@ pub struct JoinedQuerySet<L: Model, R: Model> {
     /// Pair-tuple ordering, applied after the underlying QuerySet
     /// ordering. Aliases follow [`PairSide`].
     pub(crate) ordering: Vec<PairOrderExpr>,
-    /// Pair-tuple `LIMIT`. The two sides' own limits are ignored when
-    /// the JoinedQuerySet is built — joining limits per-side has no
-    /// natural SQL form (it would require subqueries on each side).
+    /// Pair-tuple `LIMIT`. A side's own limit is separate: it picks that
+    /// side's rows before the pairs are formed.
     pub(crate) limit: Option<i64>,
-    /// Pair-tuple `OFFSET`. Same caveat as `limit`.
+    /// Pair-tuple `OFFSET`, separate from each side's own in the same way.
     pub(crate) offset: Option<i64>,
     /// Optional closure-pair join — set by
     /// [`left_join_closure_pair`](JoinedQuerySet::left_join_closure_pair).
     pub(crate) closure_pair: Option<ClosurePairJoin>,
+    /// Whether [`left_join_closure_pair`](JoinedQuerySet::left_join_closure_pair)
+    /// was called more than once; every terminal refuses that.
+    pub(crate) closure_pair_repeated: bool,
     /// Classifies the joined closure model's key columns against columns
     /// encrypted at rest; set with [`Self::closure_pair`] and run by every
     /// terminal's operand check.
@@ -428,6 +430,7 @@ impl<L: Model, R: Model> Clone for JoinedQuerySet<L, R> {
             limit: self.limit,
             offset: self.offset,
             closure_pair: self.closure_pair.clone(),
+            closure_pair_repeated: self.closure_pair_repeated,
             closure_columns_check: self.closure_columns_check,
             _marker: PhantomData,
         }
@@ -446,6 +449,20 @@ pub(crate) enum PairShape {
 }
 
 impl<L: Model, R: Model> JoinedQuerySet<L, R> {
+    /// Refuse a second [`JoinedQuerySet::left_join_closure_pair`]: the
+    /// statement has one closure join, and the aliases `la` and `ra` name it.
+    fn check_one_closure_pair(&self) -> Result<(), DjogiError> {
+        if self.closure_pair_repeated {
+            return Err(DjogiError::Validation(
+                "left_join_closure_pair was called more than once on one pair query, which \
+                 joins a single closure table; call it once and run a separate query for the \
+                 other closure"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The relations a pair statement of `shape` makes visible:
     /// `<left> AS l CROSS JOIN <right> AS r`, then, for the row shape, the
     /// closure-pair joins `la` and `ra`. Each side is visible only under
@@ -509,9 +526,9 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
     /// resolves to the one relation that declares it.
     fn check_operands(&self, shape: PairShape) -> Result<(), crate::query::ProtectedOperandError> {
         use crate::query::OperandUse;
-        use crate::query::protected::{check_order, check_queryset_in};
-        check_queryset_in(&self.side_scope(PairSide::Left, shape), &self.left)?;
-        check_queryset_in(&self.side_scope(PairSide::Right, shape), &self.right)?;
+        use crate::query::protected::{check_order, check_source};
+        check_source(&self.side_scope(PairSide::Left, shape), &self.left)?;
+        check_source(&self.side_scope(PairSide::Right, shape), &self.right)?;
         if let Some(check) = self.closure_columns_check {
             check()?;
         }
@@ -533,7 +550,8 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
     /// [`IntoQ<L>`](crate::query::IntoQ) predicate. Mirrors
     /// [`QuerySet::filter`] — the underlying left QuerySet is mutated
     /// through its own typed builder, so callers compose left-side
-    /// filters with the same syntax they'd use on a plain QuerySet.
+    /// filters with the same syntax they'd use on a plain QuerySet. The
+    /// filter applies before that side's own `limit` and `offset`.
     #[must_use = "joined querysets are lazy — dropping one silently omits the query"]
     pub fn filter_left<F, P>(mut self, f: F) -> Self
     where
@@ -663,6 +681,8 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
 impl<L: Model> JoinedQuerySet<L, L> {
     /// Attach a closure-pair LEFT JOIN to this self-join for
     /// Wright-style shared-ancestor aggregation.
+    /// Call it at most once: a pair query joins one closure table, and its
+    /// terminals return [`DjogiError::Validation`] after a second call.
     /// The bound [`ClosureModel`] `C` names the closure table and
     /// column shape; the emitter splices:
     /// ```sql
@@ -706,6 +726,7 @@ impl<L: Model> JoinedQuerySet<L, L> {
         C: ClosureModel<Source = L>,
     {
         let own = <C as Model>::__djogi_table_storage();
+        self.closure_pair_repeated |= self.closure_pair.is_some();
         self.closure_pair = Some(ClosurePairJoin {
             table: C::table(),
             source_column: C::source_column(),
@@ -744,6 +765,7 @@ where
     {
         async move {
             self.check_operands(PairShape::Rows)?;
+            self.check_one_closure_pair()?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(Vec::new());
             }
@@ -791,7 +813,8 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
     /// without decoding any of them.
     /// Emits `SELECT COUNT(*) FROM <l> AS l CROSS JOIN <r> AS r
     /// [LEFT JOIN ...] [WHERE ...]`. `ORDER BY` / `LIMIT` / `OFFSET` are
-    /// not emitted because they do not affect a `COUNT(*)`.
+    /// not emitted: the count covers every pair, whatever limit and offset
+    /// this pair query sets. Each side's own `limit` and `offset` do apply.
     pub fn count<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -802,6 +825,7 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
     {
         async move {
             self.check_operands(PairShape::Count)?;
+            self.check_one_closure_pair()?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(0);
             }
@@ -868,6 +892,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_pair_repeated: false,
             closure_columns_check: None,
             _marker: PhantomData,
         }
@@ -879,11 +904,14 @@ impl<L: Model> QuerySet<L> {
     /// identity row (pairing a source row with itself) is excluded.
     /// Call [`JoinedQuerySet::include_equal_pk`] to opt back into the
     /// identity row when unordered-pair semantics are required.
-    /// The right side is constructed from `L::objects()` (a fresh
-    /// queryset with `L`'s default filter / ordering applied) so any
-    /// proxy-model default filter still applies to both sides. Filters
-    /// already accumulated on `self` carry through as the left side's
-    /// condition.
+    /// Both sides start from this queryset: its filter, `distinct`,
+    /// `limit`, `offset` and row lock pick the rows of each side before the
+    /// pairs are formed. Each side runs its own copy, so give a limited
+    /// queryset an `order_by` that decides every tie; otherwise the two
+    /// sides can hold different rows. The queryset's ordering does not
+    /// order the pairs: use [`JoinedQuerySet::order_by_left`] and
+    /// [`JoinedQuerySet::order_by_right`]. `prefetch`, `select_related` and
+    /// `cache` have no effect.
     /// ```ignore
     /// use djogi::prelude::*;
     ///
@@ -913,6 +941,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_pair_repeated: false,
             closure_columns_check: None,
             _marker: PhantomData,
         }
@@ -1048,6 +1077,7 @@ where
     {
         async move {
             self.inner.check_operands(PairShape::Rows)?;
+            self.inner.check_one_closure_pair()?;
             self.aggregates
                 .__check_operands(&self.inner.pair_scope(PairShape::Rows))?;
             // The qualify wrap's rows expose each side's columns as
@@ -1210,16 +1240,17 @@ where
     push_aliased_columns::<R>(&mut acc, PairSide::Right, false);
 
     acc.push_sql(" FROM ");
-    acc.push_sql(L::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(LEFT_ALIAS);
-    acc.push_sql(" CROSS JOIN ");
-    acc.push_sql(R::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(RIGHT_ALIAS);
+    push_joined_from(&mut acc, jqs, SideRows::Derived)?;
 
     push_closure_pair_joins::<L, R>(&mut acc, jqs, l_pk, r_pk);
-    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk, PairShape::Rows)?;
+    push_joined_where::<L, R>(
+        &mut acc,
+        jqs,
+        l_pk,
+        r_pk,
+        PairShape::Rows,
+        SideRows::Derived,
+    )?;
     push_joined_order_by(&mut acc, &jqs.ordering);
 
     if let Some(n) = jqs.limit {
@@ -1253,14 +1284,15 @@ pub(crate) fn build_joined_count<L: Model, R: Model>(
 ) -> Result<SqlAccumulator, crate::query::PortablePredicateError> {
     jqs.check_operands(PairShape::Count)?;
     let mut acc = SqlAccumulator::new("SELECT COUNT(*) FROM ");
-    acc.push_sql(L::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(LEFT_ALIAS);
-    acc.push_sql(" CROSS JOIN ");
-    acc.push_sql(R::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(RIGHT_ALIAS);
-    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk, PairShape::Count)?;
+    push_joined_from(&mut acc, jqs, SideRows::Derived)?;
+    push_joined_where::<L, R>(
+        &mut acc,
+        jqs,
+        l_pk,
+        r_pk,
+        PairShape::Count,
+        SideRows::Derived,
+    )?;
     Ok(acc)
 }
 
@@ -1310,22 +1342,21 @@ where
     R: Model + crate::pg::decode::FromPgRow,
     A: IntoAggregateTuple,
 {
+    let rows = if aggregates_per_pair(jqs, aggregates) {
+        SideRows::ByKey
+    } else {
+        SideRows::Derived
+    };
     let mut acc = SqlAccumulator::new("SELECT ");
     push_aliased_columns::<L>(&mut acc, PairSide::Left, true);
     push_aliased_columns::<R>(&mut acc, PairSide::Right, false);
     aggregates.push_columns(&mut acc);
 
     acc.push_sql(" FROM ");
-    acc.push_sql(L::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(LEFT_ALIAS);
-    acc.push_sql(" CROSS JOIN ");
-    acc.push_sql(R::table_name());
-    acc.push_sql(" AS ");
-    acc.push_sql(RIGHT_ALIAS);
+    push_joined_from(&mut acc, jqs, rows)?;
 
     push_closure_pair_joins::<L, R>(&mut acc, jqs, l_pk, r_pk);
-    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk, PairShape::Rows)?;
+    push_joined_where::<L, R>(&mut acc, jqs, l_pk, r_pk, PairShape::Rows, rows)?;
 
     // When the queryset has a closure-pair LEFT JOIN AND the
     // annotation tuple includes a closure-pair-requiring aggregate
@@ -1352,6 +1383,15 @@ where
         acc.push_bind(n);
     }
     Ok(acc)
+}
+
+/// Whether the annotated pair statement groups by both primary keys, one
+/// group per pair ([`push_joined_group_by_if_needed`]).
+fn aggregates_per_pair<L: Model, R: Model, A: IntoAggregateTuple>(
+    jqs: &JoinedQuerySet<L, R>,
+    aggregates: &A,
+) -> bool {
+    aggregates.requires_closure_pair_join() && jqs.closure_pair.is_some()
 }
 
 /// Emit `GROUP BY <l_alias>.<l_pk>, <r_alias>.<r_pk>` when the
@@ -1383,7 +1423,7 @@ fn push_joined_group_by_if_needed<L, R, A>(
     R: Model,
     A: IntoAggregateTuple,
 {
-    if !aggregates.requires_closure_pair_join() || jqs.closure_pair.is_none() {
+    if !aggregates_per_pair(jqs, aggregates) {
         return;
     }
     let l_pk = l_pk.expect(
@@ -1497,6 +1537,82 @@ fn push_closure_pair_joins<L: Model, R: Model>(
     acc.push_sql(cp.ancestor_column);
 }
 
+/// How a pair statement reads a side whose queryset picks its rows by more
+/// than its filter ([`QuerySet::picks_rows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SideRows {
+    /// The side's `FROM` item is a derived table of its rows.
+    Derived,
+    /// The side's `FROM` item stays the model's table, and the `WHERE`
+    /// clause keeps the rows whose primary key the side's queryset returns.
+    /// A statement grouped by the primary keys needs this form: PostgreSQL
+    /// takes the other selected columns as determined by the key only for a
+    /// table that declares it.
+    ByKey,
+}
+
+/// `<left> AS l CROSS JOIN <right> AS r`.
+fn push_joined_from<L: Model, R: Model>(
+    acc: &mut SqlAccumulator,
+    jqs: &JoinedQuerySet<L, R>,
+    rows: SideRows,
+) -> Result<(), crate::query::PortablePredicateError> {
+    push_side_from(acc, &jqs.left, LEFT_ALIAS, rows)?;
+    acc.push_sql(" CROSS JOIN ");
+    push_side_from(acc, &jqs.right, RIGHT_ALIAS, rows)
+}
+
+fn push_side_from<M: Model>(
+    acc: &mut SqlAccumulator,
+    side: &QuerySet<M>,
+    alias: &'static str,
+    rows: SideRows,
+) -> Result<(), crate::query::PortablePredicateError> {
+    if rows == SideRows::Derived {
+        return crate::query::sql::push_source_table(acc, side, Some(alias));
+    }
+    acc.push_sql(M::table_name());
+    acc.push_sql(" AS ");
+    acc.push_sql(alias);
+    Ok(())
+}
+
+/// Whether the pair statement's `WHERE` has a condition for `side`.
+fn side_needs_where<M: Model>(side: &QuerySet<M>, rows: SideRows) -> bool {
+    if side.picks_rows() {
+        rows == SideRows::ByKey
+    } else {
+        !crate::query::sql::q_is_vacuously_true(&side.condition)
+    }
+}
+
+/// Push the condition [`side_needs_where`] announced: the side's filter, or
+/// `<alias>.<pk> IN (SELECT <pk> FROM (<the side's rows>) AS <table>)`.
+fn push_side_where<M: Model>(
+    acc: &mut SqlAccumulator,
+    side: &QuerySet<M>,
+    alias: &'static str,
+    pk: Option<&'static str>,
+    scope: &crate::query::protected::OperandScope,
+) -> Result<(), crate::query::PortablePredicateError> {
+    if !side.picks_rows() {
+        return crate::query::sql::push_checked_predicate(acc, &side.condition, scope);
+    }
+    let pk = pk.expect(
+        "terminal must validate each side's PK via validated_pk_column_for_pair_identity \
+         when the statement groups by the pair's keys",
+    );
+    acc.push_sql(alias);
+    acc.push_sql(".");
+    acc.push_sql(pk);
+    acc.push_sql(" IN (SELECT ");
+    acc.push_sql(pk);
+    acc.push_sql(" FROM ");
+    crate::query::sql::push_rows_as(acc, side, None)?;
+    acc.push_sql(")");
+    Ok(())
+}
+
 /// Emit the joined-queryset `WHERE` clause — anti-equality (when
 /// `exclude_equal_pk` is set) plus the left and right side conditions.
 /// `l_pk` / `r_pk` are passed in pre-validated by
@@ -1505,20 +1621,22 @@ fn push_closure_pair_joins<L: Model, R: Model>(
 /// When the anti-equality is not in scope, both PK columns are
 /// permitted to be `None` because no identity column is emitted. Each
 /// side's filter renders from its scope in the statement of `shape`
-/// ([`JoinedQuerySet::side_scope`]).
+/// ([`JoinedQuerySet::side_scope`]), unless the side is read as `rows` says
+/// ([`push_side_where`]).
 fn push_joined_where<L: Model, R: Model>(
     acc: &mut SqlAccumulator,
     jqs: &JoinedQuerySet<L, R>,
     l_pk: Option<&'static str>,
     r_pk: Option<&'static str>,
     shape: PairShape,
+    rows: SideRows,
 ) -> Result<(), crate::query::PortablePredicateError> {
     // Build WHERE in two stages: the pair-side anti-equality first
-    // (when set), then the left and right side conditions if they are
-    // not vacuously true. Each non-trivial clause is joined with ` AND `.
+    // (when set), then the condition of each side that has one. The
+    // clauses are joined with ` AND `.
     let mut parts: Vec<&'static str> = Vec::with_capacity(3);
-    let left_has_condition = !crate::query::sql::q_is_vacuously_true(&jqs.left.condition);
-    let right_has_condition = !crate::query::sql::q_is_vacuously_true(&jqs.right.condition);
+    let left_has_condition = side_needs_where(&jqs.left, rows);
+    let right_has_condition = side_needs_where(&jqs.right, rows);
 
     if jqs.exclude_equal_pk {
         parts.push("pair");
@@ -1558,14 +1676,18 @@ fn push_joined_where<L: Model, R: Model>(
                 acc.push_sql(".");
                 acc.push_sql(r_pk);
             }
-            "left" => crate::query::sql::push_checked_predicate::<L>(
+            "left" => push_side_where(
                 acc,
-                &jqs.left.condition,
+                &jqs.left,
+                LEFT_ALIAS,
+                l_pk,
                 &jqs.side_scope(PairSide::Left, shape),
             )?,
-            "right" => crate::query::sql::push_checked_predicate::<R>(
+            "right" => push_side_where(
                 acc,
-                &jqs.right.condition,
+                &jqs.right,
+                RIGHT_ALIAS,
+                r_pk,
                 &jqs.side_scope(PairSide::Right, shape),
             )?,
             _ => unreachable!("part tag must be one of pair/left/right"),
@@ -2695,6 +2817,89 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pair_sides_read_limited_rows() {
+        let jqs: JoinedQuerySet<Mini, Mini> = QuerySet::<Mini>::new().limit(2).self_pairs();
+        let acc = build_joined_select_for_test(&jqs).expect("emit");
+        assert!(
+            acc.sql().ends_with(
+                " FROM (SELECT * FROM minis LIMIT $1) AS l \
+                 CROSS JOIN (SELECT * FROM minis LIMIT $2) AS r WHERE l.id <> r.id"
+            ),
+            "got: {}",
+            acc.sql()
+        );
+    }
+
+    #[test]
+    fn pair_count_reads_distinct_rows() {
+        let left = QuerySet::<Mini>::new().distinct();
+        let jqs: JoinedQuerySet<Mini, Mini> = left.cross_join_with(QuerySet::<Mini>::new());
+        let acc = build_joined_count_for_test(&jqs).expect("emit");
+        assert_eq!(
+            acc.sql(),
+            "SELECT COUNT(*) FROM (SELECT DISTINCT * FROM minis) AS l CROSS JOIN minis AS r"
+        );
+    }
+
+    #[test]
+    fn pair_annotation_reads_limited_rows() {
+        let annotated = QuerySet::<Mini>::new()
+            .limit(2)
+            .self_pairs()
+            .annotate(|_l, _r| {
+                crate::expr::RowNumber::new()
+                    .partition_by_pair(
+                        PairSide::Left,
+                        crate::query::FieldRef::<Mini, HeerId>::new("id"),
+                    )
+                    .alias("rank")
+            });
+        let acc = build_joined_annotated_select_for_fetch_for_test(
+            &annotated.inner,
+            &annotated.aggregates,
+            &annotated.qualify,
+        )
+        .expect("emit");
+        assert!(
+            acc.sql().ends_with(
+                " FROM (SELECT * FROM minis LIMIT $1) AS l \
+                 CROSS JOIN (SELECT * FROM minis LIMIT $2) AS r WHERE l.id <> r.id"
+            ),
+            "got: {}",
+            acc.sql()
+        );
+    }
+
+    #[test]
+    fn kinship_sides_read_limited_rows_by_key() {
+        let annotated = QuerySet::<Mini>::new()
+            .limit(2)
+            .self_pairs()
+            .left_join_closure_pair::<MiniClosure>()
+            .annotate(|_l, _r| PairClosureKinshipSum::<MiniClosure>::new());
+        let acc = build_joined_annotated_select_for_fetch_for_test(
+            &annotated.inner,
+            &annotated.aggregates,
+            &annotated.qualify,
+        )
+        .expect("emit");
+        let sql = acc.sql();
+        assert!(
+            sql.contains(" FROM minis AS l CROSS JOIN minis AS r LEFT JOIN "),
+            "the sides must stay base tables: {sql}"
+        );
+        assert!(
+            sql.ends_with(
+                " WHERE l.id <> r.id \
+                 AND l.id IN (SELECT id FROM (SELECT * FROM minis LIMIT $1) AS minis) \
+                 AND r.id IN (SELECT id FROM (SELECT * FROM minis LIMIT $2) AS minis) \
+                 GROUP BY l.id, r.id"
+            ),
+            "got: {sql}"
+        );
+    }
+
     /// Two `qualify` calls keep the pairs both conditions accept.
     #[test]
     fn pair_qualify_calls_combine_with_and() {
@@ -2715,6 +2920,21 @@ mod tests {
             "got: {}",
             acc.sql()
         );
+    }
+
+    /// The statement joins one closure table, so a second call is refused
+    /// rather than replacing the first.
+    #[test]
+    fn a_second_closure_pair_is_refused() {
+        let once = QuerySet::<Mini>::new()
+            .self_pairs()
+            .left_join_closure_pair::<MiniClosure>();
+        assert!(once.check_one_closure_pair().is_ok());
+        let twice = once.left_join_closure_pair::<MiniClosure>();
+        assert!(matches!(
+            twice.clone().check_one_closure_pair(),
+            Err(DjogiError::Validation(message)) if message.contains("left_join_closure_pair")
+        ));
     }
 
     #[test]

@@ -1498,6 +1498,21 @@ pub(crate) fn check_queryset_in<T: Model>(
     Ok(())
 }
 
+/// Validate the queryset a statement folds, groups or pairs, where its
+/// clauses render: in `scope`, the scope of the statement's `WHERE`, or,
+/// for a queryset the statement reads as a derived table
+/// ([`QuerySet::picks_rows`]), in that table's own scope.
+pub(crate) fn check_source<T: Model>(
+    scope: &OperandScope,
+    qs: &QuerySet<T>,
+) -> Result<(), ProtectedOperandError> {
+    if qs.picks_rows() {
+        check_queryset(qs)
+    } else {
+        check_queryset_in(scope, qs)
+    }
+}
+
 /// Refuse the first encrypted column among `projected` — the columns a
 /// statement selects from the table `storage` describes — when the
 /// statement uses its projection as `usage` (compares or exports whole
@@ -1771,6 +1786,9 @@ fn check_subquery(scope: &OperandScope, node: &SubqueryNode) -> Result<(), Prote
     }
     if let Some(predicate) = &node.where_clause {
         predicate.check_operands(&inner)?;
+    }
+    if let Some(rows) = &node.row_source {
+        rows.check_operands(&inner)?;
     }
     Ok(())
 }

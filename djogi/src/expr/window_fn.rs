@@ -739,7 +739,7 @@ impl NtileWindow {
         self
     }
 
-    /// Set the output alias.
+    /// Set the output alias. A second call replaces it.
     /// # Panics
     /// Panics on an alias [`RowNumber::alias`] refuses: one that is
     /// empty or longer than 63 bytes, is not an ASCII letter or
@@ -845,7 +845,7 @@ macro_rules! define_column_arg_window_fn {
                 self
             }
 
-            /// Set the output alias.
+            /// Set the output alias. A second call replaces it.
             /// # Panics
             /// Panics on an alias [`RowNumber::alias`] refuses: one that is
             /// empty or longer than 63 bytes, is not an ASCII letter or
@@ -991,7 +991,7 @@ macro_rules! impl_lead_lag {
                 self
             }
 
-            /// Set the output alias.
+            /// Set the output alias. A second call replaces it.
             /// # Panics
             /// Panics on an alias [`RowNumber::alias`] refuses: one that is
             /// empty or longer than 63 bytes, is not an ASCII letter or
@@ -1102,7 +1102,7 @@ impl<V> NthValueWindow<V> {
         self
     }
 
-    /// Set the output alias.
+    /// Set the output alias. A second call replaces it.
     /// # Panics
     /// Panics on an alias [`RowNumber::alias`] refuses: one that is
     /// empty or longer than 63 bytes, is not an ASCII letter or
