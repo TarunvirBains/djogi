@@ -151,6 +151,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   applies the auth context's tenant, or clears the setting when the auth
   context has none. This now holds for models without a `tenant_key` too; to
   work under a tenant set by hand, attach no auth context (#634).
+- **Breaking: a field with a redaction policy needs a presentation codec in
+  every scope that exposes it.** A model that exposes a field declared with
+  `redaction = "mask"`, `"drop"` or `"hash_id"` no longer compiles without one,
+  and neither does a visage that embeds a whole model containing such a field.
+  Either remove the scope from `expose(...)` or add a codec:
+
+  ```rust
+  per_scope = { public = { presentation_codec = MaskString } }
+  ```
+
+  `Identity` keeps the value as it was. The same applies to a relation field
+  with a policy that is embedded in a visage: remove it from `expose(...)` or
+  move the policy to the peer's fields. A proxy must repeat the redaction
+  policy of each column it maps (#679).
 
 ### Added
 
@@ -215,6 +229,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and soft-deleted ones, and failed with `NotFound` for a target hidden by a
   row policy; they now skip all three. `get`, `refresh_from_db` and
   `ForeignKey::fetch` still read by primary key alone.
+
+### Security
+
+- Visages returned the stored value of fields declared with a redaction policy
+  but no presentation codec. If you exposed such a field in an earlier release,
+  treat the value as disclosed to whoever could read that visage (#679).
+- A visage's `Debug` output prints fields with a redaction policy as
+  `<redacted>` (#679).
 
 ## [0.1.0-alpha.24] - 2026-12-25
 
