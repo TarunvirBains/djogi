@@ -627,9 +627,14 @@ Every grouped terminal follows the same contract:
   an empty group (e.g. `MAX`, `MIN`, `AVG`) are typed as
   `AggregateExpr<Option<V>>`. `COUNT(*)` / `COUNT(col)` are always typed
   as `AggregateExpr<i64>`.
-- **Legality checks** — DISTINCT-with-window combinations and similar
-  illegal combinations are caught before SQL emission and return
-  `DjogiError::UnsupportedAggregate`.
+- **Legality checks** — `COUNT(DISTINCT *)`, `STRING_AGG(DISTINCT …)`
+  without a per-aggregate `ORDER BY`, and `COUNT(*)` with a per-aggregate
+  `ORDER BY` are caught before SQL emission and return
+  `DjogiError::UnsupportedAggregate`. Other combinations PostgreSQL rejects
+  are not caught and fail at fetch time with a database error: `DISTINCT`
+  or a per-aggregate `ORDER BY` on a windowed aggregate (including the
+  `OVER ()` that an ungrouped `annotate` adds), and `DISTINCT` with an
+  `ORDER BY` key that is not one of the aggregate's arguments.
 
 ---
 

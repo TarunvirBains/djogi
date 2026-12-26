@@ -367,8 +367,7 @@ pub struct Subscription {
 }
 ```
 
-`cargo build` re-runs the proc macro, updates `target/djogi_models.json`,
-and `build.rs` emits a `cargo:warning=` drift line. Run
+`cargo build` re-runs the proc macro. No build-time drift warning appears. Run
 `djogi migrations compose --name add_subscription_notes` to write
 `V<ts>__add_subscription_notes.sdjql` + `.down.sdjql` into the appropriate
 `migrations/<database>/<app>/` bucket — review the SQL in your PR, then

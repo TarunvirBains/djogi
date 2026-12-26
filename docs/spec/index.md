@@ -24,7 +24,7 @@ These documents define Djogi's public contract as a performance-sensitive, Postg
 - [Apps & Database Domains](./apps-and-database-domains.md) — app ownership, database-target subscription, and same-target relation boundaries
 - [Protected Data Metadata & Field Codecs](./protected-data.md) — sensitive-field annotations, descriptor metadata, and storage transforms
 - [Data Lifecycle & Governance](./data-lifecycle.md) — lifecycle classes, anonymize/archive/purge planning, legal holds
-- [Logging](./logging.md) — three-database architecture, CRUD audit trail, event tracing
+- [Logging](./logging.md) — three-database architecture, CRUD audit trail, event tracing (design; not available yet)
 - [Distributed Topology & Residency](./topology.md) — read modes, placement metadata, and topology-aware migration guardrails
 - [Configuration, CLI & Integration](./configuration.md) — `Djogi.toml`, `djogi`, app registration, and web framework integration (Axum as the concrete example)
 

@@ -22,6 +22,7 @@ max_connections = 10
 dev_mode = false
 # HEER_NODE_ID and HEER_RANJ_NODE_ID are set as environment variables, not in Djogi.toml — they are infrastructure config
 
+# Planned: the logging keys below are not read yet (no logging sink exists).
 [logging]
 profile = "balanced"      # one of: light, balanced, strict_audit
 
@@ -41,10 +42,12 @@ port = 8000
 package = "my-app-bin"
 bin = "djogi"
 
-[migrations]
-submodule = "migrations"
-allow_destructive = false
-lock_timeout_secs = 30
+[migrate]
+concurrent_warn_relpages = 128
+strict_concurrent_warnings = false
+
+[policy]
+strict_out_of_order = false
 
 # Planned: settings for the interactive shell, which is not available in this
 # release. These keys are not read yet.
@@ -55,9 +58,12 @@ scripts_dir = "scripts"                        # committed, shareable shell scri
 error_log_dir = ".djogi_shell_errors"          # gitignored — full tracebacks on disk
 error_log_retention = "1y"                    # auto-purge logs older than this on shell startup
 
+# Planned: not read yet.
 [features]
 dirty_tracking = false
 ```
+The deployment profile that the CLI gates on is the top-level `profile` key
+(`"development"` by default), which goes above the first table header.
 `DATABASE_URL` env var always overrides `[database].url`. `CRUD_LOG_URL` and `EVENT_LOG_URL` likewise override their matching `[database]` entries when set. Secrets live in env vars, never in `Djogi.toml`.
 
 Logging should be easy to adopt. The intended maintainer workflow is to choose a `logging.profile` and use the defaults:
@@ -78,7 +84,7 @@ The explicit `crud_delivery` and `event_delivery` keys are escape hatches, not t
 - `cargo djogi` loads this file from the workspace root, builds the configured package/bin with Cargo, then executes the resulting binary with your CLI args.
 
 The `cargo djogi` invocation is provided by the `cargo-djogi` executable,
-which ships from the **`djogi-cli`** package — not a separate `cargo-djogi`
+which comes from the **`djogi-cli`** package — not a separate `cargo-djogi`
 crate. Installing `djogi-cli` installs both the `djogi` and `cargo-djogi`
 executables. `cargo djogi` is a local-development wrapper: production and CI
 must run the prebuilt adopter-linked `djogi` binary directly, because the
@@ -103,10 +109,10 @@ djogi migrations attune --record-ledger --apply            # insert ledger rows 
 djogi migrations attune --squash --from V<ts> --apply      # dev-only local squash of migration history
 djogi migrations attune --squash --from V<ts> --apply --publish   # squash and push the rewritten submodule
 
-# Migrations — shipped CLI (library APIs available for all)
+# Migrations — apply and recovery
 # The library entry points (`apply_plan`, `rollback_plan`, `repair_*`,
 # `baseline_plan`) are public and exercised by the integration test suite.
-# `apply`, `verify`, `repair`, `baseline`, and `rollback` ship as CLI commands.
+# `apply`, `verify`, `repair`, `baseline`, and `rollback` are CLI commands.
 djogi migrations apply                 # apply pending migrations, update snapshot
 djogi migrations apply --fake --reason "existing schema"  # mark applied without running SQL
 djogi migrations verify                # compare snapshot expectations to the live DB
@@ -132,9 +138,7 @@ djogi docs                             # render Markdown reference pages from de
 # Shell — planned, not available in this release
 # djogi shell  # the subcommand is hidden and refuses with exit code 2
 
-# Project scaffolding — Phase 7+ follow-up
-djogi new my-project                   # scaffold project + init migrations submodule
-djogi init                             # add Djogi to existing project
+# Project scaffolding (`djogi new`, `djogi init`) is planned, not available
 ```
 
 ### CLI Exit-Code Matrix

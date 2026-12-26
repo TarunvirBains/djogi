@@ -511,7 +511,8 @@ Filenames are `V<YYYYMMDDHHMMSS>__<slug>.sdjql` plus `.down.sdjql`. Every Phase 
 
 ### 7c: Build-Time Integration
 
-- [x] `build.rs` reads `target/djogi_models.json` and diffs against `schema_snapshot.json`
+- [ ] `build.rs` reads `target/djogi_models.json` and diffs against `schema_snapshot.json`
+      (nothing writes the file yet, so this comparison never runs)
 - [x] Emits compiler warning (not error) when drift detected
 - [x] Never mutates migration files or snapshots directly
 - [x] Stages pending composition artifacts under `target/djogi_pending/` for explicit CLI review
@@ -599,7 +600,7 @@ Phase 7.5 expanded beyond the original protected-data scope to absorb the live-m
 
 - T13 (catalog drift detection / runtime-vs-spec divergence audit) — pushed to Phase 8 or a dedicated bug-fix sprint
 
-**Deliverable:** Djogi can classify schema operations by online-safety, emit the core live-migration plan/backfill substrate, and express protected-field intent once across generated surfaces. Operator orchestration via `djogi live` remains a deferred CLI surface.
+**Deliverable:** Djogi can classify schema operations by online-safety, emit the core live-migration plan/backfill substrate, and express protected-field intent once across generated surfaces. Live migration is not available: `djogi live` cannot produce a plan and no live migration can run.
 
 ---
 
@@ -847,7 +848,7 @@ The dylib coupling is gated on a research spike that validates (a) `cargo rustc 
 
 The analyzer ships as two tiers with different fidelity guarantees. Tier 1 is mainline and intended for CI gating by default. Tier 2 is experimental and best-effort — surfaced as warnings, never as `--deny` targets unless explicitly requested.
 
-**Data sources.** Call-site discovery comes from source AST via `syn`. Model metadata (FK topology, visage maps, field descriptors) comes from `target/djogi_models.json`, which is emitted by the existing `#[model]` + `build.rs` pipeline during a normal `cargo build`. The analyzer requires a successful build to run — the metadata file is the FK graph's authoritative source, not a guess inferred from AST.
+**Data sources.** Call-site discovery comes from source AST via `syn`. Model metadata (FK topology, visage maps, field descriptors) comes from `target/djogi_models.json`, which is planned to be emitted by `#[model]` + `build.rs` pipeline during a normal `cargo build`. The analyzer requires a successful build to run — the metadata file is the FK graph's authoritative source, not a guess inferred from AST.
 
 - [ ] `djogi analyze query` — walks every crate in the workspace, parses `.rs` files with `syn`, finds every QuerySet terminal (`.fetch_all`, `.fetch_one`, `.first`, `.exists`, `.count`, `.delete`, `.update`, `.stream`) and every `raw_query` / `execute_raw` call site
 
@@ -866,7 +867,7 @@ The analyzer ships as two tiers with different fidelity guarantees. Tier 1 is ma
 
 - [ ] Output modes: `--format human` (colorized, grouped by file), `--format json` (machine-readable for editor integration), `--format clippy` (compatible with `cargo clippy --message-format json`)
 - [ ] Severity gating: `--deny <lint>` turns a Tier 1 warning into a non-zero exit code for CI. Tier 2 lints default to warn-only; `--deny experimental` is an explicit opt-in for teams willing to accept Tier 2 false-positive risk
-- [ ] Scope: pure static analysis beyond what a `cargo build` already produces. No database connection, no query execution. The pre-existing `target/djogi_models.json` build artifact is the only runtime input
+- [ ] Scope: pure static analysis beyond what a `cargo build` already produces. No database connection, no query execution. The planned `target/djogi_models.json` build artifact is the only runtime input
 
 ### 9c: `djqry` SQL Override Registry
 
@@ -874,7 +875,7 @@ When a multi-hop macro-query compiles to a plan that is significantly worse than
 
 - [ ] `djqry/` directory at repo root holds `.sql` files; each file declares one override via frontmatter header comments
 - [ ] Frontmatter schema: `@name` (method name, snake_case), `@on` (comma-separated list of models and / or visages; `_global` for non-model-scoped overrides), `@returns` (Rust type implementing `FromPgRow`), `@binds` (positional bind types — `()` for none), `@replaces` (multi-line canonical macro-query the override optimizes — documentation plus drift-check source), `@signature` (fingerprint hash bumped on manual re-verification)
-- [ ] Build-time generation: a new stage in the existing `build.rs` pipeline (alongside `target/djogi_models.json` emission) parses every `.sql` file, validates frontmatter against descriptor metadata, and emits a generated `{Model}Djqry` zero-sized type per owner with one associated async function per override. Call site reads `VehicleDjqry::expired_registrations(&mut ctx).await?` — parallel to Phase 2's `{Model}Filter` and Phase 3's `{Model}Related` generated types, which is the established convention for per-model namespaced helpers. The `Djqry` suffix is distinctive, grep-able, and zero collision risk. For `@on: _global` overrides the parallel type is `GlobalDjqry`: `GlobalDjqry::fleet_stats(&mut ctx).await?`
+- [ ] Build-time generation: a new stage in the existing `build.rs` pipeline (alongside the planned `target/djogi_models.json` emission) parses every `.sql` file, validates frontmatter against descriptor metadata, and emits a generated `{Model}Djqry` zero-sized type per owner with one associated async function per override. Call site reads `VehicleDjqry::expired_registrations(&mut ctx).await?` — parallel to Phase 2's `{Model}Filter` and Phase 3's `{Model}Related` generated types, which is the established convention for per-model namespaced helpers. The `Djqry` suffix is distinctive, grep-able, and zero collision risk. For `@on: _global` overrides the parallel type is `GlobalDjqry`: `GlobalDjqry::fleet_stats(&mut ctx).await?`
 - [ ] Multi-owner: when `@on:` lists several owners, delegating methods are generated on each. All delegates resolve to the same compiled SQL; the graph-aware Tier 2 of §9b uses the `@on:` list to reason about which node-visits the override covers
 - [ ] Drift detection — mandatory: the build pipeline re-computes the AST-shape fingerprint of `@replaces` (structure plus types plus FK topology from `target/djogi_models.json`, not filter literals) and fails the build when it diverges from the stored `@signature`. Failure message names the model graph before and after, asks the author to re-verify, and suggests a new signature value to copy
 - [ ] Drift detection — opt-in: `djogi djqry verify <name>` runs the macro-query and the override against a live database, diffs result sets, reports. CI gates on this; local builds skip it for speed. Local devs may run it on-demand when bumping a signature

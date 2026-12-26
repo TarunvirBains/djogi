@@ -122,7 +122,7 @@ No pending migrations. Schema is at version 0003.
 
 ### `djogi migrations compose`
 
-Manually triggers migration generation from current schema drift. Under normal development, `build.rs` generates migration files automatically on every `cargo build`. Use `makemigrations` when you need dry-run output, a custom name, or to explicitly permit destructive operations.
+Manually triggers migration generation from current schema drift. `build.rs` never generates migration files. Use `djogi migrations compose` when you need dry-run output, a custom name, or to explicitly permit destructive operations.
 
 ```bash
 djogi migrations compose

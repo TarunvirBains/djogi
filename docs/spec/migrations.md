@@ -1,5 +1,10 @@
 > [Back to README](../../README.md) | [All Specs](./index.md)
 
+> **Live migration is not available.** `djogi live plan` cannot produce a
+> plan and no live migration can run. Apply schema changes with
+> `djogi migrations compose` and `djogi migrations apply`. Passages below
+> about live plans describe the intended design, not working behaviour.
+
 ## 10. Migrations
 
 ### 10.1 Philosophy
@@ -17,7 +22,7 @@ The core contract is:
 - SQL files are the primary human review artifact
 - `schema_snapshot.json` is the applied-schema side-car, not a live-catalog dump
 - the migration runner is Djogi-owned, not `sqlx::migrate`
-- `build.rs` detects drift but does not write migration files
+- `build.rs` never writes migration files
 - up and down files are always generated as a pair
 - the `migrations/` folder is a git submodule managed as migration history
 - composite unique constraints and composite indexes are part of the migration surface
@@ -33,7 +38,13 @@ These truths must remain separate.
 
 ### 10.2 Drift Detection and Generation
 
-`build.rs` runs on every `cargo build` and is **diagnostic-only**.
+`build.rs` is **diagnostic-only**.
+
+> **Not available yet:** nothing writes `target/djogi_models.json`, so no
+> model-drift warning is produced at build time. The build script also looks
+> for the workspace beside the `djogi` crate unless `DJOGI_WORKSPACE_ROOT` is
+> set, so a project that depends on the published crate gets none of the
+> warnings below. The list is the intended design.
 
 It may:
 
@@ -454,12 +465,8 @@ single-statement `ALTER TABLE … ADD CONSTRAINT … CHECK (…)`, which acquire
 constraint validation default (per the `Two-phase constraint validation
 default (Phase 7.5)` decision row) — `ADD CONSTRAINT … NOT VALID` followed
 by a separate `VALIDATE CONSTRAINT` step under `ShareUpdateExclusiveLock` —
-is the planned Phase 7.5 live-plan rollout shape. The pattern catalogue at
-`live_migrate::patterns::TwoPhaseValidate` covers the foreign-key arm today;
-the CHECK / NOT NULL arms are queued behind the live-plan runner surface
-(`djogi live run` / `djogi live finalize`), which remains stubbed / deferred
-in v0.1.0 per the `Live-plan dashboard deferral (Phase 10 / Maahi)` decision
-row. DROP is always catalog-only.
+is the intended live-plan rollout shape. It is not available: live migration
+cannot run in this release (see the note below). DROP is always catalog-only.
 
 **Inline CHECK on CREATE TABLE.** The SQL emitter renders the projected
 CHECK inline on the column definition using the

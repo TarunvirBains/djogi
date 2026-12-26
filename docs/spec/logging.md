@@ -2,6 +2,11 @@
 
 ## 9. Automated Audit & Event Logging — Two Parallel Databases
 
+> **Not available yet.** Djogi reads `crud_log_url` and `event_log_url` from
+> the configuration but opens no logging pool, creates no `_logs` mirror
+> table and writes no CRUD audit or event records, and `#[model(crud_log = …)]`
+> is not an accepted attribute. This page describes the intended design.
+
 Djogi separates all logging concerns across two purpose-built databases, each isolated from application data. The framework maintains three concurrent connection pools at startup: application (`url`), CRUD audit (`crud_log_url`), and event/observability (`event_log_url`).
 
 | Database | Config Key | Purpose | Typical Retention |

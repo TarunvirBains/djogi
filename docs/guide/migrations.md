@@ -24,7 +24,7 @@ Drift between any two surfaces is a typed diagnostic, not a silent recovery.
 ## The compose cycle
 
 ```
-edit #[model]   →   cargo build (drift warning)   →   djogi migrations compose
+edit #[model]   →   cargo build   →   djogi migrations compose
                                                          ↓
                                               review V<ts>__name.sdjql + .down.sdjql
                                                          ↓
@@ -35,7 +35,7 @@ edit #[model]   →   cargo build (drift warning)   →   djogi migrations compo
                                   schema_snapshot.json updated atomically
 ```
 
-`build.rs` is **diagnostic-only** — it never writes migration files, never mutates snapshots, and never touches the `migrations/` submodule. It reads `target/djogi_models.json` (proc-macro side-channel), compares against the committed snapshot + any pending JSON staging, and emits `cargo:warning=` lines on drift.
+`cargo build` does not tell you that your models have drifted from the snapshot: that warning is not available, because nothing writes the model inventory it would compare. The `djogi` crate's build script never writes migration files, snapshots, or the `migrations/` submodule; run `djogi migrations compose` to see the difference.
 
 The compose step is operator-driven. Reviewers see the SQL diff in the PR; nobody approves a black box.
 
