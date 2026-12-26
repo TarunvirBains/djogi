@@ -206,7 +206,7 @@ pub fn classify_operation(
         // (estimated_rows == Some(0)) routes through OnlineSafe; the
         // ALTER TABLE inline form applies in a single transactional
         // segment. Populated tables (Some(n) where n > 0) AND unknown
-        // row counts (None) classify OfflineOnly: Pg18 has no
+        // row counts (None) classify OfflineOnly: PostgreSQL has no
         // `NOT VALID` for `EXCLUDE`, so two-phase staging is
         // structurally impossible — the constraint check runs under
         // AccessExclusiveLock against every existing row. The
@@ -389,7 +389,7 @@ fn classifier_applies(ctx: &ClassifyContext<'_>) -> bool {
 /// nullability is orthogonal to the volatility classification.
 /// A nullable add with a volatile default (`gen_random_uuid()` /
 /// `random()` / `clock_timestamp()`) still requires the 3-step
-/// ExpandContract pattern: Pg18's catalog-only fast-path is gated on
+/// ExpandContract pattern: the catalog-only fast path is gated on
 /// the default being non-volatile, and Postgres evaluates the default
 /// once-per-row at backfill time regardless of the column's NULL
 /// permission. Both the nullable and non-nullable cases therefore route
@@ -398,7 +398,7 @@ fn classifier_applies(ctx: &ClassifyContext<'_>) -> bool {
 /// [`ClassifyContext::default_volatility_overrides`] takes precedence
 /// over the static `pg_volatility.rs` lookup, so known-safe UDFs
 /// asserted via `#[field(default_volatility = "stable")]` reach the
-/// Pg18 fast-path even when the static table would conservatively
+/// fast path even when the static table would conservatively
 /// classify the expression as VOLATILE.
 fn classify_add_column(
     table: &str,
@@ -459,7 +459,7 @@ fn classify_column_change(
     match change {
         // §7: "Add NOT NULL constraint to populated table" →
         // ExpandContract when above `validation_threshold_rows`;
-        // single-statement OnlineSafe below threshold (Pg18
+        // single-statement OnlineSafe below threshold (the
         // `CHECK (col IS NOT NULL) NOT VALID` + `VALIDATE` + `SET NOT
         // NULL` reduces to a direct `SET NOT NULL` on small tables).
         // The reverse direction (NOT NULL → NULL) is catalog-only.
@@ -611,7 +611,7 @@ fn classify_codec_transition(from: Option<&str>, to: Option<&str>) -> OnlineSafe
 
 /// §7: "Change column type" routing.
 /// - Identical types → OnlineSafe (no-op alter).
-/// - Pg18 binary-coercible same storage (`varchar(n)` → `varchar(m)`
+/// - Binary-coercible same storage (`varchar(n)` → `varchar(m)`
 ///   with m >= n; `text` ↔ `varchar(n)` for n large enough) →
 ///   OnlineSafe.
 /// - Widening without rewrite (`int4` → `int8`, `int2` → `int4`) →
@@ -1169,7 +1169,7 @@ mod tests {
             table: "users".to_string(),
             column: non_null_column("created_at", Some("now()")),
         };
-        // `now()` is STABLE — Pg18 catalog-only fast-path applies.
+        // `now()` is STABLE — the catalog-only fast path applies.
         assert_eq!(
             classify_operation(&op, &ctx),
             OnlineSafetyClassification::OnlineSafe
@@ -1193,8 +1193,8 @@ mod tests {
     #[test]
     fn add_nullable_column_with_random_default_is_expand_contract() {
         // Spec-correctness: `ADD COLUMN <nullable> DEFAULT random()`
-        // STILL requires the 3-step ExpandContract pattern. Pg18's
-        // catalog-only fast-path is gated on the default being
+        // STILL requires the 3-step ExpandContract pattern. The
+        // catalog-only fast path is gated on the default being
         // non-volatile; the column's NULL permission does not change
         // the underlying volatility check. Pre-fix the classifier
         // returned OnlineSafe for any nullable add regardless of
@@ -2430,7 +2430,7 @@ mod tests {
             table: "bookings".to_string(),
             exclusion: exclusion("no_overlap"),
         };
-        // Populated tables: Pg18 has no `NOT VALID` for `EXCLUDE`, so
+        // Populated tables: PostgreSQL has no `NOT VALID` for `EXCLUDE`, so
         // the live-plan layer refuses; operator must hand-edit under
         // a maintenance window per the v3 plan.
         assert_eq!(

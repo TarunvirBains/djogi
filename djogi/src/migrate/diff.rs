@@ -156,7 +156,7 @@ pub enum SchemaOperation {
 
     /// Table-level `EXCLUDE` constraint added on an existing table.
     /// Adding an `EXCLUDE` to a populated table classifies as
-    /// [`OnlineSafetyClassification::OfflineOnly`] — Pg18 has no
+    /// [`OnlineSafetyClassification::OfflineOnly`] — PostgreSQL has no
     /// `NOT VALID` for `EXCLUDE`, so the live-migration two-phase
     /// staging pattern is structurally impossible. Empty-table
     /// additions still flow through this variant; the classifier

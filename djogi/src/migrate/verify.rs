@@ -93,7 +93,7 @@
 //! [`HEERANJID_ARTIFACT_TABLES`]. Adding a new HeeRanjID table goes
 //! through the HeeRanjID workspace; Djogi only mirrors the names.
 //! # Postgres-only
-//! Per the Djogi-wide Postgres-18-only stance, queries reach into
+//! Per the Djogi-wide Postgres-only stance, queries reach into
 //! `pg_class`, `pg_attribute`, `pg_index`, `pg_constraint`,
 //! `pg_attrdef`, and `information_schema.columns`. The selection
 //! preserves the ability to read materialised columns Postgres does

@@ -5,11 +5,11 @@ practical bits — how to set up, run tests, and propose changes.
 
 ## Setup
 
-Djogi targets **Postgres 18 and later, exclusively** (see
+Djogi targets **Postgres 19 and later, exclusively** (see
 `docs/spec/decisions.md` for the rationale). You will need:
 
-- Rust 1.85 or later (edition 2024)
-- A local Postgres 18+ instance, with the `postgis` extension
+- Rust 1.95 or later (edition 2024)
+- A local Postgres 19+ instance, with the `postgis` extension
   installed if you intend to run spatial tests
 - `cargo` and the standard toolchain
 

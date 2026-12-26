@@ -43,7 +43,7 @@
 //! `u8::is_ascii_alphabetic` / `u8::is_ascii_alphanumeric` + sorted
 //! const-slice `binary_search` for the reserved-keyword lookup.
 //! # Keyword list scope
-//! Two Postgres 18 keyword categories cannot name a column unquoted, so
+//! Two Postgres keyword categories (as of Postgres 19) cannot name a column unquoted, so
 //! both are rejected:
 //! - **fully reserved** keywords (catcode `R` in `pg_get_keywords()`),
 //!   such as `select` or `order`;
@@ -86,11 +86,11 @@ fn starts_with_reserved_djogi_prefix(bytes: &[u8]) -> bool {
     true
 }
 
-/// Postgres 18 fully-reserved keywords (catcode `R`). Lowercase,
+/// Postgres 19 fully-reserved keywords (catcode `R`). Lowercase,
 /// sorted — `binary_search` depends on both. Mirrors the list in
 /// `djogi/src/ident.rs::RESERVED_KEYWORDS`; keep the two in sync.
 /// Authoritative source: Appendix C (SQL Key Words) of the Postgres
-/// 18 manual — entries where the "PostgreSQL" column reads
+/// 19 manual — entries where the "PostgreSQL" column reads
 /// "reserved".
 const RESERVED_KEYWORDS: &[&str] = &[
     "all",
@@ -173,13 +173,13 @@ const RESERVED_KEYWORDS: &[&str] = &[
     "with",
 ];
 
-/// Postgres 18 keywords that are reserved except as a function or type
+/// Postgres 19 keywords that are reserved except as a function or type
 /// name (catcode `T`). They cannot name a column unquoted, so `#[model]`
 /// rejects them alongside [`RESERVED_KEYWORDS`] as field and table names.
 /// Used at expansion only: the runtime identifier validators in `djogi`
 /// reject fully reserved keywords only, because the names they check can
 /// render as output labels, where PostgreSQL accepts every keyword.
-/// Lowercase, sorted. Authoritative source: Appendix C (SQL Key Words) of the Postgres 18
+/// Lowercase, sorted. Authoritative source: Appendix C (SQL Key Words) of the Postgres 19
 /// manual — entries where the "PostgreSQL" column reads "reserved (can be
 /// function or type)".
 const TYPE_FUNC_NAME_KEYWORDS: &[&str] = &[
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn accepts_non_reserved_lookalike() {
-        // "column" is reserved in PG18; "columns" (plural) is not.
+        // "column" is reserved in PostgreSQL; "columns" (plural) is not.
         // "type" and "data" are NOT fully-reserved — they appear in
         // many other dialects but PG lists them as "non-reserved".
         assert!(classify("columns").is_ok());

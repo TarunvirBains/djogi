@@ -13,7 +13,7 @@ use super::window::WindowSpec;
 /// One-shot comparison against an annotated window-function alias, lowered
 /// to an outer-`WHERE` predicate over a derived table by
 /// [`AnnotatedQuerySet::qualify`](crate::query::AnnotatedQuerySet::qualify).
-/// PostgreSQL 18 has no `QUALIFY` clause, so a window-output filter has to
+/// PostgreSQL has no `QUALIFY` clause, so a window-output filter has to
 /// be applied in an outer scope where the alias is in scope as a column
 /// reference. `QualifyCondition` captures that filter without ever
 /// emitting the literal `QUALIFY` token.
@@ -225,7 +225,7 @@ macro_rules! define_window_rank_fn {
             "The function is window-only: Djogi always emits `OVER (...)`; it never ",
             "lowers to a bare function call.\n\n",
             "# Why\n\n",
-            "PostgreSQL 18 does not support a `QUALIFY` clause, so filters over ",
+            "PostgreSQL does not support a `QUALIFY` clause, so filters over ",
             "window outputs are lowered by [`AnnotatedQuerySet::qualify`](crate::query::AnnotatedQuerySet::qualify) ",
             "to an outer `WHERE` over a derived table. The alias supplied with ",
             "[`alias`](Self::alias) becomes the column name that outer filter can reference.\n\n",
@@ -360,7 +360,7 @@ macro_rules! define_window_rank_fn {
             /// select and becomes the column referenced by
             /// [`AnnotatedQuerySet::qualify`](crate::query::AnnotatedQuerySet::qualify).
             /// # Why
-            /// PostgreSQL 18 has no `QUALIFY` clause, so Djogi lowers
+            /// PostgreSQL has no `QUALIFY` clause, so Djogi lowers
             /// `.qualify(...)` into `SELECT * FROM (<annotated select>) AS
             /// __djogi_q WHERE <alias predicate>`. A stable alias is required
             /// for that outer predicate and for row decoding.

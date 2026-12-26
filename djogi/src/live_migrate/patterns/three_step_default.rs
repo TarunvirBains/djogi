@@ -5,7 +5,7 @@
 //! [`crate::migrate::pg_volatility::classify_default_expression`];
 //! `Volatility::Volatile` (or unknown identifiers, which default
 //! conservatively) routes here. Stable / immutable defaults stay
-//! `OnlineSafe` via the Pg18 catalog-only fast path and never reach
+//! `OnlineSafe` via the catalog-only fast path and never reach
 //! this pattern.
 //! # Operation shape
 //! Accepts [`AddColumn`](SchemaOperation::AddColumn) whose

@@ -594,7 +594,7 @@ async fn delete_removes_row(mut ctx: DjogiContext) {
 Run the tests:
 
 ```bash
-# Requires DATABASE_URL pointing to a Postgres 18 instance the harness
+# Requires DATABASE_URL pointing to a Postgres 19 instance the harness
 # can create throwaway databases against.
 cargo test --test articles -- --test-threads=1
 ```

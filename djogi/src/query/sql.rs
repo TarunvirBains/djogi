@@ -1864,7 +1864,7 @@ where
 
 /// Build the annotated SELECT, optionally wrapping in a derived table so
 /// an outer `WHERE` can filter on a window-function alias.
-/// PostgreSQL 18 has no `QUALIFY` clause, so a window-output filter has
+/// PostgreSQL has no `QUALIFY` clause, so a window-output filter has
 /// to live in an outer scope where the alias is in scope as a column
 /// reference. When `qualify` is `Some`, this emits:
 /// `SELECT * FROM (<inner annotated select>) AS __djogi_q WHERE

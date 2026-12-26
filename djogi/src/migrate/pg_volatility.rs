@@ -1,25 +1,25 @@
-//! Postgres 18 built-in default-expression volatility lookup.
+//! Curated volatility lookup for built-in default expressions.
 //! The online-safety classifier walks `DEFAULT` expressions on
 //! [`crate::migrate::SchemaOperation::AddColumn`] / `AlterColumn`
-//! operations and asks "would Pg18 catalog-fast-path this default,
+//! operations and asks "would PostgreSQL catalog-fast-path this default,
 //! or does it require a 3-step ExpandContract pattern?". The answer
 //! follows Postgres' own `provolatile` category for the function
 //! reference inside the expression — `IMMUTABLE` and `STABLE`
 //! expressions catalog-fast-path; `VOLATILE` ones force a backfill
-//! per Pg18 release notes (catalog-only fast-path is gated on the
+//! per the `ALTER TABLE` documentation (catalog-only fast-path is gated on the
 //! default being non-volatile).
 //! # Why a static table
 //! The classifier is required to be **pure** — given the same two
-//! descriptor states it must always produce the same classification
-//! (per §7 plan and `feedback_completionist_lens.md`). Reading
-//! `pg_proc.provolatile` from a live database would push host
+//! descriptor states it must always produce the same classification.
+//! Reading `pg_proc.provolatile` from a live database would push host
 //! variability into compose-time output: the same migration source
-//! could classify differently depending on which Pg version, which
+//! could classify differently depending on which PostgreSQL version, which
 //! extensions, or which contrib functions happen to be installed on
 //! the operator's machine. That is the kind of latent inconsistency
 //! that makes `git diff schema_snapshot.json` reviews unreliable.
-//! Instead, this module ships a Djogi-owned static slice of every
-//! Pg18 built-in identifier the classifier needs to recognise.
+//! Instead, this module holds a small, curated, static slice of the
+//! built-in identifiers the classifier recognises; anything else takes
+//! the conservative fallback below.
 //! Lookup is a simple `binary_search` against the sorted slice. The
 //! representation is deliberate: a sorted const slice is host-stable
 //! (no per-machine variation), zero-allocation (no `HashMap`
@@ -27,7 +27,7 @@
 //! unit test so additions cannot silently break the binary search.
 //! # Conservative fallback
 //! Identifiers absent from the table — user-defined functions,
-//! extension-shipped helpers Djogi cannot enumerate — classify as
+//! extension functions Djogi cannot enumerate — classify as
 //! [`Volatility::Volatile`]. That is the safe direction: an unknown
 //! identifier routed through the 3-step ExpandContract path is
 //! slower than necessary; the inverse mistake (assuming `IMMUTABLE`
@@ -37,10 +37,9 @@
 //! producing the wrong runtime behaviour.
 //! Adopters with a known-safe UDF override per-field via
 //! `#[field(default_volatility = "stable" | "immutable" | "volatile")]`
-//! (parsed by see
-//! [`crate::descriptor::DefaultVolatility`]).
-//! # §7 routing
-//! - `IMMUTABLE` / `STABLE` defaults: `OnlineSafe` (Pg18 catalog-only
+//! (see [`crate::descriptor::DefaultVolatility`]).
+//! # Routing
+//! - `IMMUTABLE` / `STABLE` defaults: `OnlineSafe` (catalog-only
 //!   fast-path).
 //! - `VOLATILE` defaults: `ExpandContract` (3-step pattern — add
 //!   nullable column with no default → SET DEFAULT → chunked
@@ -48,7 +47,7 @@
 //!   See `docs/spec/live-migrations.md` for the full routing matrix.
 
 /// Postgres `provolatile` category lifted into Rust.
-/// Mirrors the Pg18 `pg_proc.provolatile` axis; the variant order
+/// Mirrors the `pg_proc.provolatile` axis; the variant order
 /// matches Postgres' own ordering of "least to most variable".
 /// `#[non_exhaustive]` so future Postgres categories (or refinements
 /// like a `Leakproof` axis) can land without breaking downstream
@@ -66,8 +65,8 @@ pub enum Volatility {
     Volatile,
 }
 
-/// Sorted slice of `(identifier, volatility)` pairs for every Pg18
-/// built-in the classifier needs to recognise.
+/// Sorted slice of `(identifier, volatility)` pairs for the
+/// built-ins the classifier recognises.
 /// **Sort invariant.** Entries are sorted lexicographically by
 /// identifier. `binary_search_by_key` depends on this — a unit test
 /// asserts the invariant and any future addition must preserve it.
@@ -159,7 +158,7 @@ pub fn classify_default_expression(expr: &str) -> Volatility {
 /// time and the volatility of any sub-call dominates. Returning `true`
 /// for those would route a volatile compound default through the
 /// Immutable fast-path, silently skipping the 3-step ExpandContract
-/// pattern Pg18 requires.
+/// pattern a volatile default requires.
 /// Plain-English shape rules, implemented with byte-level checks only:
 /// - **String literal.** Trimmed expression starts AND ends with a
 ///   single quote `'`, OR is `E'...'` / `e'...'` (escape-string

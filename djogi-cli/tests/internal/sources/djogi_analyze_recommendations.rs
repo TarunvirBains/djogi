@@ -102,7 +102,7 @@ fn splice_db_into_url(url: &str, new_db: &str) -> String {
 /// Poll `pg_stat_user_tables.n_dead_tup` for `table` until it
 /// reports `> 0`, retrying with a short sleep between checks.
 ///
-/// Postgres 18's cumulative stats system writes per-relation
+/// Postgres's cumulative stats system writes per-relation
 /// counters (`n_dead_tup`, `n_tup_del`, etc.) to shared memory on
 /// the backend that ran the DDL/DML, but those writes become
 /// visible to other backends only after the writing backend's
@@ -364,9 +364,8 @@ async fn analyze_high_dead_tuple_ratio_returns_vacuum_needed(mut ctx: djogi::Djo
     // (`n_dead_tup`, `n_tup_del`) are written to shared memory by
     // the backend that ran the DELETE — but those writes are
     // visible to OTHER backends only after the writing backend
-    // commits and the stats are flushed. PG18 makes that flush
-    // immediate-on-commit, but a fresh subprocess that connects
-    // microseconds later can still race the visibility window.
+    // commits and the stats are flushed, so a fresh subprocess that
+    // connects microseconds later can race the visibility window.
     //
     // Below we poll a fresh pool connection until `n_dead_tup > 0`
     // is observable, which proves the analyze subprocess will see

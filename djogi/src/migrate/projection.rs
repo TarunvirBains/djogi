@@ -1397,7 +1397,7 @@ fn field_type_check(
         // that `rust_decimal::Decimal` cannot represent at all. The
         // `pg_catalog.scale()` function returns NULL for every
         // non-finite NUMERIC (NaN since PG 12, ±Infinity since
-        // PG 14, both covered by Djogi's PG 18+ baseline), and
+        // PG 14, both covered by Djogi's PG 19+ baseline), and
         // `IS NOT NULL` collapses that to a concrete FALSE so the
         // CHECK fails on those inputs rather than NULL-propagating
         // to PASS. Without this guard the later `scale <= 28` and
@@ -1593,7 +1593,7 @@ fn timestamp_range_expr(column_expr: &str) -> String {
 /// PostgreSQL NUMERIC special values `NaN`, `Infinity`, and
 /// `-Infinity` — `pg_catalog.scale()` is defined to return NULL for
 /// non-finite NUMERICs (NaN since PG 12, ±Infinity since PG 14, both
-/// covered by Djogi's PG 18+ baseline), and `IS NOT NULL` collapses
+/// covered by Djogi's PG 19+ baseline), and `IS NOT NULL` collapses
 /// that to a concrete FALSE so the CHECK fails on those inputs rather
 /// than NULL-propagating to PASS. Regular finite NUMERICs continue
 /// through the existing scale / coefficient bounds.

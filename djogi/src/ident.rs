@@ -18,7 +18,7 @@
 //!    (Implementation is pure `u8::is_ascii_alphabetic` /
 //!    `u8::is_ascii_alphanumeric` — no regex engine, no dependency.)
 //! 4. Not a reserved Postgres keyword (case-insensitive; catcode `R`
-//!    in `pg_get_keywords()` as of Postgres 18).
+//!    in `pg_get_keywords()` as of Postgres 19).
 //!    Callers that emit literals from `#[derive(Model)]` are the intended
 //!    audience; the panic messages read as framework bugs or bypass attempts.
 
@@ -76,7 +76,7 @@ pub(crate) const fn starts_with_reserved_djogi_prefix(bytes: &[u8]) -> bool {
 }
 
 /// Postgres fully-reserved keywords (catcode `R` in `pg_get_keywords()`
-/// as of Postgres 18). These cannot be used as identifiers unless
+/// as of Postgres 19). These cannot be used as identifiers unless
 /// quoted, so emitting them unquoted into `SELECT`, `FROM`, or
 /// `LEFT JOIN` produces a parse error — turning a hostile downstream
 /// call into a broken-SQL vector. Entries are lowercase and sorted for

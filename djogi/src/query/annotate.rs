@@ -1154,7 +1154,7 @@ pub struct AnnotatedQuerySet<T: Model, A: IntoAggregateTuple> {
 
 impl<T: Model, A: IntoAggregateTuple> AnnotatedQuerySet<T, A> {
     /// Filter rows by an annotated window-function output.
-    /// PostgreSQL 18 has no `QUALIFY` clause, so the predicate lowers to
+    /// PostgreSQL has no `QUALIFY` clause, so the predicate lowers to
     /// an outer `WHERE` over a derived table that wraps this annotated
     /// select. Reading the SQL: `SELECT * FROM (<inner annotated select>)
     /// AS __djogi_q WHERE <alias> <op> $N`.
@@ -2274,7 +2274,7 @@ mod tests {
     // - The correct derived-table shape (`SELECT * FROM (...) AS __djogi_q WHERE …`).
     // - The correct operator (`<`, `<=`, `>=`, `>`, `=`).
     // - A single bind slot allocated (the f64 threshold).
-    // - No `QUALIFY` token in the emitted SQL (Postgres 18 has no QUALIFY clause).
+    // - No `QUALIFY` token in the emitted SQL (PostgreSQL has no QUALIFY clause).
     // The tests do NOT execute against a live database — they assert on the SQL
     // text emitted by `build_annotated_select_for_fetch`. Live-DB coverage is
     // provided by the existing window bench tests once the framework types are
@@ -2311,7 +2311,7 @@ mod tests {
             sql.contains(") AS __djogi_q WHERE amount_pct < $"),
             "outer WHERE predicate missing or malformed, got: {sql}"
         );
-        // No literal QUALIFY token — Postgres 18 does not support it.
+        // No literal QUALIFY token — PostgreSQL does not support it.
         assert!(
             !sql.contains("QUALIFY"),
             "QUALIFY token must not appear, got: {sql}"

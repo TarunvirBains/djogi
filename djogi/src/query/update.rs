@@ -595,9 +595,9 @@ impl<T: Model> UpdateStmt<T> {
     /// fields (the model's generated `Debug` prints them as `<redacted>`);
     /// the values themselves are application data — persist or export them
     /// deliberately.
-    /// # PostgreSQL 18 only
-    /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
-    /// provided for older PostgreSQL versions.
+    /// # Requires PostgreSQL 18 or later
+    /// Djogi's floor (PostgreSQL 19) always provides it. No fallback or
+    /// polyfill is provided for older PostgreSQL versions.
     /// # Hooks, outbox, and cache invalidation
     /// Lifecycle hooks are **not** run for this bulk path:
     /// `before_save`/`after_save` do not fire per row.
@@ -804,9 +804,9 @@ impl<T: Model> QuerySet<T> {
     /// together or not at all. On a proxy whose table's storage owner
     /// publishes events it fails with [`DjogiError::ProxyEventWrite`]
     /// before any SQL.
-    /// # PostgreSQL 18 only
-    /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
-    /// provided for older PostgreSQL versions.
+    /// # Requires PostgreSQL 18 or later
+    /// Djogi's floor (PostgreSQL 19) always provides it. No fallback or
+    /// polyfill is provided for older PostgreSQL versions.
     pub fn delete_returning<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,

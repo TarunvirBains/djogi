@@ -989,7 +989,7 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
             (None, Some(spec)) => {
                 let up = format!(
                     "-- OfflineOnly: adding a stored generated expression to existing column\n\
-                     -- `{table}.{column}` has no online ALTER form in Postgres 18. Hand-edit\n\
+                     -- `{table}.{column}` has no online ALTER form in Postgres. Hand-edit\n\
                      -- the migration to `DROP COLUMN {column}` + `ADD COLUMN {column} \
                      <type> GENERATED ALWAYS AS ({expr}) STORED`.\n\
                      -- See `docs/spec/decisions.md` and the `generated_column_refusal`\n\
@@ -2507,7 +2507,7 @@ fn write_index_target(out: &mut String, target: &IndexTargetSchema) {
 /// This is the safe renderer for `UniqueConstraint` kind; `write_index_target`
 /// is used for `NonUnique` and `UniqueIndex` kinds where the full element syntax
 /// is valid.
-/// Reference: <https://www.postgresql.org/docs/18/sql-createtable.html>
+/// Reference: <https://www.postgresql.org/docs/19/sql-createtable.html>
 /// (`UNIQUE [ NULLS [NOT] DISTINCT ] (column_name [, ...]) …`)
 fn write_constraint_column_list(out: &mut String, target: &IndexTargetSchema) {
     match target {
@@ -5192,7 +5192,7 @@ mod tests {
         // emitter must lower this to a single
         // `ALTER COLUMN c SET EXPRESSION AS (<new_expr>)` statement
         // the Postgres 17+ in-place form djogi targets exclusively
-        // (PG 18+ per `docs/spec/decisions.md`). The destructive
+        // (PG 19+ per `docs/spec/decisions.md`). The destructive
         // `DROP COLUMN + ADD COLUMN` shape must NOT appear.
         let sql = emit_alter_column(
             "users",
@@ -5281,7 +5281,7 @@ mod tests {
     fn alter_column_add_generated_keeps_offline_placeholder() {
         // (None, Some) — adding a generation expression to an
         // existing regular column has no online ALTER form even on
-        // PG 18+. The emitter keeps a SQL-comment placeholder that
+        // PG 19. The emitter keeps a SQL-comment placeholder that
         // documents the required DROP COLUMN + ADD COLUMN sequence;
         // the classifier routes the operation to OfflineOnly so the
         // live-migration runner refuses the path entirely.

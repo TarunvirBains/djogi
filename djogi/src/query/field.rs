@@ -6436,9 +6436,10 @@ impl<M: crate::model::Model> FieldRef<M, crate::geo::LineString> {
     /// # Postgres NULL behaviour
     /// Empty groups produce SQL NULL — wrap `Out = Option<MultiLineString>`
     /// at the call site if your dataset has known empty groups.
-    /// # PostGIS version
-    /// `ST_LineAgg` is PostgreSQL 17+ / PostGIS 3.5+. Djogi targets
-    /// PG 18 + PostGIS 3.5 so the canonical keyword is the safe choice.
+    /// # Availability
+    /// Stock PostGIS (checked with 3.6 and 3.7) declares no aggregate named
+    /// `ST_LineAgg`, so this method works only on a database that provides
+    /// one. Unit tests pin the emitted SQL; no live test runs it.
     #[must_use = "aggregates are lazy — dropping one silently omits the column"]
     pub fn line_agg(self) -> crate::expr::AggregateExpr<crate::geo::MultiLineString> {
         crate::expr::AggregateExpr::unary_agg(

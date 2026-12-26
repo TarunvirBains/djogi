@@ -14,7 +14,7 @@
 //! lets the `BEGIN ATOMIC` head through.
 
 #[djogi::deliberately_bypass_convention_with_raw_sql]
-// JUSTIFICATION (PIN): exercises PG18 rejection of bare top-level BEGIN ATOMIC
+// JUSTIFICATION (PIN): exercises PostgreSQL rejection of bare top-level BEGIN ATOMIC
 #[djogi::djogi_test]
 async fn raw_ddl_bare_top_level_begin_atomic_rejected_by_postgres(mut ctx: djogi::DjogiContext) {
     // Drive the malformed, unterminated atomic block through the

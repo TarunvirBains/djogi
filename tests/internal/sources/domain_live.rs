@@ -1,5 +1,5 @@
 // Live integration tests for
-// `#[field(domain = "<name>")]` against a real Postgres 18.
+// `#[field(domain = "<name>")]` against a real Postgres server.
 //
 // # What this file pins
 //

@@ -373,9 +373,9 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
     /// and `#[model(serialize)]` skips them; what the application does
     /// with the decrypted values themselves is its own responsibility.
-    /// # PostgreSQL 18 only
-    /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
-    /// provided for older PostgreSQL versions.
+    /// # Requires PostgreSQL 18 or later
+    /// Djogi's floor (PostgreSQL 19) always provides it. No fallback or
+    /// polyfill is provided for older PostgreSQL versions.
     fn update_returning_pair(
         self,
         ctx: &mut DjogiContext,
@@ -419,9 +419,9 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// [`Model`'s formatting contract](Model#formatting-and-serialization)),
     /// and `#[model(serialize)]` skips them; what the application does
     /// with the decrypted values themselves is its own responsibility.
-    /// # PostgreSQL 18 only
-    /// Djogi has a hard PostgreSQL 18 floor. No fallback or polyfill is
-    /// provided for older PostgreSQL versions.
+    /// # Requires PostgreSQL 18 or later
+    /// Djogi's floor (PostgreSQL 19) always provides it. No fallback or
+    /// polyfill is provided for older PostgreSQL versions.
     fn delete_returning(
         self,
         ctx: &mut DjogiContext,

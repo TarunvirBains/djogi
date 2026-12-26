@@ -2923,7 +2923,7 @@ async fn flip_three_level_cascade_via_diff_bucket_maps(mut ctx: djogi::DjogiCont
 //      `PkTypeFlipMultiGroup` covering both parents + the join
 //      table.
 //   3. Lower the delta via `plan_delta` and apply against a real
-//      Postgres 18 instance.
+//      Postgres instance.
 //   4. Assert: row counts preserved, `pg_type` shows the new PK
 //      DEFAULT (`heerid_next_desc()`), join-table FK columns survive
 //      the rename, both FK constraints exist on the join table
@@ -3239,7 +3239,7 @@ async fn flip_option_a_multi_parent_via_diff_bucket_maps_end_to_end(mut ctx: djo
 // Drive `diff_bucket_maps` so the differ promotes the per-table
 // `PkTypeFlip` into a `PkTypeFlipGroup` carrying
 // `partitioned_parent = Some(...)`. Lower the delta via
-// `plan_delta` and apply against a real Postgres 18 instance
+// `plan_delta` and apply against a real Postgres instance
 // with all 3 leaves present.
 //
 // **Assertions.** The differ produces exactly one

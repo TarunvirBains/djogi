@@ -5,7 +5,7 @@
 //! constraint to table > validation threshold" rows of the v3 plan
 //! §7 classification table. Exclusion constraints route to
 //! [`OnlineSafetyClassification::OfflineOnly`](crate::migrate::OnlineSafetyClassification::OfflineOnly)
-//! per §7 — Postgres 18 does not accept `NOT VALID` for `EXCLUDE`,
+//! because PostgreSQL does not accept `NOT VALID` for `EXCLUDE`,
 //! so two-phase staging is structurally impossible.
 //! # Operation shape
 //! Accepts [`AddForeignKey`](SchemaOperation::AddForeignKey) — the

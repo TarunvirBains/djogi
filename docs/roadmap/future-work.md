@@ -116,9 +116,9 @@ Test infrastructure normalization is Phase 8.5 scope, tracked in `djogi#149`. It
 
 Items that don't yet have a phase home and don't need one immediately. Captured so they aren't lost.
 
-### 4.1 Postgres version floor — DECIDED 2026-04-20: Postgres 18
+### 4.1 Postgres version floor — DECIDED 2026-12-19: Postgres 19 (replaces Postgres 18, decided 2026-04-20)
 
-Floor locked at Postgres 18. No support for older versions. Rationale (user-stated): Djogi is pre-publish and unapologetic about adoption shape; teams migrating an existing app to Djogi have substantial app-side work regardless, so bundling a Postgres upgrade is a small marginal cost. The framework may freely use any Postgres 18+ feature without version-gating fallbacks. Decision captured in `docs/spec/decisions.md` (Postgres version floor row).
+Floor locked at Postgres 19. No support for older versions. Rationale (user-stated): Djogi is pre-publish and unapologetic about adoption shape; teams migrating an existing app to Djogi have substantial app-side work regardless, so bundling a Postgres upgrade is a small marginal cost. The framework may freely use any Postgres 19+ feature without version-gating fallbacks. Decision captured in `docs/spec/decisions.md` (Postgres version floor row).
 
 ### 4.2 Multi-tenancy beyond `TenantScoped<T>`
 

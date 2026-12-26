@@ -650,7 +650,7 @@ in tests installs the extension as well. Pure-range exclusions
 the install.
 
 **Live-migration classification.** Adding an EXCLUDE to a populated
-table classifies as `OfflineOnly` — Postgres 18 has no `NOT VALID` for
+table classifies as `OfflineOnly` — PostgreSQL has no `NOT VALID` for
 EXCLUDE constraints, so two-phase online staging is structurally
 impossible. The empty-table case (CREATE TABLE inline, or an existing
 table with zero rows) flows through the regular `OnlineSafe` path.
@@ -674,7 +674,7 @@ The following Postgres DDL metadata features have typed `#[model]` or
 | Storage parameters (`fillfactor`, `autovacuum_*`, …) | `#[model(storage_params = "key=val, ...")]` | `ALTER TABLE <t> SET (key=val, ...)`; removed keys are reset on change | [#218](https://github.com/TarunvirBains/djogi/issues/218) |
 | `CREATE TABLE … TABLESPACE <name>` | `#[model(tablespace = "...")]` | `ALTER TABLE <t> SET TABLESPACE <name>`; clearing uses `pg_default` | [#219](https://github.com/TarunvirBains/djogi/issues/219) |
 | `ALTER COLUMN … TYPE … USING <expr>` | `#[field(type_change_using = "...")]` | one-time directive; inlined into `ALTER COLUMN <c> TYPE <new> USING (<expr>);` and otherwise dormant | [#220](https://github.com/TarunvirBains/djogi/issues/220) |
-| Generated column expression changes | differ-automatic | in-place `ALTER COLUMN <c> SET EXPRESSION AS (<new_expr>);` (PG 17+; djogi targets PG 18+) | [#221](https://github.com/TarunvirBains/djogi/issues/221) |
+| Generated column expression changes | differ-automatic | in-place `ALTER COLUMN <c> SET EXPRESSION AS (<new_expr>);` (PG 17+; djogi targets PG 19+) | [#221](https://github.com/TarunvirBains/djogi/issues/221) |
 
 Tracked under the [#172](https://github.com/TarunvirBains/djogi/issues/172) umbrella.
 
@@ -807,7 +807,7 @@ ALTER TABLE "users" ALTER COLUMN "email_lower" SET EXPRESSION AS (LOWER(email));
 
 The migration rewrites every row under `AccessExclusiveLock`, so the
 classifier routes the operation to `OfflineOnly`. djogi targets
-Postgres 18+ exclusively, so the PG 17+ `SET EXPRESSION AS` form is
+Postgres 19+ exclusively, so the PG 17+ `SET EXPRESSION AS` form is
 always available — there is no PG < 15 column-recreate fallback path.
 
 **Adding generation to an existing column** (`#[field(generated)]`

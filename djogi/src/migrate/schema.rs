@@ -685,7 +685,7 @@ pub struct ExclusionElementSchema {
 /// Table-level `EXCLUDE` constraint declaration. Mirrors
 /// [`crate::descriptor::ExclusionConstraintSpec`] in owned form.
 /// Adding an `EXCLUDE` constraint to a populated table classifies as
-/// [`OnlineSafetyClassification::OfflineOnly`] — Postgres 18 has no
+/// [`OnlineSafetyClassification::OfflineOnly`] — PostgreSQL has no
 /// `NOT VALID` for `EXCLUDE`, so two-phase staging is structurally
 /// impossible. The empty-table case (CREATE TABLE inline, or an
 /// existing table with zero rows) flows through the regular
@@ -1085,9 +1085,9 @@ pub enum OnlineSafetyClassification {
     /// fast-path window, no data loss, no replication-lag hazard.
     /// The runner applies it directly with no operator gate.
     OnlineSafe,
-    /// Completes inside the Pg18 fast-path lock window but destroys
+    /// Completes inside a short catalog-only lock window but destroys
     /// data or invalidates dependents (DROP COLUMN, DROP INDEX of a
-    /// referenced index, etc.). gates application behind
+    /// referenced index, etc.). The runner gates application behind
     /// `--allow-destructive`; no live plan is generated.
     FastLockDestructiveGuarded,
     /// Cannot complete safely in a single segment

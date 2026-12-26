@@ -389,7 +389,7 @@ fn queryset_with_spatial_filter_and_ordering_composes_without_panic() {
 // : Live PostGIS CRUD and query semantics
 // ---------------------------------------------------------------------------
 //
-// These tests require a live PostgreSQL 18 instance with the PostGIS 3.x
+// These tests require a live PostgreSQL instance with the PostGIS 3.x
 // extension installable by the test role. The harness provisions PostGIS
 // and `sync_models` materialises the `places` table from the typed model
 // descriptor.

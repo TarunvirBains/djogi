@@ -1,5 +1,5 @@
 // Live integration tests for `EXCLUDE` constraints
-// and stored-generated columns under a real Postgres 18.
+// and stored-generated columns under a real Postgres server.
 //
 // Three tests cover the constraints surface:
 //

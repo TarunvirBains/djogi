@@ -1,5 +1,5 @@
 // Smoke benchmarks for tree-recursive
-// query surface against a real Postgres 18.
+// query surface against a real Postgres server.
 //
 // These are *not* perf guarantees. They are smoke bounds + grep-able
 // runtime numbers that back the scalability claim ("the framework

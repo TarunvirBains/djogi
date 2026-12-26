@@ -732,9 +732,9 @@ fn try_expand(
                     visage_map: #projection_map_tokens,
                     protected: #protected_tokens,
                     default_volatility_override: #default_volatility_tokens,
-                    // PR 7 — stored generated column metadata.
+                    // Stored generated column metadata.
                     // Lowered from `#[field(generated = "<expr>")]`;
-                    // `stored: true` is implicit (Pg18 supports only
+                    // `stored: true` is implicit (Djogi emits only
                     // STORED). `None` for non-generated columns.
                     generated: #generated_tokens,
                     // Composition-derive provenance.

@@ -353,8 +353,8 @@ pub struct ModelAttrs {
     /// to `COMMENT ON TABLE <t> IS '<text>'` immediately after the
     /// `CREATE TABLE` statement. The composer doubles single quotes
     /// inside the value at SQL-emission time (per the standard Postgres
-    /// lexer rule under `standard_conforming_strings = on`, the PG 18
-    /// default that djogi requires), so adopters can write apostrophes
+    /// lexer rule under `standard_conforming_strings = on`, which
+    /// PostgreSQL 19 always applies), so adopters can write apostrophes
     /// verbatim.
     /// Validated as non-empty / non-whitespace-only at parse time in
     /// `ModelAttrs::parse`; the descriptor stores the adopter's
@@ -1988,8 +1988,8 @@ pub struct FieldAttrs {
     /// migration composer to `COMMENT ON COLUMN <t>.<c> IS '<text>'`.
     /// The composer doubles single quotes inside the value at
     /// SQL-emission time (per the standard Postgres lexer rule under
-    /// `standard_conforming_strings = on`, the PG 18 default that
-    /// djogi requires), so adopters can write apostrophes verbatim.
+    /// `standard_conforming_strings = on`, which PostgreSQL 19 always
+    /// applies), so adopters can write apostrophes verbatim.
     /// Set via darling. `FieldAttrs::parse` post-validates non-empty
     /// (whitespace-only also rejected) so the descriptor never carries
     /// a meaningless comment that would lower to `COMMENT ON COLUMN

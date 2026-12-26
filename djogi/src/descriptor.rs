@@ -679,9 +679,9 @@ pub struct ExclusionElement {
 /// overlapping time ranges (`tstzrange WITH &&`) or to enforce
 /// uniqueness with non-equality operators. They are GiST-based by
 /// default; B-tree exclusion constraints use `=` operators.
-/// # PR 7 — classification
+/// # Classification
 /// Adding an `EXCLUDE` constraint to a **populated** table classifies
-/// as `OfflineOnly`: Postgres 18 does not accept `NOT VALID` for
+/// as `OfflineOnly`: PostgreSQL does not accept `NOT VALID` for
 /// `EXCLUDE` constraints, so the live-migration two-phase staging
 /// pattern that works for `CHECK` / `NOT NULL` / FK is impossible
 /// here. The empty-table case (CREATE TABLE, or an existing table
@@ -2232,8 +2232,7 @@ pub struct FieldDescriptor {
     pub default_volatility_override: Option<DefaultVolatility>,
 
     /// `#[field(generated = "<expr>", stored = true)]` stored generated
-    /// column metadata. PR 7 — Postgres 18 stored generated
-    /// columns. `None` for every regular column.
+    /// column metadata. `None` for every regular column.
     /// When `Some`, the column emits as
     /// `<name> <type> GENERATED ALWAYS AS (<expression>) STORED` and
     /// the live-migration classifier routes add / change on populated
@@ -2333,8 +2332,8 @@ pub struct FieldDescriptor {
     /// composer owns single-quote escaping at SQL-emission time (per
     /// the standard Postgres lexer rule that a doubled apostrophe
     /// `''` inside a `'…'` literal collapses to one apostrophe under
-    /// `standard_conforming_strings = on`, which is the PG 18 default
-    /// and is required by djogi). The descriptor carries the original
+    /// `standard_conforming_strings = on`, which PostgreSQL 19 always
+    /// applies). The descriptor carries the original
     /// text so adopters round-tripping comments through `pg_dump` /
     /// `pg_description` see exactly what they wrote.
     /// Djogi#217).
@@ -2704,7 +2703,7 @@ impl Default for ProtectedFieldMetadata {
 }
 
 /// `GENERATED ALWAYS AS (<expression>) STORED` column metadata.
-/// PR 7 — Postgres 18 stored generated columns. Used by
+/// Used by
 /// fields whose value is computed from other columns at write time
 /// rather than being supplied by the application. The expression is
 /// stored verbatim and emitted into the column DDL inside

@@ -1,12 +1,12 @@
 // V3  — integration tests for the `#[model(indexes(...))]`
-// grammar against live Postgres 18.
+// grammar against a live Postgres server.
 //
 // # What this file proves
 //
 // - Every `#[model(indexes(...))]` form declared in §5 of the plan produces
 //   a well-formed [`IndexSpec`] in the `ModelDescriptor`.
 // - When the DDL implied by each `IndexSpec` is applied to a real Postgres
-//   18 instance, the resulting `pg_index` / `pg_constraint` rows match the
+//   instance, the resulting `pg_index` / `pg_constraint` rows match the
 //   kind, column order, predicate, include-list, and nulls-distinct flag
 //   that the descriptor claims.
 // - The `unique(..., concurrently = true)` escalation lands as a

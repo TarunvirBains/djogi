@@ -945,7 +945,7 @@ pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>
 /// (the underscores are escaped because `_` is a single-character LIKE
 /// wildcard) and issues `DROP DATABASE … WITH (FORCE)` for each. The
 /// `WITH (FORCE)` clause
-/// (Postgres 13+; required by Djogi's ≥ Postgres 18 target) terminates any
+/// (Postgres 13+; Djogi targets Postgres 19 and later) terminates any
 /// lingering connections before dropping.
 /// **No filesystem scan.** The cleanup is driven entirely from `pg_database`
 /// no directory listing, no regex.

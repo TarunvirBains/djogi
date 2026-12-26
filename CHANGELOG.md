@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The compile error for `#[field(stored = ...)]` no longer attributes the
   `STORED`-only rule to PostgreSQL. PostgreSQL 18 added `VIRTUAL` generated
   columns; Djogi emits only `STORED` ones.
+- The API documentation, guides and specifications state the PostgreSQL 19
+  floor. The documentation of `line_agg()` now says that stock PostGIS declares
+  no `ST_LineAgg` aggregate, so the method works only on a database that
+  provides one (#522).
 
 ### Fixed
 

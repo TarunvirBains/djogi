@@ -32,7 +32,7 @@
 //! - [`exclude_cycle_rows`](CteQuerySet::exclude_cycle_rows) has no further
 //!   effect.
 //! # Postgres floor
-//! `CYCLE` requires Postgres 14+; djogi targets Postgres 18+ exclusively.
+//! `CYCLE` requires Postgres 14+; djogi targets Postgres 19+ exclusively.
 //! # Why RPITIT
 //! Terminal methods return `impl Future + Send` to match the rest of djogi's
 //! public queryset surface.

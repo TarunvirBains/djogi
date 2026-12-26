@@ -944,7 +944,7 @@ pub struct JoinedAnnotatedQuerySet<L: Model, R: Model, A: IntoAggregateTuple> {
 impl<L: Model, R: Model, A: IntoAggregateTuple> JoinedAnnotatedQuerySet<L, R, A> {
     /// Filter rows by an annotated window-function output.
     /// Mirrors [`AnnotatedQuerySet::qualify`](crate::query::AnnotatedQuerySet::qualify):
-    /// PostgreSQL 18 has no `QUALIFY` keyword, so the predicate lowers to an
+    /// PostgreSQL has no `QUALIFY` keyword, so the predicate lowers to an
     /// outer `WHERE` over a derived table that wraps the annotated select.
     /// The closure receives `&A` so calling `.lt(...)` / `.lte(...)` /
     /// etc. on a window function produces a
@@ -1345,7 +1345,7 @@ where
     // SQL row per shared ancestor) collapses to one output row per
     // `(L, R)` pair. The aggregate's `push_column` emits the bare
     // SUM body (no OVER) so the outer GROUP BY drives aggregation
-    // cleanly. Postgres 18 honours functional-dependency rules:
+    // cleanly. PostgreSQL honours functional-dependency rules:
     // every non-aggregate column on the SELECT list is functionally
     // determined by the GROUP BY (`l.id` is L's PK, `r.id` is R's
     // PK, so `l.*` and `r.*` are determined and need not be named
@@ -1996,7 +1996,7 @@ impl<C: ClosureModel> crate::query::annotate::AnnotationSlot for PairClosureKins
         // `build_joined_annotated_inner`'s `requires_closure_pair_join`
         // path) so the aggregate collapses to one row per pair, and
         // every non-aggregate SELECT-list column is functionally
-        // determined by the GROUP BY (Postgres 18 honours the
+        // determined by the GROUP BY (PostgreSQL honours the
         // PK-functional-dependency rule for `l.id` / `r.id` against
         // `l.*` / `r.*`). The aggregate emitted here is the bare SUM
         // body — no OVER clause — so it composes cleanly with the

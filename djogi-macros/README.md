@@ -28,7 +28,7 @@ pub struct Vehicle { ... }
 
 ## Targets
 
-PostgreSQL 18 and later.
+PostgreSQL 19 and later.
 
 ## See Also
 

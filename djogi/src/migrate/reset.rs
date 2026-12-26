@@ -22,7 +22,7 @@
 //! Postgres refuses to drop the database the current session is
 //! connected to. We follow the standard libpq idiom: connect to the
 //! `postgres` maintenance database with the same credentials, issue
-//! `DROP DATABASE … WITH (FORCE)` (Postgres 13+; we target 18+ per
+//! `DROP DATABASE … WITH (FORCE)` (Postgres 13+; we target 19+ per
 //! `docs/spec/decisions.md`), then `CREATE DATABASE …`. The forced
 //! variant terminates other sessions to avoid the classic "another
 //! session is connected" bounce.
