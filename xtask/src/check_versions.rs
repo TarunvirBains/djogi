@@ -7,10 +7,11 @@
 //! `Current release`. Any other full prerelease version also counts, unless it
 //! is attributed to another crate. Other stable versions in prose are ignored.
 //!
-//! A full version must equal the workspace version. A short form such as `0.1`
-//! must be a requirement the workspace release falls within; the prerelease
-//! part of the workspace version is ignored for that comparison. Changelogs are
-//! not read.
+//! A full version must equal the workspace version. While the workspace is on a
+//! release, a short form such as `0.1` is also accepted if that release falls
+//! within it. While it is on a prerelease every short form is a mismatch,
+//! because a requirement without a prerelease part never selects one.
+//! Changelogs are not read.
 
 use std::{path::Path, process::ExitCode};
 
@@ -288,10 +289,12 @@ fn judge(
     // Comparators, lists and non-matching wildcards have no single right answer.
     let comparator = operator.contains(['<', '>']);
     let wildcard = rest.starts_with(".*");
+    let release = current.split(['-', '+']).next().unwrap_or(current);
+    let prerelease = current[release.len()..].starts_with('-');
     let compatible = if full {
         version == current
     } else {
-        suffix.is_empty() && short_form_matches(&parts, operator, current)
+        !prerelease && suffix.is_empty() && short_form_matches(&parts, operator, current)
     };
     if comparator {
         return Some(None);
@@ -302,9 +305,8 @@ fn judge(
     if wildcard {
         return Some(None);
     }
-    let release = current.split(['-', '+']).next().unwrap_or(current);
     Some(Some(if full || release != current {
-        // A short requirement never selects a prerelease, so name it in full.
+        // A short form cannot name a prerelease or build suffix.
         current.to_string()
     } else {
         release
@@ -421,16 +423,43 @@ mod tests {
         for line in [
             r#"djogi = "0.1.0-alpha.24""#,
             r#"djogi-cli = "=0.1.0-alpha.24""#,
-            r#"djogi = "0.1""#,
-            r#"djogi = { version = "^0.1", features = ["spatial"] }"#,
-            r#"djogi = "~0.1""#,
-            r#"djogi = "0.1.*""#,
             "cargo add djogi@0.1.0-alpha.24",
             "cargo install djogi-cli --version 0.1.0-alpha.24",
             "**Current release:** `v0.1.0-alpha.24` (may change before v0.1.0 stable)",
             "[docs](https://docs.rs/djogi/0.1.0-alpha.24/djogi/)",
         ] {
             assert_eq!(found(line), Vec::<String>::new(), "{line}");
+        }
+    }
+
+    #[test]
+    fn short_forms_are_reported_while_the_workspace_is_a_prerelease() {
+        for line in [
+            r#"djogi = "0.1""#,
+            r#"djogi = "0""#,
+            r#"djogi = "~0.1""#,
+            r#"djogi = "=0.1""#,
+            r#"djogi = { version = "^0.1", features = ["spatial"] }"#,
+            "cargo add djogi@0.1",
+            "cargo install djogi-cli --version 0.1",
+        ] {
+            let findings = check_source(line, CURRENT);
+            assert_eq!(findings.len(), 1, "{line}");
+            assert_eq!(findings[0].replacement.as_deref(), Some(CURRENT), "{line}");
+        }
+        assert_eq!(found(r#"djogi = "0.1.*""#), ["0.1"]);
+    }
+
+    #[test]
+    fn compatible_short_forms_are_accepted_for_a_release() {
+        for line in [
+            r#"djogi = "0.1""#,
+            r#"djogi = { version = "^0.1", features = ["spatial"] }"#,
+            r#"djogi = "~0.1""#,
+            r#"djogi = "0.1.*""#,
+            "cargo add djogi@0.1",
+        ] {
+            assert!(check_source(line, "0.1.3").is_empty(), "{line}");
         }
     }
 
@@ -574,6 +603,16 @@ mod tests {
         assert_eq!(
             read("djogi-cli/README.md"),
             "djogi = \"0.2.0\"\ndjogi-cli = \"0.2\"\n"
+        );
+
+        write(
+            "Cargo.toml",
+            "[workspace.package]\nversion = \"0.2.0-rc.1\"\n",
+        );
+        assert_eq!(run_in(&root, true).expect("write").len(), 0);
+        assert_eq!(
+            read("djogi-cli/README.md"),
+            "djogi = \"0.2.0-rc.1\"\ndjogi-cli = \"0.2.0-rc.1\"\n"
         );
         std::fs::remove_dir_all(&root).expect("remove fixture root");
     }
