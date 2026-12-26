@@ -659,20 +659,13 @@ async fn seed_runner_explicit_transaction_failure_surfaces_failed_claim_on_rerun
 // `inventory::iter::<ModelDescriptor>` may carry the framework's
 // own internal fixtures).
 
-// ── Codex round B-1: per-database URL routing ──────────────────────────
+// ── Per-database URL routing ───────────────────────────────────────────
 //
-// `db seed --database crud_log` must execute SQL against `crud_log`,
-// NOT against the application database. The CLI uses
-// `derive_per_database_url` to splice `<name>` into the application
-// URL's path component before connecting; this test exercises the
-// helper end-to-end through the live test harness so the round-trip
-// is more than unit-test plumbing.
-//
-// We can't easily spin up a second DB inside the `#[djogi_test]`
-// harness without giving up its DB-lifecycle control, so the test
-// asserts the pre-fix invariant (the helper is well-defined for the
-// shapes the CLI calls it with) plus the round-trip property: the
-// derived URL targets the supplied database name exactly.
+// `db seed --database <name>` runs its SQL against the database that name
+// selects. For a name with no configured URL of its own the CLI replaces the
+// database in the application URL with `derive_per_database_url`. This test
+// checks the helper against the URL shapes the CLI passes it, including that
+// the derived URL names exactly the database asked for.
 
 #[djogi::djogi_test]
 async fn derive_per_database_url_round_trips_against_test_url(mut ctx: djogi::DjogiContext) {
@@ -817,24 +810,18 @@ async fn u4_reset_captures_historical_order_not_lexical(mut ctx: djogi::DjogiCon
         .await;
 }
 
-// ── Codex umbrella PARTIAL: db seed --database <other_db> live route ─────
+// ── db seed --database <other_db> live route ─────────────────────────────
 
-/// Codex umbrella PARTIAL: prove that `db seed --database <other_db>`
-/// actually runs SQL against `<other_db>`, NOT the application
-/// database. Pre--Round-2 the `--database` flag selected the seed
-/// directory but every seed ran against `database.url` regardless;
-///  Round 2 added `derive_per_database_url` to splice the name into
-/// the URL path. The integration test at lines 266-304 of this file
-/// exercises the helper itself but cannot prove the live SQL route
-/// because the harness owns the DB lifecycle. This test fills the gap:
+/// `run_seeds` given a derived URL runs the seed SQL in that database and not
+/// in the application database. The unit-style test above checks the helper
+/// alone; this one covers the live route:
 ///
-/// 1. Provision a SECOND named database alongside the harness's
-///    per-test database (admin URL is the env var DATABASE_URL).
-/// 2. Run `run_seeds` with the routed URL targeting the second DB.
-/// 3. Connect to BOTH databases and assert the seed table only
-///    exists in the second DB, not in the application DB the
-///    harness gave us.
-/// 4. Tear down the second DB.
+/// 1. Provision a second named database beside the harness's per-test
+///    database (the admin URL is the `DATABASE_URL` environment variable).
+/// 2. Run `run_seeds` with the derived URL targeting the second database.
+/// 3. Connect to both databases and assert the seeded table exists only in the
+///    second one.
+/// 4. Drop the second database.
 #[djogi::djogi_test]
 async fn u_partial_db_seed_routes_to_other_database_live(mut ctx: djogi::DjogiContext) {
     use tokio_postgres::NoTls;

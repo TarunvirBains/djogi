@@ -163,6 +163,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `djogi db seed` runs the seeds in `seeds/main/` in the database your
+  configured URL names. It used to connect to a database called `main`.
+  `--database crud_log` and `--database event_log` now use `crud_log_url` and
+  `event_log_url` when they are set, as migrations do. If you relied on a
+  database actually called `main`, name it in the URL. If the configured URL
+  names no database, PostgreSQL uses the one named after the user, for
+  migrations and seeds alike (#681).
 - `DjogiPool::connect` uses `DJOGI_DATABASE_MAX_CONNECTIONS`, which it silently
   ignored (#685).
 - `live daemon` resumes backfills. Its query for waiting plans failed at every

@@ -415,38 +415,28 @@ pub fn seed_cmd(
 }
 
 /// Async body of [`seed_cmd`]. Returns the desired exit code.
-/// **Per-database routing.** The `--database <name>` flag selects
-/// BOTH the `seeds/<name>/` directory the runner walks AND the
-/// connection URL the SQL fires against. The
-/// CLI derives the per-database URL by splicing `<name>` into
-/// `database.url`'s path component (via
-/// [`djogi::migrate::derive_per_database_url`]) — without that
-/// splice, `db seed --database crud_log` would silently run
-/// crud-log seed SQL against the application database. A malformed
-/// application URL (no path component) is surfaced as a typed
-/// [`SeedError::MalformedApplicationUrl`] rather than a default to
-/// the wrong DB.
+/// `--database <name>` selects both the `seeds/<name>/` directory and the
+/// database the seeds run in, by the same rule as migrations
+/// ([`crate::migrations::resolve_bucket_url`]): `main` is the configured URL
+/// unchanged, a log database uses its own configured URL, and any other name
+/// replaces the database in the configured URL. If the configured URL names no
+/// database, PostgreSQL uses the one named after the user, for migrations and
+/// seeds alike.
 async fn run_seed(
     workspace: &Path,
     config: &DjogiConfig,
     database: &str,
     allow_non_localhost: bool,
 ) -> i32 {
-    // Splice the operator's `--database <name>` into the application
-    // URL. The result is the connection target AND the URL the
-    // localhost gate inside `run_seeds` evaluates against — both
-    // gate and SQL execution stay on the same database.
-    // typed `SeedError::MalformedApplicationUrl` variant rather than
-    // a bare `eprintln!`. The variant was previously dead — the CLI
-    // now constructs it explicitly so the error path is operator-
-    // actionable AND the variant has a real call site.
-    let routed_url = match djogi::migrate::derive_per_database_url(&config.database.url, database) {
+    // The same routing as migrations. The localhost gate below and inside
+    // `run_seeds` judges the URL the SQL runs against.
+    let routed_url = match crate::migrations::resolve_bucket_url(&config.database, database) {
         Some(u) => u,
         None => {
             let err = SeedError::MalformedApplicationUrl {
                 application_url: "<redacted>".into(),
             };
-            eprintln!("djogi db seed: {err} (--database `{database}`)");
+            eprintln!("{err} (--database `{database}`)");
             return 1;
         }
     };
@@ -499,7 +489,7 @@ async fn run_seed(
             2
         }
         Err(other) => {
-            eprintln!("djogi db seed: {other}");
+            eprintln!("{other}");
             1
         }
     }

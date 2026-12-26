@@ -546,7 +546,7 @@ Creating my-project/
   my-project/docker-compose.yml
   my-project/src/main.rs
   my-project/src/apps/mod.rs
-  my-project/seeds/my_project/
+  my-project/seeds/main/
   my-project/.gitignore
   my-project/migrations/  (git submodule initialized)
 
@@ -555,7 +555,7 @@ Project created. Next steps:
   docker compose up -d
   export DATABASE_URL="postgres://djogi:djogi@localhost/my_project"
   djogi db reset --single-node-dev --yes
-  djogi db seed --database my_project
+  djogi db seed
 ```
 
 ### `djogi init`

@@ -514,7 +514,7 @@ djogi db seed [--database <name>] [--allow-non-localhost]
 
 Runs operator-authored SQL seed files in `seeds/<database>/*.sql` alphabetically. The runner pins one session, takes a per-database advisory lock, records a claim-first `djogi_seed_runs` row before each seed body executes, and then finalises that row to `applied` or `failed`. Re-runs skip seeds whose `V1:<sha256>` checksum already matches an `applied` row, refuse on checksum drift, and also refuse on stale `running` claims or prior `failed` claims so non-idempotent seed SQL is never silently replayed.
 
-`--database <name>` selects BOTH the seed directory and the connection target. The CLI splices `<name>` into the application URL's path component so seeds always land on the matching DB; a malformed application URL refuses with exit code `1`.
+`--database <name>` selects the seed directory and the database. `main`, the default, is the database in the configured URL. `crud_log` and `event_log` use `crud_log_url` and `event_log_url` when set. Any other name replaces the database in the configured URL. If the configured URL names no database, PostgreSQL uses the one named after the user, for migrations and seeds alike. A URL that names more than one server or database is refused with exit code `1`, and so is a URL with no database name when `--database` needs to replace it.
 
 `--allow-non-localhost` opens the gate for CI integration suites seeding remote test databases. The gate is lighter than `db reset`'s — seeds are intentionally additive and idempotent.
 
