@@ -680,9 +680,10 @@ pub enum DjogiError {
     /// a generated visage cannot convert the row.
     /// Known triggers include
     /// [`VisageError::UnresolvedRelation`](crate::visage::VisageError), raised
-    /// when a relation-nesting visage is projected from a model whose
-    /// relation fields are not resolved, which is always the case for a fetched
-    /// model (djogi#680),
+    /// when a relation-nesting visage is projected from a source that does not
+    /// hold a related row it needs,
+    /// [`VisageError::RelatedRowMissing`](crate::visage::VisageError), raised
+    /// when a required related row was requested and is not visible,
     /// and [`VisageError::PresentationCodec`](crate::visage::VisageError)
     /// from fallible protected-field presentation codecs.
     /// The variant lets the visage-scoped

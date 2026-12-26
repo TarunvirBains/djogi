@@ -437,14 +437,15 @@ pub mod projection {
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum VisageError {
-    /// A relation field was projected before the relation was loaded.
-    /// Converting a fetched model is not available for relation-nesting
-    /// visages: `.prefetch(...)` and `.select_related(...)` return the
-    /// related rows beside the model and do not fill its relation field.
+    /// A relation field that is set was projected from a source that does not
+    /// hold the related row: the relation was not requested when the row was
+    /// fetched, or the source is a bare model, which holds only the key.
+    /// Load the relation with `.prefetch(...)` or `.select_related(...)` and
+    /// convert the `PrefetchedRow` or `JoinedRow` that comes back.
     #[error(
         "visage of {model}.{field} for scope `{scope}` failed: \
-         relation is not resolved (a fetched model does not carry its related rows; \
-         relation-nesting visages cannot yet be built from one, see djogi#680)"
+         the related row is not loaded; fetch it with `.prefetch(...)` or \
+         `.select_related(...)` and convert the fetched row, not the model inside it"
     )]
     UnresolvedRelation {
         /// Name of the owning model (`struct` ident).
@@ -453,6 +454,22 @@ pub enum VisageError {
         field: &'static str,
         /// Visage scope whose `TryFrom` impl raised this error
         /// (`public` / `self_view` / `admin` / `export`).
+        scope: &'static str,
+    },
+
+    /// A required relation was requested and no related row was found: the row
+    /// is soft-deleted, excluded by the target's default filter, hidden by a
+    /// row security policy, or gone.
+    #[error(
+        "visage of {model}.{field} for scope `{scope}` failed: \
+         the related row was requested but is not visible or does not exist"
+    )]
+    RelatedRowMissing {
+        /// Name of the owning model (`struct` ident).
+        model: &'static str,
+        /// Name of the relation field on the owning model.
+        field: &'static str,
+        /// Visage scope that was being built.
         scope: &'static str,
     },
 
@@ -638,7 +655,22 @@ mod tests {
         assert!(msg.contains("Vehicle"));
         assert!(msg.contains("owner"));
         assert!(msg.contains("public"));
-        assert!(msg.contains("djogi#680"));
+        assert!(msg.contains(".prefetch("), "{msg}");
+        assert!(msg.contains(".select_related("), "{msg}");
+    }
+
+    #[test]
+    fn related_row_missing_display_includes_all_context() {
+        let err = VisageError::RelatedRowMissing {
+            model: "Vehicle",
+            field: "depot_id",
+            scope: "admin",
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("Vehicle"), "{msg}");
+        assert!(msg.contains("depot_id"), "{msg}");
+        assert!(msg.contains("admin"), "{msg}");
+        assert!(msg.contains("not visible"), "{msg}");
     }
 
     #[test]
