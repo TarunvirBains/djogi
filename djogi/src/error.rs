@@ -569,8 +569,8 @@ impl IdGenerationError {
 ///   wraps coordinate / EWKB codec errors.
 /// # Retry classification
 /// [`DjogiError::is_transient`] returns `true` for `LockConflict`,
-/// `PoolTimeout`, and the small set of variants whose failures are expected
-/// to be retryable. The framework also recognises the SQLSTATE classes that
+/// `PoolTimeout`, and `Db` errors with a lock-conflict SQLSTATE or with
+/// `53300` (a connection limit is reached). The framework also recognises the SQLSTATE classes that
 /// indicate contention vs. other database failures — both classifications
 /// are intended for use in caller-side retry policies (see also
 /// [`retry_on_conflict`](crate::transaction::retry_on_conflict)).
@@ -1833,6 +1833,7 @@ impl DjogiError {
     /// |---------|----------------|
     /// | [`LockConflict`](Self::LockConflict) | transient |
     /// | [`Db`](Self::Db) with SQLSTATE `40001` / `40P01` / `55P03` | transient |
+    /// | [`Db`](Self::Db) with SQLSTATE `53300` (a connection limit is reached) | transient |
     /// | [`Db`](Self::Db) with any other SQLSTATE | terminal |
     /// | [`NotFound`](Self::NotFound) | terminal |
     /// | [`MultipleObjects`](Self::MultipleObjects) | terminal |
@@ -1862,18 +1863,17 @@ impl DjogiError {
     /// | [`UnsupportedPostgresVersion`](Self::UnsupportedPostgresVersion) | terminal |
     /// | [`EventWriteUnsupported`](Self::EventWriteUnsupported) | terminal |
     /// | [`ProxyEventWrite`](Self::ProxyEventWrite) | terminal |
-    /// The Db row reflects the existing `is_lock_error`
-    /// classifier: Postgres SQLSTATEs `40001` (serialization
+    /// The lock codes are Postgres SQLSTATEs `40001` (serialization
     /// failure), `40P01` (deadlock detected), and `55P03`
-    /// (lock not available / `NOWAIT` rejection) are the three
-    /// retryable codes. Unique-violation, foreign-key violation,
+    /// (lock not available / `NOWAIT` rejection). `53300` is what the
+    /// server answers while every connection slot is taken. Unique-violation, foreign-key violation,
     /// connection drops, and protocol errors all fall through to
     /// terminal because retrying the same closure against a
     /// constraint violation will fail the same way.
     pub fn is_transient(&self) -> bool {
         match self {
             DjogiError::LockConflict(_) => true,
-            DjogiError::Db(e) => is_lock_error(e),
+            DjogiError::Db(e) => is_lock_error(e) || is_connection_limit_error(e),
             // Pool saturation / slow connection creation / slow recycle
             // are all retry-with-backoff conditions, not permanent
             // failures. Generic retry helpers branching on
@@ -2038,6 +2038,12 @@ pub(crate) fn is_lock_error(e: &DbError) -> bool {
                 || code == &SqlState::LOCK_NOT_AVAILABLE
         })
         .unwrap_or(false)
+}
+
+/// The server, role or database limit refused a new connection (SQLSTATE
+/// `53300`).
+pub(crate) fn is_connection_limit_error(e: &DbError) -> bool {
+    e.code() == Some(&tokio_postgres::error::SqlState::TOO_MANY_CONNECTIONS)
 }
 
 /// What a [`DjogiError::PoolTimeout`] says about its cause.

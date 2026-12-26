@@ -354,6 +354,48 @@ async fn asking_a_full_pool_from_within_a_checkout_ends_in_a_timeout() {
     .await;
 }
 
+/// The other sessions stand for another instance of the application.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_connection_is_transient_and_the_pool_recovers() {
+    with_role(4, |url, _| async move {
+        let mut others = Vec::new();
+        for _ in 0..3 {
+            others.push(session(&url).await);
+        }
+        let pool = pool(&url, 2).build().await.expect("pool");
+        let both = || async {
+            tokio::join!(
+                run(&pool, "SELECT pg_sleep(0.3)"),
+                run(&pool, "SELECT pg_sleep(0.3)")
+            )
+        };
+        let (a, b) = both().await;
+        let error = a.and(b).expect_err("only one more connection is allowed");
+        assert!(error.is_transient(), "{error:?}");
+        match &error {
+            DjogiError::Db(error) => {
+                assert_eq!(error.code().map(|code| code.code()), Some("53300"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        drop(others);
+        let recovered = Instant::now() + WAIT;
+        loop {
+            match both().await {
+                (Ok(()), Ok(())) => break,
+                _ if Instant::now() < recovered => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                (a, b) => panic!("not recovered: {a:?} {b:?}"),
+            }
+        }
+        let status = pool.status();
+        assert_eq!((status.size, status.available, status.waiting), (2, 2, 0));
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ended_sessions_lose_no_acknowledged_write_and_are_replaced() {
     with_role(10, |url, admin_url| async move {

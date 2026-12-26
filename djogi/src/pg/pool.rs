@@ -1179,6 +1179,11 @@ fn map_pool_err(e: deadpool_postgres::PoolError, waited: Duration) -> DjogiError
         P::PostCreateHook(HookError::Message(message)) if message == POST_CONNECT_TIMED_OUT => {
             timeout("post_connect")
         }
+        P::Backend(error) => {
+            let error = DjogiError::from(error);
+            tracing::error!(error = %error.diagnostic(), "DjogiPool: opening a connection failed");
+            error
+        }
         other => {
             tracing::error!("DjogiPool: deadpool error: {other}");
             DjogiError::Db(DbError::other(format!("pool error: {other}")))
