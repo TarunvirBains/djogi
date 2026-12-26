@@ -80,8 +80,9 @@ Every applied migration writes a row to `djogi_schema_migrations` (one ledger pe
 | `applied_at_rank` | Monotonic ordinal — historical apply order |
 | `checksum_up` / `checksum_down` | `V1:<sha256-hex>` hash of canonical operation SQL fragments |
 | `description` | Human-readable summary |
-| `success` | `bool` — `false` means partial apply (see Repair) |
-| `partial_apply_note` | Operator note when `success = false` or attune `--record` |
+| `status` | `pending`, `applied`, `baseline`, `faked`, `rolled_back` or `failed` |
+| `applied_steps_count` / `total_steps` | Progress of a partial apply (see Repair) |
+| `partial_apply_note` | Operator note |
 | `applied_at` | Wall-clock timestamp |
 
 The `V1:<sha256-hex>` checksum prefix is intentional: future hash algorithms can coexist (`V2:...`) without ambiguity. For Djogi-composed migrations, headers and label comments are outside the checksum domain; `checksum_down = NULL` means there is no real rollback SQL beyond comment placeholders. Operation SQL drift between disk and the ledger is detected at apply/reset time and refuses without `repair` or an explicit reset drift override.
@@ -94,6 +95,7 @@ When a migration is applied, the "already applied" check is scoped per `(version
 
 ```
 djogi migrations compose [--name <slug>] [--allow-destructive] [--force-overwrite]
+                         [--adopt-codec-identities] [--workspace <path>]
 ```
 
 Composes a new migration from descriptor diff against the last committed snapshot.
@@ -136,12 +138,11 @@ Applies pending migrations discovered from `target/djogi_pending/`.
 djogi migrations status
 ```
 
-Read-only. Prints the current state of the ledger grouped by app, including:
-
-- versions present in the ledger but absent from disk (and vice-versa)
-- checksum-drift detection
-- INVALID indexes (Postgres `pg_index.indisvalid = false` — typically from a failed `CONCURRENTLY` build)
-- partial-apply rows
+Read-only. Prints the ledger rows grouped by app: version, status, apply time,
+who applied it, run id, duration, and an `[ooo]` marker for out-of-order rows.
+It warns about ledger apps that are not registered, and exits `1` when any row
+is pending or failed. It does not compare against the files on disk, checksums
+or indexes; use `attune` and `verify` for drift.
 
 Status does NOT acquire the workspace lock, so it is safe to run while another operator is mid-apply.
 
@@ -196,7 +197,7 @@ All apply paths require a `WorkspaceGuard` — a typed witness that the caller h
 
 **Out-of-order policy enforcement:** `fake_apply_plan` enforces the same out-of-order policy gate as `apply_plan`. A faked row with a suppressed `out_of_order_flag` would misrepresent the version-ordering state. If the policy is `Reject`, fake-apply on an out-of-order version is rejected.
 
-**Snapshot failure recovery:** If `fake_apply_plan` reports a snapshot persistence error, the migration was successfully recorded in the ledger as `faked`. Run `djogi migrations compose` to regenerate the snapshot from the descriptor inventory.
+**Snapshot failure recovery:** If `fake_apply_plan` reports a snapshot persistence error, the migration was successfully recorded in the ledger as `faked`. Run `djogi migrations repair snapshot-rebuild --app <label>` to rebuild the snapshot from the ledger and the live database.
 
 ## Node Identity for Migration Commands
 
@@ -373,11 +374,11 @@ Every `SchemaDelta` carries a `Classification` that determines runner behaviour:
 | `Additive` | Only `AddTable` / `AddColumn` (nullable or default-having) / `AddIndex` / `AddEnum` / `AddEnumVariant` / `AddForeignKey` | Applied without gating |
 | `Reversible` | At least one rename, no drops | Applied without gating; clean inverse |
 | `Destructive` | Contains drops (`DropTable`, `DropColumn`, `DropIndex`, `DropForeignKey`, `DropEnum`) | Refused unless `--allow-destructive` |
-| `Lossy` | Drops a non-nullable, non-default column (data loss with no fallback) | Stricter than `Destructive` — runner refuses regardless of flag; rollback paths route through `LossyRollbackPolicy::Allow { reason }` to opt in |
+| `Lossy` | Drops a non-nullable, non-default column (data loss with no fallback) | Composing it needs `--allow-destructive`, as for `Destructive`; rollback paths route through `LossyRollbackPolicy::Allow { reason }` to opt in |
 | `Unsupported { reason }` | Differ cannot lower the change safely | Operator must hand-edit the migration |
 | `PkTypeFlip { co_destructive, co_lossy }` | A primary key kind change | Applied through the primary key change plan (shadow column, backfill, concurrent index, cutover). A primary key change composes alone, so a composed migration records `false` for both flags |
 
-Phase 7.5 layered a second classification dimension (`OnlineSafe` / `FastLockDestructiveGuarded` / `ExpandContract` / `OfflineOnly`) that captures lock-time and live-row impact orthogonally. The two dimensions compose: a change can be `Reversible` on the structural axis and `ExpandContract` on the online-safety axis (typical of FK additions), and the runner gates on both.
+Phase 7.5 layered a second classification dimension (`OnlineSafe` / `FastLockDestructiveGuarded` / `ExpandContract` / `OfflineOnly`) that captures lock-time and live-row impact orthogonally. The two dimensions compose: a change can be `Reversible` on the structural axis and `ExpandContract` on the online-safety axis (typical of FK additions). The runner does not act on the online-safety classification.
 
 ## PK-type flip migrations
 
@@ -456,7 +457,7 @@ Operators sometimes apply migrations in a different order than they were compose
 |---|---|
 | `Reject` | Refuse with a structural error. Default on `production` profile and CI. |
 | `AllowWithDiagnostic` | Apply but log a diagnostic. Default on `dev` profile. |
-| `Allow` | Silent. Manual override only. |
+| `AllowExplicit { override_reason }` | Apply, log, and record the reason in the ledger row. Manual override only. |
 
 The policy lives in `RunnerCtx::out_of_order_policy` and defaults from `Djogi.toml::profile`.
 
@@ -536,7 +537,7 @@ async fn user_can_create_post(mut ctx: DjogiContext) {
 }
 ```
 
-`sync_models` reuses Phase 7's `project_from_iters → diff_bucket_maps → plan_delta` pipeline (the same code paths the production runner uses), then executes the additive plan directly without ledger writes, advisory locks, or classification gating. The Phase 7 test suite includes a parity test (`tests/integration/phase7_t10_sync_models_parity.rs`) that runs both `sync_models` and `apply_plan` against fresh databases and asserts byte-identical `pg_catalog` shape — drift between the two execution wrappers is caught before merge.
+`sync_models` reuses Phase 7's `project_from_iters → diff_bucket_maps → plan_delta` pipeline (the same code paths the production runner uses), then executes the additive plan directly without ledger writes, advisory locks, or classification gating. The Phase 7 test suite includes a parity test (`tests/internal/sync_models_parity.rs`) that runs both `sync_models` and `apply_plan` against fresh databases and asserts byte-identical `pg_catalog` shape — drift between the two execution wrappers is caught before merge.
 
 `sync_models` first installs the extensions that the indexes and exclusion constraints of the set depend on, for example `btree_gist` for a GiST exclusion constraint that compares with `=`. An extension that provides a column type, such as `postgis`, or one that only your queries use, still has to be listed in `extensions = [...]`.
 
@@ -548,7 +549,7 @@ For multi-database tests, `setup_test_db()` / `teardown_test_db()` are also expo
 
 Three intentional escape hatches sit alongside the descriptor-driven flow:
 
-1. **Author-edited `.sdjql`.** The compose flow generates SQL files; nothing prevents an operator from editing them before commit. The byte-equality check at compose time catches accidental edits when re-composing the same delta. For deliberate edits (e.g. backfill UPDATE inside an additive migration), pass `--force-overwrite` on the next compose. The deterministic emitter still re-emits the structural baseline, so an author-supplied `UPDATE` is preserved only if it lives in a separate file or in the migration body alongside the descriptor-generated DDL.
+1. **Author-edited `.sdjql`.** The compose flow generates SQL files; nothing prevents an operator from editing them before commit. The byte-equality check at compose time catches accidental edits when re-composing the same delta. Re-composing refuses to overwrite a hand-edited file; `--force-overwrite` discards the edits and writes the generated SQL again.
 
 2. **`fake_apply_plan` / `attune --record-ledger`.** Insert ledger rows for migrations applied out-of-band. Used after a manual `psql` recovery: the SQL has already run, the ledger needs to catch up.
 

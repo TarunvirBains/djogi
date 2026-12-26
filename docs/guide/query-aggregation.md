@@ -191,10 +191,10 @@ SETS).
 ```rust
 // Explicit set list: (org), (region), (org, region).
 Order::objects()
-    .group_by_sets(|f| [
-        (Some(f.org_id()), None),
-        (None, Some(f.region_code())),
-        (Some(f.org_id()), Some(f.region_code())),
+    .grouping_sets(|_| vec![
+        vec!["org_id"],
+        vec!["region_code"],
+        vec!["org_id", "region_code"],
     ])
     .annotate(|f| f.amount().sum());
 ```
@@ -204,14 +204,8 @@ Order::objects()
 > GROUP BY GROUPING SETS ((org_id), (region_code), (org_id, region_code))
 > ```
 
-**Deferred in Phase 6.5:** typed `.fetch_all` on a unit-key (arity-0)
-`group_by_sets` — the SELECT list emits a stray leading comma when the
-key-tuple emission produces zero columns (`SELECT , SUM(amount) AS
-__djogi_agg_0 FROM ...`). Until the empty-key SELECT path is fixed, use
-either (a) a non-empty typed key tuple that positionally matches every
-declared grouping set, or (b) a justified raw-SQL bypass for the composite
-`GROUPING SETS` output. See the integration test file
-`tests/integration/phase6_5_aggregates.rs` for the issue's full repro.
+`grouping_sets` and `group_by_sets` (one column per set) have a unit group
+key: each row decodes as `((), value)`, without the grouping columns.
 
 ---
 
@@ -307,18 +301,14 @@ API including frame bounds and `EXCLUDE` variants.
 
 ```rust
 let distinct_customers: i64 = Order::objects()
-    .annotate(|f| f.customer_id().count().distinct())
-    .fetch_all(&mut ctx)
-    .await?
-    .first()
-    .map(|(_, c)| *c)
-    .unwrap_or(0);
+    .aggregate(|f| f.customer_id().count().distinct())
+    .fetch_one(&mut ctx)
+    .await?;
 ```
 
-Combining `DISTINCT` with a window frame is rejected at build time —
-Postgres does not support `DISTINCT` inside windowed aggregates — and
-raises `DjogiError::UnsupportedAggregate` with an explanation of the
-combination.
+Postgres does not support `DISTINCT` inside windowed aggregates, including
+the `OVER ()` that an ungrouped `annotate` adds. Djogi does not check this:
+the query fails at fetch time with a database error.
 
 ---
 
@@ -516,7 +506,7 @@ let counts: Vec<(RegionKey<Neighborhood>, i64)> = Store::objects()
 > GROUP BY r.id
 > ```
 
-`RegionKey<Neighborhood>::region_pk` is `Option<HeerId>`; the `None`
+`RegionKey<Neighborhood>::region_pk` is `Option<HeerIdRecencyBiased>` for a model with the default primary key; the `None`
 bucket captures stores whose `location` does not fall inside any
 `neighborhoods` polygon. The `LEFT JOIN` preserves those rows instead of
 silently dropping them.

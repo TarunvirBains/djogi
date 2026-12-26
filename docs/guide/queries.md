@@ -1043,7 +1043,7 @@ closure table:
 ```rust
 use djogi::prelude::*;
 
-#[model(table = "category_ancestries")]
+#[model(table = "category_ancestries", no_default)]
 #[derive(Debug, Clone)]
 pub struct CategoryAncestry {
     pub category_id: ForeignKey<Category>,
@@ -1212,7 +1212,8 @@ let recent: Vec<Post> = Post::objects()
     .filter(|f| f.published().eq(true))
     .order_by(|f| f.created_at().desc())
     .limit(20)
-    .cache(&pool)?                              // ← portable-gated binding
+    .cache(&pool)
+    .unwrap_or_else(|(_, error)| panic!("{error}")) // ← portable-gated binding
     .fetch_all(&mut ctx)
     .await?;
 

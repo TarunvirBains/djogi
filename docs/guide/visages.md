@@ -174,7 +174,7 @@ let same: UserPublic = UserSummary::from(&user); // UserPublic == UserSummary
 renamed visage by its default name does not need editing:
 
 ```rust
-#[model(table = "vehicles")]
+#[model(table = "vehicles", no_default)]
 pub struct Vehicle {
     // Written against `UserPublic`; unaffected when `User` renames its
     // public visage, because `UserPublic` aliases the new name.

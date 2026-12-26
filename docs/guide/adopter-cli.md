@@ -30,8 +30,8 @@ This installs two executables: `djogi` (the canonical command) and `cargo-djogi`
 
 ```toml
 [dependencies]
-djogi = "0.1"
-djogi-cli = "0.1"
+djogi = "0.1.0-alpha.24"
+djogi-cli = "0.1.0-alpha.24"
 ```
 
 ### Create the Binary File
@@ -184,6 +184,7 @@ FROM debian:bookworm-slim
 COPY --from=builder /app/target/release/djogi /usr/local/bin/
 COPY Djogi.toml /app/Djogi.toml
 COPY target/djogi_pending /app/target/djogi_pending
+COPY migrations /app/migrations
 WORKDIR /app
 
 # No Cargo, Rust toolchain, or source needed at runtime
@@ -195,13 +196,13 @@ CMD ["djogi", "migrations", "apply"]
 The binary contains all model descriptors baked in via link-time inventory. At runtime, it only needs:
 - The compiled `djogi` binary
 - `Djogi.toml` configuration
-- Pending artifacts (for `apply`) or snapshot files (for `verify`)
+- The committed `migrations/` tree and pending artifacts (for `apply`), or snapshot files (for `verify`)
 - `DATABASE_URL` environment variable
 - Node identity for apply (`--node-id`, `HEER_NODE_ID`, or `--single-node-dev`)
 
 ### Production Apply: Standalone Binary
 
-The **published standalone** `djogi` binary can still run `migrations apply` against already-composed pending artifacts. This is useful when you compose migrations in CI (using the adopter-linked binary) and later ship only the pending artifacts + standalone binary. This path is descriptor-free, not identity-free: `apply` still requires `--node-id <id>`, `HEER_NODE_ID`, or `--single-node-dev`.
+The **published standalone** `djogi` binary can still run `migrations apply` against already-composed pending artifacts. This is useful when you compose migrations in CI (using the adopter-linked binary) and later deploy only the `migrations/` tree, the pending artifacts and the standalone binary. This path is descriptor-free, not identity-free: `apply` still requires `--node-id <id>`, `HEER_NODE_ID`, or `--single-node-dev`.
 
 ```bash
 # In CI — compose with adopter-linked binary
@@ -238,7 +239,7 @@ The linkage-aware drop guard detected that an app had models in the last snapsho
 - A model crate was forgotten in `link_models()` or `djogi_main!`
 - An intentional app removal needs to use the `tombstone` mechanism instead
 
-To intentionally remove an entire app's tables, mark the app as a tombstone in your configuration rather than unlinking its crate.
+To intentionally remove an entire app's tables, mark the app `#[app(tombstone)]` in `djogi::apps!` rather than unlinking its crate.
 
 ### Verify Degrades Silently
 

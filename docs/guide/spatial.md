@@ -1041,7 +1041,7 @@ The descriptor-driven migration system consumes the spatial metadata on
 `IndexSpec` and splits the GiST index into a separate
 `CREATE INDEX CONCURRENTLY` step — that DDL form cannot run inside a
 transaction, and PostGIS must be installed before it runs. Change the
-`#[model]` struct, rebuild (`cargo build` emits the drift warning), then
+`#[model]` struct, rebuild, then
 run `djogi migrations compose --name add_places_location` to write
 the reviewable migration pair under
 `migrations/<database>/<app>/`. The composer emits the geography column
@@ -1100,7 +1100,7 @@ async fn within_km_filters_correctly(mut ctx: DjogiContext) {
 }
 ```
 
-The integration tests at `tests/integration/phase6_spatial.rs` in the repo are
+The integration tests at `tests/integration/spatial.rs` in the repo are
 the canonical reference for this pattern.
 
 ---

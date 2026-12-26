@@ -89,7 +89,7 @@ You do not have to wrap every field. Wrap fields that change frequently
 includes plain-type fields in every `save()` regardless.
 
 ```rust
-#[model(table = "documents")]
+#[model(table = "documents", no_default)]
 pub struct Document {
     pub title: String,           // plain — always written on save()
     pub body: Tracked<String>,   // only written when the user edits

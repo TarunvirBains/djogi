@@ -57,7 +57,6 @@ These three fields are real struct fields after expansion. You must use
 | `pk` | `pk = RanjId` | Use `UUID` PK via `ranjid_next()` |
 | `pk` | `pk = HeerId` | Use ascending BIGINT HeerId (historical default) |
 | `no_default` | `no_default` | Suppress generated `Default` impl (needed when fields lack `Default`) |
-| `rationale` | `rationale = "..."` | Documents behavioral constraints — read before writing code |
 
 For the full attribute list, see [the models guide](./models.md).
 
@@ -139,10 +138,9 @@ Post::create(&mut ctx, Post {
 }).await?;
 ```
 
-### Rule 2: Read `rationale` before touching a model
+### Rule 2: Read `rationale` before touching a field
 
-If a model or field has a `#[model(rationale = "...")]` or
-`#[field(rationale = "...")]`, read it before writing any code. The
+If a field has a `#[field(protected(rationale = "...", ...))]`, read it before writing any code. The
 rationale captures behavioral constraints, write patterns, and ownership
 rules that the type system cannot encode. Ignoring it produces bugs that are
 invisible until production.
@@ -228,7 +226,11 @@ async fn create_post_with_tag(
         Tag::create(tx, Tag {
             post_id: ForeignKey::new(post.id),
             name: "rust".into(),
-            ..Default::default()
+            // A model with a required ForeignKey is `no_default`, so the
+            // framework columns are written out; the database fills them.
+            id: <HeerIdRecencyBiased as djogi::PrimaryKey>::sentinel(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
         }).await?;
 
         Ok(post)
@@ -313,8 +315,7 @@ Djogi is descriptor-driven: the `#[model]` macro emits a `ModelDescriptor`
 that the migration system and test harness project into SQL. You do not
 write `CREATE TABLE` by hand.
 
-- In **production code**, change the struct, rebuild (`cargo build` emits a
-  drift warning), then run `djogi migrations compose --name
+- In **production code**, change the struct, rebuild, then run `djogi migrations compose --name
   add_subscriptions` to generate a reviewable `V<ts>__add_subscriptions.sdjql`
   pair under `migrations/<database>/<app>/`. Apply it with
   `djogi migrations apply`; library callers can use
@@ -395,10 +396,10 @@ descriptor diff is structurally indistinguishable from a drop-and-add.
 
 ```bash
 # Run integration tests
-cargo test -p djogi --test phase1_model -- --test-threads=1
+cargo test -p djogi --test integration -- --test-threads=1
 
 # Run a specific test
-cargo test -p djogi --test phase1_model create_returns_full_row -- --test-threads=1
+cargo test -p djogi --test integration create_returns_full_row -- --test-threads=1
 ```
 
 `--test-threads=1` is the safe default when tests share a Postgres
@@ -568,4 +569,4 @@ for desc in inventory::iter::<ModelDescriptor> {
 | Iterate all models | `for desc in inventory::iter::<djogi::ModelDescriptor> { ... }` |
 | Check trait contract | Read `djogi/src/model.rs` |
 | Check field-type mapping | Read `djogi-macros/src/model/attrs.rs::rust_type_to_sql` |
-| Run integration tests | `cargo test -p djogi --test phase1_model -- --test-threads=1` |
+| Run integration tests | `cargo test -p djogi --test integration -- --test-threads=1` |

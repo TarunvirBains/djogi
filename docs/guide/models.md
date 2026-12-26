@@ -154,7 +154,7 @@ Do not use `Serial` for application data tables. Its sequential, predictable nat
 
 ### `no_default`
 
-Suppresses the auto-generated `impl Default for T`. Use this when at least one user field has a type that does not implement `Default` (e.g. `time::Date`).
+Suppresses the auto-generated `impl Default for T`. Use this when at least one user field has a type that does not implement `Default` (e.g. `time::Date`, or a required `ForeignKey<T>`).
 
 ```rust
 #[model(table = "products", no_default)]

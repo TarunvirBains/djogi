@@ -40,11 +40,12 @@ use djogi::prelude::*;
 let mut ctx = DjogiContext::from_pool(pool.clone());
 
 djogi::transaction::atomic(&mut ctx, |ctx| Box::pin(async move {
-    let post = Post::create(ctx, Post { title: "hi".into(), ..Default::default() }).await?;
+    let mut post = Post::create(ctx, Post { title: "hi".into(), ..Default::default() }).await?;
     post.save(ctx).await?;
 
-    ctx.on_commit(move || {
+    ctx.on_commit(move || async move {
         println!("post {} committed", post.id);
+        Ok(())
     });
 
     Ok::<_, DjogiError>(())
@@ -140,7 +141,11 @@ atomic_with(IsolationLevel::Serializable, &mut ctx, |ctx| Box::pin(async move {
     // Serializable Snapshot Isolation — Postgres aborts a conflicting
     // transaction with SQLSTATE 40001 if the interleaving could not be
     // reproduced by some serial schedule.
-    let total = Account::objects().sum(ctx, |f| f.balance()).await?;
+    let total = Account::objects()
+        .aggregate(|f| f.balance().sum())
+        .fetch_one(ctx)
+        .await?
+        .unwrap_or(0);
     Account::create(ctx, Account { balance: total / 2, ..Default::default() }).await?;
     Ok::<_, DjogiError>(())
 })).await?;
@@ -375,7 +380,7 @@ but can include/exclude classes via
 
 ```rust
 djogi::transaction::retry_on_conflict(ctx, 3, async |ctx| {
-    let row = Post::objects()
+    let mut row = Post::objects()
         .filter(|f| f.id().eq(id))
         .nowait()
         .fetch_one(ctx).await?;     // LockConflict on 55P03

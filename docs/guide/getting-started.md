@@ -147,7 +147,7 @@ for the other changes, before you upgrade.
 
 ```toml
 [dependencies]
-djogi = "0.1"
+djogi = "0.1.0-alpha.24"
 
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
@@ -300,8 +300,8 @@ struct definition.
 differ to compose a migration from descriptor drift:
 
 ```bash
-djogi migrations compose          # generate up/down SQL from descriptor drift
-djogi migrations status           # show ledger / snapshot / live-DB state
+cargo djogi migrations compose    # needs your models: see the Adopter CLI guide
+djogi migrations status           # show the migration ledger
 djogi migrations attune           # reconcile disk / ledger / live DB
 ```
 
@@ -525,7 +525,7 @@ the same projection pipeline the production runner uses — no
 hand-written DDL, no `raw_*` reach.
 
 ```rust
-// tests/integration/articles.rs
+// tests/articles.rs
 use djogi::prelude::*;
 
 #[djogi::djogi_test(sync_models = [Article])]
