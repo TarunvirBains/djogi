@@ -103,6 +103,29 @@ pub(crate) async fn auto_set_tenant_for(
     ctx: &mut DjogiContext,
     descriptor: &'static crate::descriptor::ModelDescriptor,
 ) -> Result<(), DjogiError> {
+    apply_auth_tenant(ctx).await?;
+    warn_if_tenant_is_missing(ctx, descriptor);
+    Ok(())
+}
+
+/// The setup repeated after a model hook, which holds the context and can
+/// leave another tenant applied to it. Sends nothing when the applied tenant
+/// is the auth context's. The missing-tenant warning is logged only when this
+/// call removes a tenant, so the method's first setup is not repeated.
+pub(crate) async fn resync_tenant_for(
+    ctx: &mut DjogiContext,
+    descriptor: &'static crate::descriptor::ModelDescriptor,
+) -> Result<(), DjogiError> {
+    let had_tenant = ctx.applied_tenant_id().is_some();
+    apply_auth_tenant(ctx).await?;
+    if had_tenant && ctx.applied_tenant_id().is_none() {
+        warn_if_tenant_is_missing(ctx, descriptor);
+    }
+    Ok(())
+}
+
+/// Make `app.tenant_id` follow the attached auth context.
+async fn apply_auth_tenant(ctx: &mut DjogiContext) -> Result<(), DjogiError> {
     // No auth attached → hands-off. Users driving `set_tenant` manually
     // (explicit tenancy flow, admin tooling, test harnesses) must
     // not have their explicit GUC state clobbered by the auto-wiring.
@@ -122,16 +145,24 @@ pub(crate) async fn auto_set_tenant_for(
             if ctx.applied_tenant_id().is_some() {
                 ctx.clear_tenant().await?;
             }
-            if descriptor.tenant_key.is_some() && !ctx.tenant_scope_suppressed {
-                tracing::warn!(
-                    model = descriptor.type_name,
-                    "auth attached but tenant_id is None on a tenant-keyed model; \
-                     queries will span tenants — call ctx.with_no_tenant_scope() to suppress",
-                );
-            }
         }
     }
     Ok(())
+}
+
+/// Warn when auth is attached without a tenant on a tenant-keyed model.
+fn warn_if_tenant_is_missing(
+    ctx: &DjogiContext,
+    descriptor: &'static crate::descriptor::ModelDescriptor,
+) {
+    let missing = ctx.auth().is_some_and(|auth| auth.tenant_id.is_none());
+    if missing && descriptor.tenant_key.is_some() && !ctx.tenant_scope_suppressed {
+        tracing::warn!(
+            model = descriptor.type_name,
+            "auth attached but tenant_id is None on a tenant-keyed model; \
+             queries will span tenants — call ctx.with_no_tenant_scope() to suppress",
+        );
+    }
 }
 
 // ── Row-returning terminals (require `T: FromPgRow`) ────────────────────────

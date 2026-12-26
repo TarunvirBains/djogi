@@ -77,6 +77,12 @@ pub trait MacroSupportExtBase: sealed::Sealed {
         model: &'static ModelDescriptor,
     ) -> Result<(), DjogiError>;
 
+    /// Repeat the tenant setup after a model hook. For macro-emitted code only.
+    async fn __resync_tenant_for_macros(
+        &mut self,
+        model: &'static ModelDescriptor,
+    ) -> Result<(), DjogiError>;
+
     /// Snapshot auth-related mutable state. For macro-emitted code only.
     fn __snapshot_auth_state_for_macros(&self) -> AuthStateSnapshot;
 
@@ -130,6 +136,13 @@ impl MacroSupportExt for DjogiContext {
         model: &'static ModelDescriptor,
     ) -> Result<(), DjogiError> {
         crate::query::terminal::auto_set_tenant_for(self, model).await
+    }
+
+    async fn __resync_tenant_for_macros(
+        &mut self,
+        model: &'static ModelDescriptor,
+    ) -> Result<(), DjogiError> {
+        crate::query::terminal::resync_tenant_for(self, model).await
     }
 
     fn __snapshot_auth_state_for_macros(&self) -> AuthStateSnapshot {

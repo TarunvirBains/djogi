@@ -97,14 +97,23 @@ The canonical execution sequence for `Model::create` **inside an `atomic()` bloc
 auto_set_tenant
 composition populators  ← auditable, soft_deletable (if opt-in)
 before_create           ← ModelHooks (if #[model(hooks)])
+auto_set_tenant         ← again, after the hook
 INSERT … RETURNING
 outbox submission
 after_create            ← ModelHooks (if #[model(hooks)])
+auto_set_tenant         ← again, after the hook
 [on_commit drain]       ← fires when the surrounding atomic() commits
 ```
 
-`Model::save` follows the same pattern with `before_save` / `after_save`;
-`Model::delete` uses `before_delete` / `after_delete`.
+`Model::save` and `update_returning_pair` follow the same pattern with
+`before_save` / `after_save`; `Model::delete` and `delete_returning` use
+`before_delete` / `after_delete`.
+
+A hook holds the context, so it can change the auth context and run queries of
+its own. The repeated tenant setup makes `app.tenant_id` follow the auth
+context the hook leaves attached: the method's statement, and whatever runs
+after the method, see that tenant. It sends nothing when the tenant has not
+changed.
 
 > **`on_commit` requires a transaction-backed context.**
 > `ctx.on_commit(...)` registers callbacks to run after the current

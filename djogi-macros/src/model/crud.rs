@@ -1007,6 +1007,17 @@ pub fn expand(
         .await?;
     };
 
+    // A hook holds the context and can leave another tenant applied to it, so
+    // the setup is repeated after each hook, before the method goes on to the
+    // database or returns to its caller.
+    let resync_tenant = quote! {
+        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__resync_tenant_for_macros(
+            ctx,
+            <Self as ::djogi::model::Model>::descriptor(),
+        )
+        .await
+    };
+
     // A model with hooks needs a rollback point immediately before the
     // tenant setup so a failing pre-hook can restore the original
     // tenant/auth scope. The caller gets the hook's own error: restoring
@@ -1179,14 +1190,20 @@ pub fn expand(
                 .await;
                 return ::std::result::Result::Err(__djogi_hook_err);
             }
+            #resync_tenant?;
         };
         (
             before_create_call,
             quote! {
-                <Self as ::djogi::__private::hooks::ModelHooks>::after_create(
-                    &row,
-                    ctx,
-                ).await?;
+                let __djogi_hook_outcome =
+                    <Self as ::djogi::__private::hooks::ModelHooks>::after_create(
+                        &row,
+                        ctx,
+                    )
+                    .await;
+                let __djogi_resync_outcome = #resync_tenant;
+                __djogi_hook_outcome?;
+                __djogi_resync_outcome?;
             },
         )
     } else {
@@ -1327,16 +1344,22 @@ pub fn expand(
                 .await;
                 return ::std::result::Result::Err(__djogi_hook_err);
             }
+            #resync_tenant?;
         };
         (
             before_save_call,
             // `row` is the UPDATE's returned row — the values `self` is
             // rehydrated to once the write has succeeded.
             quote! {
-                <Self as ::djogi::__private::hooks::ModelHooks>::after_save(
-                    &row,
-                    ctx,
-                ).await?;
+                let __djogi_hook_outcome =
+                    <Self as ::djogi::__private::hooks::ModelHooks>::after_save(
+                        &row,
+                        ctx,
+                    )
+                    .await;
+                let __djogi_resync_outcome = #resync_tenant;
+                __djogi_hook_outcome?;
+                __djogi_resync_outcome?;
             },
         )
     } else {
@@ -1546,14 +1569,20 @@ pub fn expand(
                 .await;
                 return ::std::result::Result::Err(__djogi_hook_err);
             }
+            #resync_tenant?;
         };
         (
             before_delete_call,
             quote! {
-                <Self as ::djogi::__private::hooks::ModelHooks>::after_delete(
-                    &self,
-                    ctx,
-                ).await?;
+                let __djogi_hook_outcome =
+                    <Self as ::djogi::__private::hooks::ModelHooks>::after_delete(
+                        &self,
+                        ctx,
+                    )
+                    .await;
+                let __djogi_resync_outcome = #resync_tenant;
+                __djogi_hook_outcome?;
+                __djogi_resync_outcome?;
             },
         )
     } else {
@@ -1683,15 +1712,21 @@ pub fn expand(
                 .await;
                 return ::std::result::Result::Err(__djogi_hook_err);
             }
+            #resync_tenant?;
         };
         (
             before_urp_call,
             // `after_save` takes `&pair.new`, not `&*self`.
             quote! {
-                <Self as ::djogi::__private::hooks::ModelHooks>::after_save(
-                    &__pair.new,
-                    ctx,
-                ).await?;
+                let __djogi_hook_outcome =
+                    <Self as ::djogi::__private::hooks::ModelHooks>::after_save(
+                        &__pair.new,
+                        ctx,
+                    )
+                    .await;
+                let __djogi_resync_outcome = #resync_tenant;
+                __djogi_hook_outcome?;
+                __djogi_resync_outcome?;
             },
         )
     } else {
@@ -1714,16 +1749,22 @@ pub fn expand(
                 .await;
                 return ::std::result::Result::Err(__djogi_hook_err);
             }
+            #resync_tenant?;
         };
         (
             before_drp_call,
             // `after_delete` takes `&self` — consumed instance after
             // `before_delete` hooks.
             quote! {
-                <Self as ::djogi::__private::hooks::ModelHooks>::after_delete(
-                    &self,
-                    ctx,
-                ).await?;
+                let __djogi_hook_outcome =
+                    <Self as ::djogi::__private::hooks::ModelHooks>::after_delete(
+                        &self,
+                        ctx,
+                    )
+                    .await;
+                let __djogi_resync_outcome = #resync_tenant;
+                __djogi_hook_outcome?;
+                __djogi_resync_outcome?;
             },
         )
     } else {
@@ -4674,6 +4715,79 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A hook gets the context and can leave another tenant applied to it, so
+    /// every hook call is followed by the tenant setup before the method does
+    /// anything else with the database.
+    #[test]
+    fn every_hook_call_is_followed_by_tenant_setup() {
+        const STATEMENT_CALLS: [&str; 5] = [
+            "::__query_all_for_macros(",
+            "::__query_opt_for_macros(",
+            "::__query_one_for_macros(",
+            "::__execute_for_macros(",
+            "::emit_event(",
+        ];
+        const HOOKS: [&str; 6] = [
+            "before_create",
+            "after_create",
+            "before_save",
+            "after_save",
+            "before_delete",
+            "after_delete",
+        ];
+        let setup =
+            "::__resync_tenant_for_macros(ctx,<Selfas::djogi::model::Model>::descriptor(),)";
+        let item = |version: TokenStream| {
+            quote! {
+                #[derive(Clone)]
+                pub struct Row {
+                    pub org_id: String,
+                    #version
+                }
+            }
+        };
+        let mut covered = std::collections::BTreeSet::new();
+        for (attr, fields) in [
+            (quote! { table = "rows", pk = HeerId, hooks }, quote! {}),
+            (
+                quote! { table = "rows", pk = HeerId, hooks, events },
+                quote! { #[field(version)] pub version: i64, },
+            ),
+        ] {
+            let context = attr.to_string();
+            for (name, body) in methods(&expand_model(attr, item(fields))) {
+                for hook in HOOKS {
+                    let call = format!("ModelHooks>::{hook}(");
+                    for (at, _) in body.match_indices(&call) {
+                        let rest = &body[at..];
+                        let statement = STATEMENT_CALLS.iter().filter_map(|c| rest.find(c)).min();
+                        assert!(
+                            rest.find(setup)
+                                .is_some_and(|resync| statement.is_none_or(|s| resync < s)),
+                            "`{name}` of `{context}` goes on after `{hook}` without the \
+                             tenant setup: {rest}"
+                        );
+                        covered.insert((name.clone(), hook));
+                    }
+                }
+            }
+        }
+        let expected = [
+            ("create", "after_create"),
+            ("create", "before_create"),
+            ("delete", "after_delete"),
+            ("delete", "before_delete"),
+            ("delete_returning", "after_delete"),
+            ("delete_returning", "before_delete"),
+            ("save", "after_save"),
+            ("save", "before_save"),
+            ("update_returning_pair", "after_save"),
+            ("update_returning_pair", "before_save"),
+        ];
+        let covered: Vec<(&str, &str)> = covered.iter().map(|(m, h)| (m.as_str(), *h)).collect();
+        assert_eq!(covered, expected);
     }
 
     /// Every generated method that sends a statement sets the tenant up

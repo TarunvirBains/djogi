@@ -243,3 +243,173 @@ async fn delete_on_an_unkeyed_model_follows_the_tenant(mut ctx: DjogiContext) {
         .await
         .expect("the previous tenant's row is still there");
 }
+
+/// Each of its hooks works as tenant 2000 and then puts the caller's auth
+/// context back.
+#[model(table = "policy_reads_hooked", pk = Serial, tenant_key = "org_id", hooks)]
+#[derive(Debug, Clone)]
+pub struct HookedItem {
+    pub org_id: i64,
+    pub amount: i64,
+}
+
+async fn work_as_another_tenant(ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+    let Some(callers) = ctx.auth().cloned() else {
+        return Ok(());
+    };
+    ctx.set_auth(auth("2000"));
+    HookedItem::objects().count(ctx).await?;
+    ctx.set_auth(callers);
+    Ok(())
+}
+
+impl djogi::hooks::ModelHooks for HookedItem {
+    async fn before_create(&mut self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        work_as_another_tenant(ctx).await
+    }
+    async fn after_create(&self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        work_as_another_tenant(ctx).await
+    }
+    async fn before_save(&mut self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        work_as_another_tenant(ctx).await
+    }
+    async fn after_save(&self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        work_as_another_tenant(ctx).await
+    }
+    async fn before_delete(&mut self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        work_as_another_tenant(ctx).await
+    }
+    async fn after_delete(&self, ctx: &mut DjogiContext) -> Result<(), DjogiError> {
+        work_as_another_tenant(ctx).await
+    }
+}
+
+/// One row per tenant, under a policy that limits reads and writes alike.
+/// Returns tenant 1000's row and tenant 2000's row.
+async fn seed_hooked(ctx: &mut DjogiContext) -> (HookedItem, HookedItem) {
+    let mut rows = Vec::new();
+    for org_id in [1000, 2000] {
+        let row = HookedItem {
+            org_id,
+            amount: 1,
+            ..Default::default()
+        };
+        rows.push(HookedItem::create(ctx, row).await.expect("seed hooked item"));
+    }
+    ensure_restricted_role(ctx).await;
+    for sql in [
+        "ALTER TABLE policy_reads_hooked ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE policy_reads_hooked FORCE ROW LEVEL SECURITY",
+        "CREATE POLICY policy_reads_hooked_iso ON policy_reads_hooked \
+         USING (org_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint)",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON policy_reads_hooked TO djogi_rls_test_user",
+        "GRANT USAGE ON SEQUENCE policy_reads_hooked_id_seq TO djogi_rls_test_user",
+    ] {
+        ctx.raw_execute(sql, &[]).await.expect("policy");
+    }
+    let others = rows.pop().expect("tenant 2000 row");
+    let own = rows.pop().expect("tenant 1000 row");
+    (own, others)
+}
+
+async fn applied_setting(tx: &mut DjogiContext) -> String {
+    tx.raw_scalar::<String>("SELECT current_setting('app.tenant_id', true)", &[])
+        .await
+        .expect("read the setting")
+}
+
+/// Every stored row, read by the table's owner without a tenant.
+async fn stored(ctx: &mut DjogiContext) -> Vec<(i64, i64)> {
+    let mut rows: Vec<(i64, i64)> = HookedItem::objects()
+        .fetch_all(ctx)
+        .await
+        .expect("read rows")
+        .into_iter()
+        .map(|row| (row.org_id, row.amount))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+#[djogi::djogi_test(sync_models = [HookedItem])]
+async fn create_writes_as_the_callers_tenant_after_its_hooks(mut ctx: DjogiContext) {
+    seed_hooked(&mut ctx).await;
+    let item = |org_id| HookedItem {
+        org_id,
+        amount: 7,
+        ..Default::default()
+    };
+
+    let mut tx = restricted(&mut ctx, "1000").await;
+    HookedItem::create(&mut tx, item(1000))
+        .await
+        .expect("the caller creates its own row");
+    assert_eq!(applied_setting(&mut tx).await, "1000", "after after_create");
+    let foreign = HookedItem::create(&mut tx, item(2000)).await;
+    assert!(foreign.is_err(), "a row was created for another tenant");
+    tx.rollback().await.expect("rollback");
+}
+
+#[djogi::djogi_test(sync_models = [HookedItem])]
+async fn save_writes_as_the_callers_tenant_after_its_hooks(mut ctx: DjogiContext) {
+    let (mut own, mut others) = seed_hooked(&mut ctx).await;
+    let mut tx = restricted(&mut ctx, "1000").await;
+    own.amount = 5;
+    own.save(&mut tx).await.expect("the caller saves its own row");
+    assert_eq!(applied_setting(&mut tx).await, "1000", "after after_save");
+    others.amount = 9;
+    let saved = others.save(&mut tx).await;
+    assert!(saved.is_err(), "another tenant's row was saved");
+    tx.commit().await.expect("commit");
+    assert_eq!(stored(&mut ctx).await, [(1000, 5), (2000, 1)]);
+}
+
+#[djogi::djogi_test(sync_models = [HookedItem])]
+async fn delete_writes_as_the_callers_tenant_after_its_hooks(mut ctx: DjogiContext) {
+    let (own, others) = seed_hooked(&mut ctx).await;
+    let mut tx = restricted(&mut ctx, "1000").await;
+    own.delete(&mut tx).await.expect("the caller deletes its row");
+    assert_eq!(applied_setting(&mut tx).await, "1000", "after after_delete");
+    // The row is not visible, so the statement deletes nothing.
+    others.delete(&mut tx).await.expect("delete");
+    tx.commit().await.expect("commit");
+    assert_eq!(stored(&mut ctx).await, [(2000, 1)]);
+}
+
+#[djogi::djogi_test(sync_models = [HookedItem])]
+async fn update_returning_pair_writes_as_the_callers_tenant(mut ctx: DjogiContext) {
+    let (mut own, mut others) = seed_hooked(&mut ctx).await;
+    let mut tx = restricted(&mut ctx, "1000").await;
+    own.amount = 5;
+    let pair = own
+        .update_returning_pair(&mut tx)
+        .await
+        .expect("the caller updates its own row");
+    assert_eq!((pair.old.amount, pair.new.amount), (1, 5));
+    assert_eq!(applied_setting(&mut tx).await, "1000", "after after_save");
+    others.amount = 9;
+    let updated = others.update_returning_pair(&mut tx).await;
+    assert!(
+        matches!(updated, Err(DjogiError::NotFound { .. })),
+        "{updated:?}"
+    );
+    tx.commit().await.expect("commit");
+    assert_eq!(stored(&mut ctx).await, [(1000, 5), (2000, 1)]);
+}
+
+#[djogi::djogi_test(sync_models = [HookedItem])]
+async fn delete_returning_writes_as_the_callers_tenant(mut ctx: DjogiContext) {
+    let (own, others) = seed_hooked(&mut ctx).await;
+    let mut tx = restricted(&mut ctx, "1000").await;
+    own.delete_returning(&mut tx)
+        .await
+        .expect("the caller deletes its own row");
+    assert_eq!(applied_setting(&mut tx).await, "1000", "after after_delete");
+    let deleted = others.delete_returning(&mut tx).await;
+    assert!(
+        matches!(deleted, Err(DjogiError::NotFound { .. })),
+        "{deleted:?}"
+    );
+    tx.commit().await.expect("commit");
+    assert_eq!(stored(&mut ctx).await, [(2000, 1)]);
+}
