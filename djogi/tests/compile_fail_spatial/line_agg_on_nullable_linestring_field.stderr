@@ -1,0 +1,11 @@
+error[E0599]: no method named `line_agg` found for struct `DjogiField<OptionalTrack, Option<djogi::geo::LineString>>` in the current scope
+  --> $DIR/line_agg_on_nullable_linestring_field.rs:18:32
+   |
+18 |         .annotate(|f| f.path().line_agg());
+   |                                ^^^^^^^^ method not found in `DjogiField<OptionalTrack, Option<djogi::geo::LineString>>`
+   |
+   = note: the method was found for `DjogiField<M, djogi::geo::LineString>`
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0599`.

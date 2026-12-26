@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.24] - 2026-12-25
+
+### Fixed
+
+- `line_agg()` on `LineString` fields now emits the PostGIS `ST_Collect`
+  aggregate (`ST_Collect(<col>::geometry)::geography`), as `polygon_agg()`
+  already did. It emitted `ST_LineAgg`, which PostGIS does not provide, so
+  every query that used `line_agg()` failed at run time with an
+  undefined-function error. Over a group of LineStrings `ST_Collect` returns
+  a `MultiLineString` with one member per row, also for a group of one row,
+  so the result type is unchanged. The documentation of `line_agg()` and
+  `polygon_agg()` no longer refers to `ST_LineAgg` or `ST_PolygonAgg`,
+  neither of which is a PostGIS function, and now lists the modifier
+  combinations PostgreSQL rejects. This replaces the alpha.23 note that
+  `line_agg()` works only on a database that provides `ST_LineAgg` (#578).
+
 ## [0.1.0-alpha.23] - 2026-12-25
 
 ### Changed

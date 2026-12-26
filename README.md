@@ -139,7 +139,7 @@ Standard SQL NULL propagation applies:
 
 ## Status
 
-**Current release:** `v0.1.0-alpha.23` (public alpha — API may change before v0.1.0 stable)
+**Current release:** `v0.1.0-alpha.24` (public alpha — API may change before v0.1.0 stable)
 
 ## Project Layout
 
