@@ -1,0 +1,24 @@
+error[E0432]: unresolved imports `djogi::prelude::ForeignKeyResolved`, `djogi::prelude::OneToOneFieldResolved`
+ --> $DIR/relation_fields_hold_no_related_row.rs:4:22
+  |
+4 | use djogi::prelude::{ForeignKeyResolved, OneToOneFieldResolved};
+  |                      ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^ no `OneToOneFieldResolved` in `prelude`
+  |                      |
+  |                      no `ForeignKeyResolved` in `prelude`
+
+error[E0599]: no method named `resolved` found for struct `djogi::ForeignKey<T>` in the current scope
+  --> $DIR/relation_fields_hold_no_related_row.rs:14:17
+   |
+14 |     let _ = one.resolved();
+   |                 ^^^^^^^^ method not found in `djogi::ForeignKey<Owner>`
+
+error[E0599]: no method named `resolved` found for struct `djogi::OneToOneField<T>` in the current scope
+  --> $DIR/relation_fields_hold_no_related_row.rs:15:20
+   |
+15 |     let _ = unique.resolved();
+   |                    ^^^^^^^^ method not found in `djogi::OneToOneField<Owner>`
+
+error: aborting due to 3 previous errors
+
+Some errors have detailed explanations: E0432, E0599.
+For more information about an error, try `rustc --explain E0432`.

@@ -14,10 +14,9 @@
 //! - `MultipleObjects` — `.fetch_one()` saw more than one row; carries the
 //!   table name plus the actual count observed.
 //! - `IdGeneration` — ID generation DB calls failed.
-//! - `RelationUnloaded` — a relation accessor (`ForeignKeyResolved::expect_resolved`
-//!   / `OneToOneFieldResolved::expect_resolved`) was invoked against a cache
-//!   that was never populated. Raised from the strict path where the caller
-//!   has asserted a `prefetch()` / `select_related()` happened upstream.
+//! - `RelationUnloaded` — a related row that the caller expected to be loaded
+//!   was not. No Djogi API returns it; code of your own can, through
+//!   [`DjogiError::relation_unloaded`].
 //! # `#[non_exhaustive]` on the enum *and* its struct variants
 //! Both `DjogiError` and its struct-form variants (`NotFound`,
 //! `MultipleObjects`) are marked `#[non_exhaustive]`. This is a deliberate
@@ -563,8 +562,8 @@ impl IdGenerationError {
 /// - **Aggregate lifecycle** — [`GoneAggregate`](DjogiError::GoneAggregate)
 ///   for terminal "already gone" signals on a previously-observed
 ///   aggregate;
-///   [`RelationUnloaded`](DjogiError::RelationUnloaded) for prefetch-cache
-///   misses on a strict-mode resolved-relation accessor.
+///   [`RelationUnloaded`](DjogiError::RelationUnloaded) for code that finds a
+///   related row it expected was not loaded.
 /// - **Spatial** — [`Geo`](DjogiError::Geo) (gated on the `spatial` feature)
 ///   wraps coordinate / EWKB codec errors.
 /// # Retry classification
@@ -649,17 +648,15 @@ pub enum DjogiError {
     #[error("id generation failed: {0}")]
     IdGeneration(IdGenerationError),
 
-    /// A relation accessor that requires an eagerly-loaded cache
-    /// (`ForeignKeyResolved::expect_resolved` / `OneToOneFieldResolved::expect_resolved`)
-    /// was invoked against a wrapper whose cache is empty. The caller
-    /// asserted a `prefetch()` / `select_related()` ran earlier but none
-    /// did — this is a strict-mode user error, not a query failure.
+    /// A related row that the caller expected to be loaded was not: a
+    /// programming error, not a query failure. No Djogi API returns it; code
+    /// that requires a `.prefetch(...)` or `.select_related(...)` result can,
+    /// through [`DjogiError::relation_unloaded`].
     /// `model` is the source model name (e.g. `"Vehicle"`), `field` is the
-    /// relation field on that model (e.g. `"owner_id"`). Both are compile-time
-    /// `&'static str`s — the macro fills them in from the struct definition.
+    /// relation field on that model (e.g. `"owner_id"`).
     #[error(
         "relation field `{field}` on `{model}` was not loaded — \
-         use .prefetch() or .select_related() before .expect_resolved()"
+         use .prefetch() or .select_related()"
     )]
     #[non_exhaustive]
     RelationUnloaded {
@@ -1723,11 +1720,10 @@ impl DjogiError {
     }
 
     /// Construct a `RelationUnloaded` error naming the model and relation
-    /// field that the caller asked to resolve without loading.
+    /// field whose related row was expected but not loaded.
     /// Exists for the same reason as `not_found` / `multiple_objects`: the
     /// `#[non_exhaustive]` attribute on the variant blocks struct-expression
-    /// construction outside this crate, so macro-expanded code and +
-    /// relation wrappers go through this constructor instead.
+    /// construction outside this crate.
     pub fn relation_unloaded(model: &'static str, field: &'static str) -> Self {
         DjogiError::RelationUnloaded { model, field }
     }

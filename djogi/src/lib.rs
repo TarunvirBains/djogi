@@ -16,7 +16,7 @@
 //! | `error` | `DjogiError` — the one error type returned by every `Model` method. |
 //! | `model` | The `Model` trait the macro implements for every user struct. |
 //! | `query` | Filter AST: public API is `Q<T>` + `FieldRef` (plus `QuerySet<T>` and `OrderExpr`). Low-level enums (`Leaf`, `LookupOp`, `FilterValue`) live under `djogi::query::internal` for advanced/custom emitters. |
-//! | `relation` | Relation field types — `ForeignKey<T>`, `OneToOneField<T>`, resolved-cache wrappers, `OnDelete`, `RelationPath` and `ManyToMany`. |
+//! | `relation` | Relation field types — `ForeignKey<T>`, `OneToOneField<T>`, `OnDelete`, `RelationPath` and `ManyToMany`. |
 //! | `types` | `DateTime`, `Date`, and re-exports of `HeerId`/`RanjId` — the canonical types imported via `prelude`. |
 //! # Recommended usage
 //! ```ignore
@@ -587,10 +587,7 @@ pub use query::{
     UpdateAssignment, UpdateStmt, VisageExists, VisageQuerySet, except_as, intersect_as,
     union_all_as, union_as,
 };
-pub use relation::{
-    ForeignKey, ForeignKeyResolved, JoinedRow, ManyToMany, OnDelete, OneToOneField,
-    OneToOneFieldResolved, PrefetchedRow,
-};
+pub use relation::{ForeignKey, JoinedRow, ManyToMany, OnDelete, OneToOneField, PrefetchedRow};
 pub use tracked::Tracked;
 pub use types::{
     Date, DateTime, HeerId, HeerIdDesc, HeerIdRecencyBiased, Interval, Range, RangeBound, RanjId,
@@ -821,13 +818,10 @@ pub mod prelude {
     // which hold only the key, and `OnDelete` is used at the
     // `#[field(on_delete = ...)]` site. Eager loaders return related rows in
     // `PrefetchedRow` and `JoinedRow`, not in the foreign key.
-    // `ForeignKeyResolved` and `OneToOneFieldResolved` can hold a row, but no
-    // djogi loader produces one. A handler reads loaded rows with `get` on the
-    // row types.
+    // A handler reads loaded rows with `get` on the row types.
     pub use crate::primary_key::{PrimaryKey, PrimaryKeyClientGen, PrimaryKeyDbGen};
     pub use crate::relation::{
-        ForeignKey, ForeignKeyResolved, JoinedRow, ManyToMany, OnDelete, OneToOneField,
-        OneToOneFieldResolved, PrefetchedRow,
+        ForeignKey, JoinedRow, ManyToMany, OnDelete, OneToOneField, PrefetchedRow,
     };
     pub use crate::tracked::Tracked;
     pub use crate::types::{

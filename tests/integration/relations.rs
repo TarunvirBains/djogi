@@ -1,5 +1,5 @@
 // Integration tests: `ForeignKey<T>` round-trip and
-// explicit single-relation access (`.fetch()` / `.resolved()`) validated
+// explicit single-relation access (`.fetch()`) validated
 // against live Postgres.
 //
 // What this file pins:
@@ -11,8 +11,7 @@
 // 2. `Vehicle::create` encodes a `ForeignKey<T>` field as the target
 //    model's PK type (BIGINT here), matching the `Encode` impl.
 // 3. `.key()` returns the stored PK on both freshly-constructed and
-//    re-fetched rows; `.resolved()` returns `None` unconditionally on
-//    the unresolved wrapper (spec's no-lazy-loading invariant).
+//    re-fetched rows.
 // 4. `.fetch(executor)` issues exactly one `SELECT` via `T::get` and
 //    returns the fully-materialised target row.
 // 5. Nullable FKs round-trip `None`/`Some` cleanly through the
@@ -166,12 +165,6 @@ where
 /// FK round-trip: create a vehicle pointing at an owner, re-fetch via
 /// `Vehicle::get`, and confirm the FK column decoded into a
 /// `ForeignKey<Owner>` whose `.key()` matches the owner's PK.
-///
-/// Also pins the no-lazy-loading invariant: a freshly-decoded FK has
-/// `.resolved() == None`. Any future regression that accidentally
-/// caches the target alongside the FK column would flip this assertion
-/// and surface as a loud test failure instead of a silent behavior
-/// change.
 #[djogi::djogi_test(sync_models = [Owner, FuelType, Vehicle])]
 async fn fk_round_trip_stores_and_retrieves_pk(mut ctx: djogi::DjogiContext) {
     let owner = seed_owner(&mut ctx, "Alice").await;
@@ -185,10 +178,6 @@ async fn fk_round_trip_stores_and_retrieves_pk(mut ctx: djogi::DjogiContext) {
         loaded.owner_id.key(),
         owner.id,
         "re-fetched ForeignKey must carry the original owner's PK"
-    );
-    assert!(
-        loaded.owner_id.resolved().is_none(),
-        "unresolved ForeignKey must not carry a cached child — prefetch / select_related is the only path that materialises one"
     );
 }
 

@@ -24,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   built from the column, such as `upper(email)`, still compiles and can return
   the value (#707).
 
+### Removed
+
+- **Breaking: `ForeignKey::resolved`, `OneToOneField::resolved`,
+  `ForeignKeyResolved` and `OneToOneFieldResolved` are removed.** The first two
+  always returned `None`, and nothing produced the other two. Load related rows
+  with `.prefetch(...)` or `.select_related(...)` and read them with `get` on the
+  returned rows, or call `fetch`. No Djogi API returns
+  `DjogiError::RelationUnloaded` now (#708).
+
 ### Added
 
 - `QuerySet::materialize_closure` materializes the closure over the rows of a
