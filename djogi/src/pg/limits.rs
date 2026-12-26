@@ -691,9 +691,12 @@ mod tests {
 
     #[test]
     fn pools_share_a_record_by_servers_and_database() {
+        // djogi-allow-secret: invented password on a host that does not exist
         let base = key("postgres://app:secret@db:5432/main");
         for same in [
+            // djogi-allow-secret: invented password on a host that does not exist
             "postgres://app:other@db:5432/main",
+            // djogi-allow-secret: invented password on a host that does not exist
             "postgres://ops:secret@db:5432/main",
             "postgres://app@db/main?application_name=web",
         ] {
@@ -701,9 +704,13 @@ mod tests {
         }
         assert!(!format!("{base:?}").contains("secret"));
         for other in [
+            // djogi-allow-secret: invented password on a host that does not exist
             "postgres://app:secret@db:5433/main",
+            // djogi-allow-secret: invented password on a host that does not exist
             "postgres://app:secret@db:5432/logs",
+            // djogi-allow-secret: invented password on a host that does not exist
             "postgres://app:secret@db2:5432/main",
+            // djogi-allow-secret: invented password on a host that does not exist
             "postgres://app:secret@db:5432,db2:5432/main",
         ] {
             assert_ne!(base, key(other), "{other}");

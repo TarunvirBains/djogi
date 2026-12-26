@@ -47,6 +47,7 @@ async fn reserved_slots_do_not_count_and_a_full_server_refuses_with_a_transient_
         .rsplit_once('@')
         .map(|(a, b)| (a.to_owned(), b.to_owned()))
         .expect("URL with credentials");
+    // djogi-allow-secret: password of a role the test creates on its own throwaway server
     let url = format!("postgres://ordinary:ordinary@{address}");
     let build = |size, wait| DjogiPool::builder(&url, wait, 2).max_size(size).build();
 
