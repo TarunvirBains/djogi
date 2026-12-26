@@ -8,7 +8,7 @@
 //! via the inherent sugar [`Model::tree_descendants`] /
 //! [`Model::tree_ancestors`] when the model declares
 //! `#[model(tree_edge = "<column>")]`.
-//! Like [`QuerySet`](crate::query::QuerySet), it is lazy — every builder
+//! Like [`QuerySet`], it is lazy — every builder
 //! method consumes `self` and returns `Self`; nothing reaches the database
 //! until a terminal method ([`fetch_all`](RecursiveQuerySet::fetch_all),
 //! [`count`](RecursiveQuerySet::count), [`exists`](RecursiveQuerySet::exists),
@@ -21,7 +21,7 @@
 //! plain queryset's API stable and cleanly excludes the methods that
 //! cannot soundly compose with a recursive walk. A terminal refuses a
 //! starting queryset that carries one of them with
-//! [`DjogiError::Validation`](crate::DjogiError::Validation), before any
+//! [`DjogiError::Validation`], before any
 //! SQL:
 //! - `offset` — `OFFSET n` over a recursive walk silently drops ancestors
 //!   from the head of the result, which almost never matches caller
