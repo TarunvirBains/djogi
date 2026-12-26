@@ -94,3 +94,26 @@ async fn a_none_queryset_inside_another_statement_has_no_rows(mut ctx: DjogiCont
     assert_eq!(inner_none.len(), 2);
     assert!(inner_none.iter().all(|(_, inner)| inner.is_none()));
 }
+
+#[djogi::djogi_test(sync_models = [Item])]
+async fn a_tree_query_on_a_none_queryset_reaches_nothing(mut ctx: DjogiContext) {
+    let root = seed(&mut ctx).await;
+    let walk = || {
+        Item::objects()
+            .none()
+            .tree_descendants(ItemRelated::parent(), root.id)
+    };
+    assert!(walk().fetch_all(&mut ctx).await.expect("rows").is_empty());
+    let paths = walk().fetch_all_with_paths(&mut ctx).await.expect("paths");
+    assert!(paths.is_empty());
+    assert!(walk().first(&mut ctx).await.expect("first").is_none());
+    assert_eq!(walk().count(&mut ctx).await.expect("count"), 0);
+    assert!(!walk().exists(&mut ctx).await.expect("exists"));
+    let up = Item::objects()
+        .none()
+        .tree_ancestors(ItemRelated::parent(), root.id)
+        .count(&mut ctx)
+        .await
+        .expect("ancestors");
+    assert_eq!(up, 0);
+}

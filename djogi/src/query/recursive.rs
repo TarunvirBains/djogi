@@ -19,7 +19,10 @@
 //! recursive-CTE-specific handling that is either incorrect or actively
 //! misleading on the regular `QuerySet`. Splitting the surface keeps the
 //! plain queryset's API stable and cleanly excludes the methods that
-//! cannot soundly compose with a recursive walk:
+//! cannot soundly compose with a recursive walk. A terminal refuses a
+//! starting queryset that carries one of them with
+//! [`DjogiError::Validation`](crate::DjogiError::Validation), before any
+//! SQL:
 //! - `offset` — `OFFSET n` over a recursive walk silently drops ancestors
 //!   from the head of the result, which almost never matches caller
 //!   intent.
@@ -60,6 +63,9 @@
 //! WHERE NOT is_cycle
 //! [ORDER BY <__djogi_search_seq,> <user_order>]
 //! ```
+//! When the starting queryset has filters, `<table>` is
+//! `(SELECT * FROM <table> WHERE <filters>)` in the anchor and in every
+//! step, so the walk sees only that queryset's rows.
 //! For `tree_ancestors` the join condition flips to
 //! `parent.<edge_col> = child.id` — child walks up, parent has the FK
 //! pointing at child.
@@ -145,7 +151,8 @@ use crate::pg::decode::{FromPgRow, try_get_scalar};
 use crate::query::field::FieldRef;
 use crate::query::order::OrderExpr;
 use crate::query::q::Q;
-use crate::query::sql::q_is_vacuously_true;
+use crate::query::queryset::QuerySet;
+use crate::query::sql::{push_rows_as, q_is_vacuously_true};
 use crate::query::terminal::auto_set_tenant;
 use crate::relation::path::{RelationKind, RelationPath};
 use postgres_types::ToSql;
@@ -245,9 +252,12 @@ pub struct RecursiveQuerySet<T: Model> {
     /// so the field type is independent of `T::Pk`'s concrete shape;
     /// the builder methods are themselves generic over `T::Pk`.
     pub(crate) root_id: Box<dyn ToSql + Sync + Send>,
-    /// Accumulated user filter — AND-ed onto the recursive term's
-    /// `WHERE`. Anchor (root) row is *not* filtered through this; the
-    /// anchor's only condition is `id = $1`.
+    /// The queryset the walk reads: the walk sees exactly the rows this
+    /// queryset's filter keeps, for the root and for every step. It carries
+    /// a proxy's default filter and the soft-delete filter.
+    pub(crate) source: QuerySet<T>,
+    /// Filter added on this builder — AND-ed onto the recursive term's
+    /// `WHERE`. The root is *not* filtered through this.
     pub(crate) condition: Q<T>,
     /// Outer `ORDER BY` clauses — applied to the materialised CTE,
     /// never inside it. SEARCH BFS/DFS, when set, prepends an
@@ -274,6 +284,7 @@ impl<T: Model> std::fmt::Debug for RecursiveQuerySet<T> {
             .field("table", &T::table_name())
             .field("direction", &self.direction)
             .field("edge_columns", &edge_columns)
+            .field("source", &self.source)
             .field("condition", &self.condition)
             .field("ordering", &self.ordering)
             .field("max_depth", &self.max_depth)
@@ -345,10 +356,29 @@ impl<T: Model + FromPgRow> RecursiveQuerySet<T> {
         )
     }
 
+    /// Everything a terminal checks before any SQL, `none()` included: the
+    /// column operands, that the model has an edge to walk, and that the
+    /// queryset the walk starts from carries nothing a walk cannot apply.
+    fn validate(&self) -> Result<(), DjogiError> {
+        self.check_operands()?;
+        check_edges_present::<T>(&self.edges)?;
+        let refused = self.source.read_modifiers();
+        if refused.is_empty() {
+            return Ok(());
+        }
+        Err(DjogiError::Validation(format!(
+            "a tree query on '{}' cannot apply {} from the queryset it starts from; \
+             remove them before the tree method, or use with_max_depth to bound the walk",
+            T::table_name(),
+            refused.join(", "),
+        )))
+    }
+
     /// Validate the walk's filter, search key and ordering against columns
     /// encrypted at rest, each in the scope it renders in. The edges are
     /// foreign keys, which an encrypted column can never be.
     fn check_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        crate::query::protected::check_queryset(&self.source)?;
         crate::query::protected::check_q(&Self::filter_scope(), &self.condition)?;
         // `SEARCH ... FIRST BY <key>` orders the walk's rows by `key`.
         if let Some(mode) = self.search_mode {
@@ -397,6 +427,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// level via the macro-emitted `__make_relation_path`, so the kind
     /// check here is the only remaining runtime validation.
     pub(crate) fn from_path(
+        mut source: QuerySet<T>,
         path: RelationPath<T, T>,
         root_id: T::Pk,
         direction: RecursiveDirection,
@@ -422,8 +453,9 @@ impl<T: Model> RecursiveQuerySet<T> {
             direction,
             edges: vec![path],
             root_id: Box::new(root_id),
+            ordering: std::mem::take(&mut source.ordering),
+            source,
             condition: Q::always_true(),
-            ordering: Vec::new(),
             max_depth: None,
             search_mode: None,
             _model: PhantomData,
@@ -450,6 +482,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// `.fetch_all(...)` chains uniformly across `self_fk_count()`
     /// values 0 / 1 / 2+.
     pub(crate) fn from_paths(
+        mut source: QuerySet<T>,
         paths: Vec<RelationPath<T, T>>,
         root_id: T::Pk,
         direction: RecursiveDirection,
@@ -467,8 +500,9 @@ impl<T: Model> RecursiveQuerySet<T> {
             direction,
             edges: paths,
             root_id: Box::new(root_id),
+            ordering: std::mem::take(&mut source.ordering),
+            source,
             condition: Q::always_true(),
-            ordering: Vec::new(),
             max_depth: None,
             search_mode: None,
             _model: PhantomData,
@@ -481,8 +515,9 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// [`IntoQ<T>`](crate::query::IntoQ) value
     /// (`Condition`, `PortablePredicate<T>`, `Predicate<T>`,
     /// `Q<T>`, `Expr<bool>`). The predicate applies to **every recursive
-    /// step**; the anchor row (the root) is matched only by `id = $1`,
-    /// never through this filter. This matches caller intent: "give me
+    /// step**; the anchor row (the root) is matched only by its id and by
+    /// the filters of the queryset the walk starts from, never through this
+    /// filter. This matches caller intent: "give me
     /// the subtree rooted here, narrowed by predicate" — narrowing the
     /// root would change which subtree is being walked, not which rows
     /// in it match.
@@ -509,8 +544,7 @@ impl<T: Model> RecursiveQuerySet<T> {
     /// as on [`QuerySet::filter_expr`](crate::query::QuerySet::filter_expr)
     /// the closure returns an `Expr<bool>`, which is wrapped in
     /// `Q::Expression` before being AND-ed onto the accumulated tree.
-    /// Same anchor-row caveat as [`filter`](Self::filter): the anchor is
-    /// matched only by `id = $1`.
+    /// Same anchor-row caveat as [`filter`](Self::filter).
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn filter_expr<F>(mut self, f: F) -> Self
     where
@@ -747,7 +781,7 @@ fn build_recursive_inner<T: Model + FromPgRow>(
     acc.push_sql("SELECT 0, ARRAY[]::text[], ");
     push_qualified_columns::<T>(&mut acc, T::table_name());
     acc.push_sql(" FROM ");
-    acc.push_sql(T::table_name());
+    push_rows_as(&mut acc, &qs.source, None)?;
     acc.push_sql(" WHERE ");
     acc.push_sql(T::table_name());
     acc.push_sql(".id = ");
@@ -786,6 +820,7 @@ fn build_recursive_inner<T: Model + FromPgRow>(
     // but neither is reused after this point and `qs` itself is dropped
     // at function return. Moving avoids one heap allocation per
     // terminal call for non-trivial filter trees.
+    let source = qs.source;
     let direction = qs.direction;
     let max_depth = qs.max_depth;
     let condition = qs.condition;
@@ -819,8 +854,8 @@ fn build_recursive_inner<T: Model + FromPgRow>(
         // safe (no quote characters can appear inside the value).
         acc.push_sql(edge.source_column());
         acc.push_sql("'::text AS __djogi_edge_label FROM ");
-        acc.push_sql(T::table_name());
-        acc.push_sql(" t WHERE ");
+        push_rows_as(&mut acc, &source, Some("t"))?;
+        acc.push_sql(" WHERE ");
         match direction {
             // Descendants: walk down. Parent's id matches child's
             // edge column.
@@ -1001,8 +1036,10 @@ where
         T: 'ctx,
     {
         async move {
-            self.check_operands()?;
-            check_edges_present::<T>(&self.edges)?;
+            self.validate()?;
+            if self.source.is_empty() {
+                return Ok(Vec::new());
+            }
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_select(self)?;
             let (sql, binds) = acc.into_parts();
@@ -1048,8 +1085,10 @@ where
         T: 'ctx,
     {
         async move {
-            self.check_operands()?;
-            check_edges_present::<T>(&self.edges)?;
+            self.validate()?;
+            if self.source.is_empty() {
+                return Ok(Vec::new());
+            }
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_select_with_paths(self)?;
             let (sql, binds) = acc.into_parts();
@@ -1087,8 +1126,10 @@ where
         T: 'ctx,
     {
         async move {
-            self.check_operands()?;
-            check_edges_present::<T>(&self.edges)?;
+            self.validate()?;
+            if self.source.is_empty() {
+                return Ok(None);
+            }
             auto_set_tenant::<T>(ctx).await?;
             let mut acc = build_recursive_select(self)?;
             acc.push_sql(" LIMIT 1");
@@ -1116,8 +1157,10 @@ where
         T: 'ctx,
     {
         async move {
-            self.check_operands()?;
-            check_edges_present::<T>(&self.edges)?;
+            self.validate()?;
+            if self.source.is_empty() {
+                return Ok(0);
+            }
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_count(self)?;
             let (sql, binds) = acc.into_parts();
@@ -1138,8 +1181,10 @@ where
         T: 'ctx,
     {
         async move {
-            self.check_operands()?;
-            check_edges_present::<T>(&self.edges)?;
+            self.validate()?;
+            if self.source.is_empty() {
+                return Ok(false);
+            }
             auto_set_tenant::<T>(ctx).await?;
             let acc = build_recursive_exists(self)?;
             let (sql, binds) = acc.into_parts();
@@ -1338,6 +1383,7 @@ mod tests {
 
     fn root() -> RecursiveQuerySet<MiniTree> {
         RecursiveQuerySet::<MiniTree>::from_path(
+            QuerySet::new(),
             crate::relation::__macro_support::__make_relation_path::<MiniTree, MiniTree>(
                 "parent_id",
                 "mini_trees",
@@ -1350,6 +1396,7 @@ mod tests {
 
     fn ancestors_root() -> RecursiveQuerySet<MiniTree> {
         RecursiveQuerySet::<MiniTree>::from_path(
+            QuerySet::new(),
             crate::relation::__macro_support::__make_relation_path::<MiniTree, MiniTree>(
                 "parent_id",
                 "mini_trees",
@@ -1394,6 +1441,59 @@ mod tests {
         assert!(
             sql.contains("parent.parent_id = t.id"),
             "ancestors lateral alternative must filter parent.parent_id = t.id: {sql}"
+        );
+    }
+
+    #[test]
+    fn the_source_queryset_filters_the_root_and_every_edge() {
+        let source = QuerySet::<MiniTree>::new()
+            .filter(|f| f.label().eq("kept".to_string()))
+            .order_by(|f| f.label().asc());
+        let edges = full_ancestors_two_edges().edges;
+        let qs = RecursiveQuerySet::from_paths(
+            source,
+            edges,
+            HeerId::from_i64(1).unwrap(),
+            RecursiveDirection::Ancestors,
+        );
+        let acc = build_recursive_select(qs).expect("recursive select");
+        let sql = acc.sql();
+        assert!(
+            sql.contains(
+                " FROM (SELECT * FROM mini_trees WHERE label = $1) AS mini_trees \
+                 WHERE mini_trees.id = $2 UNION ALL"
+            ),
+            "root: {sql}"
+        );
+        assert!(
+            sql.contains(
+                " FROM (SELECT * FROM mini_trees WHERE label = $3) AS t \
+                 WHERE parent.mother_id = t.id"
+            ),
+            "first edge: {sql}"
+        );
+        assert!(
+            sql.contains(
+                " FROM (SELECT * FROM mini_trees WHERE label = $4) AS t \
+                 WHERE parent.father_id = t.id"
+            ),
+            "second edge: {sql}"
+        );
+        assert!(sql.ends_with(" ORDER BY label ASC"), "ordering: {sql}");
+        assert_eq!(acc.bind_count(), 4);
+    }
+
+    #[test]
+    fn an_unfiltered_source_is_the_plain_table() {
+        let acc = build_recursive_select(root()).expect("recursive select");
+        let sql = acc.sql();
+        assert!(
+            sql.contains(" FROM mini_trees WHERE mini_trees.id = $1"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(" FROM mini_trees AS t WHERE t.parent_id"),
+            "{sql}"
         );
     }
 
@@ -1731,6 +1831,7 @@ mod tests {
             ),
         ];
         RecursiveQuerySet::<MiniTree>::from_paths(
+            QuerySet::new(),
             edges,
             HeerId::from_i64(1).unwrap(),
             RecursiveDirection::Ancestors,
@@ -1874,6 +1975,7 @@ mod namespace_tests {
         T::Pk: From<i64>,
     {
         RecursiveQuerySet::from_path(
+            QuerySet::new(),
             crate::relation::__macro_support::__make_relation_path::<T, T>(
                 "parent_id",
                 T::table_name(),
@@ -1996,6 +2098,26 @@ mod namespace_tests {
                 .filter(|_| leaf("child.extra"))
                 .check_operands(),
             Err(ProtectedOperandError::UnknownColumn { .. })
+        ));
+    }
+
+    #[test]
+    fn the_source_filter_resolves_in_the_models_table() {
+        let sourced = |column| {
+            let mut qs = walk::<Node>();
+            qs.source = qs.source.filter(move |_| leaf(column));
+            qs.check_operands()
+        };
+        assert_eq!(sourced("label"), Ok(()));
+        assert_eq!(sourced("nodes.label"), Ok(()));
+        assert!(matches!(
+            sourced("token"),
+            Err(ProtectedOperandError::EncryptedColumn { .. })
+        ));
+        // The derived table is not part of the recursive term's scope.
+        assert!(matches!(
+            sourced("parent.depth"),
+            Err(ProtectedOperandError::UnresolvedColumn { .. })
         ));
     }
 

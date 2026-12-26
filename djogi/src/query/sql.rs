@@ -1233,6 +1233,57 @@ fn push_tail<T: Model>(
     push_tail_in(acc, qs, &OperandScope::of::<T>())
 }
 
+/// Push the queryset's rows as one `FROM` item named `alias`, or by the
+/// table's own name when `alias` is `None`:
+/// - a queryset with neither a filter nor another row-picking modifier is
+///   its table, `<table> [AS <alias>]`;
+/// - any other is the derived table `(SELECT [DISTINCT [ON (...)]] * FROM
+///   <table> [WHERE ...] [ORDER BY ...] [LIMIT $n] [OFFSET $n] [FOR ...])
+///   AS <alias>`.
+///
+/// The enclosing statement then sees exactly the rows the queryset itself
+/// returns. The queryset's operands render in the scope of a plain query on
+/// `T` — inside the derived table only its own table is visible — and are
+/// checked in it here; a terminal that validates before issuing SQL checks
+/// them with [`crate::query::protected::check_queryset`].
+pub(crate) fn push_rows_as<T: Model>(
+    acc: &mut SqlAccumulator,
+    qs: &QuerySet<T>,
+    alias: Option<&'static str>,
+) -> Result<(), PortablePredicateError> {
+    if !qs.picks_rows() && q_is_vacuously_true(&qs.condition) {
+        acc.push_sql(T::table_name());
+        if let Some(alias) = alias {
+            acc.push_sql(" AS ");
+            acc.push_sql(alias);
+        }
+        return Ok(());
+    }
+    crate::query::protected::check_queryset(qs)?;
+    acc.push_sql("(SELECT ");
+    match &qs.distinct {
+        DistinctMode::None => {}
+        DistinctMode::Plain => acc.push_sql("DISTINCT "),
+        DistinctMode::On(cols) => {
+            acc.push_sql("DISTINCT ON (");
+            acc.push_csv(cols.iter().copied());
+            acc.push_sql(") ");
+        }
+    }
+    acc.push_sql("* FROM ");
+    acc.push_sql(T::table_name());
+    if qs.picks_rows() {
+        push_tail(acc, qs)?;
+    } else {
+        // Without a modifier that depends on it, the ordering cannot change
+        // which rows there are.
+        push_where(acc, qs)?;
+    }
+    acc.push_sql(") AS ");
+    acc.push_sql(alias.unwrap_or(T::table_name()));
+    Ok(())
+}
+
 fn push_order_limit_offset<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
@@ -5719,6 +5770,7 @@ mod checked_rendering_tests {
         };
         let walk = |column| {
             RecursiveQuerySet::<Vault>::from_path(
+                QuerySet::new(),
                 crate::relation::__macro_support::__make_relation_path::<Vault, Vault>(
                     "id",
                     "vaults",
@@ -6264,6 +6316,7 @@ mod checked_rendering_tests {
         };
         fn walk() -> RecursiveQuerySet<Vault> {
             RecursiveQuerySet::<Vault>::from_path(
+                QuerySet::new(),
                 crate::relation::__macro_support::__make_relation_path::<Vault, Vault>(
                     "id",
                     "vaults",
@@ -6499,6 +6552,7 @@ mod checked_rendering_tests {
             _a: std::marker::PhantomData,
         };
         let walk = crate::query::recursive::RecursiveQuerySet::<M>::from_path(
+            QuerySet::new(),
             crate::relation::__macro_support::__make_relation_path::<M, M>(
                 "id",
                 M::table_name(),

@@ -988,6 +988,7 @@ use djogi::prelude::*;
 #[derive(Debug, Clone)]
 pub struct Category {
     pub name: String,
+    pub archived: bool,
     pub parent_id: Option<ForeignKey<Category>>,
 }
 
@@ -1020,6 +1021,29 @@ For multi-edge graphs (e.g., a pedigree where both `mother_id` and
 let mothers_descendants: RecursiveQuerySet<Elephant> = Elephant::objects()
     .tree_descendants(ElephantRelated::mother(), root_id);
 ```
+
+The walk sees only the rows of the queryset it starts from, for the root and
+for every step:
+
+```rust
+// Archived categories are not returned, and nothing below one is reached.
+let live = Category::objects()
+    .filter(|f| f.archived().eq(false))
+    .tree_descendants(CategoryRelated::parent(), root_id)
+    .fetch_all(&mut ctx)
+    .await?;
+```
+
+- A proxy model's `default_filter` and the soft-delete filter count as such
+  filters, also through `Model::tree_descendants`, `Model::tree_ancestors`
+  and `Model::full_ancestors`. Start from `objects_including_deleted()` to
+  walk through deleted rows.
+- `.filter(...)` called after the tree method narrows every step but never
+  removes the root.
+- An ordering on the queryset orders the result.
+- `limit`, `offset`, `distinct`, `distinct_on`, row locks, `prefetch`,
+  `select_related` and `cache` cannot apply to a walk. The terminal returns
+  `DjogiError::Validation` naming them, before any SQL.
 
 `RecursiveQuerySet` has three optional modifiers beyond the base
 `filter` / `order_by`:

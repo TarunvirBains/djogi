@@ -98,6 +98,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They use two at a time and would wait for themselves.
 - The connection headroom must also cover the notification listener, which keeps
   one connection open outside the pool. This was not documented.
+- **Breaking: a tree query sees only the rows of the queryset it starts
+  from.** `tree_descendants` and `tree_ancestors` on a queryset discarded its
+  filters and ordering. The filters now apply to the root and to every step,
+  so a filtered-out row is not returned and nothing beyond it is reached. This
+  includes a proxy model's `default_filter` and the soft-delete filter, also
+  through `Model::tree_descendants`, `Model::tree_ancestors` and
+  `Model::full_ancestors`; start from `objects_including_deleted()` to walk
+  through deleted rows. `limit`, `offset`, `distinct`, `distinct_on`, row
+  locks, `prefetch`, `select_related` and `cache`, which were dropped, are now
+  refused with `DjogiError::Validation` (#635).
 - When a `before_*` hook fails, the caller always gets the hook's own error. A
   hook on a tenant-keyed model that aborted the transaction was reported as
   `25P02`, the error of putting the previous tenant back.
