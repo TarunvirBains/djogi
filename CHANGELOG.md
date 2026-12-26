@@ -123,6 +123,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a `before_*` hook fails, the caller always gets the hook's own error. A
   hook on a tenant-keyed model that aborted the transaction was reported as
   `25P02`, the error of putting the previous tenant back.
+- **Breaking: with an auth context attached, its tenant replaces one set by
+  hand.** After `ctx.set_tenant(...)`, the next query or generated method
+  applies the auth context's tenant, or clears the setting when the auth
+  context has none. This now holds for models without a `tenant_key` too; to
+  work under a tenant set by hand, attach no auth context (#634).
 
 ### Added
 
@@ -162,7 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   context nothing changes (#634).
 - **`none()` has no rows in every statement.** `none().stream(...)` returned
   the whole table, and `none()` was ignored by scalar aggregates, `group_by`,
-  the queryset inside `Exists` and `Subquery`, lateral joins, tree queries and
+  the queryset inside `Exists` and `Subquery`, tree queries and
   `group_by_region`. Code that uses `none()` to deny access should be checked
   for these uses (#603, #635).
 - **A model hook can no longer leave another tenant applied.** A `before_*`
