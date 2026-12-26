@@ -35,7 +35,7 @@
 
 use crate::model::attrs::{ExposeSpec, FieldAttrs, ModelAttrs, PkStrategy, detect_relation};
 use crate::model::derived::{DerivedAttr, FallibilityShape, detect_fallibility_shape};
-use crate::model::protected::PerScopeCodecEntry;
+use crate::model::protected::{PerScopeCodecEntry, ProtectedSpec, RedactionLit};
 use crate::model::storage::StorageFields;
 use crate::model::visage_ctx::{
     ScopeMembership, VisageEmitContext, classify_field_for_scope, is_full_peer_for,
@@ -289,10 +289,70 @@ fn validate_field_scope_membership(
                     ));
                 }
             }
+
+            validate_redacted_exposure(field, attrs, spec)?;
         }
     }
 
     Ok(())
+}
+
+/// Refuse to expose a field that declares a redaction policy unless the scope
+/// names the codec that presents it. Djogi does not choose a transformation
+/// itself, and a visage must not carry the stored value unnoticed.
+fn validate_redacted_exposure(
+    field: &syn::Field,
+    attrs: &FieldAttrs,
+    spec: &ProtectedSpec,
+) -> syn::Result<()> {
+    if spec.redaction == RedactionLit::None {
+        return Ok(());
+    }
+    let field_name = field.ident.as_ref().expect("named-field structs only");
+    let policy = spec.redaction.as_str();
+    let span = spec.redaction_span.unwrap_or(spec.list_span);
+
+    let mut embedded: Vec<&str> = attrs
+        .expose
+        .relation_scopes
+        .keys()
+        .map(String::as_str)
+        .collect();
+    embedded.sort_unstable();
+    if let Some(scope) = embedded.first() {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "relation field `{field_name}` declares `redaction = \"{policy}\"` and is \
+                 embedded in visage scope `{scope}`; an embedded peer cannot be redacted. \
+                 Remove `{scope}` from `expose(...)`, or remove the policy and declare it on \
+                 the fields of the peer model.",
+            ),
+        ));
+    }
+
+    let mut unpresented: Vec<&str> = attrs
+        .expose
+        .scalar_scopes
+        .iter()
+        .filter(|scope| !spec.per_scope.iter().any(|entry| entry.scope == **scope))
+        .map(String::as_str)
+        .collect();
+    unpresented.sort_unstable();
+    let Some(scope) = unpresented.first() else {
+        return Ok(());
+    };
+    Err(syn::Error::new(
+        span,
+        format!(
+            "field `{field_name}` declares `redaction = \"{policy}\"` and is exposed in visage \
+             scope `{scope}` without a presentation codec for that scope; the visage would carry \
+             the stored value. Remove `{scope}` from `expose(...)`, or present the field \
+             explicitly: add `per_scope = {{ {scope} = {{ presentation_codec = Codec }} }}` to \
+             `protected(...)`, with a codec that redacts the value, or `Identity` to reveal it \
+             deliberately.",
+        ),
+    ))
 }
 
 fn unknown_scope_error(

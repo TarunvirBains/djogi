@@ -1,0 +1,7 @@
+error: relation field `owner` declares `redaction = "drop"` and is embedded in visage scope `public`; an embedded peer cannot be redacted. Remove `public` from `expose(...)`, or remove the policy and declare it on the fields of the peer model.
+  --> $DIR/visage_redacted_relation_embed.rs:17:79
+   |
+17 |         protected(sensitivity = "pii", rationale = "who owns it", redaction = "drop")
+   |                                                                               ^^^^^^
+
+error: aborting due to 1 previous error

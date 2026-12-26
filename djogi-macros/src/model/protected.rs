@@ -103,6 +103,16 @@ pub enum RedactionLit {
 }
 
 impl RedactionLit {
+    /// The policy as `#[field(protected(redaction = "..."))]` spells it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::HashId => "hash_id",
+            Self::Mask => "mask",
+            Self::Drop => "drop",
+        }
+    }
+
     fn parse(value: &str, span: Span) -> syn::Result<Self> {
         match value {
             "none" => Ok(RedactionLit::None),
