@@ -8,10 +8,12 @@
 //! Every pool needs a wait timeout and a connection headroom. Neither has a
 //! default, because only the operator knows the right values:
 //! - The **wait timeout** bounds every stage of a checkout: waiting for a slot,
-//!   opening a connection and running the `post_connect` hook. It does not
-//!   bound queries; use `statement_timeout` for those.
+//!   opening a connection and running the `post_connect` hook. It also bounds
+//!   how long building the pool waits for a server that is not available. It
+//!   does not bound queries; use `statement_timeout` for those.
 //! - The **connection headroom** is the number of connections left free for
-//!   everything that is not a pool of this process.
+//!   everything that is not a pool of this process. See [`crate::pg::limits`]
+//!   for how it limits the size of a pool.
 //!
 //! [`PoolSettings`] reads these and the optional settings from the environment
 //! and `Djogi.toml`.
@@ -50,12 +52,15 @@
 //! the start of every transaction).
 
 use crate::pg::connection::PgConnection;
+use crate::pg::limits::{
+    ConnectionLimits, LimitRegistry, OnOversize, PoolRequest, PoolShare, until_available,
+};
 use crate::{DbError, DjogiError};
 use deadpool_postgres::{Config, ManagerConfig, PoolConfig, RecyclingMethod, Runtime};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio_postgres::NoTls;
 
@@ -85,6 +90,10 @@ pub const ENV_DATABASE_WAIT_TIMEOUT_MS: &str = "DJOGI_DATABASE_WAIT_TIMEOUT_MS";
 /// Environment variable for the number of connections to leave free for other
 /// users of the database. Overrides `[database].connection_headroom`.
 pub const ENV_DATABASE_CONNECTION_HEADROOM: &str = "DJOGI_DATABASE_CONNECTION_HEADROOM";
+/// Environment variable for [`OnOversize`]: `error`, `warn` or `clamp`. Overrides
+/// `[database].on_oversize`.
+pub const ENV_DATABASE_ON_OVERSIZE: &str = "DJOGI_DATABASE_ON_OVERSIZE";
+
 /// The smallest connection headroom a pool accepts.
 pub const MIN_CONNECTION_HEADROOM: u32 = 2;
 
@@ -168,6 +177,8 @@ pub struct DjogiPool {
     /// the explicit id.
     #[allow(dead_code)] // only read under `feature = "notify"`
     pub(crate) pool_id: u64,
+    /// This pool's part of the connection budget of its database.
+    pub(crate) share: Arc<PoolShare>,
 }
 
 impl std::fmt::Debug for DjogiPool {
@@ -211,10 +222,11 @@ impl DjogiPool {
     /// Build a `DjogiPool` for a Postgres connection URL.
     ///
     /// The size is `DJOGI_DATABASE_MAX_CONNECTIONS`, or [`DEFAULT_MAX_SIZE`]
-    /// when that is not set. The wait timeout and the headroom come only from
-    /// the arguments. `Djogi.toml` is not read: use
-    /// [`Self::from_database_config`] for that, and [`Self::builder`] to set
-    /// everything in code.
+    /// when that is not set, and `DJOGI_DATABASE_ON_OVERSIZE` decides what
+    /// happens when it does not fit ([`OnOversize::Error`] when not set). The
+    /// wait timeout and the headroom come only from the arguments. `Djogi.toml`
+    /// is not read: use [`Self::from_database_config`] for that, and
+    /// [`Self::builder`] to set everything in code.
     ///
     /// ```no_run
     /// # async fn example(database_url: &str) -> Result<(), djogi::DjogiError> {
@@ -239,6 +251,9 @@ impl DjogiPool {
         if let Some(n) = max_connections_from_env()? {
             builder = builder.max_size(n);
         }
+        if let Some(policy) = on_oversize_from_env()? {
+            builder = builder.on_oversize(policy);
+        }
         builder.build().await
     }
 
@@ -248,7 +263,8 @@ impl DjogiPool {
     /// Reads no environment variable and no file.
     ///
     /// `wait_timeout` must be above zero. `connection_headroom` must be at least
-    /// [`MIN_CONNECTION_HEADROOM`]. See the [module documentation](self#settings).
+    /// [`MIN_CONNECTION_HEADROOM`]; the pools of one process for one database
+    /// must use the same value. See the [module documentation](self#settings).
     /// ```ignore
     /// let pool = DjogiPool::builder("postgres://localhost/app", Duration::from_secs(5), 5)
     ///     .max_size(20)
@@ -274,6 +290,7 @@ impl DjogiPool {
     /// | `wait_timeout_ms` | `DJOGI_DATABASE_WAIT_TIMEOUT_MS` | error |
     /// | `connection_headroom` | `DJOGI_DATABASE_CONNECTION_HEADROOM` | error |
     /// | `max_connections` | `DJOGI_DATABASE_MAX_CONNECTIONS` | [`DEFAULT_MAX_SIZE`] |
+    /// | `on_oversize` | `DJOGI_DATABASE_ON_OVERSIZE` | `"error"` |
     ///
     /// The URL is `cfg.url`, which
     /// [`DjogiConfig::load`](crate::config::DjogiConfig::load) takes from
@@ -315,6 +332,22 @@ impl DjogiPool {
     /// ```
     pub fn status(&self) -> DjogiPoolStatus {
         DjogiPoolStatus::from_deadpool(self.inner.status())
+    }
+
+    /// The connection limits of this pool's database, as read when the first
+    /// live pool for it was built. `None` when they could not be read, which
+    /// only [`OnOversize::Warn`] allows. Does not ask the server; see
+    /// [`connection_report`](crate::pg::limits::connection_report) for that.
+    pub fn connection_limits(&self) -> Option<ConnectionLimits> {
+        self.share.limits()
+    }
+
+    /// What building this pool logged as a warning: the size does not fit the
+    /// connection budget and was kept ([`OnOversize::Warn`]) or reduced
+    /// ([`OnOversize::Clamp`]), or the limits could not be read. For programs
+    /// that do not collect `tracing` events.
+    pub fn limit_warning(&self) -> Option<&str> {
+        self.share.warning()
     }
 
     fn checkout_error(&self, error: deadpool_postgres::PoolError) -> DjogiError {
@@ -509,6 +542,7 @@ pub struct DjogiPoolBuilder {
     max_size: usize,
     wait_timeout: Duration,
     connection_headroom: u32,
+    on_oversize: OnOversize,
     post_connect: Option<PostConnectFn>,
 }
 
@@ -521,6 +555,7 @@ impl DjogiPoolBuilder {
             max_size: DEFAULT_MAX_SIZE,
             wait_timeout,
             connection_headroom,
+            on_oversize: OnOversize::default(),
             post_connect: None,
         }
     }
@@ -548,6 +583,13 @@ impl DjogiPoolBuilder {
     /// ```
     pub fn max_size(mut self, value: usize) -> Self {
         self.max_size = value;
+        self
+    }
+
+    /// Choose what [`Self::build`] does when the pool does not fit the
+    /// connection budget. Default: [`OnOversize::Error`].
+    pub fn on_oversize(mut self, value: OnOversize) -> Self {
+        self.on_oversize = value;
         self
     }
 
@@ -616,10 +658,14 @@ impl DjogiPoolBuilder {
     /// must be available when `build` is awaited. The pool's own connections
     /// are opened on demand.
     ///
-    /// `build` therefore cannot notice an unreachable server or one older
-    /// than the supported minimum. Call
+    /// Unless another live pool has read them, `build` first reads the
+    /// database's connection limits over a short connection of its own and
+    /// checks the pool's size against them; see [`crate::pg::limits`]. While the
+    /// server is not available it tries again, for at most the wait timeout.
+    ///
+    /// `build` does not check the server's version. Call
     /// [`check_postgres_version`](crate::pg::preflight::check_postgres_version)
-    /// once at startup to refuse such a server with a clear error.
+    /// once at startup to refuse one that is too old with a clear error.
     /// ```ignore
     /// let pool = djogi::pg::pool::DjogiPool::builder(&database_url, wait_timeout, 5)
     ///     .max_size(10)
@@ -631,8 +677,12 @@ impl DjogiPoolBuilder {
     ///     .await?;
     /// ```
     /// # Errors
-    /// Returns [`DjogiError::Validation`] if a setting is not usable. Returns
-    /// [`DjogiError::Db`] if the URL is not valid. Returns [`DjogiError::StorageIdentity`] when the registered
+    /// Returns [`DjogiError::Validation`] if a setting is not usable or the
+    /// pool does not fit the connection budget. Returns
+    /// [`DjogiError::PoolTimeout`] with the phase `"limits"` if the server was
+    /// not available before the wait timeout was over. Returns
+    /// [`DjogiError::Db`] at once if it refused for another reason, such as a
+    /// wrong password, or if the URL is not valid. Returns [`DjogiError::StorageIdentity`] when the registered
     /// models disagree about storage identity (see
     /// [`crate::storage_identity::validate_storage_registry`]), and the
     /// presentation / field codec startup errors when a codec key is
@@ -703,13 +753,25 @@ impl DjogiPoolBuilder {
                 "DjogiPool builder: invalid config — {e}"
             )))
         })?;
+        let share = LimitRegistry::global()
+            .admit(
+                &pg_config,
+                PoolRequest {
+                    max_size: self.max_size,
+                    min_size: 1,
+                    headroom: self.connection_headroom,
+                    on_oversize: self.on_oversize,
+                    wait_timeout,
+                },
+            )
+            .await?;
         let manager = deadpool_postgres::Manager::from_connect(
             pg_config,
             StructuralNoticeConnect,
             cfg.get_manager_config(),
         );
         let mut pool_builder = deadpool_postgres::Pool::builder(manager)
-            .config(PoolConfig::new(self.max_size))
+            .config(PoolConfig::new(share.size()))
             .runtime(Runtime::Tokio1)
             .wait_timeout(Some(wait_timeout))
             .create_timeout(Some(wait_timeout));
@@ -753,6 +815,7 @@ impl DjogiPoolBuilder {
             inner: pool,
             url,
             pool_id: next_pool_id(),
+            share: Arc::new(share),
         })
     }
 }
@@ -767,7 +830,7 @@ impl DjogiPoolBuilder {
 /// trigger's `RAISE NOTICE`, a rejected input — so neither reaches a log
 /// verbatim. Asynchronous notifications are not delivered on pool
 /// connections, exactly as with the default connector.
-struct StructuralNoticeConnect;
+pub(crate) struct StructuralNoticeConnect;
 
 impl deadpool_postgres::Connect for StructuralNoticeConnect {
     fn connect(
@@ -894,6 +957,16 @@ fn connection_headroom_from_env() -> Result<Option<u32>, DjogiError> {
         .transpose()
 }
 
+fn on_oversize_from_env() -> Result<Option<OnOversize>, DjogiError> {
+    env_setting(ENV_DATABASE_ON_OVERSIZE)?
+        .map(|value| {
+            value
+                .parse::<OnOversize>()
+                .map_err(|e| DjogiError::Validation(format!("{ENV_DATABASE_ON_OVERSIZE}: {e}")))
+        })
+        .transpose()
+}
+
 /// The pool settings of a program, as configured.
 ///
 /// Use it where [`DjogiPool::from_database_config`] is not enough: to add a
@@ -927,6 +1000,9 @@ pub struct PoolSettings {
     /// The most connections a pool opens. [`DEFAULT_MAX_SIZE`] when not
     /// configured.
     pub max_size: usize,
+    /// What building a pool does when its size does not fit.
+    /// [`OnOversize::Error`] when not configured.
+    pub on_oversize: OnOversize,
 }
 
 impl PoolSettings {
@@ -941,6 +1017,7 @@ impl PoolSettings {
             wait_timeout_from_env()?,
             connection_headroom_from_env()?,
             max_connections_from_env()?,
+            on_oversize_from_env()?,
             false,
         )
     }
@@ -976,12 +1053,21 @@ impl PoolSettings {
             // `usize` is at least 32 bits on every platform Djogi targets.
             (value, configured) => value.or(configured.map(|n| n as usize)),
         };
-        Self::complete(wait_timeout, connection_headroom, max_connections, true)
+        let on_oversize = on_oversize_from_env()?.or(cfg.on_oversize);
+        Self::complete(
+            wait_timeout,
+            connection_headroom,
+            max_connections,
+            on_oversize,
+            true,
+        )
     }
 
     /// Start building a pool for `url` with these settings.
     pub fn builder(&self, url: impl Into<String>) -> DjogiPoolBuilder {
-        DjogiPool::builder(url, self.wait_timeout, self.connection_headroom).max_size(self.max_size)
+        DjogiPool::builder(url, self.wait_timeout, self.connection_headroom)
+            .max_size(self.max_size)
+            .on_oversize(self.on_oversize)
     }
 
     /// `None` stands for a value that is not set anywhere. The error message is one
@@ -991,6 +1077,7 @@ impl PoolSettings {
         wait_timeout: Option<Duration>,
         connection_headroom: Option<u32>,
         max_connections: Option<usize>,
+        on_oversize: Option<OnOversize>,
         reads_config: bool,
     ) -> Result<Self, DjogiError> {
         let (mut keys, mut variables, mut meanings) = (Vec::new(), Vec::new(), Vec::new());
@@ -1013,6 +1100,7 @@ impl PoolSettings {
                 wait_timeout,
                 connection_headroom,
                 max_size: max_connections.unwrap_or(DEFAULT_MAX_SIZE),
+                on_oversize: on_oversize.unwrap_or_default(),
             });
         }
         let variables = variables.join(" and ");
@@ -1036,7 +1124,8 @@ fn wait_timeout_from_ms(ms: u64) -> Option<Duration> {
     Some(Duration::from_millis(ms)).filter(|value| is_usable_wait_timeout(*value))
 }
 
-/// Open one connection outside any pool, within `wait_timeout`.
+/// Open one connection outside any pool. Like building a pool, this waits up
+/// to `wait_timeout` for a server that is not available.
 #[allow(clippy::disallowed_methods)]
 pub(crate) async fn connect_unpooled(
     url: &str,
@@ -1048,12 +1137,20 @@ pub(crate) async fn connect_unpooled(
     ),
     DjogiError,
 > {
-    match tokio::time::timeout(wait_timeout, tokio_postgres::connect(url, NoTls)).await {
-        Ok(connected) => connected.map_err(DjogiError::from),
+    let last_failure = Mutex::new(None);
+    let connect = until_available(&last_failure, || async {
+        tokio_postgres::connect(url, NoTls)
+            .await
+            .map_err(DjogiError::from)
+    });
+    match tokio::time::timeout(wait_timeout, connect).await {
+        Ok(connected) => connected,
         Err(_) => Err(DjogiError::PoolTimeout {
             phase: "create",
             waited: wait_timeout,
-            last_failure: None,
+            last_failure: last_failure
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
         }),
     }
 }
@@ -1098,9 +1195,10 @@ pub(crate) async fn unreachable_pool() -> DjogiPool {
         MIN_CONNECTION_HEADROOM,
     )
     .max_size(1)
+    .on_oversize(OnOversize::Warn)
     .build()
     .await
-    .expect("building does not need the server")
+    .expect("warn builds the pool without the server")
 }
 
 #[cfg(test)]

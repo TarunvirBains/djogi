@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use djogi::DjogiError;
 use djogi::config::DatabaseConfig;
+use djogi::pg::limits::OnOversize;
 use djogi::pg::pool::{
     DEFAULT_MAX_SIZE, DjogiPool, ENV_DATABASE_CONNECTION_HEADROOM, ENV_DATABASE_MAX_CONNECTIONS,
-    ENV_DATABASE_WAIT_TIMEOUT_MS, PoolSettings,
+    ENV_DATABASE_ON_OVERSIZE, ENV_DATABASE_WAIT_TIMEOUT_MS, PoolSettings,
 };
-use djogi::testing::pool_settings;
+use djogi::testing::{pool_settings, setup_test_db, teardown_test_db};
 use serial_test::serial;
 
 /// Nothing listens there.
@@ -29,6 +30,7 @@ impl Environment {
             ENV_DATABASE_WAIT_TIMEOUT_MS,
             ENV_DATABASE_CONNECTION_HEADROOM,
             ENV_DATABASE_MAX_CONNECTIONS,
+            ENV_DATABASE_ON_OVERSIZE,
         ];
         let prior = names.map(|name| (name, std::env::var(name).ok())).to_vec();
         for name in names {
@@ -63,6 +65,7 @@ fn config(wait_timeout_ms: Option<u64>, connection_headroom: Option<u32>) -> Dat
         max_connections: None,
         wait_timeout_ms,
         connection_headroom,
+        on_oversize: None,
         dev_mode: false,
     }
 }
@@ -118,20 +121,25 @@ fn the_environment_wins_over_the_file() {
         assert_eq!(settings.wait_timeout, Duration::from_millis(700));
         assert_eq!(settings.connection_headroom, 4);
         assert_eq!(settings.max_size, DEFAULT_MAX_SIZE);
+        assert_eq!(settings.on_oversize, OnOversize::Error);
 
         file.max_connections = Some(25);
+        file.on_oversize = Some(OnOversize::Clamp);
         let settings = PoolSettings::from_env_or_config(&file).expect("from the file");
         assert_eq!(settings.max_size, 25);
+        assert_eq!(settings.on_oversize, OnOversize::Clamp);
     }
     let _environment = Environment::with(&[
         (ENV_DATABASE_WAIT_TIMEOUT_MS, "900"),
         (ENV_DATABASE_CONNECTION_HEADROOM, "6"),
         (ENV_DATABASE_MAX_CONNECTIONS, " 42 "),
+        (ENV_DATABASE_ON_OVERSIZE, "warn"),
     ]);
     let settings = PoolSettings::from_env_or_config(&file).expect("from the environment");
     assert_eq!(settings.wait_timeout, Duration::from_millis(900));
     assert_eq!(settings.connection_headroom, 6);
     assert_eq!(settings.max_size, 42);
+    assert_eq!(settings.on_oversize, OnOversize::Warn);
     assert_eq!(PoolSettings::from_env().expect("environment"), settings);
 }
 
@@ -150,9 +158,11 @@ fn unusable_values_are_refused_where_they_are_set() {
         (ENV_DATABASE_MAX_CONNECTIONS, "0"),
         (ENV_DATABASE_MAX_CONNECTIONS, "-1"),
         (ENV_DATABASE_MAX_CONNECTIONS, "ten"),
+        (ENV_DATABASE_ON_OVERSIZE, "truncate"),
         (ENV_DATABASE_WAIT_TIMEOUT_MS, ""),
         (ENV_DATABASE_CONNECTION_HEADROOM, " "),
         (ENV_DATABASE_MAX_CONNECTIONS, ""),
+        (ENV_DATABASE_ON_OVERSIZE, " "),
     ] {
         let _environment = Environment::with(&[(name, value)]);
         let message = message(PoolSettings::from_env_or_config(&file));
@@ -191,15 +201,22 @@ async fn the_builder_refuses_unusable_values_without_connecting() {
 #[tokio::test]
 #[serial]
 async fn connect_takes_its_size_and_policy_from_the_environment() {
-    {
-        let _environment = Environment::with(&[(ENV_DATABASE_MAX_CONNECTIONS, "3")]);
-        let pool = DjogiPool::connect(NO_SERVER, WAIT, 2).await.expect("built");
-        assert_eq!(pool.status().max_size, 3);
+    let _environment = Environment::with(&[
+        (ENV_DATABASE_MAX_CONNECTIONS, "3"),
+        (ENV_DATABASE_ON_OVERSIZE, "warn"),
+    ]);
+    let pool = DjogiPool::connect(NO_SERVER, WAIT, 2).await.expect("built");
+    assert_eq!(pool.status().max_size, 3);
 
-        let pool = DjogiPool::builder(NO_SERVER, WAIT, 2).build().await;
-        let size = pool.expect("built").status().max_size;
-        assert_eq!(size, 5, "the builder ignores the environment");
-    }
+    let builder = DjogiPool::builder(NO_SERVER, WAIT, 2).on_oversize(OnOversize::Warn);
+    let pool = builder.build().await.expect("built");
+    assert_eq!(
+        pool.status().max_size,
+        5,
+        "the builder ignores the environment"
+    );
+    drop(_environment);
+
     let _environment = Environment::with(&[(ENV_DATABASE_MAX_CONNECTIONS, "0")]);
     let message = message(DjogiPool::connect(NO_SERVER, WAIT, 2).await);
     assert!(message.contains(ENV_DATABASE_MAX_CONNECTIONS), "{message}");
@@ -210,9 +227,30 @@ async fn connect_takes_its_size_and_policy_from_the_environment() {
 async fn from_database_config_uses_every_setting() {
     let mut file = config(Some(50), Some(2));
     file.max_connections = Some(4);
+    file.on_oversize = Some(OnOversize::Warn);
     let _environment = Environment::with(&[]);
     let pool = DjogiPool::from_database_config(&file).await.expect("built");
     assert_eq!(pool.status().max_size, 4);
+}
+
+/// With the default policy an unreachable server fails the build, not the
+/// first query.
+#[tokio::test]
+#[serial]
+async fn an_unreachable_server_fails_the_build() {
+    let outcome = DjogiPool::builder(NO_SERVER, WAIT, 2).build().await;
+    let error = outcome.expect_err("no server");
+    assert!(
+        matches!(
+            error,
+            DjogiError::PoolTimeout {
+                phase: "limits",
+                waited: WAIT,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
 }
 
 #[allow(clippy::result_large_err)] // `Jail` returns `figment::Error`
@@ -229,12 +267,38 @@ fn the_test_harness_needs_the_settings() {
         jail.create_file(
             "Djogi.toml",
             "[database]\nwait_timeout_ms = 300\nconnection_headroom = 3\n\
-             max_connections = 7\n",
+             max_connections = 7\non_oversize = \"clamp\"\n",
         )?;
         let settings = pool_settings().expect("from the file");
         assert_eq!(settings.wait_timeout, Duration::from_millis(300));
         assert_eq!(settings.connection_headroom, 3);
         assert_eq!(settings.max_size, 7);
+        assert_eq!(settings.on_oversize, OnOversize::Clamp);
         Ok(())
     });
+}
+
+/// Needs a server, unlike the tests above.
+#[tokio::test]
+#[serial]
+async fn the_test_harness_uses_the_configured_size_and_policy() {
+    let required = [
+        (ENV_DATABASE_WAIT_TIMEOUT_MS, "30000"),
+        (ENV_DATABASE_CONNECTION_HEADROOM, "5"),
+    ];
+    {
+        let mut values = required.to_vec();
+        values.push((ENV_DATABASE_MAX_CONNECTIONS, "3"));
+        let _environment = Environment::with(&values);
+        let (cleanup, ctx) = setup_test_db().await.expect("test database");
+        let size = ctx.share_pool().expect("a pool").status().max_size;
+        drop(ctx);
+        teardown_test_db(cleanup).await;
+        assert_eq!(size, 3);
+    }
+    let mut values = required.to_vec();
+    values.push((ENV_DATABASE_MAX_CONNECTIONS, "200000"));
+    let _environment = Environment::with(&values);
+    let error = setup_test_db().await.err().expect("refused").to_string();
+    assert!(error.contains("max_size 200000 does not fit"), "{error}");
 }

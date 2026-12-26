@@ -484,7 +484,7 @@ pub async fn setup_test_db_with_extensions_checked(
     };
     match open_pool(&test_url, settings).await {
         Ok(pool) => Ok((cleanup, DjogiContext::from_pool(pool))),
-        // A pool that cannot be built would otherwise leave one database per test.
+        // A pool that does not fit would otherwise leave one database per test.
         Err(e) => {
             teardown_test_db(cleanup).await;
             Err(e)
@@ -511,9 +511,14 @@ pub fn pool_settings() -> Result<PoolSettings, DjogiError> {
     PoolSettings::from_env_or_config(&config.database)
 }
 
-/// Build a pool with the harness's settings.
+/// Build a pool with the harness's settings. Tests rarely collect `tracing`
+/// events, so a warning also goes to the test's output.
 async fn open_pool(url: &str, settings: PoolSettings) -> Result<DjogiPool, DjogiError> {
-    settings.builder(url).build().await
+    let pool = settings.builder(url).build().await?;
+    if let Some(warning) = pool.limit_warning() {
+        eprintln!("[djogi_test] WARNING: {warning}");
+    }
+    Ok(pool)
 }
 
 /// Drop the per-test database created by `setup_test_db`.
@@ -1958,6 +1963,7 @@ mod tests {
                 wait_timeout: wait,
                 connection_headroom: 2,
                 max_size: 1,
+                on_oversize: Default::default(),
             },
         };
         let err = connect_test_db_as_non_superuser(&cleanup)

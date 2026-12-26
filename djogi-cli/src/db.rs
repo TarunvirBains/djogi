@@ -265,7 +265,9 @@ async fn run_reset(
 /// - URL resolution failure (no path component to splice; no
 ///   `CRUD_LOG_URL` / `[database].crud_log_url` override; self-audit
 ///   refusal because `database.url` already ends in `/crud_log`).
-/// - Unusable pool settings, or immediate pool construction failure.
+/// - A pool that cannot be built: the audit database does not exist, its
+///   server is not available for the whole wait timeout, or the pool does not
+///   fit the connection limits.
 ///   **Why best-effort.** The audit overlay is a defence-in-depth
 ///   mechanism: an audit row exists so a future `db reset` cannot erase
 ///   the migration history. Refusing the destructive `db reset` over an
@@ -306,7 +308,10 @@ pub(crate) async fn resolve_audit_pool_best_effort(
         Err(e) => Err(e),
     };
     match pool {
-        Ok(pool) => Some(pool),
+        Ok(pool) => {
+            crate::pool::print_limit_warning(&pool);
+            Some(pool)
+        }
         Err(e) => {
             eprintln!(
                 "djogi {operation}: warning — audit-pool construction failed; \

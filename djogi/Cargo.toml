@@ -1440,3 +1440,8 @@ harness = true
 name = "pool_settings"
 path = "../tests/integration/pool_settings.rs"
 harness = true
+
+[[test]]
+name = "config_load"
+path = "../tests/integration/config_load.rs"
+harness = true

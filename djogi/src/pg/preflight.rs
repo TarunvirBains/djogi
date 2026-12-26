@@ -95,13 +95,13 @@ fn evaluate_version(version_num: u32) -> Result<PreflightReport, DjogiError> {
 /// the floor.
 /// # When to call
 /// Call it once at application startup, immediately after building the
-/// pool: no pool constructor opens a connection, and none runs this check.
+/// pool: no pool constructor runs this check.
 /// The CLI does the same once per command that needs the server. Do NOT
 /// call it inside library functions that may be invoked multiple times per
 /// operation (e.g. inside `apply_plan` per migration); the entry point of
 /// the program is the enforcement boundary.
 /// ```ignore
-/// let pool = djogi::DjogiPool::connect(&database_url).await?;
+/// let pool = djogi::DjogiPool::from_database_config(&config.database).await?;
 /// djogi::pg::preflight::check_postgres_version(&pool).await?;
 /// ```
 /// # Errors

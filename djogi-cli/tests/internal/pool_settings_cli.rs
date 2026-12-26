@@ -86,6 +86,51 @@ fn settings_in_the_file_are_enough() {
     let output = workspace.djogi(&["migrations", "status"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    // The settings were accepted: what fails is the server.
-    assert!(!stderr.contains("not configured"), "{stderr}");
+    assert!(
+        stderr.contains("pool timeout (limits) after 200ms"),
+        "{stderr}"
+    );
+}
+
+/// Needs the server in `DATABASE_URL`, unlike the tests above.
+#[test]
+fn the_configured_size_and_policy_reach_a_command() {
+    let workspace = Workspace::new(
+        "pool_settings_size",
+        "wait_timeout_ms = 30000\nconnection_headroom = 5\nmax_connections = 200000\n",
+    );
+    let stderr = |variables: &[(&str, &str)]| {
+        let mut command = workspace.command(&["migrations", "status"]);
+        let output = command.envs(variables.iter().copied()).output();
+        let output = output.expect("run djogi");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+
+    let (code, message) = stderr(&[]);
+    assert_eq!(code, Some(1), "{message}");
+    assert!(
+        message.contains("max_size 200000 does not fit"),
+        "{message}"
+    );
+
+    let (code, message) = stderr(&[("DJOGI_DATABASE_MAX_CONNECTIONS", "150000")]);
+    assert_eq!(code, Some(1), "{message}");
+    assert!(
+        message.contains("max_size 150000 does not fit"),
+        "{message}"
+    );
+
+    // The command goes on, and says so.
+    for (policy, note) in [("clamp", "using max_size"), ("warn", "does not fit")] {
+        let (_, message) = stderr(&[("DJOGI_DATABASE_ON_OVERSIZE", policy)]);
+        assert!(
+            message.contains("djogi: warning: pool max_size"),
+            "{message}"
+        );
+        assert!(message.contains(note), "{message}");
+        assert!(!message.contains("Lower max_size"), "{message}");
+    }
 }

@@ -1779,6 +1779,7 @@ mod tests {
             wait_timeout: std::time::Duration::from_secs(1),
             connection_headroom: 2,
             max_size: 1,
+            on_oversize: Default::default(),
         }
     }
 

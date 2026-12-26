@@ -194,6 +194,24 @@ impl DbError {
         self.db().and_then(|db| db.detail())
     }
 
+    /// The connection was closed, or reading, writing or opening it failed.
+    /// An I/O error the driver uses for input it cannot encode or parse does
+    /// not count.
+    fn is_connection_failure(&self) -> bool {
+        use std::error::Error as _;
+        use std::io::ErrorKind;
+        let DbErrorKind::Pg(error) = &self.0 else {
+            return false;
+        };
+        let io = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<std::io::Error>());
+        error.is_closed()
+            || io.is_some_and(|io| {
+                !matches!(io.kind(), ErrorKind::InvalidInput | ErrorKind::InvalidData)
+            })
+    }
+
     fn db(&self) -> Option<&tokio_postgres::error::DbError> {
         match &self.0 {
             DbErrorKind::Pg(error) => error.as_db_error(),
@@ -918,6 +936,9 @@ pub enum DjogiError {
     /// callers can branch on saturation explicitly without inspecting the
     /// underlying `deadpool_postgres::PoolError`.
     /// `phase` says what was waited for:
+    /// - `"limits"` — building the pool could not read the database's
+    ///   connection limits: the server was not reachable, was starting or had
+    ///   no free slot for the whole wait.
     /// - `"wait"` — the pool is at `max_size` and no slot freed within the
     ///   configured wait window. Tune `max_size` upward or stop holding
     ///   connections across awaits unrelated to the database.
@@ -1904,6 +1925,29 @@ impl DjogiError {
         }
     }
 
+    /// Why the server is not available now, if that is what this error from
+    /// opening or using a fresh connection says and waiting may help: a limit
+    /// that is reached, a server that starts, stops or crashed, a lost
+    /// connection, or a network failure, name resolution included. `None` for
+    /// everything else, such as a rejected password or a missing database.
+    ///
+    /// The text holds no server message, which could quote a value.
+    pub(crate) fn unavailable(&self) -> Option<String> {
+        let DjogiError::Db(error) = self else {
+            return None;
+        };
+        match error.code().map(|code| code.code()) {
+            Some("53300" | "57P01" | "57P02" | "57P03" | "08001" | "08006") => {
+                Some(error.to_string())
+            }
+            Some(_) => None,
+            // The operating system's text says more than the kind `Display` shows.
+            None => error
+                .is_connection_failure()
+                .then(|| error.message().into_owned()),
+        }
+    }
+
     /// The variant and SQLSTATE of this error, for value-free diagnostics.
     pub(crate) fn diagnostic(&self) -> ErrorDiagnostic<'_> {
         let sqlstate = match self {
@@ -2250,6 +2294,23 @@ mod tests {
                 .to_string(),
             "NotFound"
         );
+    }
+
+    #[test]
+    fn only_failures_that_waiting_can_fix_count_as_unavailable() {
+        let sqlstate = |code| DjogiError::Db(DbError::synthetic_sqlstate(code, "canary"));
+        for code in ["53300", "57P01", "57P02", "57P03", "08001", "08006"] {
+            let reason = sqlstate(code).unavailable().expect(code);
+            assert!(
+                reason.contains(code) && !reason.contains("canary"),
+                "{reason}"
+            );
+        }
+        for code in ["28P01", "28000", "3D000", "42501", "57014", "08P01"] {
+            assert_eq!(sqlstate(code).unavailable(), None, "{code}");
+        }
+        assert_eq!(DjogiError::Validation("no".into()).unavailable(), None);
+        assert_eq!(DjogiError::Db(DbError::other("no")).unavailable(), None);
     }
 
     #[test]

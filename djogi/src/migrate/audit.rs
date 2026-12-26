@@ -464,6 +464,7 @@ mod tests {
                 max_connections: None,
                 wait_timeout_ms: None,
                 connection_headroom: None,
+                on_oversize: None,
                 dev_mode: false,
             },
             server: crate::config::ServerConfig {
@@ -690,6 +691,7 @@ mod tests {
             wait_timeout: std::time::Duration::from_secs(1),
             connection_headroom: 2,
             max_size: 1,
+            on_oversize: Default::default(),
         };
         let res = build_audit_pool("not a postgres url", settings).await;
         match res {

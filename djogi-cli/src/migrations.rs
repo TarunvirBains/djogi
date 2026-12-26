@@ -4458,11 +4458,12 @@ mod tests {
 
     impl DatabaseUrlEnvGuard {
         /// Every variable that wins over the `[database]` section.
-        const VARIABLES: [&'static str; 4] = [
+        const VARIABLES: [&'static str; 5] = [
             "DATABASE_URL",
             djogi::pg::pool::ENV_DATABASE_WAIT_TIMEOUT_MS,
             djogi::pg::pool::ENV_DATABASE_CONNECTION_HEADROOM,
             djogi::pg::pool::ENV_DATABASE_MAX_CONNECTIONS,
+            djogi::pg::pool::ENV_DATABASE_ON_OVERSIZE,
         ];
 
         fn new() -> Self {
@@ -9290,6 +9291,7 @@ mod tests {
             max_connections: None,
             wait_timeout_ms: None,
             connection_headroom: None,
+            on_oversize: None,
             dev_mode: false,
         }
     }
