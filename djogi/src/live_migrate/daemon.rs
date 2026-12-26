@@ -192,10 +192,12 @@ impl From<DbError> for DaemonError {
 /// is in the daemon's auto-resume set AND whose
 /// `(last_progress_at, claimed_by_pid)` shape marks the row as both
 /// stale AND eligible-to-claim.
-/// The `INTERVAL '1 second' * $1` form lets us pass the stale-claim
+/// The `INTERVAL '1 second' * $1::bigint` form lets us pass the stale-claim
 /// threshold as a `BIGINT` parameter (number of seconds) rather than
 /// formatting an interval literal — the parameter binder cannot bind
-/// a `Duration` directly, but seconds-as-i64 round-trips cleanly.
+/// a `Duration` directly, but seconds-as-i64 round-trips cleanly. The cast
+/// is what makes PostgreSQL accept a `BIGINT`: without it the parameter is
+/// typed `double precision`.
 /// The candidate filter is two AND-ed predicates:
 /// 1. **Eligible step / status.** `status = 'running'` AND
 ///    `current_step IN ('backfill_chunked', 'validate_backfill')`.
@@ -224,7 +226,7 @@ WHERE status = 'running' \
        claimed_by_pid = $2 \
     OR ( claimed_by_pid IS NULL \
          AND ( last_progress_at IS NULL \
-               OR last_progress_at < now() - (INTERVAL '1 second' * $1) ) ) \
+               OR last_progress_at < now() - (INTERVAL '1 second' * $1::bigint) ) ) \
   )";
 
 /// Update statement that records a successful claim. Sets `claimed_by_pid`,
@@ -1005,7 +1007,8 @@ mod tests {
             "stale branch must accept never-progressed rows: {CANDIDATE_QUERY_SQL}",
         );
         assert!(
-            CANDIDATE_QUERY_SQL.contains("last_progress_at < now() - (INTERVAL '1 second' * $1)"),
+            CANDIDATE_QUERY_SQL
+                .contains("last_progress_at < now() - (INTERVAL '1 second' * $1::bigint)"),
             "stale branch must use `<` against now()-INTERVAL: {CANDIDATE_QUERY_SQL}",
         );
     }

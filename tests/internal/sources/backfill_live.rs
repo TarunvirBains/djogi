@@ -291,3 +291,89 @@ async fn resume_picks_up_inserts_and_is_idempotent(mut ctx: DjogiContext) {
         "ledger unchanged on no-op"
     );
 }
+
+fn daemon_config(workspace_root: std::path::PathBuf) -> djogi::live_migrate::DaemonConfig {
+    djogi::live_migrate::DaemonConfig {
+        poll_interval: std::time::Duration::from_millis(50),
+        claim_stale_after: std::time::Duration::from_secs(600),
+        allow_non_localhost: true,
+        database_url: "postgres://localhost/unused".to_owned(),
+        host: "test".to_owned(),
+        pid: i64::from(std::process::id()),
+        profile: "development".to_owned(),
+        workspace_root,
+    }
+}
+
+/// A pool of `size` connections to the harness's database `name`.
+async fn pool_of(name: &str, size: usize) -> djogi::pg::pool::DjogiPool {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let url = djogi::migrate::replace_db_in_url(&url, name).expect("test database URL");
+    djogi::pg::pool::DjogiPool::builder(url)
+        .max_size(size)
+        .build()
+        .await
+        .expect("pool")
+}
+
+#[djogi::djogi_test]
+async fn daemon_resumes_a_backfill_with_a_pool_of_two(mut ctx: DjogiContext) {
+    use djogi::live_migrate::plan::{LivePlan, PlanHeader, Step, StepKind, StepParameters};
+
+    state::install(&mut ctx).await.expect("install");
+    setup_source_table(&mut ctx).await;
+    seed_rows(&mut ctx, 10).await;
+    let plan_id = HeerId::from_i64(7_500_003).expect("valid HeerId");
+    insert_running_plan(&mut ctx, plan_id).await;
+
+    let name: String = ctx
+        .raw_scalar("SELECT current_database()::text", &[])
+        .await
+        .expect("database name");
+    let workspace = std::env::temp_dir().join(format!("daemon_{name}"));
+    let root = djogi::migrate::migrations_root(&workspace);
+    std::fs::create_dir_all(&root).expect("workspace");
+    let plan = LivePlan {
+        header: PlanHeader {
+            plan_id,
+            slug: "backfill_test".to_owned(),
+            classification: PlanClassification::ExpandContract,
+            originating_migration: "test_migration".to_owned(),
+            target_database: "main".to_owned(),
+            app_label: String::new(),
+        },
+        steps: vec![Step {
+            kind: StepKind::BackfillChunked,
+            ordinal: 0,
+            parameters: StepParameters::BackfillChunked {
+                table: SOURCE_TABLE.to_owned(),
+                predicate_template: predicate_template(),
+                chunk_size: 3,
+            },
+        }],
+    };
+    djogi::live_migrate::plan_file::write_plan(&root, &plan).expect("write the plan");
+
+    let mut two = DjogiContext::from_pool(pool_of(&name, 2).await);
+    let config = daemon_config(workspace.clone());
+    let filled = tokio::select! {
+        ended = djogi::live_migrate::run_daemon(&mut two, config) => {
+            panic!("the daemon ended: {ended:?}")
+        }
+        filled = async {
+            for _ in 0..200 {
+                if null_count(&mut ctx).await == 0 {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            false
+        } => filled,
+    };
+    let _ = std::fs::remove_dir_all(&workspace);
+    let row = state::fetch_row_by_id(&mut ctx, plan_id, "main", "")
+        .await
+        .expect("fetch plan row")
+        .expect("plan row exists");
+    assert!(filled, "the backfill did not finish: {row:?}");
+}
