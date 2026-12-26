@@ -138,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same way. With an auth context attached, a transaction sends one more
   statement the first time and whenever the tenant changes. Without an auth
   context nothing changes (#634).
+- **`none()` has no rows in every statement.** `none().stream(...)` returned
+  the whole table, and `none()` was ignored by scalar aggregates, `group_by`,
+  the queryset inside `Exists` and `Subquery`, lateral joins, tree queries and
+  `group_by_region`. Code that uses `none()` to deny access should be checked
+  for these uses (#603, #635).
 
 ## [0.1.0-alpha.24] - 2026-12-25
 

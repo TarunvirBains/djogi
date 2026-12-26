@@ -31,9 +31,10 @@
 //!
 //! # Empty querysets
 //!
-//! `QuerySet::none()` does not short-circuit an aggregate: the SQL still runs
-//! and Postgres returns its empty-set result (`0` for counts, `NULL` for
-//! `SUM`, `AVG`, `MIN` and `MAX`).
+//! `QuerySet::none()` carries a filter no row matches, so the aggregate still
+//! runs and Postgres returns its empty-set result (`0` for counts, `NULL` for
+//! `SUM`, `AVG`, `MIN` and `MAX`). Decoding a `NULL` into a type that is not
+//! an `Option` is an error, as for any filter that matches nothing.
 
 #![allow(clippy::manual_async_fn)]
 

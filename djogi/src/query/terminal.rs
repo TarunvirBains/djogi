@@ -20,9 +20,8 @@
 //! transaction connection transparently. The same call site works against
 //! a pool-backed context or a transaction-backed one.
 //! # `is_empty` short-circuit contract
-//! Every terminal honours the `QuerySet::none()` contract — a queryset
-//! marked `is_empty = true` returns the empty result **without issuing any
-//! SQL**:
+//! A queryset marked `is_empty = true` by `QuerySet::none()` returns the
+//! empty result **without issuing any SQL**:
 //! | Method | Empty result |
 //! |--------------|------------------------------------------------|
 //! | `fetch_all` | `Ok(vec![])` |
@@ -30,6 +29,9 @@
 //! | `first` | `Ok(None)` |
 //! | `count` | `Ok(0)` |
 //! | `exists` | `Ok(false)` |
+//!
+//! `stream` is the exception: it opens a cursor whose filter is `FALSE`, so
+//! it yields no row and PostgreSQL reads no table.
 //! The grep marker `TASK6:empty_contract` on the `is_empty` field in
 //! `queryset.rs` is the anchor for this contract — if the field shape ever
 //! changes, that marker surfaces every terminal that needs updating.
@@ -832,14 +834,9 @@ where
         crate::query::protected::check_queryset(&self)?;
         auto_set_tenant::<T>(ctx).await?;
 
-        // Short-circuit on structural-none: an empty QuerySet has no rows to
-        // stream. The stream would immediately close the cursor after a zero-
-        // row DECLARE+FETCH; skip the round trip by returning a no-op stream.
-        // Note: we cannot early-return an `impl Stream` here because Rust
-        // requires a concrete return type. We build a real cursor stream but
-        // let the standard cursor exhaustion path terminate it after one
-        // FETCH that returns 0 rows. This is simpler and more correct than
-        // a special empty-stream type.
+        // A `none()` queryset still opens a cursor, because the return type
+        // is a concrete cursor stream. Its filter is `FALSE`, so the first
+        // fetch returns no row and the stream ends.
         let acc = build_select(&self).map_err(DjogiError::from)?;
         let (sql, binds) = acc.into_parts();
         let params = as_params(&binds);

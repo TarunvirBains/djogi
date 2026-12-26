@@ -436,13 +436,15 @@ query code.
   is an acceptable outcome, use `first(...)` — it returns
   `Result<Option<T>, DjogiError>` and stops scanning at the first row.
 
-- **`.none()` short-circuits every terminal without touching the DB.**
+- **`.none()` short-circuits the row terminals without touching the DB.**
+  Inside a statement that still runs (a stream, an aggregate, a subquery, a
+  join, a tree query) it contributes no row.
   Identity results per terminal: `fetch_all` → `Ok(vec![])`, `fetch_one`
   → `Err(DjogiError::NotFound { .. })`, `first` → `Ok(None)`, `count` →
   `Ok(0)`, `exists` → `Ok(false)`, `update(...).execute(...)` → `Ok(0)`,
   `delete(...)` → `Ok(0)`. Any filters / ordering / limits chained
-  before `.none()` are discarded; the returned queryset is a fresh
-  empty-flagged `QuerySet::new()`.
+  before `.none()` are discarded; the returned queryset is a fresh one
+  whose filter no row matches.
 
 - **Bulk `update` / `delete` accept "no filter" as "match every row".**
   `Post::objects().update(|f| f.published().set(false)).execute(&mut ctx)`

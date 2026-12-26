@@ -820,14 +820,16 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// Structural empty QuerySet — every terminal method (Task 6) short-
-    /// circuits to the empty result without touching the database.
-    /// Takes `self` as an instance transform (matching Django's
-    /// `queryset.none()` ergonomics) so `Post::objects().none()` compiles
-    /// and reads naturally. Any filters / ordering / limits already
-    /// accumulated on `self` are discarded — the returned queryset is a
-    /// fresh [`QuerySet::new()`] with `is_empty = true`. From-scratch
-    /// construction is spelled `QuerySet::<T>::new().none()`.
+    /// A queryset with no rows. The row terminals return their empty result
+    /// without touching the database.
+    /// Filters, ordering and limits accumulated on `self` are discarded: the
+    /// result is a fresh queryset whose filter no row matches. Wherever the
+    /// queryset is part of a statement that still runs (a stream, an
+    /// aggregate, a grouped query, a subquery, a lateral join, a tree query,
+    /// a region join), it contributes no row.
+    /// Builder calls after `none()` apply as usual and cannot bring rows
+    /// back. From-scratch construction is spelled
+    /// `QuerySet::<T>::new().none()`.
     /// Useful for authorization / feature-flag branches:
     /// ```ignore
     /// let qs = if user.is_authenticated {
@@ -838,12 +840,12 @@ impl<T: Model> QuerySet<T> {
     /// ```
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn none(self) -> Self {
-        // `self` is intentionally ignored — `.none()` is a structural reset,
-        // not a conjunction with existing filters. Returning a fresh empty-
-        // flagged QuerySet keeps the semantics obvious: "no matter what was
-        // chained before, this matches zero rows."
+        // A reset, not a conjunction with the existing filters. The filter
+        // is `FALSE` as well, so a statement that does not check `is_empty`
+        // still reads no row.
         let _ = self;
         let mut qs = Self::new();
+        qs.condition = Q::always_false();
         qs.is_empty = true;
         qs
     }
@@ -2880,10 +2882,14 @@ mod tests {
             .filter(|_| Condition::Leaf(Leaf::eq_raw("a", FilterValue::Bool(true))))
             .none();
         assert!(qs.is_empty());
+        // The filter itself matches no row, so a statement that never looks
+        // at the flag still reads none.
         assert!(matches!(
             crate::query::q::q_to_condition_ref(&qs.condition),
-            Condition::True
+            Condition::Or(parts) if parts.is_empty()
         ));
+        let sql = crate::query::sql::build_count(&qs).expect("count SQL");
+        assert_eq!(sql.sql(), "SELECT COUNT(*) FROM fake WHERE FALSE");
     }
 
     #[test]

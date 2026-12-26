@@ -311,9 +311,17 @@ matches", use `.first(...)`.
 
 ## `.none()` — short-circuit
 
-`queryset.none()` returns a structurally empty queryset: every terminal
-method short-circuits to the empty result **without issuing any SQL**.
-Any filters / ordering / limits already chained are discarded.
+`queryset.none()` returns a queryset with no rows: the terminals below
+return the empty result **without issuing any SQL**. Any filters, ordering
+or limits already chained are discarded, and nothing chained afterwards
+brings rows back.
+
+Where a `none()` queryset is part of a statement that still runs, it
+contributes no row: `stream` yields nothing, `.aggregate(...)` returns the
+aggregate of an empty input (`0` for a count, `NULL` for a sum),
+`.group_by(...)` returns no group, `Exists` is false, a lateral join finds
+no match, a tree query reaches nothing, and `group_by_region` puts every row
+in the `None` bucket.
 
 ```rust
 let qs = if user.is_authenticated {
