@@ -130,11 +130,10 @@ pub struct CustomPkEnumRow {
 
 // ── TenantedProfile — tenant_key + hooks (exercises auth/tenant emit) ──
 //
-// This model exercises the `model_attrs.hooks && model_attrs.tenant_key.is_some()`
-// branch in `crud.rs`, which emits the auth-snapshot/rollback wiring through
+// This model exercises the `model_attrs.hooks` branch in `crud.rs`, which emits the auth-snapshot/rollback wiring through
 // `MacroSupportExt::__snapshot_auth_state_for_macros` and
 // `MacroSupportExt::__restore_auth_state_for_macros`. Without a model that has
-// both `tenant_key` AND `hooks`, zero positive fixtures exercise those branches.
+// `hooks`, no positive fixture here exercises that branch.
 
 #[model(table = "adopter_isolation_tenanted_profiles", tenant_key = "org_id", hooks)]
 #[derive(Debug, Clone)]

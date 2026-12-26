@@ -205,7 +205,9 @@ if let Some(auth) = ctx.auth() {
 
 ## Auto-`set_tenant` integration
 
-The big ergonomic win: once you've attached an `AuthContext` whose `tenant_id.is_some()`, **every CRUD and QuerySet operation on a tenant-keyed model automatically issues `set_tenant(auth.tenant_id)` before the query executes.** You never have to remember to call `ctx.set_tenant(...)` manually.
+Once you've attached an `AuthContext` whose `tenant_id.is_some()`, **every query you run through a model, a queryset or a visage sets `app.tenant_id` to `auth.tenant_id` before it executes.** That covers rows, streams, counts, aggregates, grouped and tree queries, bulk writes, `ForeignKey::fetch`, and every generated model method such as `get`, `create`, `save`, `delete` and `refresh_from_db`. You never have to remember to call `ctx.set_tenant(...)` manually. Raw SQL through the bypass attribute is the exception: it runs under whatever tenant the transaction has, so call `ctx.set_tenant(...)` before it.
+
+The tenant is applied even when the model has no `tenant_key`: its table can still have a policy of its own, and a statement on it can read a tenant-keyed table through a subquery, a join, a prefetch or a CTE. In a transaction this costs one extra statement, sent again only when the tenant changes. Whether any row is hidden is decided by the policies you applied; see the [tenancy guide](./tenancy.md).
 
 ```rust
 use djogi::auth::AuthContext;
@@ -233,7 +235,7 @@ djogi::transaction::atomic(&pool, |tx| Box::pin(async move {
 
     tx.set_auth(auth_org_b);
     let b_posts = Post::objects().fetch_all(tx).await?;  // scoped to org_b
-    // ^ auto-wiring notices applied_tenant_id != "org_b" and re-issues SET LOCAL.
+    // ^ applied_tenant_id != "org_b", so the setting is sent again.
     Ok::<_, djogi::DjogiError>((a_posts, b_posts))
 })).await?;
 ```

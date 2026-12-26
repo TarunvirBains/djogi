@@ -133,3 +133,78 @@ async fn delete_returning_hook_err_restores_pre_hook_tenant_scope(mut ctx: djogi
 
     tx.rollback().await.expect("rollback transaction");
 }
+
+/// Carries no tenant key. Its hook runs under the tenant of the auth
+/// context, and a failing hook puts the previous one back.
+#[model(table = "untenanted_hook_notes", pk = HeerId, hooks)]
+#[derive(Debug, Clone)]
+pub struct UntenantedHookNote {
+    #[field(unique)]
+    pub title: String,
+}
+
+impl djogi::hooks::ModelHooks for UntenantedHookNote {
+    async fn before_save(
+        &mut self,
+        ctx: &mut djogi::DjogiContext,
+    ) -> Result<(), djogi::DjogiError> {
+        assert_eq!(ctx.applied_tenant_id(), Some("org_b"));
+        if self.title == "duplicate" {
+            // Violates the unique constraint, which aborts the transaction.
+            UntenantedHookNote::create(
+                ctx,
+                UntenantedHookNote {
+                    title: "original".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        Err(djogi::DjogiError::Validation(
+            "before_save abort".to_string(),
+        ))
+    }
+}
+
+/// A transaction that wrote a note as `org_a` and then switched to `org_b`.
+async fn note_then_switch(
+    ctx: &mut djogi::DjogiContext,
+) -> (djogi::DjogiContext, UntenantedHookNote) {
+    let mut tx = ctx.begin().await.expect("begin transaction");
+    tx.set_auth(AuthContext::new(HeerId::from_i64(1).unwrap()).with_tenant("org_a"));
+    let note = UntenantedHookNote::create(
+        &mut tx,
+        UntenantedHookNote {
+            title: "original".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create note");
+    tx.set_auth(AuthContext::new(HeerId::from_i64(1).unwrap()).with_tenant("org_b"));
+    (tx, note)
+}
+
+#[djogi::djogi_test(sync_models = [UntenantedHookNote])]
+async fn a_failing_hook_of_an_untenanted_model_restores_the_tenant(mut ctx: djogi::DjogiContext) {
+    let (mut tx, mut note) = note_then_switch(&mut ctx).await;
+    let error = note.save(&mut tx).await.expect_err("the hook refuses");
+    assert!(
+        matches!(&error, djogi::DjogiError::Validation(message) if message == "before_save abort"),
+        "{error:?}"
+    );
+    assert_eq!(tx.applied_tenant_id(), Some("org_a"));
+    assert_eq!(current_tenant_guc(&mut tx).await.as_deref(), Some("org_a"));
+    tx.rollback().await.expect("rollback transaction");
+}
+
+/// The hook's statement failed, so the transaction is aborted and the tenant
+/// cannot be put back. The caller still gets the hook's error.
+#[djogi::djogi_test(sync_models = [UntenantedHookNote])]
+async fn a_hook_that_aborts_the_transaction_reports_its_own_error(mut ctx: djogi::DjogiContext) {
+    let (mut tx, mut note) = note_then_switch(&mut ctx).await;
+    note.title = "duplicate".to_string();
+    let error = note.save(&mut tx).await.expect_err("the hook fails");
+    assert!(error.to_string().contains("23505"), "{error}");
+    tx.rollback().await.expect("rollback transaction");
+}

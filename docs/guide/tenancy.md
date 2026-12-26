@@ -15,11 +15,15 @@ transaction.
 > `tenant_key` has **no database isolation** until you apply the policy
 > yourself.
 
-The auth substrate is implemented: `DjogiAuth`, `AuthContext`, and the model-aware
-auto-`set_tenant` path activate tenant isolation when a context carries a
-tenant id and the queried model is tenant-keyed. Framework middleware and
-provider adapters remain application-layer concerns unless a later adapter crate
-adds them.
+With an `AuthContext` attached, the tenant is passed for you: every query run
+through a queryset or a visage, and every generated model method, sets
+`app.tenant_id` to the auth context's tenant first, whether or not the model
+has a `tenant_key`. See the
+[auth guide](./auth.md#auto-set_tenant-integration). Once you have applied a
+policy, PostgreSQL enforces it only for a role it applies to: not a
+superuser, not a role with `BYPASSRLS`, and not the table's owner unless the
+table has `FORCE ROW LEVEL SECURITY`. Framework middleware and provider
+adapters are the application's concern.
 
 ---
 

@@ -347,3 +347,157 @@ mod tests {
         };
     }
 }
+
+/// Every statement the library issues for a model runs under the tenant of
+/// the attached auth context.
+#[cfg(test)]
+mod tenant_setup_tests {
+    use std::path::Path;
+
+    /// Sources whose statements are not a model's reads or writes, or run
+    /// inside a method that has set the tenant up. A path ending in `/`
+    /// covers the directory.
+    const EXEMPT: [(&str, &str); 14] = [
+        ("__bypass.rs", "the caller's own raw SQL"),
+        ("bin/", "command-line tools on framework tables"),
+        ("context/", "the execution layer the statements go through"),
+        (
+            "live_migrate/",
+            "schema changes, run without an auth context",
+        ),
+        ("migrate/", "schema changes, run without an auth context"),
+        ("notify.rs", "LISTEN on a connection of its own"),
+        (
+            "outbox/",
+            "outbox tables; a model's event follows its write, in the same transaction",
+        ),
+        ("pg/", "connection setup"),
+        ("primary_key/", "ID generation functions; no table is read"),
+        (
+            "relation/prefetch.rs",
+            "the loader of a terminal that has set the tenant up",
+        ),
+        ("testing.rs", "test database setup"),
+        ("testing/", "test database setup"),
+        ("transaction.rs", "BEGIN, SAVEPOINT and their ends"),
+        ("query/mod.rs", "this test"),
+    ];
+
+    /// The calls that send a statement, with whitespace removed. A raw call
+    /// is any method whose name starts with `raw_`.
+    const STATEMENT_CALLS: [&str; 11] = [
+        ".query(",
+        ".query_all(",
+        ".query_one(",
+        ".query_opt(",
+        ".query_raw(",
+        ".execute(",
+        ".batch_execute(",
+        ".simple_query(",
+        "ctx.raw_",
+        "::raw_",
+        "build_model_stream(ctx",
+    ];
+
+    /// The code of one source file before its first test module, without
+    /// comment lines and whitespace.
+    fn compact_code(source: &str) -> String {
+        let code = source
+            .split_once("#[cfg(test)]\nmod ")
+            .map_or(source, |(code, _)| code);
+        code.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect()
+    }
+
+    /// The statements in `source`: how many there are, and those whose
+    /// enclosing async body does not set the tenant up first.
+    fn scan(source: &str) -> (usize, Vec<String>) {
+        let code = compact_code(source);
+        let mut statements = 0;
+        let mut missing = Vec::new();
+        for call in STATEMENT_CALLS {
+            for (at, _) in code.match_indices(call) {
+                // `.execute(ctx)` runs a statement builder's own terminal.
+                if code[at..].starts_with(".execute(ctx)") {
+                    continue;
+                }
+                statements += 1;
+                let before = &code[..at];
+                let body = before
+                    .rfind("asyncmove{")
+                    .max(before.rfind("asyncfn"))
+                    .map_or(before, |start| &before[start..]);
+                if !body.contains("auto_set_tenant::<") && !body.contains(".fire_tenant(ctx)") {
+                    missing.push(code[at..].chars().take(60).collect());
+                }
+            }
+        }
+        (statements, missing)
+    }
+
+    fn sources(directory: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(directory).expect("a source directory") {
+            let path = entry.expect("a source file").path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Reads the crate's own source. The live test `terminal_tenant_setup`
+    /// checks the effect, and `every_generated_statement_follows_tenant_setup`
+    /// in the macro crate covers the generated methods.
+    #[test]
+    fn every_statement_follows_tenant_setup() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut paths = Vec::new();
+        sources(&root, &mut paths);
+        let mut statements = 0;
+        let mut missing = Vec::new();
+        let mut used = std::collections::BTreeSet::new();
+        for path in paths {
+            let name = path
+                .strip_prefix(&root)
+                .expect("a path under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let exempt = EXEMPT.iter().find(|(prefix, _)| {
+                name == *prefix || (prefix.ends_with('/') && name.starts_with(prefix))
+            });
+            if let Some((prefix, _)) = exempt {
+                used.insert(*prefix);
+                continue;
+            }
+            let (found, unset) = scan(&std::fs::read_to_string(&path).expect("source text"));
+            statements += found;
+            missing.extend(unset.into_iter().map(|call| format!("{name}: {call}")));
+        }
+        assert!(
+            statements > 60,
+            "the scan no longer finds the statements: {statements}"
+        );
+        assert_eq!(used.len(), EXEMPT.len(), "an exempt path is gone: {used:?}");
+        assert!(
+            missing.is_empty(),
+            "issued without auto_set_tenant: {missing:#?}"
+        );
+    }
+
+    #[test]
+    fn the_scan_sees_raw_calls_and_ignores_builder_terminals() {
+        let unset =
+            "async fn load(ctx: &mut Ctx) {\n    ctx\n        .raw_query::<T>(sql).await\n}";
+        assert_eq!(scan(unset).1.len(), 1);
+        let qualified =
+            "async fn load(ctx: &mut Ctx) { RawAccessExt::raw_execute(ctx, sql).await }";
+        assert_eq!(scan(qualified).1.len(), 1);
+        let set = "async fn load(ctx: &mut Ctx) { auto_set_tenant::<T>(ctx).await?; ctx.raw_rows(sql).await }";
+        assert_eq!(scan(set), (1, Vec::new()));
+        let builder = "async fn run(ctx: &mut Ctx) { statement.execute(ctx).await }";
+        assert_eq!(scan(builder), (0, Vec::new()));
+    }
+}

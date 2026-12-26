@@ -991,82 +991,28 @@ pub fn expand(
     let emit_field_predicate_override = emit_djogi_emit_field_predicate(name, portable_field_info);
 
     // -------------------------------------------------------------------------
-    // Auto-tenant wiring (Task 10 + Task 11).
-    // Emitted only for tenant-keyed models. When `ctx.auth()` carries a
-    // `tenant_id`, this snippet calls
-    // `<::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__ensure_tenant_set_for_macros(ctx, ...)`
-    // before any SQL runs.
-    // Task 11 extends this: when `auth` is present but `tenant_id` is `None`,
-    // a `tracing::warn!` fires (the "silent cross-tenant leak" footgun) unless
-    // `MacroSupportExt::__tenant_scope_suppressed_for_macros(ctx)` is `true`. Callers that
-    // deliberately want cross-tenant queries call `ctx.with_no_tenant_scope()`
-    // or `ctx.set_no_tenant_scope()` to suppress the warn.
-    // Borrow split: `ctx.auth()` borrows `ctx` immutably; we clone the
-    // `String` before the immutable borrow drops so `ctx.ensure_tenant_set`
-    // can take `&mut ctx` without a simultaneous immutable borrow. The
-    // `__djogi_auth_present` bool also captures the `is_some()` result
-    // before the clone so no second borrow is needed in the `None` arm.
-    // Path routing: bare `Option` paths are spelled `::std::option::Option::*`; temp bindings are
-    // prefixed `__djogi_` to avoid colliding with user-chosen field names.
-    // Tracing path: `::tracing::warn!` is used bare here. The `tracing` crate
-    // is a workspace dependency of `djogi` and is re-exported via
-    // `::djogi::__private::tracing`. Macro-emitted code in user crates cannot
-    // reach `::tracing` directly unless the user added it, but
-    // `::djogi::__private::tracing` is always present. Match the existing
-    // `_insecurely` warn pattern in `context_ext.rs` which uses bare
-    // `tracing::warn!` inside the `djogi` crate. The macro emits
-    // `::djogi::__private::tracing::warn!` to be safe across user crates.
+    // Tenant setup, emitted for every model and called before the first
+    // statement of every generated method. The setting follows the auth
+    // context, not the model: a table without a `tenant_key` can carry a
+    // row policy that reads `app.tenant_id`, and its triggers can read a
+    // table that does. `auto_set_tenant_for` in `djogi/src/query/terminal.rs`
+    // holds the rules, and limits the missing-tenant warning to models with
+    // a `tenant_key`.
     // -------------------------------------------------------------------------
-    let auto_set_tenant = if model_attrs.tenant_key.is_some() {
-        let model_name_str = table.as_str();
-        quote! {
-            // No auth attached → hands-off. The explicit-`set_tenant`
-            // flow (tenancy pattern, admin tooling, test
-            // harnesses) must not have its GUC clobbered by the auto-
-            // wiring. Only auth-bound contexts participate.
-            if ctx.auth().is_some() {
-                let __djogi_tid: ::std::option::Option<::std::string::String> =
-                    ctx.auth().and_then(|__djogi_auth| __djogi_auth.tenant_id.clone());
-                match __djogi_tid {
-                    ::std::option::Option::Some(__djogi_tid_str) => {
-                        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__ensure_tenant_set_for_macros(
-                            ctx, &__djogi_tid_str,
-                        )
-                        .await?;
-                    }
-                    ::std::option::Option::None => {
-                        // Auth present but carries no tenant_id. Clear any
-                        // previously auth-applied tenant scope so
-                        // subsequent queries don't leak under the stale
-                        // GUC (phase-boundary fixup — see
-                        // djogi/src/query/terminal.rs auto_set_tenant for
-                        // the full rationale).
-                        if ctx.applied_tenant_id().is_some() {
-                            ctx.clear_tenant().await?;
-                        }
-                        if !<::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__tenant_scope_suppressed_for_macros(
-                            ctx,
-                        ) {
-                            ::djogi::__private::tracing::warn!(
-                                model = #model_name_str,
-                                "auth attached but tenant_id is None on a tenant-keyed model; \
-                                 queries will span tenants — call ctx.with_no_tenant_scope() to suppress",
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        quote! {}
+    let auto_set_tenant = quote! {
+        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__auto_set_tenant_for_macros(
+            ctx,
+            <Self as ::djogi::model::Model>::descriptor(),
+        )
+        .await?;
     };
 
-    // Tenant-keyed + hooks paths need a rollback point immediately
-    // before auto tenant application so pre-hook failures can restore
-    // the original tenant/auth scope.
-    let snapshot_auth_state_before_auto_set = if model_attrs.hooks
-        && model_attrs.tenant_key.is_some()
-    {
+    // A model with hooks needs a rollback point immediately before the
+    // tenant setup so a failing pre-hook can restore the original
+    // tenant/auth scope. The caller gets the hook's own error: restoring
+    // fails only when the hook left the transaction aborted or the
+    // connection is gone, and every later statement fails then as well.
+    let snapshot_auth_state_before_auto_set = if model_attrs.hooks {
         quote! {
             let __djogi_auth_snapshot =
                 <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__snapshot_auth_state_for_macros(
@@ -1219,32 +1165,19 @@ pub fn expand(
     // convention; the `HasHooks` impl satisfies the bound
     // at the use site without any runtime branch.
     let (before_create_call, after_create_call) = if model_attrs.hooks {
-        let before_create_call = if model_attrs.tenant_key.is_some() {
-            quote! {
-                if let ::std::result::Result::Err(__djogi_hook_err) =
-                    <Self as ::djogi::__private::hooks::ModelHooks>::before_create(
-                        &mut value,
-                        ctx,
-                    )
-                    .await
-                {
-                    if let ::std::result::Result::Err(__djogi_restore_err) =
-                        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
-                            ctx, __djogi_auth_snapshot,
-                        )
-                        .await
-                    {
-                        return ::std::result::Result::Err(__djogi_restore_err);
-                    }
-                    return ::std::result::Result::Err(__djogi_hook_err);
-                }
-            }
-        } else {
-            quote! {
+        let before_create_call = quote! {
+            if let ::std::result::Result::Err(__djogi_hook_err) =
                 <Self as ::djogi::__private::hooks::ModelHooks>::before_create(
                     &mut value,
                     ctx,
-                ).await?;
+                )
+                .await
+            {
+                let _ = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
+                    ctx, __djogi_auth_snapshot,
+                )
+                .await;
+                return ::std::result::Result::Err(__djogi_hook_err);
             }
         };
         (
@@ -1380,32 +1313,19 @@ pub fn expand(
     // (no `quote!` invocation) so opt-out paths emit zero codegen.
     //
     let (before_save_call, after_save_call) = if model_attrs.hooks {
-        let before_save_call = if model_attrs.tenant_key.is_some() {
-            quote! {
-                if let ::std::result::Result::Err(__djogi_hook_err) =
-                    <Self as ::djogi::__private::hooks::ModelHooks>::before_save(
-                        self,
-                        ctx,
-                    )
-                    .await
-                {
-                    if let ::std::result::Result::Err(__djogi_restore_err) =
-                        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
-                            ctx, __djogi_auth_snapshot,
-                        )
-                        .await
-                    {
-                        return ::std::result::Result::Err(__djogi_restore_err);
-                    }
-                    return ::std::result::Result::Err(__djogi_hook_err);
-                }
-            }
-        } else {
-            quote! {
+        let before_save_call = quote! {
+            if let ::std::result::Result::Err(__djogi_hook_err) =
                 <Self as ::djogi::__private::hooks::ModelHooks>::before_save(
                     self,
                     ctx,
-                ).await?;
+                )
+                .await
+            {
+                let _ = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
+                    ctx, __djogi_auth_snapshot,
+                )
+                .await;
+                return ::std::result::Result::Err(__djogi_hook_err);
             }
         };
         (
@@ -1612,32 +1532,19 @@ pub fn expand(
     // (no `quote!` invocation) so opt-out paths emit zero codegen.
     //
     let (before_delete_call, after_delete_call) = if model_attrs.hooks {
-        let before_delete_call = if model_attrs.tenant_key.is_some() {
-            quote! {
-                if let ::std::result::Result::Err(__djogi_hook_err) =
-                    <Self as ::djogi::__private::hooks::ModelHooks>::before_delete(
-                        &mut self,
-                        ctx,
-                    )
-                    .await
-                {
-                    if let ::std::result::Result::Err(__djogi_restore_err) =
-                        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
-                            ctx, __djogi_auth_snapshot,
-                        )
-                        .await
-                    {
-                        return ::std::result::Result::Err(__djogi_restore_err);
-                    }
-                    return ::std::result::Result::Err(__djogi_hook_err);
-                }
-            }
-        } else {
-            quote! {
+        let before_delete_call = quote! {
+            if let ::std::result::Result::Err(__djogi_hook_err) =
                 <Self as ::djogi::__private::hooks::ModelHooks>::before_delete(
                     &mut self,
                     ctx,
-                ).await?;
+                )
+                .await
+            {
+                let _ = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
+                    ctx, __djogi_auth_snapshot,
+                )
+                .await;
+                return ::std::result::Result::Err(__djogi_hook_err);
             }
         };
         (
@@ -1762,32 +1669,19 @@ pub fn expand(
     // `before_save` is reused (same pre-write hook). `after_save` receives
     // `&pair.new` — the DB-returned post-image — not a stale `&*self`.
     let (before_urp_call, after_urp_call) = if model_attrs.hooks {
-        let before_urp_call = if model_attrs.tenant_key.is_some() {
-            quote! {
-                if let ::std::result::Result::Err(__djogi_hook_err) =
-                    <Self as ::djogi::__private::hooks::ModelHooks>::before_save(
-                        &mut self,
-                        ctx,
-                    )
-                    .await
-                {
-                    if let ::std::result::Result::Err(__djogi_restore_err) =
-                        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
-                            ctx, __djogi_auth_snapshot,
-                        )
-                        .await
-                    {
-                        return ::std::result::Result::Err(__djogi_restore_err);
-                    }
-                    return ::std::result::Result::Err(__djogi_hook_err);
-                }
-            }
-        } else {
-            quote! {
+        let before_urp_call = quote! {
+            if let ::std::result::Result::Err(__djogi_hook_err) =
                 <Self as ::djogi::__private::hooks::ModelHooks>::before_save(
                     &mut self,
                     ctx,
-                ).await?;
+                )
+                .await
+            {
+                let _ = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
+                    ctx, __djogi_auth_snapshot,
+                )
+                .await;
+                return ::std::result::Result::Err(__djogi_hook_err);
             }
         };
         (
@@ -1806,32 +1700,19 @@ pub fn expand(
 
     // Hook aliases for delete_returning.
     let (before_drp_call, after_drp_call) = if model_attrs.hooks {
-        let before_drp_call = if model_attrs.tenant_key.is_some() {
-            quote! {
-                if let ::std::result::Result::Err(__djogi_hook_err) =
-                    <Self as ::djogi::__private::hooks::ModelHooks>::before_delete(
-                        &mut self,
-                        ctx,
-                    )
-                    .await
-                {
-                    if let ::std::result::Result::Err(__djogi_restore_err) =
-                        <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
-                            ctx, __djogi_auth_snapshot,
-                        )
-                        .await
-                    {
-                        return ::std::result::Result::Err(__djogi_restore_err);
-                    }
-                    return ::std::result::Result::Err(__djogi_hook_err);
-                }
-            }
-        } else {
-            quote! {
+        let before_drp_call = quote! {
+            if let ::std::result::Result::Err(__djogi_hook_err) =
                 <Self as ::djogi::__private::hooks::ModelHooks>::before_delete(
                     &mut self,
                     ctx,
-                ).await?;
+                )
+                .await
+            {
+                let _ = <::djogi::DjogiContext as ::djogi::__private::MacroSupportExt>::__restore_auth_state_for_macros(
+                    ctx, __djogi_auth_snapshot,
+                )
+                .await;
+                return ::std::result::Result::Err(__djogi_hook_err);
             }
         };
         (
@@ -3009,6 +2890,7 @@ pub fn expand(
         // The insecure bulk writes publish the same events as their ordinary
         // counterparts, inside the same event scope.
         let insecure_bulk_create_statements = quote! {
+                        #auto_set_tenant
                         let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_bulk_insert_prefix);
                         {
                             let mut __first = true;
@@ -3176,6 +3058,7 @@ pub fn expand(
             };
 
             let insecure_bulk_upsert_statements = quote! {
+                        #auto_set_tenant
                         let mut __acc = ::djogi::__private::pg::SqlAccumulator::new(#insecure_upsert_prefix);
                         {
                             let mut __first = true;
@@ -4772,6 +4655,112 @@ mod tests {
         );
         let text = owner.to_token_stream().to_string();
         assert!(!text.contains("refuse_proxy_write"), "{text}");
+    }
+
+    /// Every method of every `impl` block of the expansion: its name and
+    /// its body without whitespace.
+    fn methods(file: &syn::File) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for item in &file.items {
+            let syn::Item::Impl(item_impl) = item else {
+                continue;
+            };
+            for impl_item in &item_impl.items {
+                if let syn::ImplItem::Fn(f) = impl_item {
+                    let body = f.block.to_token_stream().to_string();
+                    let body = body.chars().filter(|c| !c.is_whitespace()).collect();
+                    out.push((f.sig.ident.to_string(), body));
+                }
+            }
+        }
+        out
+    }
+
+    /// Every generated method that sends a statement sets the tenant up
+    /// first, whether or not the model has a tenant key. The methods are
+    /// found by the calls in their bodies, so a new one is covered as well.
+    #[test]
+    fn every_generated_statement_follows_tenant_setup() {
+        const STATEMENT_CALLS: [&str; 6] = [
+            "::__query_all_for_macros(",
+            "::__query_opt_for_macros(",
+            "::__query_one_for_macros(",
+            "::__execute_for_macros(",
+            "::generate_many(",
+            "::raw_",
+        ];
+        let setup =
+            "::__auto_set_tenant_for_macros(ctx,<Selfas::djogi::model::Model>::descriptor(),)";
+        // The row-security statement of an `_insecurely` method reads no
+        // table and may precede the setup.
+        let row_security = "RawAccessExt::raw_execute(ctx,\"SETLOCALrow_security=off\",&[],)";
+        let row_security_inline = row_security.replace("&[],)", "&[])");
+        let plain = || {
+            quote! {
+                #[derive(Clone)]
+                pub struct Row {
+                    pub org_id: String,
+                    pub label: String,
+                }
+            }
+        };
+        let versioned = quote! {
+            #[derive(Clone)]
+            pub struct Row {
+                pub org_id: String,
+                #[field(version)]
+                pub version: i64,
+            }
+        };
+        let mut covered = std::collections::BTreeSet::new();
+        for (attr, item) in [
+            (
+                quote! { table = "rows", pk = HeerId, idempotency_key = "label" },
+                plain(),
+            ),
+            (quote! { table = "rows", pk = Serial }, plain()),
+            (
+                quote! { table = "rows", pk = HeerId, events, hooks },
+                plain(),
+            ),
+            (
+                quote! { table = "rows", pk = HeerId, tenant_key = "org_id" },
+                plain(),
+            ),
+            (quote! { table = "rows", pk = HeerId }, versioned),
+        ] {
+            let context = attr.to_string();
+            for (name, body) in methods(&expand_model(attr, item)) {
+                let body = body
+                    .replace(row_security, "")
+                    .replace(&row_security_inline, "");
+                let Some(statement) = STATEMENT_CALLS.iter().filter_map(|c| body.find(c)).min()
+                else {
+                    continue;
+                };
+                assert!(
+                    body.find(setup).is_some_and(|at| at < statement),
+                    "`{name}` of `{context}` sends a statement without tenant setup: {body}"
+                );
+                covered.insert(name);
+            }
+        }
+        let expected = [
+            "bulk_create",
+            "bulk_create_insecurely",
+            "bulk_upsert",
+            "bulk_upsert_insecurely",
+            "create",
+            "create_or_find",
+            "create_with_id",
+            "delete",
+            "delete_returning",
+            "get",
+            "refresh_from_db",
+            "save",
+            "update_returning_pair",
+        ];
+        assert_eq!(covered.into_iter().collect::<Vec<_>>(), expected);
     }
 
     /// Every string literal in `tokens`, in emission order.

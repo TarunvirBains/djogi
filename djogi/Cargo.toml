@@ -390,6 +390,16 @@ path = "../tests/integration/auth.rs"
 harness = true
 
 [[test]]
+name = "terminal_tenant_setup"
+path = "../tests/integration/terminal_tenant_setup.rs"
+harness = true
+
+[[test]]
+name = "tenant_policy_reads_live"
+path = "../tests/internal/tenant_policy_reads_live.rs"
+harness = true
+
+[[test]]
 name = "auth_hook_restore"
 path = "../tests/internal/auth_hook_restore.rs"
 harness = true

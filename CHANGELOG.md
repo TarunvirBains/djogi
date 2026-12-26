@@ -98,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They use two at a time and would wait for themselves.
 - The connection headroom must also cover the notification listener, which keeps
   one connection open outside the pool. This was not documented.
+- When a `before_*` hook fails, the caller always gets the hook's own error. A
+  hook on a tenant-keyed model that aborted the transaction was reported as
+  `25P02`, the error of putting the previous tenant back.
 
 ### Added
 
@@ -116,6 +119,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll with a parameter type error that was only logged.
 - A connection refused because a limit is reached (SQLSTATE 53300) keeps its
   code and counts as transient, so the retry helpers with backoff retry it.
+
+### Security
+
+- **Scalar aggregates and visage queries now apply the tenant of the attached
+  auth context.** `.aggregate(...).fetch_one(...)` and the five visage
+  terminals (`fetch_all`, `fetch_one`, `first`, `count`, `exists`) ran without
+  setting `app.tenant_id`. As the first statement of a transaction they saw no
+  tenant; after the auth context changed inside a transaction they still read
+  the previous tenant's rows (#634).
+- **Queries and generated methods of a model without a `tenant_key` now apply
+  the tenant as well.** `get`, `save`, `delete`, `refresh_from_db`,
+  `ForeignKey::fetch` and the other generated methods ran under the previous
+  tenant after the auth context changed inside a transaction, so a policy on
+  such a table let them read, change and delete the previous tenant's rows. A
+  query on such a model could read a tenant-keyed table through a subquery,
+  `select_related`, `prefetch`, a lateral join, a region join or a CTE the
+  same way. With an auth context attached, a transaction sends one more
+  statement the first time and whenever the tenant changes. Without an auth
+  context nothing changes (#634).
 
 ## [0.1.0-alpha.24] - 2026-12-25
 

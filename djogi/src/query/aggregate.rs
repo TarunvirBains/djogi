@@ -111,6 +111,7 @@ where
             // surface as DjogiError::UnsupportedAggregate rather than a
             // cryptic Postgres syntax error.
             crate::expr::sql::check_aggregate_legality(&self.agg.node)?;
+            crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let acc = build_aggregate_select(&self.qs, &self.agg.node)
                 .map_err(crate::DjogiError::from)?;
             let (sql, binds) = acc.into_parts();

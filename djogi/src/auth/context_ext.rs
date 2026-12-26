@@ -23,10 +23,9 @@ fn warn_auth_bypass(auth: &AuthContext, method: &'static str) {
 
 impl DjogiContext {
     /// Attach an [`AuthContext`] to this context (consuming builder).
-    /// When `auth.tenant_id.is_some()` AND the next CRUD/QuerySet operation
-    /// targets a tenant-keyed model (per `ModelDescriptor::tenant_key`), the
-    /// auto-`set_tenant` integration calls [`Self::ensure_tenant_set`]
-    /// transparently. That sets `app.tenant_id`; rows are restricted only by a
+    /// When `auth.tenant_id.is_some()`, the next generated method, queryset
+    /// or visage query applies it with `set_tenant` first, whether or not the
+    /// model has a `tenant_key`. That sets `app.tenant_id`; rows are restricted only by a
     /// row-level security policy that you apply yourself (djogi#610).
     pub fn with_auth(mut self, auth: AuthContext) -> Self {
         self.set_auth(auth);
@@ -102,8 +101,8 @@ impl DjogiContext {
     /// for the current context. No-op when the currently-applied tenant id
     /// already equals `tenant_id`; otherwise delegates to
     /// [`Self::set_tenant`] to re-issue `SET LOCAL`.
-    /// Invoked by the auto-tenant integration before every CRUD dispatch on
-    /// a tenant-keyed model when
+    /// Invoked by the auto-tenant integration before every statement on a
+    /// model when
     /// `ctx.auth().and_then(|a| a.tenant_id.as_ref())` is `Some`.
     /// **Why the per-tenant comparison, not a plain `tenant_set` bool:**
     /// `SET LOCAL app.tenant_id = 'org_a'` persists for the lifetime of the
