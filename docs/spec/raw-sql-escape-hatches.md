@@ -408,8 +408,8 @@ dirty-detach on dirty exit.
 
 The public pool surface for v0.1 is:
 
-- `DjogiPool::builder(url)` for `max_size`, checkout `timeout`, and
-  per-physical-connection `post_connect` setup.
+- `DjogiPool::builder(url, wait_timeout, connection_headroom)` for `max_size`,
+  `on_oversize` and per-physical-connection `post_connect` setup.
 - `DjogiPool::status()` for a Djogi-owned snapshot of pool counters.
 - `RawPoolAccessExt::raw_with_client` for the rare driver-level operations
   that cannot be represented by `DjogiContext`.

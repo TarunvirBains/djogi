@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "djogi"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "async-trait",
  "bytes",
@@ -452,10 +452,9 @@ dependencies = [
 
 [[package]]
 name = "djogi-cli"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "clap",
- "deadpool-postgres",
  "djogi",
  "djogi-macros",
  "inventory",
@@ -470,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "djogi-macros"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "darling",
  "proc-macro2",

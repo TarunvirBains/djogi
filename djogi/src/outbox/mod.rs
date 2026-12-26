@@ -983,13 +983,7 @@ mod tests {
 
         /// A context whose pool never connects: a refusal must come first.
         async fn unconnected_context() -> DjogiContext {
-            let pool =
-                crate::pg::pool::DjogiPool::builder("postgres://localhost/_djogi_unreachable")
-                    .max_size(1)
-                    .build()
-                    .await
-                    .expect("pool construction should not connect until checkout");
-            DjogiContext::from_pool(pool)
+            DjogiContext::from_pool(crate::pg::pool::unreachable_pool().await)
         }
 
         fn assert_proxy_refused(err: DjogiError, operation: &str) {

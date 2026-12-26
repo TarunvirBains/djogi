@@ -342,8 +342,10 @@ fn begin_with_isolation_sql(level: IsolationLevel) -> String {
 /// Retryable error-class selector for [`TransactionRetryBackoff`].
 /// Defaults to djogi's current transient classes:
 /// [`DjogiError::LockConflict`], `Db(40001|40P01|55P03)`, and
-/// [`DjogiError::PoolTimeout`]. Callers can disable any class to make retry
-/// behavior explicit rather than incidental.
+/// [`DjogiError::PoolTimeout`]. `Db(53300)`, a reached connection limit, is
+/// pool pressure: it follows the `PoolTimeout` switch and starts with the
+/// `PoolTimeout` delay. Callers can disable any class to make retry behavior
+/// explicit rather than incidental.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryableErrorClasses {
     lock_conflict: bool,
@@ -362,8 +364,8 @@ impl Default for RetryableErrorClasses {
 }
 
 impl RetryableErrorClasses {
-    /// Construct the default class set (`LockConflict`, lock SQLSTATEs, and
-    /// `PoolTimeout`).
+    /// Construct the default class set (`LockConflict`, lock SQLSTATEs,
+    /// `PoolTimeout` and `53300`).
     pub fn all() -> Self {
         Self::default()
     }
@@ -381,7 +383,8 @@ impl RetryableErrorClasses {
         self
     }
 
-    /// Enable or disable retries for [`DjogiError::PoolTimeout`].
+    /// Enable or disable retries for [`DjogiError::PoolTimeout`] and for a
+    /// reached connection limit (SQLSTATE `53300`).
     pub fn with_pool_timeout(mut self, enabled: bool) -> Self {
         self.pool_timeout = enabled;
         self
@@ -390,6 +393,9 @@ impl RetryableErrorClasses {
     fn is_retryable(self, error: &DjogiError) -> bool {
         match error {
             DjogiError::LockConflict(_) => self.lock_conflict,
+            DjogiError::Db(db_error) if crate::error::is_connection_limit_error(db_error) => {
+                self.pool_timeout
+            }
             DjogiError::Db(db_error) => {
                 self.db_lock_conflict && crate::error::is_lock_error(db_error)
             }
@@ -504,6 +510,9 @@ impl TransactionRetryBackoff {
 
         let base = match error {
             DjogiError::PoolTimeout { .. } => self.pool_timeout_initial_delay,
+            DjogiError::Db(db_error) if crate::error::is_connection_limit_error(db_error) => {
+                self.pool_timeout_initial_delay
+            }
             _ => self.lock_conflict_initial_delay,
         };
         let exponent = completed_attempt.saturating_sub(1).min(31);
@@ -1247,7 +1256,7 @@ where
                     tracing::debug!(
                         attempt,
                         attempts,
-                        "retry_on_conflict: retryable lock error; retrying",
+                        "retry_on_conflict: retryable error; retrying",
                     );
                     continue;
                 }
@@ -1737,7 +1746,7 @@ mod tests {
     fn default_retry_backoff_treats_pool_timeout_as_stronger_pressure_signal() {
         let policy = TransactionRetryBackoff::default().with_jitter(Duration::ZERO);
         let lock_error = DjogiError::LockConflict(DbError::other("synthetic lock conflict"));
-        let pool_error = DjogiError::PoolTimeout { phase: "wait" };
+        let pool_error = DjogiError::wait_timed_out();
 
         let lock_delay = policy.base_delay_for_retry(&lock_error, 1).unwrap();
         let pool_delay = policy.base_delay_for_retry(&pool_error, 1).unwrap();
@@ -1783,7 +1792,7 @@ mod tests {
             RetryableErrorClasses::default().with_pool_timeout(false),
         );
         let lock_error = DjogiError::LockConflict(DbError::other("synthetic lock conflict"));
-        let pool_error = DjogiError::PoolTimeout { phase: "wait" };
+        let pool_error = DjogiError::wait_timed_out();
 
         assert!(
             policy.base_delay_for_retry(&lock_error, 1).is_some(),
@@ -1817,12 +1826,7 @@ mod tests {
     }
 
     async fn retry_helper_test_context() -> DjogiContext {
-        let pool = DjogiPool::builder("postgres://localhost/_djogi_unreachable")
-            .max_size(1)
-            .build()
-            .await
-            .expect("pool construction should not connect until checkout");
-        DjogiContext::from_pool(pool)
+        DjogiContext::from_pool(crate::pg::pool::unreachable_pool().await)
     }
 
     #[tokio::test]
@@ -1882,7 +1886,7 @@ mod tests {
             async move |_| {
                 let completed = calls.fetch_add(1, AtomicOrdering::SeqCst);
                 if completed == 0 {
-                    Err(DjogiError::PoolTimeout { phase: "wait" })
+                    Err(DjogiError::wait_timed_out())
                 } else {
                     Ok(completed + 1)
                 }
@@ -1906,12 +1910,12 @@ mod tests {
 
         let err = retry_on_conflict_with_backoff(&mut ctx, 5, policy, async move |_| {
             calls.fetch_add(1, AtomicOrdering::SeqCst);
-            Err::<(), _>(DjogiError::PoolTimeout { phase: "wait" })
+            Err::<(), _>(DjogiError::wait_timed_out())
         })
         .await
         .expect_err("PoolTimeout should surface immediately when disabled");
 
-        assert!(matches!(err, DjogiError::PoolTimeout { phase: "wait" }));
+        assert!(matches!(err, DjogiError::PoolTimeout { phase: "wait", .. }));
         assert_eq!(
             observed_calls.load(AtomicOrdering::SeqCst),
             1,

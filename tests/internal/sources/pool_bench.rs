@@ -39,7 +39,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use djogi::DjogiError;
-use djogi::pg::pool::DjogiPool;
 use djogi::testing::{TestDbCleanup, setup_test_db, teardown_test_db};
 use futures::future::join_all;
 
@@ -127,7 +126,9 @@ async fn bench_max_size_scaling() {
         let ops_per_worker = total_ops / workers;
 
         let pool = Arc::new(
-            DjogiPool::builder(&url)
+            djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
                 .max_size(workers)
                 .build()
                 .await
@@ -276,7 +277,9 @@ async fn bench_post_connect_overhead() {
             // `pool.close()` after the single checkout below guarantees
             // the connection is physical-fresh every time.
             let pool = if with_hook {
-                DjogiPool::builder(url)
+                djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(url)
                     .max_size(1)
                     .post_connect(|client| {
                         Box::pin(async move {
@@ -291,7 +294,9 @@ async fn bench_post_connect_overhead() {
                     .await
                     .expect("pool builds")
             } else {
-                DjogiPool::builder(url)
+                djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(url)
                     .max_size(1)
                     .build()
                     .await
@@ -362,7 +367,9 @@ async fn bench_with_client_vs_persistent() {
 
     let ops = iter_scale(1000, 100);
 
-    let pool = DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&url)
         .max_size(1)
         .build()
         .await

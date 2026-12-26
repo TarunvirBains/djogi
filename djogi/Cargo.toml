@@ -198,6 +198,7 @@ figment = { workspace = true, features = ["test"] }
 rust_decimal_macros.workspace = true
 tracing-test = "0.2"
 serial_test = { workspace = true }
+tempfile = "3.27"
 # Captures the driver's `log` output in the driver-diagnostics test.
 log = "0.4"
 
@@ -1429,4 +1430,33 @@ harness = true
 [[test]]
 name = "field_wrapper_shapes"
 path = "../tests/integration/field_wrapper_shapes.rs"
+harness = true
+
+[[test]]
+name = "pool_limits_live"
+path = "../tests/internal/pool_limits_live.rs"
+harness = true
+
+[[test]]
+name = "pool_settings"
+path = "../tests/integration/pool_settings.rs"
+harness = true
+
+[[test]]
+name = "config_load"
+path = "../tests/integration/config_load.rs"
+harness = true
+
+[[test]]
+name = "outbox_relay"
+path = "../tests/integration/outbox_relay.rs"
+required-features = ["outbox", "testing"]
+harness = true
+
+# Run by scripts/pool-server-tests, which gives it a server of its own.
+[[test]]
+name = "pool_server_live"
+path = "../tests/internal/pool_server_live.rs"
+required-features = ["testing"]
+test = false
 harness = true

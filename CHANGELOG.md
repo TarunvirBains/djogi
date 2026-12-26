@@ -7,6 +7,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.25] - 2026-12-26
+
+### Changed
+
+- **Breaking: Djogi does not run until you set a wait timeout and a connection
+  headroom.** Neither has a default. Everything that connects to PostgreSQL
+  stops with an error until both are set: applications, the `djogi` and
+  `cargo djogi` commands that use a database, the outbox relay, `live daemon`,
+  and tests that use `#[djogi_test]`. Commands that never connect are not
+  affected (#685).
+
+  Add to `Djogi.toml`:
+
+  ```toml
+  [database]
+  wait_timeout_ms = 5000    # longest wait for a connection; above 0
+  connection_headroom = 5   # connections to leave free for others; at least 2
+  ```
+
+  or set in the environment, which wins over the file. The outbox relay reads
+  only the environment:
+
+  ```bash
+  export DJOGI_DATABASE_WAIT_TIMEOUT_MS=5000
+  export DJOGI_DATABASE_CONNECTION_HEADROOM=5
+  ```
+
+  In code, pass both. `DjogiPool::from_database_config` keeps its signature and
+  reads the settings above:
+
+  ```rust
+  // before
+  DjogiPool::connect(&url).await?;
+  DjogiPool::builder(&url).timeout(Duration::from_secs(5)).build().await?;
+  // after
+  DjogiPool::connect(&url, Duration::from_secs(5), 5).await?;
+  DjogiPool::builder(&url, Duration::from_secs(5), 5).build().await?;
+  ```
+
+  **The headroom** is the number of connections Djogi leaves to everything it
+  cannot see: other instances, `psql`, backups. The minimum is 2. We recommend 5
+  in production for a single instance; with several, add the pools of the
+  others, as the pool guide shows.
+- **Breaking: a pool that is too large now fails when it is built, normally at
+  startup.** The pools of a process for one database may together hold at most
+  the smaller of the server's `max_connections` less its reserved slots and the
+  database's `CONNECTION LIMIT`, less the headroom. The pools of one role may
+  hold at most its `CONNECTION LIMIT`, less the headroom. To build the pool
+  anyway, set `on_oversize` under `[database]`, `DJOGI_DATABASE_ON_OVERSIZE` or
+  `DjogiPoolBuilder::on_oversize`:
+  - `"error"` (default) refuses.
+  - `"warn"` logs and builds the pool as requested. Use it behind a connection
+    pooler, or if the application must start while the database is down.
+  - `"clamp"` builds the pool with the connections that are left and logs the
+    size.
+- **Breaking: building a pool connects to the server once** to read these
+  limits. If the server is unreachable, is starting or has no free slot, the
+  build tries again until the wait timeout is over and then fails with the last
+  reason. With `on_oversize = "warn"` it goes on without the check. Errors that
+  waiting cannot fix, such as a wrong password or a missing database, are
+  returned at once.
+- **Breaking: `max_connections` must be usable when it is set.** Zero in
+  `Djogi.toml`, and an empty, zero or unparseable `DJOGI_DATABASE_MAX_CONNECTIONS`
+  are errors. Before, they silently selected the next source or a pool of 5. The
+  size is still 5 when neither is set.
+- **The `djogi` commands and the test harness use the configured size and
+  `on_oversize`** instead of a pool of 5. Their other direct connections wait
+  for the server in the same way.
+- **Breaking API changes:**
+  - `DjogiPoolBuilder::timeout` is removed; the wait timeout is an argument of
+    `builder`.
+  - `pg::pool::resolve_max_connections` is removed. Use
+    `PoolSettings::from_env_or_config(&config.database)?.builder(url)`.
+  - `DjogiError::PoolTimeout` has the fields `waited` and `last_failure`; match
+    it with `..`.
+  - `DatabaseConfig` has the fields `wait_timeout_ms`, `connection_headroom` and
+    `on_oversize`.
+  - `migrate::build_audit_pool` takes a `PoolSettings` and returns a `DjogiPool`,
+    which `RunnerCtx::audit_pool` and `ResetRequest::audit_pool` now hold, so
+    that the audit pool counts. `ResetRequest` has the field `pool_settings`.
+  - `testing::list_orphaned_test_databases` and
+    `testing::cleanup_orphaned_test_databases` take a wait timeout.
+- The wait timeout also limits opening a connection, a `post_connect` hook, the
+  notification listener's connection and the connections of `db reset` and the
+  test harness. Before, a server that accepted a connection and did not answer
+  could block them forever. `PoolTimeout` has the new phases `"limits"` and
+  `"post_connect"`.
+- The outbox relay and `live daemon` refuse a pool of fewer than 2 connections.
+  They use two at a time and would wait for themselves.
+- The connection headroom must also cover the notification listener, which keeps
+  one connection open outside the pool. This was not documented.
+
+### Added
+
+- `djogi::pg::limits::connection_report` and `DjogiPool::connection_limits` show
+  the limits, and the sessions open now. `DjogiPool::limit_warning` returns the
+  warning that building the pool logged.
+- `DjogiConfig` and `PoolSettings` are exported from the crate root.
+- `DjogiPoolBuilder::require_min_size` refuses a pool that is smaller than the
+  caller needs.
+
+### Fixed
+
+- `DjogiPool::connect` uses `DJOGI_DATABASE_MAX_CONNECTIONS`, which it silently
+  ignored (#685).
+- `live daemon` resumes backfills. Its query for waiting plans failed at every
+  poll with a parameter type error that was only logged.
+- A connection refused because a limit is reached (SQLSTATE 53300) keeps its
+  code and counts as transient, so the retry helpers with backoff retry it.
+
 ## [0.1.0-alpha.24] - 2026-12-25
 
 ### Known issues
@@ -1767,7 +1877,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.24...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.25...HEAD
+[0.1.0-alpha.25]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.25
 [0.1.0-alpha.24]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.24
 [0.1.0-alpha.21]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.21
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18

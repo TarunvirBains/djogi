@@ -305,7 +305,7 @@ of entropy for HMAC operations.
 `PresentationCodecInfo::validate_startup()`; only keyed codecs that implement
 HMAC validation fail on missing/invalid `DJOGI_PRESENTATION_HMAC_KEY`.
 
-**Pool startup behavior:** `DjogiPool::connect(&database_url)` runs
+**Pool startup behavior:** `DjogiPool::connect` runs
 `validate_startup_inventory()` and returns `Err(DjogiError::PresentationStartup(..))` for
 startup validation failures.
 

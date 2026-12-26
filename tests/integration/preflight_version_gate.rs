@@ -20,7 +20,10 @@
 async fn live_database_passes_version_preflight() {
     let url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://djogi:djogi@localhost:5432/djogi_test".to_string());
-    let pool = djogi::pg::pool::DjogiPool::connect(&url)
+    let pool = djogi::testing::pool_settings()
+        .expect("pool settings")
+        .builder(&url)
+        .build()
         .await
         .expect("pool construction should succeed against dev database");
 
@@ -52,7 +55,10 @@ async fn live_database_passes_version_preflight() {
 async fn preflight_report_fields_are_consistent() {
     let url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://djogi:djogi@localhost:5432/djogi_test".to_string());
-    let pool = djogi::pg::pool::DjogiPool::connect(&url)
+    let pool = djogi::testing::pool_settings()
+        .expect("pool settings")
+        .builder(&url)
+        .build()
         .await
         .expect("pool construction should succeed");
 

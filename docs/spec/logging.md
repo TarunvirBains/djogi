@@ -48,6 +48,8 @@ Enabling:
 url          = "postgres://localhost/myapp"
 crud_log_url = "postgres://localhost/myapp_crud_logs"
 event_log_url = "postgres://localhost/myapp_event_logs"
+wait_timeout_ms = 5000
+connection_headroom = 5
 
 [logging]
 profile = "balanced"

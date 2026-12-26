@@ -3,6 +3,10 @@
 # is bound to the loopback interface only (`127.0.0.1`), so the container
 # never accepts remote connections. See `cargo xtask check-secrets` for the
 # scanner that consults this marker.
+# Use this database with:
+#   export DATABASE_URL=postgres://djogi:djogi@localhost:5432/djogi_test
+#   export DJOGI_DATABASE_WAIT_TIMEOUT_MS=30000
+#   export DJOGI_DATABASE_CONNECTION_HEADROOM=5
 services:
   postgres:
     image: postgis/postgis:19-3.7

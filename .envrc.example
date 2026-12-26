@@ -50,3 +50,8 @@ __djogi_worktree_id() {
 
 export CARGO_TARGET_DIR="$HOME/.cache/djogi-target/$(__djogi_worktree_id)"
 unset -f __djogi_worktree_id
+
+# Everything that connects to PostgreSQL needs a wait timeout and a connection
+# headroom; neither has a default.
+export DJOGI_DATABASE_WAIT_TIMEOUT_MS=30000
+export DJOGI_DATABASE_CONNECTION_HEADROOM=5

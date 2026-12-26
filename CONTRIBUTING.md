@@ -20,11 +20,16 @@ git clone https://github.com/TarunvirBains/djogi
 cd djogi
 cargo build
 DATABASE_URL=postgres://djogi:djogi@localhost:5432/djogi_test \
+DJOGI_DATABASE_WAIT_TIMEOUT_MS=30000 \
+DJOGI_DATABASE_CONNECTION_HEADROOM=5 \
   cargo test --workspace --exclude elephant-tracker -- --skip adopter_linked_cli
 ```
 
 Integration tests assume a running Postgres at `DATABASE_URL` with
-permission to `CREATE EXTENSION` and `CREATE ROLE`. For most
+permission to `CREATE EXTENSION` and `CREATE ROLE`. They also need a wait
+timeout and a connection headroom, either in the two variables above (also set
+by `.envrc.example`) or under `[database]` in a `Djogi.toml` in the test's
+directory or above it. For most
 day-to-day development, lib tests are sufficient and don't need a
 database:
 

@@ -9,6 +9,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
   DATABASE_URL: postgres://djogi:djogi@localhost:5432/djogi_test
+  # Everything that connects needs both. The wait is long because runners are
+  # slow; the headroom is the value the pool guide recommends.
+  DJOGI_DATABASE_WAIT_TIMEOUT_MS: "30000"
+  DJOGI_DATABASE_CONNECTION_HEADROOM: "5"
   RUSTFLAGS: -C link-arg=-fuse-ld=lld
   # Required by the `presentation_codec` integration test binary, which links
   # `UserWithHmac` — a model whose `HmacSha256HexString` codec calls
@@ -123,7 +127,10 @@ jobs:
         run: cargo xtask check-secrets
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --features spatial,outbox,notify,testing,hmac-codec -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --features spatial,outbox,notify,testing,hmac-codec -- -D warnings
+          # Not part of --all-targets: it needs a server of its own to run.
+          cargo clippy -p djogi --features testing --test pool_server_live -- -D warnings
 
       # cargo-deny only runs when dependencies actually change. The license
       # / advisory check is deterministic given the lockfile, so re-running
@@ -504,7 +511,7 @@ jobs:
       - name: Outbox worker gate
         # The worker primitives compile only with `outbox`, and the target
         # seeds legacy outbox rows through `djogi::testing`.
-        run: cargo test -p djogi --features outbox,testing --test outbox_worker_gate
+        run: cargo test -p djogi --features outbox,testing --test outbox_worker_gate --test outbox_relay
 
       - name: Notify feature gate
         # `subscribe::<M>` and the publisher hook in `emit_event` only compile
@@ -551,6 +558,12 @@ jobs:
           cargo test -p djogi --features aes-codec,testing,outbox,notify --lib field_codec
           cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_roundtrip
           cargo test -p djogi --features aes-codec,testing,outbox,notify --test field_codec_aes_transfers
+
+      - name: Pool tests on a server of their own
+        # They use up the server's connection slots and restart it, so they
+        # cannot share the job's service container.
+        if: ${{ !env.ACT }}
+        run: scripts/pool-server-tests
 
   adopter-cli-tests-1:
     name: Adopter CLI Tests (Part 1)

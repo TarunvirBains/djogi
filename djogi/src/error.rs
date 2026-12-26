@@ -194,6 +194,24 @@ impl DbError {
         self.db().and_then(|db| db.detail())
     }
 
+    /// The connection was closed, or reading, writing or opening it failed.
+    /// An I/O error the driver uses for input it cannot encode or parse does
+    /// not count.
+    fn is_connection_failure(&self) -> bool {
+        use std::error::Error as _;
+        use std::io::ErrorKind;
+        let DbErrorKind::Pg(error) = &self.0 else {
+            return false;
+        };
+        let io = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<std::io::Error>());
+        error.is_closed()
+            || io.is_some_and(|io| {
+                !matches!(io.kind(), ErrorKind::InvalidInput | ErrorKind::InvalidData)
+            })
+    }
+
     fn db(&self) -> Option<&tokio_postgres::error::DbError> {
         match &self.0 {
             DbErrorKind::Pg(error) => error.as_db_error(),
@@ -551,8 +569,8 @@ impl IdGenerationError {
 ///   wraps coordinate / EWKB codec errors.
 /// # Retry classification
 /// [`DjogiError::is_transient`] returns `true` for `LockConflict`,
-/// `PoolTimeout`, and the small set of variants whose failures are expected
-/// to be retryable. The framework also recognises the SQLSTATE classes that
+/// `PoolTimeout`, and `Db` errors with a lock-conflict SQLSTATE or with
+/// `53300` (a connection limit is reached). The framework also recognises the SQLSTATE classes that
 /// indicate contention vs. other database failures — both classifications
 /// are intended for use in caller-side retry policies (see also
 /// [`retry_on_conflict`](crate::transaction::retry_on_conflict)).
@@ -913,21 +931,26 @@ pub enum DjogiError {
         alias: String,
     },
 
-    /// A pool checkout exceeded its configured wait / create / recycle
-    /// timeout. Pairs with
-    /// [`DjogiPoolBuilder::timeout`](crate::pg::pool::DjogiPoolBuilder::timeout)
-    /// so callers can branch on saturation explicitly without inspecting
-    /// the underlying `deadpool_postgres::PoolError`.
-    /// `phase` distinguishes the deadpool timeout type:
+    /// The wait timeout passed to
+    /// [`DjogiPool::builder`](crate::pg::pool::DjogiPool::builder) ran out, so
+    /// callers can branch on saturation explicitly without inspecting the
+    /// underlying `deadpool_postgres::PoolError`.
+    /// `phase` says what was waited for:
+    /// - `"limits"` — building the pool could not read the database's
+    ///   connection limits: the server was not reachable, was starting or had
+    ///   no free slot for the whole wait.
     /// - `"wait"` — the pool is at `max_size` and no slot freed within the
     ///   configured wait window. Tune `max_size` upward or stop holding
     ///   connections across awaits unrelated to the database.
-    /// - `"create"` — `Manager::create` (opening a fresh socket) timed out.
-    ///   Network or DB-side problem, not pool sizing.
+    /// - `"create"` — opening a connection timed out. Network or DB-side
+    ///   problem, not pool sizing.
+    /// - `"post_connect"` — the
+    ///   [`post_connect`](crate::pg::pool::DjogiPoolBuilder::post_connect) hook
+    ///   did not finish.
     /// - `"recycle"` — recycling an existing object on the checkout path
     ///   timed out. Same root cause as `"create"` for `Verified`/`Clean`
     ///   recycling methods that issue queries.
-    ///   All three are saturation / slow-recovery signals: the right
+    ///   All of them are saturation / slow-recovery signals: the right
     ///   response is to back off and retry, not to fail the operation
     ///   permanently. [`DjogiError::is_transient`] returns `true` for
     ///   `PoolTimeout` so generic retry helpers that branch on
@@ -945,14 +968,17 @@ pub enum DjogiError {
     ///   still match on `PoolTimeout` explicitly, and the backoff policy
     ///   can include/exclude `PoolTimeout` retries via
     ///   `with_retryable_error_classes(...)`.
-    #[error("pool timeout ({phase})")]
+    #[error("pool timeout ({phase}) after {waited:?}: {}", pool_timeout_cause(phase, last_failure.as_deref()))]
     #[non_exhaustive]
     PoolTimeout {
-        /// Which deadpool timeout fired — `"wait"`, `"create"`, or
-        /// `"recycle"`. A `&'static str` because the set of phases is
-        /// closed and tracking the exact variant lets callers match on it
-        /// in tracing without depending on deadpool's enum.
+        /// What was waited for, as listed above. A `&'static str` lets callers
+        /// match on it without depending on deadpool's enum.
         phase: &'static str,
+        /// The wait timeout that ran out.
+        waited: std::time::Duration,
+        /// Why the last attempt to reach the server failed. `None` when no
+        /// attempt was answered, and for a checkout, which makes only one.
+        last_failure: Option<String>,
     },
 
     /// `DjogiContext::set_role` was invoked on a pool-backed context
@@ -1807,6 +1833,7 @@ impl DjogiError {
     /// |---------|----------------|
     /// | [`LockConflict`](Self::LockConflict) | transient |
     /// | [`Db`](Self::Db) with SQLSTATE `40001` / `40P01` / `55P03` | transient |
+    /// | [`Db`](Self::Db) with SQLSTATE `53300` (a connection limit is reached) | transient |
     /// | [`Db`](Self::Db) with any other SQLSTATE | terminal |
     /// | [`NotFound`](Self::NotFound) | terminal |
     /// | [`MultipleObjects`](Self::MultipleObjects) | terminal |
@@ -1836,18 +1863,17 @@ impl DjogiError {
     /// | [`UnsupportedPostgresVersion`](Self::UnsupportedPostgresVersion) | terminal |
     /// | [`EventWriteUnsupported`](Self::EventWriteUnsupported) | terminal |
     /// | [`ProxyEventWrite`](Self::ProxyEventWrite) | terminal |
-    /// The Db row reflects the existing `is_lock_error`
-    /// classifier: Postgres SQLSTATEs `40001` (serialization
+    /// The lock codes are Postgres SQLSTATEs `40001` (serialization
     /// failure), `40P01` (deadlock detected), and `55P03`
-    /// (lock not available / `NOWAIT` rejection) are the three
-    /// retryable codes. Unique-violation, foreign-key violation,
+    /// (lock not available / `NOWAIT` rejection). `53300` is what the
+    /// server answers while every connection slot is taken. Unique-violation, foreign-key violation,
     /// connection drops, and protocol errors all fall through to
     /// terminal because retrying the same closure against a
     /// constraint violation will fail the same way.
     pub fn is_transient(&self) -> bool {
         match self {
             DjogiError::LockConflict(_) => true,
-            DjogiError::Db(e) => is_lock_error(e),
+            DjogiError::Db(e) => is_lock_error(e) || is_connection_limit_error(e),
             // Pool saturation / slow connection creation / slow recycle
             // are all retry-with-backoff conditions, not permanent
             // failures. Generic retry helpers branching on
@@ -1889,6 +1915,39 @@ impl std::fmt::Display for ErrorDiagnostic<'_> {
 }
 
 impl DjogiError {
+    /// The error of a checkout from a pool whose connections are all in use.
+    #[cfg(test)]
+    pub(crate) fn wait_timed_out() -> Self {
+        DjogiError::PoolTimeout {
+            phase: "wait",
+            waited: std::time::Duration::from_secs(1),
+            last_failure: None,
+        }
+    }
+
+    /// Why the server is not available now, if that is what this error from
+    /// opening or using a fresh connection says and waiting may help: a limit
+    /// that is reached, a server that starts, stops or crashed, a lost
+    /// connection, or a network failure, name resolution included. `None` for
+    /// everything else, such as a rejected password or a missing database.
+    ///
+    /// The text holds no server message, which could quote a value.
+    pub(crate) fn unavailable(&self) -> Option<String> {
+        let DjogiError::Db(error) = self else {
+            return None;
+        };
+        match error.code().map(|code| code.code()) {
+            Some("53300" | "57P01" | "57P02" | "57P03" | "08001" | "08006") => {
+                Some(error.to_string())
+            }
+            Some(_) => None,
+            // The operating system's text says more than the kind `Display` shows.
+            None => error
+                .is_connection_failure()
+                .then(|| error.message().into_owned()),
+        }
+    }
+
     /// The variant and SQLSTATE of this error, for value-free diagnostics.
     pub(crate) fn diagnostic(&self) -> ErrorDiagnostic<'_> {
         let sqlstate = match self {
@@ -1979,6 +2038,22 @@ pub(crate) fn is_lock_error(e: &DbError) -> bool {
                 || code == &SqlState::LOCK_NOT_AVAILABLE
         })
         .unwrap_or(false)
+}
+
+/// The server, role or database limit refused a new connection (SQLSTATE
+/// `53300`).
+pub(crate) fn is_connection_limit_error(e: &DbError) -> bool {
+    e.code() == Some(&tokio_postgres::error::SqlState::TOO_MANY_CONNECTIONS)
+}
+
+/// What a [`DjogiError::PoolTimeout`] says about its cause.
+fn pool_timeout_cause(phase: &str, last_failure: Option<&str>) -> String {
+    match (last_failure, phase) {
+        (Some(failure), _) => format!("last failure: {failure}"),
+        (None, "wait") => "every connection was in use".to_owned(),
+        (None, "post_connect") => "the post_connect hook did not finish".to_owned(),
+        (None, _) => "no answer".to_owned(),
+    }
 }
 
 /// Lower a `tokio_postgres::Error` into either `DjogiError::LockConflict`
@@ -2228,6 +2303,47 @@ mod tests {
     }
 
     #[test]
+    fn only_failures_that_waiting_can_fix_count_as_unavailable() {
+        let sqlstate = |code| DjogiError::Db(DbError::synthetic_sqlstate(code, "canary"));
+        for code in ["53300", "57P01", "57P02", "57P03", "08001", "08006"] {
+            let reason = sqlstate(code).unavailable().expect(code);
+            assert!(
+                reason.contains(code) && !reason.contains("canary"),
+                "{reason}"
+            );
+        }
+        for code in ["28P01", "28000", "3D000", "42501", "57014", "08P01"] {
+            assert_eq!(sqlstate(code).unavailable(), None, "{code}");
+        }
+        assert_eq!(DjogiError::Validation("no".into()).unavailable(), None);
+        assert_eq!(DjogiError::Db(DbError::other("no")).unavailable(), None);
+    }
+
+    #[test]
+    fn a_pool_timeout_names_the_wait_and_the_cause() {
+        let text = |phase, last_failure: Option<&str>| {
+            DjogiError::PoolTimeout {
+                phase,
+                waited: std::time::Duration::from_millis(1500),
+                last_failure: last_failure.map(str::to_owned),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            text("limits", Some("refused")),
+            "pool timeout (limits) after 1.5s: last failure: refused"
+        );
+        assert_eq!(
+            text("limits", None),
+            "pool timeout (limits) after 1.5s: no answer"
+        );
+        assert_eq!(
+            text("wait", None),
+            "pool timeout (wait) after 1.5s: every connection was in use"
+        );
+    }
+
+    #[test]
     fn not_found_displays_table_name() {
         let err = DjogiError::not_found("posts");
         let msg = format!("{err}");
@@ -2417,11 +2533,11 @@ mod tests {
             "PresentationStartup display must include the usage context: {presentation_startup_msg}"
         );
         assert!(
-            DjogiError::PoolTimeout { phase: "wait" }.is_transient(),
+            DjogiError::wait_timed_out().is_transient(),
             "PoolTimeout must be transient — saturation is a retry-with-backoff condition"
         );
         assert!(
-            !DjogiError::PoolTimeout { phase: "wait" }.is_terminal(),
+            !DjogiError::wait_timed_out().is_terminal(),
             "PoolTimeout must NOT be terminal — generic retry helpers must not dead-letter it"
         );
         assert!(

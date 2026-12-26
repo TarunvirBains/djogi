@@ -469,6 +469,7 @@ pub use apps::AppDiagnostic;
 // (supersedes `#[derive(SoftDeletable)]` for the same
 // proc-macros-cannot-observe-sibling-derives constraint).
 pub use compose::{Auditable, SoftDeletable};
+pub use config::DjogiConfig;
 pub use context::DjogiContext;
 pub use descriptor::{
     ComputedFieldDescriptor, DefaultVolatility, DeferrabilitySpec, DerivedProjection,
@@ -477,7 +478,7 @@ pub use descriptor::{
     ModelDescriptor, PartitionSpec, PkType, ProtectedFieldMetadata, RangeSubtypeKind,
     RedactionPolicy, RetentionLabel, RustSourceType, Sensitivity, VisageDescriptor, index_name,
 };
-pub use pg::pool::DjogiPool;
+pub use pg::pool::{DjogiPool, PoolSettings};
 // Top-level `djogi::GeoPoint` re-export for spatial models. Feature-gated so
 // the symbol does not appear in default-feature builds or `cargo doc` output
 // when PostGIS support is not requested.

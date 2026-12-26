@@ -37,7 +37,7 @@ use djogi::__bypass::RawAccessExt as _;
 use djogi::DjogiError;
 use djogi::config::DjogiConfig;
 use djogi::context::DjogiContext;
-use djogi::pg::pool::DjogiPool;
+use djogi::pg::pool::{DjogiPool, PoolSettings};
 
 /// Snapshot of a single table's vacuum / partition health.
 /// Field provenance (per the live-DB query plan):
@@ -589,7 +589,9 @@ pub async fn run(
 
     // Step 2 — connect to the application DB.
     let url = config.database.url.clone();
-    let pool = DjogiPool::connect(&url)
+    let settings = PoolSettings::from_env_or_config(&config.database)
+        .map_err(|e| AnalyzeError::Config(e.to_string()))?;
+    let pool = crate::pool::open(&url, settings, 1)
         .await
         .map_err(|e| AnalyzeError::Pool {
             url: "<redacted>".into(),

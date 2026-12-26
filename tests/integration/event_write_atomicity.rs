@@ -657,7 +657,9 @@ where
     .expect("sync models");
     let url = cleanup.test_url().expect("the test database URL");
     drop(setup_ctx);
-    let pool = djogi::pg::pool::DjogiPool::builder(&url)
+    let pool = djogi::testing::pool_settings()
+        .expect("pool settings")
+        .builder(&url)
         .max_size(1)
         .build()
         .await

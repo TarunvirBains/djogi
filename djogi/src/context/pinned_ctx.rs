@@ -117,7 +117,6 @@ impl<'a> PinnedCtx<'a> {
 }
 #[cfg(test)]
 mod tests {
-    use crate::pg::pool::DjogiPool;
 
     /// When a pool-backed `PinnedCtx::Owned` is dropped without calling
     /// `mark_clean()`, the underlying connection must be **detached from
@@ -150,7 +149,9 @@ mod tests {
 
         // Build a pool with max_size(2) so connections are recycled under
         // normal drop (not leaked to new physical connections).
-        let pool = DjogiPool::builder(&database_url)
+        let pool = crate::testing::pool_settings()
+            .expect("pool settings")
+            .builder(&database_url)
             .max_size(2)
             .build()
             .await

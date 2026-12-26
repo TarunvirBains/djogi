@@ -1876,12 +1876,7 @@ mod tests {
     }
 
     async fn unreachable_pool_context() -> DjogiContext {
-        let pool = crate::pg::pool::DjogiPool::builder("postgres://localhost:1/djogi_unreachable")
-            .timeout(Duration::from_millis(1))
-            .build()
-            .await
-            .expect("construct lazy unreachable pool");
-        DjogiContext::from_pool(pool)
+        DjogiContext::from_pool(crate::pg::pool::unreachable_pool().await)
     }
 
     fn acquire_test_workspace_guard() -> WorkspaceGuard {

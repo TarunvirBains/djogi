@@ -18,7 +18,10 @@ Declare application ownership through `djogi::apps!` (see [Apps & Database Domai
 url = "postgres://localhost/myapp"
 crud_log_url = "postgres://localhost/myapp_crud_logs"
 event_log_url = "postgres://localhost/myapp_event_logs"
-max_connections = 10
+max_connections = 10          # optional; 5 when unset
+wait_timeout_ms = 5000        # required: longest wait for a connection
+connection_headroom = 5       # required: connections to leave free, at least 2
+on_oversize = "error"         # optional; "error", "warn" or "clamp"
 dev_mode = false
 # HEER_NODE_ID and HEER_RANJ_NODE_ID are set as environment variables, not in Djogi.toml — they are infrastructure config
 
@@ -62,6 +65,14 @@ error_log_retention = "1y"                    # auto-purge logs older than this 
 [features]
 dirty_tracking = false
 ```
+Every program that opens a connection pool from this file needs
+`wait_timeout_ms` and `connection_headroom`, here or in
+`DJOGI_DATABASE_WAIT_TIMEOUT_MS` and `DJOGI_DATABASE_CONNECTION_HEADROOM`. The
+environment variable wins over the file. A value that is set and unusable,
+`max_connections` included, is an error and never falls through to the other
+source or to a default. The [Connection Pool guide](../guide/pool.md) explains
+the four settings.
+
 The deployment profile that the CLI gates on is the top-level `profile` key
 (`"development"` by default), which goes above the first table header.
 `DATABASE_URL` env var always overrides `[database].url`. `CRUD_LOG_URL` and `EVENT_LOG_URL` likewise override their matching `[database]` entries when set. Secrets live in env vars, never in `Djogi.toml`.

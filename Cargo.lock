@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "djogi"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -578,6 +578,7 @@ dependencies = [
  "serial_test",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror",
  "time",
  "tokio",
@@ -590,16 +591,16 @@ dependencies = [
 
 [[package]]
 name = "djogi-cli"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "clap",
- "deadpool-postgres",
  "djogi",
  "djogi-macros",
  "inventory",
  "serde",
  "serde_json",
  "serial_test",
+ "tempfile",
  "thiserror",
  "time",
  "tokio",
@@ -609,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "djogi-macros"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "darling",
  "djogi",
@@ -627,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "djogi-shell"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "djogi",
  "tokio",
@@ -2558,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 dependencies = [
  "djogi",
  "proc-macro2",

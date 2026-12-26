@@ -120,12 +120,24 @@ pub fn temp_workspace(tag: &str) -> PathBuf {
 /// `DjogiConfig::load_from_workspace`. The `[server]` block is required
 /// by the loader; `port = 0` lets the OS pick an ephemeral port if the
 /// loaded config later spawns a server.
+///
+/// The file states the harness's own wait timeout and connection headroom, so
+/// that a command run by the test finds them wherever the harness did. Without
+/// them only commands that do not connect work.
 pub fn write_minimal_djogi_toml(workspace: &Path, db_url: &str) {
+    let pool = super::pool_settings().map_or(String::new(), |settings| {
+        format!(
+            "wait_timeout_ms = {}\nconnection_headroom = {}",
+            settings.wait_timeout.as_millis(),
+            settings.connection_headroom
+        )
+    });
     let toml = format!(
         r#"profile = "development"
 
 [database]
 url = "{db_url}"
+{pool}
 
 [server]
 host = "127.0.0.1"

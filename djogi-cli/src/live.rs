@@ -32,7 +32,7 @@ use djogi::live_migrate::{
     DaemonConfig, DaemonError, LivePlanRow, PlanFileError, PlanStatus, active_hooks_at_step,
     plan_path, read_plan, run_daemon, verify_checksum,
 };
-use djogi::pg::pool::DjogiPool;
+use djogi::pg::pool::PoolSettings;
 use djogi::types::HeerId;
 
 // ── Subcommand surface ────────────────────────────────────────────────
@@ -484,8 +484,10 @@ fn resolve_plan_file_path(workspace: &std::path::Path, row: &LivePlanRow) -> std
 /// Best-effort connection helper. Encapsulates the repeating
 /// `DjogiPool::connect` + `DjogiContext::from_pool` dance so each
 /// command body stays linear.
-async fn connect(database_url: &str) -> Result<DjogiContext, LiveCmdError> {
-    let pool = DjogiPool::connect(database_url)
+async fn connect(config: &DjogiConfig, min_size: usize) -> Result<DjogiContext, LiveCmdError> {
+    let settings = PoolSettings::from_env_or_config(&config.database)
+        .map_err(|e| LiveCmdError::Runtime(e.to_string()))?;
+    let pool = crate::pool::open(&config.database.url, settings, min_size)
         .await
         .map_err(|e| LiveCmdError::Runtime(format!("connect: {e}")))?;
     djogi::pg::preflight::check_postgres_version(&pool)
@@ -603,7 +605,7 @@ async fn show_cmd(plan_id_raw: &str, workspace: Option<PathBuf>) -> Result<i32, 
     let workspace = resolve_workspace(workspace);
     let migrations_root = djogi::migrate::migrations_root(&workspace);
     let config = load_config(&workspace)?;
-    let mut ctx = connect(&config.database.url).await?;
+    let mut ctx = connect(&config, 1).await?;
     let row = fetch_row(&mut ctx, plan_id).await?;
     let path = resolve_plan_file_path(&workspace, &row);
     verify_checksum(&migrations_root, &path, &row.plan_file_checksum)?;
@@ -683,7 +685,7 @@ async fn run_cmd(
     let workspace = resolve_workspace(workspace);
     let migrations_root = djogi::migrate::migrations_root(&workspace);
     let config = load_config(&workspace)?;
-    let mut ctx = connect(&config.database.url).await?;
+    let mut ctx = connect(&config, 1).await?;
     let row = fetch_row(&mut ctx, plan_id).await?;
     assert_run_status_allows_progress(row.status)?;
     let path = resolve_plan_file_path(&workspace, &row);
@@ -763,7 +765,7 @@ async fn resume_cmd(
     let workspace = resolve_workspace(workspace);
     let migrations_root = djogi::migrate::migrations_root(&workspace);
     let config = load_config(&workspace)?;
-    let mut ctx = connect(&config.database.url).await?;
+    let mut ctx = connect(&config, 1).await?;
     let row = fetch_row(&mut ctx, plan_id).await?;
     assert_resume_status_allows_progress(row.status)?;
     let path = resolve_plan_file_path(&workspace, &row);
@@ -899,7 +901,7 @@ async fn finalize_cmd(
     let workspace = resolve_workspace(workspace);
     let migrations_root = djogi::migrate::migrations_root(&workspace);
     let config = load_config(&workspace)?;
-    let mut ctx = connect(&config.database.url).await?;
+    let mut ctx = connect(&config, 1).await?;
     let row = fetch_row(&mut ctx, plan_id).await?;
     assert_finalize_status(row.status)?;
     // `live finalize` runs the contract (cleanup) phase, which is
@@ -1011,7 +1013,7 @@ async fn abandon_cmd(
         return Ok(0);
     }
 
-    let mut ctx = connect(&config.database.url).await?;
+    let mut ctx = connect(&config, 1).await?;
     let row = fetch_row(&mut ctx, plan_id).await?;
     assert_abandon_status(row.status)?;
     djogi::live_migrate::state::update_status(
@@ -1099,7 +1101,7 @@ async fn daemon_cmd(
     };
     djogi::live_migrate::daemon::enforce_environment_gates(&cfg)
         .map_err(|err| LiveCmdError::ArgRefused(err.to_string()))?;
-    let mut ctx = connect(&config.database.url).await?;
+    let mut ctx = connect(&config, 2).await?;
     match run_daemon(&mut ctx, cfg).await {
         Ok(()) => Ok(0),
         Err(DaemonError::Shutdown) => Ok(0),

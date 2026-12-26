@@ -609,7 +609,10 @@ async fn seed_runner_explicit_transaction_failure_surfaces_failed_claim_on_rerun
     let admin_url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let per_test_url =
         derive_per_database_url(&admin_url, &database).expect("derive per-test database URL");
-    let observer_pool = djogi::pg::pool::DjogiPool::connect(&per_test_url)
+    let observer_pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&per_test_url)
+.build()
         .await
         .expect("connect observer pool");
     let mut observer_ctx = djogi::DjogiContext::from_pool(observer_pool);
@@ -890,7 +893,10 @@ async fn u_partial_db_seed_routes_to_other_database_live(mut ctx: djogi::DjogiCo
 
     // Open a context against the routed URL and run `run_seeds`
     // — this is the same call shape the CLI uses.
-    let pool = djogi::pg::pool::DjogiPool::connect(&routed_url)
+    let pool = djogi::testing::pool_settings()
+.expect("pool settings")
+.builder(&routed_url)
+.build()
         .await
         .expect("pool connect to second DB");
     let mut second_ctx = djogi::DjogiContext::from_pool(pool);

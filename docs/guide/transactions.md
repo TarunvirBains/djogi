@@ -212,8 +212,9 @@ retry_on_conflict_with_backoff(
 ```
 
 The default backoff is dependency-free and treats pool saturation as a
-stronger pressure signal than row-lock conflict: `PoolTimeout` starts
-with a longer delay, both classes grow exponentially up to a cap, and
+stronger pressure signal than row-lock conflict: `PoolTimeout`, and a
+connection the server refused because a limit is reached (SQLSTATE `53300`),
+start with a longer delay, both classes grow exponentially up to a cap, and
 small additive jitter reduces synchronized retry bursts. Tune with
 `TransactionRetryBackoff::default()
     .with_pool_timeout_initial_delay(...)
@@ -372,7 +373,7 @@ surrounding `atomic()`, or fetch sequentially within the transaction.
 
 `DjogiError::is_transient()` / `is_terminal()` classify whether a
 retry of the same closure may succeed. `LockConflict`, `PoolTimeout`,
-and raw `Db(DbError)` with SQLSTATE `40001` / `40P01` / `55P03` are
+and raw `Db(DbError)` with SQLSTATE `40001` / `40P01` / `55P03` / `53300` are
 transient; everything else (including the Phase 8.5 transaction-control
 misuse errors above) is terminal. `retry_on_conflict(ctx, attempts,
 closure)` uses that classifier directly. `retry_on_conflict_with_backoff(

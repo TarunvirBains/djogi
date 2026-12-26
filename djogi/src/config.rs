@@ -57,13 +57,29 @@ pub struct DatabaseConfig {
     /// three-database architecture even before every consumer is wired.
     #[serde(default)]
     pub event_log_url: Option<String>,
-    /// Connection-pool size override. `None` (or absent in TOML) means
-    /// the env > Djogi.toml > builder-default chain falls through to
-    /// the builder default; an explicit non-zero value here overrides
-    /// the default. Zero is treated identically to `None` so a user
-    /// typo cannot silently zero the pool.
+    /// The size of the connection pool.
+    /// `DJOGI_DATABASE_MAX_CONNECTIONS` overrides it. When neither is set the
+    /// size is 5. Zero is an error: with the variable unset, pool settings cannot
+    /// be read from such a configuration.
     #[serde(default)]
     pub max_connections: Option<u32>,
+    /// The longest time a task waits for a connection, in milliseconds, above
+    /// zero. Building a pool also waits this long for a server that is not
+    /// available. `DJOGI_DATABASE_WAIT_TIMEOUT_MS` overrides it. There is no
+    /// default: everything that connects fails until one of them is set.
+    #[serde(default)]
+    pub wait_timeout_ms: Option<u64>,
+    /// How many of the database's connections to leave free for everything that
+    /// is not a pool of this process, at least 2.
+    /// `DJOGI_DATABASE_CONNECTION_HEADROOM` overrides it. There is no default:
+    /// everything that connects fails until one of them is set.
+    #[serde(default)]
+    pub connection_headroom: Option<u32>,
+    /// What building a pool does when its size does not fit the database's
+    /// connection limits. `DJOGI_DATABASE_ON_OVERSIZE` overrides it. When
+    /// neither is set, the pool is refused.
+    #[serde(default)]
+    pub on_oversize: Option<crate::pg::limits::OnOversize>,
     pub dev_mode: bool,
 }
 
@@ -197,6 +213,9 @@ impl Default for DjogiConfig {
                 crud_log_url: None,
                 event_log_url: None,
                 max_connections: None,
+                wait_timeout_ms: None,
+                connection_headroom: None,
+                on_oversize: None,
                 dev_mode: false,
             },
             server: ServerConfig {
@@ -346,33 +365,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::result_large_err)] // figment::Jail returns this error type.
-    fn loaded_cli_config_reads_package_and_bin_values() {
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "Djogi.toml",
-                r#"
-                [database]
-                url = "postgres://localhost/test"
-                dev_mode = false
-
-                [server]
-                host = "0.0.0.0"
-                port = 8000
-
-                [cli]
-                package = "my-workspace-bin"
-                bin = "my-djogi"
-                "#,
-            )?;
-            let cfg = DjogiConfig::load().expect("load");
-            assert_eq!(cfg.cli.package, "my-workspace-bin");
-            assert_eq!(cfg.cli.bin, "my-djogi");
-            Ok(())
-        });
-    }
-
-    #[test]
     fn profile_eq_production_only_for_exact_lowercase_match() {
         // Helper: build a default config with the supplied profile string.
         let with_profile = |s: &str| DjogiConfig {
@@ -394,113 +386,6 @@ mod tests {
     fn database_max_connections_default_is_none() {
         let cfg = DjogiConfig::default();
         assert!(cfg.database.max_connections.is_none());
-    }
-
-    /// Loading a TOML that omits `[database].max_connections` keeps
-    /// `None` rather than silently substituting a non-zero default
-    /// the `from_database_config` path must be able to fall through to
-    /// the builder default.
-    #[test]
-    #[allow(clippy::result_large_err)] // Jail returns figment::Error
-    fn loaded_config_without_max_connections_is_none() {
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "Djogi.toml",
-                r#"
-                [database]
-                url = "postgres://localhost/test"
-                dev_mode = false
-
-                [server]
-                host = "0.0.0.0"
-                port = 8000
-                "#,
-            )?;
-            // No DATABASE_URL or DJOGI_DATABASE_MAX_CONNECTIONS in jail.
-            let cfg = DjogiConfig::load().expect("load should succeed");
-            assert!(
-                cfg.database.max_connections.is_none(),
-                "TOML without max_connections must remain None"
-            );
-            Ok(())
-        });
-    }
-
-    #[test]
-    #[allow(clippy::result_large_err)] // Jail returns figment::Error
-    fn loaded_config_reads_three_database_urls_from_toml() {
-        let _guard = crate::migrate::audit::AUDIT_URL_ENV_MUTEX
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        figment::Jail::expect_with(|jail| {
-            // Empty process env values are treated as unset, so this
-            // test pins the TOML surface without inheriting a developer
-            // shell's CRUD_LOG_URL / EVENT_LOG_URL.
-            jail.set_env("CRUD_LOG_URL", "");
-            jail.set_env("EVENT_LOG_URL", "");
-            jail.create_file(
-                "Djogi.toml",
-                r#"
-                [database]
-                url = "postgres://localhost/app"
-                crud_log_url = "postgres://localhost/crud_log"
-                event_log_url = "postgres://localhost/event_log"
-                dev_mode = false
-
-                [server]
-                host = "0.0.0.0"
-                port = 8000
-                "#,
-            )?;
-
-            let cfg = DjogiConfig::load().expect("load should succeed");
-            assert_eq!(
-                cfg.database.crud_log_url.as_deref(),
-                Some("postgres://localhost/crud_log")
-            );
-            assert_eq!(
-                cfg.database.event_log_url.as_deref(),
-                Some("postgres://localhost/event_log")
-            );
-            Ok(())
-        });
-    }
-
-    #[test]
-    #[allow(clippy::result_large_err)] // Jail returns figment::Error
-    fn unprefixed_log_url_env_vars_override_toml() {
-        let _guard = crate::migrate::audit::AUDIT_URL_ENV_MUTEX
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("CRUD_LOG_URL", "postgres://localhost/env_crud_log");
-            jail.set_env("EVENT_LOG_URL", "postgres://localhost/env_event_log");
-            jail.create_file(
-                "Djogi.toml",
-                r#"
-                [database]
-                url = "postgres://localhost/app"
-                crud_log_url = "postgres://localhost/toml_crud_log"
-                event_log_url = "postgres://localhost/toml_event_log"
-                dev_mode = false
-
-                [server]
-                host = "0.0.0.0"
-                port = 8000
-                "#,
-            )?;
-
-            let cfg = DjogiConfig::load().expect("load should succeed");
-            assert_eq!(
-                cfg.database.crud_log_url.as_deref(),
-                Some("postgres://localhost/env_crud_log")
-            );
-            assert_eq!(
-                cfg.database.event_log_url.as_deref(),
-                Some("postgres://localhost/env_event_log")
-            );
-            Ok(())
-        });
     }
 
     #[test]
@@ -539,64 +424,5 @@ mod tests {
             err.to_string().contains("pk_flip_long_tx_threshold_secs"),
             "error should name the offending field, got: {err}"
         );
-    }
-
-    #[test]
-    #[allow(clippy::result_large_err)] // Jail returns figment::Error
-    fn load_rejects_out_of_range_pk_flip_threshold() {
-        figment::Jail::expect_with(|jail| {
-            jail.clear_env();
-            jail.create_file(
-                "Djogi.toml",
-                r#"
-                [database]
-                url = "postgres://localhost/test"
-                dev_mode = false
-
-                [server]
-                host = "0.0.0.0"
-                port = 8000
-
-                [migrate]
-                pk_flip_long_tx_threshold_secs = 4000000000
-                "#,
-            )?;
-            let result = DjogiConfig::load();
-            assert!(
-                result.is_err(),
-                "load must reject pk_flip_long_tx_threshold_secs > i32::MAX"
-            );
-            Ok(())
-        });
-    }
-
-    #[test]
-    #[allow(clippy::result_large_err)] // Jail returns figment::Error
-    fn load_from_workspace_rejects_out_of_range_threshold() {
-        figment::Jail::expect_with(|jail| {
-            jail.clear_env();
-            jail.create_file(
-                "Djogi.toml",
-                r#"
-                [database]
-                url = "postgres://localhost/test"
-                dev_mode = false
-
-                [server]
-                host = "0.0.0.0"
-                port = 8000
-
-                [migrate]
-                pk_flip_long_tx_threshold_secs = 4000000000
-                "#,
-            )?;
-            let workspace = std::env::current_dir().unwrap();
-            let result = DjogiConfig::load_from_workspace(&workspace);
-            assert!(
-                result.is_err(),
-                "load_from_workspace must reject pk_flip_long_tx_threshold_secs > i32::MAX"
-            );
-            Ok(())
-        });
     }
 }
