@@ -538,6 +538,8 @@ async fn user_can_create_post(mut ctx: DjogiContext) {
 
 `sync_models` reuses Phase 7's `project_from_iters → diff_bucket_maps → plan_delta` pipeline (the same code paths the production runner uses), then executes the additive plan directly without ledger writes, advisory locks, or classification gating. The Phase 7 test suite includes a parity test (`tests/integration/phase7_t10_sync_models_parity.rs`) that runs both `sync_models` and `apply_plan` against fresh databases and asserts byte-identical `pg_catalog` shape — drift between the two execution wrappers is caught before merge.
 
+`sync_models` first installs the extensions that the indexes and exclusion constraints of the set depend on, for example `btree_gist` for a GiST exclusion constraint that compares with `=`. An extension that provides a column type, such as `postgis`, or one that only your queries use, still has to be listed in `extensions = [...]`.
+
 The pre-flight FK validator refuses if any model in the supplied set references a target that isn't also in the set (FK-target-missing error names both the source column and the missing target).
 
 For multi-database tests, `setup_test_db()` / `teardown_test_db()` are also exported as `pub` from `djogi::testing` for hand-written harnesses that need more than one ephemeral DB.

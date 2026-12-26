@@ -65,6 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   middle of the apply. Apply now returns
   `RunnerError::SegmentSqlExecutionModeConflict` before it runs anything. `DO`
   blocks are still left to the server (#522).
+- `djogi::testing::sync_models`, and with it
+  `#[djogi_test(sync_models = [...])]`, installs the extensions that the indexes
+  and exclusion constraints of the models depend on. A model whose
+  `exclusion(...)` constraint compares with `=` failed to create its table
+  unless the test also listed `extensions = ["btree_gist"]` (#522).
 
 ## [0.1.0-alpha.22] - 2026-12-25
 

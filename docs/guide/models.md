@@ -644,7 +644,8 @@ the `btree_gist` Postgres extension — those operators are not part of
 stock GiST's operator class set. Djogi auto-derives the dependency at
 macro-expansion time and emits `CREATE EXTENSION IF NOT EXISTS
 "btree_gist"` in the per-database Phase 0 bootstrap migration. Adopters
-do not write the `CREATE EXTENSION` SQL by hand. Pure-range exclusions
+do not write the `CREATE EXTENSION` SQL by hand, and `sync_models = [...]`
+in tests installs the extension as well. Pure-range exclusions
 (`elements = ["period WITH &&"]` only) work with stock GiST and skip
 the install.
 

@@ -27,6 +27,8 @@
 //   and the referencing column.
 // - User-declared `IndexSpec` entries are visible on the model
 //   descriptor used by the migration engine.
+// - An extension that an exclusion constraint needs is installed without an
+//   `extensions = [...]` argument.
 
 // Test models reference their descriptors; some fields are populated via DB
 // defaults, never constructed in Rust. The wrapper module carries allow(dead_code).
@@ -544,5 +546,55 @@ async fn index_spec_routes_through_migration_engine(mut ctx: djogi::DjogiContext
     assert_eq!(
         matches.iter().map(|d| d.id).collect::<Vec<_>>(),
         vec![doc.id]
+    );
+}
+
+// ───────────────────────────────────────────────────────────────────
+// Exclusion constraint that needs `btree_gist`
+// ───────────────────────────────────────────────────────────────────
+
+/// `=` on an integer column inside a GiST exclusion constraint needs the
+/// `btree_gist` extension.
+#[model(
+    table = "room_bookings",
+    pk = HeerId,
+    exclusion(
+        name = "room_bookings_no_overlap",
+        using = "gist",
+        elements = ["room_id WITH =", "slots WITH &&"],
+    ),
+)]
+#[derive(Debug, Clone)]
+pub struct RoomBooking {
+    pub room_id: i64,
+    pub slots: Range<i32>,
+}
+
+#[djogi::djogi_test(sync_models = [RoomBooking])]
+async fn sync_models_installs_the_extension_of_an_exclusion_constraint(
+    mut ctx: djogi::DjogiContext,
+) {
+    let booking = |room_id, first, end| RoomBooking {
+        room_id,
+        slots: Range::inclusive_exclusive(first, end),
+        ..Default::default()
+    };
+    RoomBooking::create(&mut ctx, booking(1, 0, 10))
+        .await
+        .expect("first booking");
+    RoomBooking::create(&mut ctx, booking(2, 5, 15))
+        .await
+        .expect("an overlapping booking of another room");
+
+    let err = RoomBooking::create(&mut ctx, booking(1, 5, 15))
+        .await
+        .expect_err("an overlapping booking of the same room must be refused");
+    let djogi::DjogiError::Db(source) = &err else {
+        panic!("expected a database error, got {err:?}");
+    };
+    assert_eq!(
+        source.code().map(|code| code.code()),
+        Some("23P01"),
+        "expected an exclusion violation, got {err:?}"
     );
 }

@@ -521,7 +521,7 @@ where
 ///    extension (`postgis` for GiST-on-geography, `pg_trgm` for trigram
 ///    indexes, etc.).
 /// 2. `AppliedSchema::models[*].exclusion_constraints[i].extension_dependency`
-///    set by the macro auto-derivation under when a
+///    set by the macro auto-derivation when a
 ///    `using = "gist"` EXCLUDE mixes btree comparison operators with
 ///    range / geometric operators. Resolves to `Some("btree_gist")`.
 #[cfg(test)]
@@ -850,18 +850,18 @@ fn compose_phase_zero_down_text() -> String {
 /// Aggregate extension dependencies from every bucket in a single
 /// database.
 /// PostGIS declared in `main.billing` and `main.shipping` merges to
-/// one install in `main`'s . PostGIS declared in
-/// `crud_log.audit` lives in a separate for the `crud_log`
-/// database.
+/// one install in `main`'s bootstrap migration. PostGIS declared in
+/// `crud_log.audit` goes into the separate bootstrap migration of the
+/// `crud_log` database.
 /// **Source slots walked.** Two slots feed the result:
 /// 1. `AppliedSchema::indexes[i].extension_dependency` — set when an
 ///    index requires a specific extension (`postgis` for GiST-on-
 ///    geography, `pg_trgm` for trigram indexes, etc.).
 /// 2. `AppliedSchema::models[*].exclusion_constraints[i].extension_dependency`
-///    set by the macro auto-derivation under when a
+///    set by the macro auto-derivation when a
 ///    `using = "gist"` EXCLUDE mixes btree comparison operators with
 ///    range / geometric operators. Resolves to `Some("btree_gist")`.
-fn extensions_for_database(
+pub(crate) fn extensions_for_database(
     models: &BTreeMap<BucketKey, AppliedSchema>,
     database: &str,
 ) -> BTreeSet<String> {
@@ -875,10 +875,10 @@ fn extensions_for_database(
                 deps.insert(dep.clone());
             }
         }
-        // exclusion constraints can carry their own
+        // Exclusion constraints can carry their own
         // extension dependency (typically `btree_gist`) auto-derived by
         // the macro. Aggregate alongside index dependencies so the
-        // Bootstrap migration installs every required extension
+        // bootstrap migration installs every required extension
         // in one place.
         for table in schema.models.values() {
             for excl in &table.exclusion_constraints {
