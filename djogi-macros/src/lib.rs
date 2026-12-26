@@ -56,7 +56,7 @@ use proc_macro::TokenStream;
 /// | `through` | flag | Marks a through-table (M2M join) — relaxes the "M2M needs explicit through model" check. |
 /// | `events` | flag | Opt into outbox `ModelEvent` emission for create/update/delete. |
 /// | `idempotency_key` | `= "field"` | Name of a field whose value is the upsert idempotency key. |
-/// | `tenant_key` | `= "field"` | Name of a field that carries the tenant id; enables automatic `set_tenant`. Djogi applies no row-level security policy; write and apply it yourself. |
+/// | `tenant_key` | `= "field"` | Name of a field that carries the tenant id; an auth context without a tenant then logs a warning (the tenant itself is applied for every model). Djogi applies no row-level security policy; write and apply it yourself. |
 /// | `fts(source = "title, body", dictionary = "english")` | list | Register a full-text-search vector over the listed columns. Both keys are required. |
 /// | `indexes(...)` | list | Declare model-level indexes — see below. |
 ///

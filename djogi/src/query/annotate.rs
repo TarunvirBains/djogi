@@ -1199,8 +1199,8 @@ where
     /// Execute the annotated query and collect every matching row into
     /// a `Vec<(T, A::Decoded)>`.
     /// Dispatches through the context's execution helpers — annotated
-    /// queries work inside an `atomic()` scope. For tenant-keyed models,
-    /// the terminal propagates the caller's auth tenant into the RLS GUC
+    /// queries work inside an `atomic()` scope. With an auth context
+    /// attached, the terminal applies its tenant to `app.tenant_id`
     /// after local validation and before SQL emission, matching the
     /// ordinary `QuerySet` terminal contract.
     pub fn fetch_all<'ctx>(

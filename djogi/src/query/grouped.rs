@@ -657,9 +657,9 @@ where
     /// Execute the grouped query and collect every result row into
     /// `Vec<(K::Decoded, A::Decoded)>`.
     /// Keys are decoded positionally (ordinals 0..N_keys). Aggregates are
-    /// decoded by alias (`__djogi_agg_N`). For tenant-keyed models, the
-    /// terminal propagates the caller's auth tenant into the RLS GUC after
-    /// local validation and before SQL emission.
+    /// decoded by alias (`__djogi_agg_N`). With an auth context attached,
+    /// the terminal applies its tenant to `app.tenant_id` after local
+    /// validation and before SQL emission.
     #[allow(clippy::type_complexity)]
     pub fn fetch_all<'ctx>(
         self,
