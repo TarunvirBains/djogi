@@ -34,10 +34,8 @@ fn loaded_cli_config_reads_package_and_bin_values() {
     });
 }
 
-/// Loading a TOML that omits `[database].max_connections` keeps
-/// `None` rather than silently substituting a non-zero default
-/// the `from_database_config` path must be able to fall through to
-/// the builder default.
+/// Loading a TOML that omits `[database].max_connections` keeps `None`, so that
+/// the environment variable or the default size of 5 applies.
 #[test]
 #[allow(clippy::result_large_err)] // Jail returns figment::Error
 fn loaded_config_without_max_connections_is_none() {

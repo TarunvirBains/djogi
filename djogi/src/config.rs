@@ -57,11 +57,10 @@ pub struct DatabaseConfig {
     /// three-database architecture even before every consumer is wired.
     #[serde(default)]
     pub event_log_url: Option<String>,
-    /// Connection-pool size override. `None` (or absent in TOML) means
-    /// the env > Djogi.toml > builder-default chain falls through to
-    /// the builder default; an explicit non-zero value here overrides
-    /// the default. Zero is treated identically to `None` so a user
-    /// typo cannot silently zero the pool.
+    /// The size of the connection pool.
+    /// `DJOGI_DATABASE_MAX_CONNECTIONS` overrides it. When neither is set the
+    /// size is 5. Zero is an error: with the variable unset, pool settings cannot
+    /// be read from such a configuration.
     #[serde(default)]
     pub max_connections: Option<u32>,
     /// The longest time a task waits for a connection, in milliseconds, above

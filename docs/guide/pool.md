@@ -111,10 +111,10 @@ checks the pools of a process against that limit; see
 
 ### Zero is rejected
 
-`max_size(0)` returns `DjogiError::Validation` from `.build()` —
-deadpool's internal semaphore would have zero permits and every
-checkout would hang forever. The error fires at construction time
-rather than as a mysterious hang at first query.
+`max_size(0)` returns `DjogiError::Validation` from `.build()`: a pool of no
+connections would make every checkout time out. The error fires at construction
+time rather than at the first query. `require_min_size(0)` counts as 1, so
+clamping never builds such a pool either.
 
 ---
 
@@ -181,12 +181,16 @@ pool timeout (limits) after 5s: last failure: <what the server or the network sa
 ```
 
 A single attempt that hangs, for example on an address that drops packets, uses
-up the rest of the wait. `connect_timeout` in the connection URL limits one
-attempt. An orchestrator that restarts a service which does not become ready in
+up the rest of the wait. `connect_timeout` in the connection URL limits only
+opening the network connection, for each address separately. It does not limit a
+whole attempt: a server that accepts the connection and then does not answer is
+bounded by the wait timeout alone. An orchestrator that restarts a service which does not become ready in
 time needs a startup limit longer than the wait timeout.
 
-A checkout from an existing pool makes one attempt. Retry it in the caller:
-`PoolTimeout`, `53300` and lost connections are transient.
+A checkout from an existing pool makes one attempt. `PoolTimeout` and `53300`
+are transient, so the retry helpers repeat them. A lost connection, or one the
+network refuses, is a `DjogiError::Db` that is not transient: the caller has to
+handle it.
 
 ---
 
@@ -247,7 +251,9 @@ that the live pools of other roles were checked against.
 
 A pool gives its share back when its last clone is dropped. Building a
 replacement before dropping the old pool needs room for both: drop first, or
-leave room.
+leave room. Finish open transactions before replacing a pool: a context from
+`begin()` holds a connection but no pool, so the old pool's share is given back
+while that connection is still open, and the budget can briefly be exceeded.
 
 ### A worked example
 
