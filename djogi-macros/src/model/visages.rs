@@ -35,7 +35,7 @@
 
 use crate::model::attrs::{ExposeSpec, FieldAttrs, ModelAttrs, PkStrategy, detect_relation};
 use crate::model::derived::{DerivedAttr, FallibilityShape, detect_fallibility_shape};
-use crate::model::protected::PerScopeCodecEntry;
+use crate::model::protected::{PerScopeCodecEntry, ProtectedSpec, RedactionLit};
 use crate::model::storage::StorageFields;
 use crate::model::visage_ctx::{
     ScopeMembership, VisageEmitContext, classify_field_for_scope, is_full_peer_for,
@@ -289,10 +289,80 @@ fn validate_field_scope_membership(
                     ));
                 }
             }
+
+            validate_redacted_exposure(field, attrs, spec)?;
         }
     }
 
     Ok(())
+}
+
+/// Refuse to expose a field that declares a redaction policy unless the scope
+/// names the codec that presents it. Djogi does not choose a transformation
+/// itself, and a visage must not carry the stored value unnoticed.
+fn validate_redacted_exposure(
+    field: &syn::Field,
+    attrs: &FieldAttrs,
+    spec: &ProtectedSpec,
+) -> syn::Result<()> {
+    if spec.redaction == RedactionLit::None {
+        return Ok(());
+    }
+    let field_name = field.ident.as_ref().expect("named-field structs only");
+    let policy = spec.redaction.as_str();
+    let span = spec.redaction_span.unwrap_or(spec.list_span);
+
+    let mut embedded: Vec<&str> = attrs
+        .expose
+        .relation_scopes
+        .keys()
+        .map(String::as_str)
+        .collect();
+    embedded.sort_unstable();
+    if let Some(scope) = embedded.first() {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "relation field `{field_name}` declares `redaction = \"{policy}\"` and is \
+                 embedded in visage scope `{scope}`; an embedded peer cannot be redacted. \
+                 Remove `{scope}` from `expose(...)`.",
+            ),
+        ));
+    }
+
+    let mut unpresented: Vec<&str> = attrs
+        .expose
+        .scalar_scopes
+        .iter()
+        .filter(|scope| !spec.per_scope.iter().any(|entry| entry.scope == **scope))
+        .map(String::as_str)
+        .collect();
+    unpresented.sort_unstable();
+    let Some(scope) = unpresented.first() else {
+        return Ok(());
+    };
+    // `per_scope` is refused on a relation, so no codec can be suggested.
+    if detect_relation(&field.ty).is_some() {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "relation field `{field_name}` declares `redaction = \"{policy}\"` and is \
+                 exposed in visage scope `{scope}`; a relation cannot be presented through a \
+                 codec. Remove `{scope}` from `expose(...)`.",
+            ),
+        ));
+    }
+    Err(syn::Error::new(
+        span,
+        format!(
+            "field `{field_name}` declares `redaction = \"{policy}\"` and is exposed in visage \
+             scope `{scope}` without a presentation codec for that scope; the visage would carry \
+             the stored value. Remove `{scope}` from `expose(...)`, or present the field \
+             explicitly: add `per_scope = {{ {scope} = {{ presentation_codec = Codec }} }}` to \
+             `protected(...)`, with a codec that redacts the value, or `Identity` to reveal it \
+             deliberately.",
+        ),
+    ))
 }
 
 fn unknown_scope_error(
@@ -693,7 +763,7 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
             // define new codecs without changing the macro.
             ScopeMembership::Scalar => {
                 let debug_name = crate::syn_util::column_name_from_ident(fname);
-                if ctx.encrypted_field(fname).is_some() {
+                if ctx.encrypted_field(fname).is_some() || attrs.is_redacted() {
                     any_redacted = true;
                     debug_entries.push(quote! {
                         .field(#debug_name, &::core::format_args!("<redacted>"))
@@ -805,12 +875,27 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                         relation_info.target_name,
                         relation_info.target_name,
                     );
+                    // The same clone would carry a redacted column's stored
+                    // value, past any codec the peer's own visages apply.
+                    let redacted_msg = format!(
+                        "visage field `{fname_str}` embeds the full `{0}` model, which declares a \
+                         redaction policy; embedding it would copy the stored value into this \
+                         visage. Embed one of `{0}`'s visages instead (for example \
+                         `expose({scope} -> {0}Public)`), which presents redacted fields \
+                         explicitly",
+                        relation_info.target_name,
+                    );
                     full_peer_checks.push(quote_spanned! {fname.span()=>
                         const _: () = {
                             if ::djogi::__private::storage_any_encrypted(
                                 <#peer_path as ::djogi::__private::StorageModel>::STORAGE_COLUMNS,
                             ) {
                                 ::core::panic!(#msg);
+                            }
+                            if !<#peer_path as ::djogi::__private::StorageModel>::REDACTED_COLUMNS
+                                .is_empty()
+                            {
+                                ::core::panic!(#redacted_msg);
                             }
                         };
                     });

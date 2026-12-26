@@ -170,12 +170,13 @@ pub mod __private {
     /// Storage-identity metadata emitted by `#[model]`: the
     /// [`StorageModel`](crate::storage_identity::StorageModel) trait and the
     /// const helpers a proxy's expansion uses to check mapping parity with
-    /// its parent, and a visage's to refuse embedding an encrypted model.
+    /// its parent, and a visage's to refuse embedding a model that stores an
+    /// encrypted column or declares a redaction policy.
     pub use crate::storage_identity::{
         StorageColumn, StorageModel, StorageReference, TableStorage,
         any_encrypted as storage_any_encrypted, codec_eq as storage_codec_eq,
-        find_column as storage_find_column, reads_encrypted as storage_reads_encrypted,
-        str_eq as storage_str_eq,
+        contains as storage_contains, find_column as storage_find_column,
+        reads_encrypted as storage_reads_encrypted, str_eq as storage_str_eq,
     };
 
     pub mod pg {

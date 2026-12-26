@@ -1,0 +1,19 @@
+error: field `email` declares `redaction = "mask"` and is exposed in visage scope `admin` without a presentation codec for that scope; the visage would carry the stored value. Remove `admin` from `expose(...)`, or present the field explicitly: add `per_scope = { admin = { presentation_codec = Codec } }` to `protected(...)`, with a codec that redacts the value, or `Identity` to reveal it deliberately.
+  --> $DIR/visage_redacted_field_requires_presentation.rs:14:25
+   |
+14 |             redaction = "mask",
+   |                         ^^^^^^
+
+error: field `notes` declares `redaction = "drop"` and is exposed in visage scope `export` without a presentation codec for that scope; the visage would carry the stored value. Remove `export` from `expose(...)`, or present the field explicitly: add `per_scope = { export = { presentation_codec = Codec } }` to `protected(...)`, with a codec that redacts the value, or `Identity` to reveal it deliberately.
+  --> $DIR/visage_redacted_field_requires_presentation.rs:28:84
+   |
+28 |         protected(sensitivity = "secret", rationale = "support notes", redaction = "drop")
+   |                                                                                    ^^^^^^
+
+error: field `account` declares `redaction = "hash_id"` and is exposed in visage scope `partner` without a presentation codec for that scope; the visage would carry the stored value. Remove `partner` from `expose(...)`, or present the field explicitly: add `per_scope = { partner = { presentation_codec = Codec } }` to `protected(...)`, with a codec that redacts the value, or `Identity` to reveal it deliberately.
+  --> $DIR/visage_redacted_field_requires_presentation.rs:38:87
+   |
+38 |         protected(sensitivity = "internal", rationale = "account number", redaction = "hash_id")
+   |                                                                                       ^^^^^^^^^
+
+error: aborting due to 3 previous errors

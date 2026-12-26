@@ -78,6 +78,10 @@ pub trait StorageModel {
     /// proxy cannot declare events itself, and refuses every write when
     /// this is `true`: it could not build the owner's event.
     const STORAGE_EVENTS: bool;
+    /// The columns this model declares a redaction policy on. A visage
+    /// cannot embed the whole model when there are any, and a proxy must
+    /// declare a policy on each of them that it maps.
+    const REDACTED_COLUMNS: &'static [&'static str] = &[];
     /// Whether Djogi may cache the model's decoded rows:
     /// [`crate::cache::classification::Eligible`] for a model with a primary
     /// key that maps no field encrypted at rest,
@@ -228,6 +232,19 @@ pub const fn str_eq(a: &str, b: &str) -> bool {
         i += 1;
     }
     true
+}
+
+/// Whether `names` contains `name`, usable in `const` evaluation.
+#[doc(hidden)]
+pub const fn contains(names: &[&str], name: &str) -> bool {
+    let mut i = 0;
+    while i < names.len() {
+        if str_eq(names[i], name) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Codec-identifier equality usable in `const` evaluation (`None` equals

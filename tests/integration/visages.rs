@@ -242,3 +242,51 @@ fn serde_round_trip_admin_includes_internal_notes() {
     // password_hash remains excluded even in admin scope.
     assert!(!json.contains("secret"), "password_hash leaked into admin");
 }
+
+// ─────────────────────────────────────────────────────────────────
+// Redacted fields
+// ─────────────────────────────────────────────────────────────────
+
+#[model(table = "visage_redacted_contacts", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct Contact {
+    #[field(
+        expose(public, admin),
+        protected(
+            sensitivity = "pii",
+            rationale = "contact address",
+            redaction = "mask",
+            per_scope = {
+                public = { presentation_codec = djogi::presentation::builtins::MaskString };
+                admin = { presentation_codec = djogi::presentation::builtins::Identity }
+            }
+        )
+    )]
+    pub email: String,
+
+    #[field(protected(
+        sensitivity = "secret",
+        rationale = "support notes",
+        redaction = "drop"
+    ))]
+    pub notes: String,
+}
+
+#[test]
+fn redacted_fields_leave_only_through_their_codec() {
+    let contact = Contact {
+        email: "asha@example.com".into(),
+        notes: "private".into(),
+        ..Default::default()
+    };
+    let public = serde_json::to_string(&ContactPublic::from(&contact)).expect("serialize");
+    assert!(!public.contains("asha"), "{public}");
+    assert!(!public.contains("private"), "{public}");
+
+    // `Identity` reveals the value to the admin scope, but not to logs.
+    let admin = ContactAdmin::from(&contact);
+    assert_eq!(admin.email, "asha@example.com");
+    let debug = format!("{admin:?}");
+    assert!(debug.contains("<redacted>"), "{debug}");
+    assert!(!debug.contains("asha"), "{debug}");
+}

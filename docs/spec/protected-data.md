@@ -88,10 +88,10 @@ struct.
 
 - **`redaction = "..."`** — named redaction policy:
   - `"none"` — default.
-  - `"hash_id"` — hash to opaque identifier; PK-shaped types only
-    (rule (d)).
-  - `"mask"` — replace with a fixed mask string.
-  - `"drop"` — omit the field entirely from redacted renderings.
+  - `"hash_id"` — show an opaque stand-in for the identifier; PK-shaped
+    types only (rule (d)).
+  - `"mask"` — hide the content.
+  - `"drop"` — leave the field out.
 
 - **`codec = "..."`** — codec identifier; resolved against the
   compile-time registry.
@@ -115,19 +115,11 @@ pub phone: String;
 
 `expose(public)` makes a field visible in the public visage at all;
 omitting `public` from the list omits the field entirely from that
-scope. Within a visage that DOES include the field,
-`protected(redaction = "...")` decides how the value is rendered when
-a redaction-aware logger or audit surface emits it — the two axes
-compose naturally: `expose` answers "is this field present at all?",
-`protected` answers "if present in a redaction-aware context, how is
-it shown?".
-
-There is intentionally no third axis for "include-but-redact in scope
-X" — the canonical pattern (omit from scope or include with a single
-named redaction policy) covers the cases the framework needs to
-generate. A future amendment can add per-scope redaction overrides if
-adopters surface the need; today the design favours the smaller
-grammar.
+scope. `expose` answers "is this field present in this scope?".
+`protected(redaction = "...")` states that the value must not leave the
+model as stored, and `per_scope` says how each scope presents it. A scope
+that exposes a field with a redaction policy and names no presentation
+codec for it does not compile.
 
 ### Flat `rationale` attribute
 
@@ -149,9 +141,14 @@ For now, every adopter-visible rationale comes from
 - CRUD writes apply the codec on persistence.
 - Row loading applies the codec on decode.
 - `ProtectedFieldMetadata` is the intended source of truth for visages,
-  admin defaults, audit-log diff renderers and export bundles. Presently
-  no consumer applies `redaction`: an exposed field is projected in
-  plaintext unless it names a presentation codec.
+  admin defaults, audit-log diff renderers and export bundles.
+- A redaction policy is enforced when the model compiles. A visage cannot
+  expose a field that declares one without a presentation codec for the
+  scope, embed a relation field that declares one, or embed the whole of a
+  model that declares one, and a proxy must repeat the policy of each column
+  it maps. Djogi does not transform the value itself.
+  A `#[derived(...)]` expression is not checked and can output the stored value
+  of a redacted field.
 
 ---
 
@@ -242,7 +239,7 @@ Presentation codecs allow field values to be transformed differently depending o
 pub email: String,
 ```
 
-Each entry in `per_scope` maps a scope name to a codec configuration. A scope that is omitted from `per_scope` receives the field's storage type unchanged in that scope's generated visage.
+Each entry in `per_scope` maps a scope name to a codec configuration. A scope that is omitted from `per_scope` receives the field's storage type unchanged in that scope's generated visage unless the field declares a redaction policy or is encrypted at rest; then every exposing scope must be listed.
 
 Example: if `email` is `expose(public, support)` with only `per_scope = { public = {...} }`, then:
 

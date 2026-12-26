@@ -233,6 +233,11 @@ under the parent's storage identity (for a chain of proxies, the root
 parent's), so the proxy and the parent read each other's ciphertext; see
 [Encrypted at rest](encrypted-at-rest.md#proxies-share-their-parents-storage-identity).
 
+A proxy must repeat its parent's policy, or it does not compile: each column
+the parent declares with a
+[redaction policy](protected-fields.md#redaction-policies) needs a policy on
+the proxy's field too.
+
 Rust types are not compared across the two declarations: if the parent
 declares `pub price: i64` and the proxy declares `pub price: f64`, the
 resulting `FromPgRow` decoding fails at runtime. Keep the field types
@@ -276,6 +281,8 @@ fire alongside in the normal hook sequence.
   at-rest codec, and an encrypted column with the same nullability (compile
   error otherwise). Field types SHOULD match the parent's (mismatched types
   fail decode).
+- A column the parent declares with a redaction policy MUST declare one on the
+  proxy too (compile error otherwise).
 - `default_filter` accepts only inline-literal RHS (bool / integer / float /
   string / `null`); a runtime value goes in a `.filter(...)` call
   instead.
