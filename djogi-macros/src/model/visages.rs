@@ -325,8 +325,7 @@ fn validate_redacted_exposure(
             format!(
                 "relation field `{field_name}` declares `redaction = \"{policy}\"` and is \
                  embedded in visage scope `{scope}`; an embedded peer cannot be redacted. \
-                 Remove `{scope}` from `expose(...)`, or remove the policy and declare it on \
-                 the fields of the peer model.",
+                 Remove `{scope}` from `expose(...)`.",
             ),
         ));
     }
@@ -342,6 +341,17 @@ fn validate_redacted_exposure(
     let Some(scope) = unpresented.first() else {
         return Ok(());
     };
+    // `per_scope` is refused on a relation, so no codec can be suggested.
+    if detect_relation(&field.ty).is_some() {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "relation field `{field_name}` declares `redaction = \"{policy}\"` and is \
+                 exposed in visage scope `{scope}`; a relation cannot be presented through a \
+                 codec. Remove `{scope}` from `expose(...)`.",
+            ),
+        ));
+    }
     Err(syn::Error::new(
         span,
         format!(
