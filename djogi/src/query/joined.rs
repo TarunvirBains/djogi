@@ -631,7 +631,7 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
         JoinedAnnotatedQuerySet {
             inner: self,
             aggregates,
-            qualify: None,
+            qualify: Vec::new(),
             _a: PhantomData,
         }
     }
@@ -937,7 +937,8 @@ impl<L: Model> QuerySet<L> {
 pub struct JoinedAnnotatedQuerySet<L: Model, R: Model, A: IntoAggregateTuple> {
     pub(crate) inner: JoinedQuerySet<L, R>,
     pub(crate) aggregates: A,
-    pub(crate) qualify: Option<crate::expr::QualifyCondition>,
+    /// Conditions of every `qualify` call; a row must meet all of them.
+    pub(crate) qualify: Vec<crate::expr::QualifyCondition>,
     pub(crate) _a: PhantomData<fn() -> A>,
 }
 
@@ -950,6 +951,9 @@ impl<L: Model, R: Model, A: IntoAggregateTuple> JoinedAnnotatedQuerySet<L, R, A>
     /// etc. on a window function produces a
     /// [`QualifyCondition`](crate::expr::QualifyCondition) bound to that
     /// function's `.alias("…")`.
+    /// A second call adds a condition: a pair must meet all of them. The
+    /// conditions apply after [`limit`](Self::limit) and
+    /// [`offset`](Self::offset), whichever was called first.
     /// ```ignore
     /// use djogi::prelude::*;
     ///
@@ -972,7 +976,7 @@ impl<L: Model, R: Model, A: IntoAggregateTuple> JoinedAnnotatedQuerySet<L, R, A>
         F: FnOnce(&A) -> crate::expr::QualifyCondition,
     {
         let cond = f(&self.aggregates);
-        self.qualify = Some(cond);
+        self.qualify.push(cond);
         self
     }
 
@@ -1049,7 +1053,7 @@ where
             // The qualify wrap's rows expose each side's columns as
             // `l_<column>` / `r_<column>`: refuse a colliding alias whatever
             // the input, before the empty-input return as well.
-            if let Some(condition) = &self.qualify {
+            for condition in &self.qualify {
                 condition
                     .check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
                 condition
@@ -1150,13 +1154,8 @@ where
             auto_set_tenant::<L>(ctx).await?;
             auto_set_tenant::<R>(ctx).await?;
 
-            let acc = build_joined_annotated_select_for_fetch(
-                &inner,
-                &aggregates,
-                qualify.as_ref(),
-                l_pk,
-                r_pk,
-            )?;
+            let acc =
+                build_joined_annotated_select_for_fetch(&inner, &aggregates, &qualify, l_pk, r_pk)?;
             let (sql, binds) = acc.into_parts();
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;
@@ -1269,12 +1268,12 @@ pub(crate) fn build_joined_count<L: Model, R: Model>(
 /// Mirrors [`build_annotated_select_for_fetch`](crate::query::sql::build_annotated_select_for_fetch)
 /// but with the pair-tuple `SELECT l.<c1> AS l_<c1>, ..., r.<c1> AS r_<c1>, ...`
 /// prefix plus the optional `__djogi_agg_<N>` aggregate slots. If
-/// `qualify` is `Some`, the inner select is wrapped in a derived table
-/// and the outer scope applies the qualify predicate as a `WHERE`.
+/// `qualify` holds a condition, the inner select is wrapped in a derived
+/// table and the outer scope applies the qualify predicate as a `WHERE`.
 pub(crate) fn build_joined_annotated_select_for_fetch<L, R, A>(
     jqs: &JoinedQuerySet<L, R>,
     aggregates: &A,
-    qualify: Option<&crate::expr::QualifyCondition>,
+    qualify: &[crate::expr::QualifyCondition],
     l_pk: Option<&'static str>,
     r_pk: Option<&'static str>,
 ) -> Result<SqlAccumulator, crate::DjogiError>
@@ -1290,24 +1289,14 @@ where
     // The outer `WHERE` names the qualify alias bare over each side's
     // prefixed columns, as the terminal checks: refuse a collision before
     // the inner select renders.
-    if let Some(qualify) = qualify {
-        qualify.check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
-        qualify.check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
+    for condition in qualify {
+        condition.check_alias_names_no_column(LEFT_COLUMN_PREFIX, <L as FromPgRow>::COLUMNS)?;
+        condition.check_alias_names_no_column(RIGHT_COLUMN_PREFIX, <R as FromPgRow>::COLUMNS)?;
     }
     let inner = build_joined_annotated_inner::<L, R, A>(jqs, aggregates, l_pk, r_pk)?;
-    let Some(qualify) = qualify else {
-        return Ok(inner);
-    };
-
-    // Derived-table wrap: the outer SELECT references the aggregate
-    // alias by name (e.g. `rank`). Reuses the existing
-    // `__djogi_q` alias the single-Model `qualify` lowering uses so
-    // tooling that greps for that name on either path keeps working.
-    let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
-    wrapped.extend_with(inner);
-    wrapped.push_sql(") AS __djogi_q WHERE ");
-    qualify.push_outer_where(&mut wrapped);
-    Ok(wrapped)
+    // The outer SELECT references each annotation alias by name (e.g.
+    // `rank`), as in the single-Model lowering.
+    Ok(crate::query::sql::wrap_qualified(inner, qualify))
 }
 
 fn build_joined_annotated_inner<L, R, A>(
@@ -2600,7 +2589,7 @@ mod tests {
     fn build_joined_annotated_select_for_fetch_for_test<L, R, A>(
         jqs: &JoinedQuerySet<L, R>,
         aggregates: &A,
-        qualify: Option<&crate::expr::QualifyCondition>,
+        qualify: &[crate::expr::QualifyCondition],
     ) -> Result<SqlAccumulator, crate::DjogiError>
     where
         L: Model + crate::pg::decode::FromPgRow,
@@ -2703,6 +2692,28 @@ mod tests {
         assert!(
             sql.contains("ORDER BY l.name ASC, r.id DESC"),
             "alias-qualified ORDER BY missing: {sql}"
+        );
+    }
+
+    /// Two `qualify` calls keep the pairs both conditions accept.
+    #[test]
+    fn pair_qualify_calls_combine_with_and() {
+        let annotated = QuerySet::<Mini>::new()
+            .self_pairs()
+            .annotate(|_l, _r| crate::expr::RowNumber::new().alias("position"))
+            .qualify(|w| w.gte(2))
+            .qualify(|w| w.lte(3));
+        let acc = build_joined_annotated_select_for_fetch_for_test(
+            &annotated.inner,
+            &annotated.aggregates,
+            &annotated.qualify,
+        )
+        .expect("emit");
+        assert!(
+            acc.sql()
+                .ends_with(") AS __djogi_q WHERE position >= $1 AND position <= $2"),
+            "got: {}",
+            acc.sql()
         );
     }
 
@@ -2927,7 +2938,7 @@ mod tests {
         let acc = build_joined_annotated_select_for_fetch_for_test(
             &annotated.inner,
             &annotated.aggregates,
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("emit");
         let sql = acc.sql();
@@ -2961,7 +2972,7 @@ mod tests {
         let acc = build_joined_annotated_select_for_fetch_for_test(
             &annotated.inner,
             &annotated.aggregates,
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("emit");
         let sql = acc.sql();
@@ -4262,7 +4273,7 @@ mod tests {
         let acc = build_joined_annotated_select_for_fetch_for_test(
             &annotated.inner,
             &annotated.aggregates,
-            annotated.qualify.as_ref(),
+            &annotated.qualify,
         )
         .expect("emit");
         let sql = acc.sql();

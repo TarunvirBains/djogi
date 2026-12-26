@@ -5,7 +5,7 @@
 //! # Why this module exists
 //! Spatial GROUP BY operations share structure with plain GROUP BY (keys +
 //! aggregates + HAVING + ORDER BY) but derive the group key from a spatial
-//! JOIN (`ST_Contains(r.geo, t.geo)`) rather than a plain `GROUP BY col`.
+//! JOIN (`ST_Covers(r.geo, t.geo)`) rather than a plain `GROUP BY col`.
 //! This module provides the typed wrappers that carry that structural
 //! difference without leaking SQL into the caller.
 //! # IntoGroupKeyTuple placement
@@ -22,24 +22,25 @@
 use crate::model::Model;
 use crate::pg::accumulator::SqlAccumulator;
 use crate::query::grouped::{IntoGroupKeyTuple, sealed};
+use crate::query::{PortablePredicateError, ProtectedOperandError, QuerySet};
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 // ── SpatialJoinSpec ─────────────────────────────────────────────────────────
 
 /// Parameters captured at `group_by_region` call time. The SQL builder reads
 /// these to emit the LEFT JOIN clause and the GROUP BY target.
-/// All fields are `&'static str` — they come from macro-baked
-/// `Model::table_name()` and `FieldDescriptor::name`, so they are always
-/// `'static`. No user input flows through this struct.
+/// The column names come from the models' descriptors, never from user
+/// input; the region queryset's values are bound as parameters.
 /// This type is internal to `djogi` — it is not constructed or inspected by
 /// user code. Only `group_by_region` produces it; only the SQL builder reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct SpatialJoinSpec {
     /// Column name on the data model (`T`) that holds the geometry value
     /// (e.g. `"location"`).
     pub(crate) t_geo_col: &'static str,
-    /// Table name for the region model (`R`) — alias `r` in the JOIN.
-    pub(crate) r_table: &'static str,
+    /// The regions the statement joins, visible as [`REGION_ALIAS`].
+    pub(crate) regions: RegionRows,
     /// Column name on `R` that holds the region geometry
     /// (e.g. `"boundary"`).
     pub(crate) r_geo_col: &'static str,
@@ -49,6 +50,52 @@ pub(crate) struct SpatialJoinSpec {
     /// Storage of the region model `R`, for operand validation of its
     /// columns.
     pub(crate) r_storage: crate::storage_identity::TableStorage,
+}
+
+/// What the grouped builder needs of a region queryset. The builder is
+/// generic only over the grouped model, so it holds the queryset as a trait
+/// object.
+trait RegionSource: Send + Sync {
+    fn check(&self) -> Result<(), ProtectedOperandError>;
+    fn push(&self, acc: &mut SqlAccumulator) -> Result<(), PortablePredicateError>;
+}
+
+impl<R: Model> RegionSource for QuerySet<R> {
+    fn check(&self) -> Result<(), ProtectedOperandError> {
+        crate::query::protected::check_queryset(self)
+    }
+
+    fn push(&self, acc: &mut SqlAccumulator) -> Result<(), PortablePredicateError> {
+        crate::query::sql::push_rows_as(acc, self, Some(REGION_ALIAS))
+    }
+}
+
+/// The region queryset of a region join. Its filter, `distinct`, ordering
+/// with `limit` / `offset` and row lock decide which regions a row can
+/// match.
+#[derive(Clone)]
+pub(crate) struct RegionRows(Arc<dyn RegionSource>);
+
+impl RegionRows {
+    pub(crate) fn of<R: Model>(regions: QuerySet<R>) -> Self {
+        Self(Arc::new(regions))
+    }
+
+    /// Validate the region queryset's operands in the region model's scope.
+    pub(crate) fn check(&self) -> Result<(), ProtectedOperandError> {
+        self.0.check()
+    }
+
+    /// Push the regions as the `FROM` item `<regions> AS r`.
+    pub(crate) fn push(&self, acc: &mut SqlAccumulator) -> Result<(), PortablePredicateError> {
+        self.0.push(acc)
+    }
+}
+
+impl std::fmt::Debug for RegionRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegionRows").finish_non_exhaustive()
+    }
 }
 
 /// The alias a spatial grouping gives the grouped model's table
@@ -88,9 +135,10 @@ impl SpatialJoinSpec {
         )
     }
 
-    /// Validate the region model's geometry and key columns against its
-    /// encrypted columns.
+    /// Validate the region queryset's operands and the region model's
+    /// geometry and key columns against its encrypted columns.
     pub(crate) fn check_region_operands(&self) -> Result<(), crate::query::ProtectedOperandError> {
+        self.regions.check()?;
         let scope = crate::query::protected::OperandScope::root(self.r_storage);
         for column in [self.r_geo_col, self.r_pk_col] {
             crate::query::protected::check_column(
@@ -592,13 +640,12 @@ mod tests {
     fn spatial_join_spec_fields_are_readable() {
         let spec = SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "regions",
+            regions: RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::new("Region", "regions", &[]),
         };
         assert_eq!(spec.t_geo_col, "location");
-        assert_eq!(spec.r_table, "regions");
         assert_eq!(spec.r_geo_col, "boundary");
         assert_eq!(spec.r_pk_col, "id");
     }

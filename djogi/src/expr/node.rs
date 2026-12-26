@@ -834,6 +834,19 @@ impl std::fmt::Debug for ExprNode {
     }
 }
 
+impl ExprNode {
+    /// Add `condition` to an aggregate's `FILTER (WHERE ...)` clause, joined
+    /// by `AND` to the one it has. Any other node is unchanged.
+    pub(crate) fn push_aggregate_filter(&mut self, condition: ExprNode) {
+        if let ExprNode::Aggregate { filter, .. } = self {
+            *filter = Some(Box::new(match filter.take() {
+                Some(earlier) => ExprNode::And(earlier, Box::new(condition)),
+                None => condition,
+            }));
+        }
+    }
+}
+
 /// Internal subquery payload — the untyped counterpart to the typed
 /// [`super::subquery::Subquery<T, V>`] / [`super::subquery::Exists`]
 /// wrappers.

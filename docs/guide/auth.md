@@ -7,7 +7,7 @@ Djogi provides a **narrow authentication substrate** — typed primitives you pl
 - A pluggable [`DjogiAuth`](#the-djogiauth-trait) trait (not sealed — third-party providers are first-class).
 - An [`AuthContext`](#authcontext) value type attached to [`DjogiContext`](./transactions.md).
 - [`PasswordHash`](#passwordhash) typed column behind the `auth-argon2` feature flag.
-- [Auto-`set_tenant`](#auto-set_tenant-integration) when `ctx.auth().tenant_id` is set and the model is tenant-keyed.
+- [Auto-`set_tenant`](#auto-set_tenant-integration) when `ctx.auth().tenant_id` is set, for every model.
 - `_insecurely` variants that emit a grep-able `tracing::warn!` on every call.
 
 Explicitly **not** in scope: session stores, JWT / OIDC providers, rate limiting, MFA, cookie lifetime management, Axum extractor helpers. Those live in your application layer or a later adapter phase.
@@ -205,7 +205,14 @@ if let Some(auth) = ctx.auth() {
 
 ## Auto-`set_tenant` integration
 
-The big ergonomic win: once you've attached an `AuthContext` whose `tenant_id.is_some()`, **every CRUD and QuerySet operation on a tenant-keyed model automatically issues `set_tenant(auth.tenant_id)` before the query executes.** You never have to remember to call `ctx.set_tenant(...)` manually.
+Once you've attached an `AuthContext` whose `tenant_id.is_some()`, **every query you run through a model, a queryset or a visage sets `app.tenant_id` to `auth.tenant_id` before it executes.** That covers rows, streams, counts, aggregates, grouped and tree queries, bulk writes, `ForeignKey::fetch`, and every generated model method such as `get`, `create`, `save`, `delete` and `refresh_from_db`. You never have to remember to call `ctx.set_tenant(...)` manually. Raw SQL through the bypass attribute is the exception: it runs under whatever tenant the transaction has, so call `ctx.set_tenant(...)` before it.
+
+The auth context wins over a tenant set by hand. After `ctx.set_tenant(...)`,
+the next model, queryset or visage statement applies the auth context's tenant,
+or clears the setting when the auth context has none, whether or not the model
+has a `tenant_key`. To work under a tenant set by hand, attach no auth context.
+
+The tenant is applied even when the model has no `tenant_key`: its table can still have a policy of its own, and a statement on it can read a tenant-keyed table through a subquery, a join, a prefetch or a CTE. In a transaction this costs one extra statement, sent again only when the tenant changes. Whether any row is hidden is decided by the policies you applied; see the [tenancy guide](./tenancy.md).
 
 ```rust
 use djogi::auth::AuthContext;
@@ -233,7 +240,7 @@ djogi::transaction::atomic(&pool, |tx| Box::pin(async move {
 
     tx.set_auth(auth_org_b);
     let b_posts = Post::objects().fetch_all(tx).await?;  // scoped to org_b
-    // ^ auto-wiring notices applied_tenant_id != "org_b" and re-issues SET LOCAL.
+    // ^ applied_tenant_id != "org_b", so the setting is sent again.
     Ok::<_, djogi::DjogiError>((a_posts, b_posts))
 })).await?;
 ```
@@ -267,7 +274,7 @@ Behind the `auth-argon2` feature flag:
 
 ```toml
 [dependencies]
-djogi = { version = "0.1.0-alpha.24", features = ["auth-argon2"] }
+djogi = { version = "0.1.0-alpha.25", features = ["auth-argon2"] }
 ```
 
 ```rust
@@ -389,7 +396,7 @@ Session management (issuing tokens, storing server-side state, expiring rows) is
 ## Sequencing
 
 - Attach `auth` before or inside an `atomic()` scope.
-- When the model is tenant-keyed, the first CRUD / terminal call inside that scope auto-issues `set_tenant(auth.tenant_id)`.
+- The first CRUD / terminal call inside that scope auto-issues `set_tenant(auth.tenant_id)`, whether or not the model has a `tenant_key`.
 - The tenant id stays in effect for the rest of the transaction — or, if you `set_auth` again with a different tenant, the next query re-issues.
 - Auth is scoped to the context; when the context drops (or the `atomic()` scope ends), the auth state goes with it.
 

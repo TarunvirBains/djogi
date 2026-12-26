@@ -520,21 +520,20 @@ pub fn expand(input: TokenStream) -> TokenStream {
                         .fetch_all(&mut *ctx)
                         .await?;
 
-                // Project through-rows down to `Target` rows via PK
-                // lookup. The hand-impl fixture does the same: N+1
-                // queries are acceptable in the reference shape; a
-                // future optimisation can fold this into a single
-                // `WHERE id IN (...)` select once `QuerySet` grows an
-                // `.r#in(...)` lookup.
+                // Project through-rows down to `Target` rows, one lookup
+                // per junction row: the same target may appear twice, and a
+                // model need not be `Clone`. The lookup goes through
+                // `objects()`, so a target its default filters leave out is
+                // skipped.
                 let mut out: ::std::vec::Vec<#target_type> =
                     ::std::vec::Vec::with_capacity(through_rows.len());
                 for row in &through_rows {
-                    out.push(
-                        <#target_type as ::djogi::model::Model>::get(
-                            &mut *ctx,
-                            row.#that_fk.key().clone(),
-                        )
-                        .await?,
+                    let target_pk = row.#that_fk.key().clone();
+                    out.extend(
+                        <#target_type as ::djogi::model::Model>::objects()
+                            .in_bulk(&mut *ctx, ::std::vec![target_pk])
+                            .await?
+                            .into_values(),
                     );
                 }
                 ::std::result::Result::Ok(out)

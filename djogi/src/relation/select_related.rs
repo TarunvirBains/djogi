@@ -254,7 +254,9 @@ pub(crate) fn validate_aliases<T: Model>(paths: &[ErasedSelectRelated]) -> Resul
 /// Append the `LEFT JOIN` clauses for every registered select_related
 /// path to `acc`.
 /// Emits one `LEFT JOIN {child_table} rel_{source_column} ON
-/// {parent_table}.{source_column} = rel_{source_column}.id` per path.
+/// {parent_table}.{source_column} = rel_{source_column}.id` per path; a
+/// proxy child with a default filter is joined as the rows that filter
+/// keeps.
 /// The aliases (`rel_{source_column}`) are unique per parent column
 /// by construction — the macro-emitted `{Model}Related` builders
 /// pin one path per source column, and the queryset's dedup check
@@ -264,7 +266,7 @@ pub(crate) fn validate_aliases<T: Model>(paths: &[ErasedSelectRelated]) -> Resul
 pub(crate) fn push_joins<T: Model>(acc: &mut SqlAccumulator, paths: &[ErasedSelectRelated]) {
     for path in paths {
         acc.push_sql(" LEFT JOIN ");
-        acc.push_sql(path.child_table);
+        super::push_target_rows(acc, path.child_table, (path.child_descriptor)());
         acc.push_sql(" ");
         acc.push_sql(CHILD_ALIAS_PREFIX);
         acc.push_sql(path.source_column);

@@ -98,6 +98,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They use two at a time and would wait for themselves.
 - The connection headroom must also cover the notification listener, which keeps
   one connection open outside the pool. This was not documented.
+- **Breaking: a tree query sees only the rows of the queryset it starts
+  from.** `tree_descendants` and `tree_ancestors` on a queryset discarded its
+  filters and ordering. The filters now apply to the root and to every step,
+  so a filtered-out row is not returned and nothing beyond it is reached. This
+  includes a proxy model's `default_filter` and the soft-delete filter, also
+  through `Model::tree_descendants`, `Model::tree_ancestors` and
+  `Model::full_ancestors`; start from `objects_including_deleted()` to walk
+  through deleted rows. `limit`, `offset`, `distinct`, `distinct_on`, row
+  locks, `prefetch`, `select_related` and `cache`, which were dropped, are now
+  refused with `DjogiError::Validation` (#635).
+- **Breaking: `group_by_region` and `count_by_region` join only the rows of
+  the region queryset.** Its filters, `limit`, `offset`, `distinct`, row lock
+  and `none()` were ignored, and every region took part in the join. Rows that
+  only a left-out region covers now land in the `None` bucket (#635).
+- **Breaking: a second `having(...)` on a grouped query and a second
+  `filter(...)` on an aggregate expression add a condition**, joined by
+  `AND`. The last call silently replaced the earlier ones, so
+  `count.filter(paid).filter(large)` counted large orders that were not paid
+  (#678).
+- **Breaking: a second `qualify(...)` adds a condition.** It replaced the
+  first one, so rows the first condition excluded came back. This applies to
+  annotated querysets, annotated pairs, `as_mvt` and `as_geobuf` (#629).
+- When a `before_*` hook fails, the caller always gets the hook's own error. A
+  hook on a tenant-keyed model that aborted the transaction was reported as
+  `25P02`, the error of putting the previous tenant back.
+- **Breaking: with an auth context attached, its tenant replaces one set by
+  hand.** After `ctx.set_tenant(...)`, the next query or generated method
+  applies the auth context's tenant, or clears the setting when the auth
+  context has none. This now holds for models without a `tenant_key` too; to
+  work under a tenant set by hand, attach no auth context (#634).
 
 ### Added
 
@@ -116,6 +146,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll with a parameter type error that was only logged.
 - A connection refused because a limit is reached (SQLSTATE 53300) keeps its
   code and counts as transient, so the retry helpers with backoff retry it.
+
+### Security
+
+- **Scalar aggregates and visage queries now apply the tenant of the attached
+  auth context.** `.aggregate(...).fetch_one(...)` and the five visage
+  terminals (`fetch_all`, `fetch_one`, `first`, `count`, `exists`) ran without
+  setting `app.tenant_id`. As the first statement of a transaction they saw no
+  tenant; after the auth context changed inside a transaction they still read
+  the previous tenant's rows (#634).
+- **Queries and generated methods of a model without a `tenant_key` now apply
+  the tenant as well.** `get`, `save`, `delete`, `refresh_from_db`,
+  `ForeignKey::fetch` and the other generated methods ran under the previous
+  tenant after the auth context changed inside a transaction, so a policy on
+  such a table let them read, change and delete the previous tenant's rows. A
+  query on such a model could read a tenant-keyed table through a subquery,
+  `select_related`, `prefetch`, a lateral join, a region join or a CTE the
+  same way. With an auth context attached, a transaction sends one more
+  statement the first time and whenever the tenant changes. Without an auth
+  context nothing changes (#634).
+- **`none()` has no rows in every statement.** `none().stream(...)` returned
+  the whole table, and `none()` was ignored by scalar aggregates, `group_by`,
+  the queryset inside `Exists` and `Subquery`, tree queries and
+  `group_by_region`. Code that uses `none()` to deny access should be checked
+  for these uses (#603, #635).
+- **With an auth context attached, a model hook can no longer leave another
+  tenant applied.** A `before_*` hook that changed the auth context, ran a query
+  and restored it left `app.tenant_id` at the other tenant, and the method's own
+  statement ran under it. The tenant setup now runs again after every hook
+  (#634).
+- **Relations that point at a proxy model apply its `default_filter`.**
+  `prefetch` and `select_related` returned rows the filter leaves out; they now
+  return `None` for them. The accessors of `many_to_many!` returned such rows
+  and soft-deleted ones, and failed with `NotFound` for a target hidden by a
+  row policy; they now skip all three. `get`, `refresh_from_db` and
+  `ForeignKey::fetch` still read by primary key alone.
 
 ## [0.1.0-alpha.24] - 2026-12-25
 

@@ -31,9 +31,10 @@
 //!
 //! # Empty querysets
 //!
-//! `QuerySet::none()` does not short-circuit an aggregate: the SQL still runs
-//! and Postgres returns its empty-set result (`0` for counts, `NULL` for
-//! `SUM`, `AVG`, `MIN` and `MAX`).
+//! `QuerySet::none()` carries a filter no row matches, so the aggregate still
+//! runs and Postgres returns its empty-set result (`0` for counts, `NULL` for
+//! `SUM`, `AVG`, `MIN` and `MAX`). Decoding a `NULL` into a type that is not
+//! an `Option` is an error, as for any filter that matches nothing.
 
 #![allow(clippy::manual_async_fn)]
 
@@ -111,6 +112,7 @@ where
             // surface as DjogiError::UnsupportedAggregate rather than a
             // cryptic Postgres syntax error.
             crate::expr::sql::check_aggregate_legality(&self.agg.node)?;
+            crate::query::terminal::auto_set_tenant::<T>(ctx).await?;
             let acc = build_aggregate_select(&self.qs, &self.agg.node)
                 .map_err(crate::DjogiError::from)?;
             let (sql, binds) = acc.into_parts();

@@ -461,6 +461,12 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// model and instructs the caller to either add
     /// `#[model(tree_edge = "...")]` or use the explicit-path
     /// [`QuerySet::tree_descendants`] form.
+    /// # Default filters
+    /// The walk starts from `QuerySet::new()`, so a proxy model's
+    /// `default_filter` and the soft-delete filter apply to the root and to
+    /// every step. Use
+    /// [`QuerySet::tree_descendants`](crate::query::QuerySet::tree_descendants)
+    /// on `objects_including_deleted()` to walk through deleted rows.
     fn tree_descendants(
         root_id: Self::Pk,
     ) -> Result<crate::query::RecursiveQuerySet<Self>, DjogiError>
@@ -469,6 +475,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     {
         resolve_tree_edge::<Self>().map(|edge| {
             crate::query::RecursiveQuerySet::from_path(
+                crate::query::QuerySet::new(),
                 edge,
                 root_id,
                 crate::query::RecursiveDirection::Descendants,
@@ -479,7 +486,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     /// `tree_edge`-aware shorthand for
     /// [`QuerySet::tree_ancestors`](crate::query::QuerySet::tree_ancestors).
     /// Same descriptor lookup + error contract as
-    /// [`Model::tree_descendants`].
+    /// [`Model::tree_descendants`], and the same default filters.
     fn tree_ancestors(
         node_id: Self::Pk,
     ) -> Result<crate::query::RecursiveQuerySet<Self>, DjogiError>
@@ -488,6 +495,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     {
         resolve_tree_edge::<Self>().map(|edge| {
             crate::query::RecursiveQuerySet::from_path(
+                crate::query::QuerySet::new(),
                 edge,
                 node_id,
                 crate::query::RecursiveDirection::Ancestors,
@@ -696,6 +704,9 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     ///   non-recursive lateral). No `tree_edge` requirement:
     ///   `full_ancestors` is the disambiguation strategy, not
     ///   single-edge selection.
+    /// - Default filters apply to `node_id`'s row and to every ancestor, as
+    ///   [`Model::tree_descendants`] describes. A filtered-out ancestor also
+    ///   hides the ancestors reached only through it.
     fn full_ancestors(node_id: Self::Pk) -> crate::query::RecursiveQuerySet<Self>
     where
         Self::Pk: postgres_types::ToSql + Sync + Send + 'static,
@@ -712,6 +723,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
             })
             .collect();
         crate::query::RecursiveQuerySet::from_paths(
+            crate::query::QuerySet::new(),
             edges,
             node_id,
             crate::query::RecursiveDirection::Ancestors,

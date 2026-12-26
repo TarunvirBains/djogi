@@ -20,9 +20,8 @@
 //! transaction connection transparently. The same call site works against
 //! a pool-backed context or a transaction-backed one.
 //! # `is_empty` short-circuit contract
-//! Every terminal honours the `QuerySet::none()` contract — a queryset
-//! marked `is_empty = true` returns the empty result **without issuing any
-//! SQL**:
+//! A queryset marked `is_empty = true` by `QuerySet::none()` returns the
+//! empty result **without issuing any SQL**:
 //! | Method | Empty result |
 //! |--------------|------------------------------------------------|
 //! | `fetch_all` | `Ok(vec![])` |
@@ -30,6 +29,9 @@
 //! | `first` | `Ok(None)` |
 //! | `count` | `Ok(0)` |
 //! | `exists` | `Ok(false)` |
+//!
+//! `stream` is the exception: it opens a cursor whose filter is `FALSE`, so
+//! it yields no row and PostgreSQL reads no table.
 //! The grep marker `TASK6:empty_contract` on the `is_empty` field in
 //! `queryset.rs` is the anchor for this contract — if the field shape ever
 //! changes, that marker surfaces every terminal that needs updating.
@@ -70,32 +72,60 @@ use std::hash::Hash;
 
 // ── Auto-tenant helper ────────────────────────────────────────────────────
 
-/// If `T` has a `tenant_key` and `ctx.auth()` carries a `tenant_id`, call
-/// `ctx.ensure_tenant_set(tenant_id)` so the `app.tenant_id` GUC is active
-/// before any SQL is issued.
-/// This helper is shared by all QuerySet terminals. The borrow is structured
-/// to avoid overlapping borrows: `ctx.auth()` borrows `ctx` immutably;
-/// cloning the `String` drops that borrow before `ctx.ensure_tenant_set`
-/// takes `&mut ctx`.
-/// Behavior by case:
-/// - `T::descriptor().tenant_key` is `None` → no-op (model has no RLS column).
-/// - `ctx.auth()` is `None` → no-op (no auth context attached; pre-auth
-///   or non-tenant code path).
-/// - `ctx.auth().tenant_id` is `Some(tid)` → delegates to
-///   `ctx.ensure_tenant_set(tid)` which re-issues `SET LOCAL` when the
-///   requested tid differs from the currently-applied one.
-/// - `ctx.auth().tenant_id` is `None` AND a previous tid is still applied
-///   → clears the `app.tenant_id` GUC via `ctx.clear_tenant()`. Without
-///   this reset, a `set_auth(auth_with_tenant)` followed by
-///   `set_auth(auth_without_tenant)` inside one transaction would leave
-///   the earlier tenant's `SET LOCAL` active silently — a cross-tenant
-///   leak. A `tracing::warn!` is also emitted (unless
-///   `ctx.with_no_tenant_scope()` was called) so the caller sees the
-///   transition.
+/// Make `app.tenant_id` match the attached auth context before a statement
+/// runs. Every terminal calls it first, and every generated model method
+/// calls [`auto_set_tenant_for`]; the unit tests
+/// `every_statement_follows_tenant_setup` and, in the macro crate,
+/// `every_generated_statement_follows_tenant_setup` fail for one that does
+/// not.
+/// The setting follows the auth context, not the root model: a statement on
+/// a model without a `tenant_key` can read a tenant-keyed table through a
+/// subquery, a join, a prefetch or a CTE, and that table's policy reads the
+/// same setting.
+/// - `ctx.auth()` is `None`: nothing changes. A tenant set by hand with
+///   `ctx.set_tenant(...)` stays in effect.
+/// - The auth context has a tenant: `ctx.ensure_tenant_set` applies it. In
+///   a transaction the setting is sent once and again only when the tenant
+///   changes.
+/// - The auth context has no tenant: a tenant applied earlier is cleared, so
+///   the statement does not run under the previous tenant. When the model has
+///   a `tenant_key`, a warning is logged unless `ctx.with_no_tenant_scope()`
+///   was called.
+///
+/// The `String` is cloned so the shared borrow of `ctx` ends before
+/// `ensure_tenant_set` takes `&mut ctx`.
 pub(crate) async fn auto_set_tenant<T: Model>(ctx: &mut DjogiContext) -> Result<(), DjogiError> {
-    if T::descriptor().tenant_key.is_none() {
-        return Ok(());
+    auto_set_tenant_for(ctx, T::descriptor()).await
+}
+
+/// [`auto_set_tenant`] for the model `descriptor` describes.
+pub(crate) async fn auto_set_tenant_for(
+    ctx: &mut DjogiContext,
+    descriptor: &'static crate::descriptor::ModelDescriptor,
+) -> Result<(), DjogiError> {
+    apply_auth_tenant(ctx).await?;
+    warn_if_tenant_is_missing(ctx, descriptor);
+    Ok(())
+}
+
+/// The setup repeated after a model hook, which holds the context and can
+/// leave another tenant applied to it. Sends nothing when the applied tenant
+/// is the auth context's. The missing-tenant warning is logged only when this
+/// call removes a tenant, so the method's first setup is not repeated.
+pub(crate) async fn resync_tenant_for(
+    ctx: &mut DjogiContext,
+    descriptor: &'static crate::descriptor::ModelDescriptor,
+) -> Result<(), DjogiError> {
+    let had_tenant = ctx.applied_tenant_id().is_some();
+    apply_auth_tenant(ctx).await?;
+    if had_tenant && ctx.applied_tenant_id().is_none() {
+        warn_if_tenant_is_missing(ctx, descriptor);
     }
+    Ok(())
+}
+
+/// Make `app.tenant_id` follow the attached auth context.
+async fn apply_auth_tenant(ctx: &mut DjogiContext) -> Result<(), DjogiError> {
     // No auth attached → hands-off. Users driving `set_tenant` manually
     // (explicit tenancy flow, admin tooling, test harnesses) must
     // not have their explicit GUC state clobbered by the auto-wiring.
@@ -115,16 +145,24 @@ pub(crate) async fn auto_set_tenant<T: Model>(ctx: &mut DjogiContext) -> Result<
             if ctx.applied_tenant_id().is_some() {
                 ctx.clear_tenant().await?;
             }
-            if !ctx.tenant_scope_suppressed {
-                tracing::warn!(
-                    model = std::any::type_name::<T>(),
-                    "auth attached but tenant_id is None on a tenant-keyed model; \
-                     queries will span tenants — call ctx.with_no_tenant_scope() to suppress",
-                );
-            }
         }
     }
     Ok(())
+}
+
+/// Warn when auth is attached without a tenant on a tenant-keyed model.
+fn warn_if_tenant_is_missing(
+    ctx: &DjogiContext,
+    descriptor: &'static crate::descriptor::ModelDescriptor,
+) {
+    let missing = ctx.auth().is_some_and(|auth| auth.tenant_id.is_none());
+    if missing && descriptor.tenant_key.is_some() && !ctx.tenant_scope_suppressed {
+        tracing::warn!(
+            model = descriptor.type_name,
+            "auth attached but tenant_id is None on a tenant-keyed model; \
+             queries will span tenants — call ctx.with_no_tenant_scope() to suppress",
+        );
+    }
 }
 
 // ── Row-returning terminals (require `T: FromPgRow`) ────────────────────────
@@ -827,14 +865,9 @@ where
         crate::query::protected::check_queryset(&self)?;
         auto_set_tenant::<T>(ctx).await?;
 
-        // Short-circuit on structural-none: an empty QuerySet has no rows to
-        // stream. The stream would immediately close the cursor after a zero-
-        // row DECLARE+FETCH; skip the round trip by returning a no-op stream.
-        // Note: we cannot early-return an `impl Stream` here because Rust
-        // requires a concrete return type. We build a real cursor stream but
-        // let the standard cursor exhaustion path terminate it after one
-        // FETCH that returns 0 rows. This is simpler and more correct than
-        // a special empty-stream type.
+        // A `none()` queryset still opens a cursor, because the return type
+        // is a concrete cursor stream. Its filter is `FALSE`, so the first
+        // fetch returns no row and the stream ends.
         let acc = build_select(&self).map_err(DjogiError::from)?;
         let (sql, binds) = acc.into_parts();
         let params = as_params(&binds);

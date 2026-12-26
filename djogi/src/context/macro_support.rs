@@ -22,6 +22,7 @@ use tokio_postgres::types::ToSql;
 
 use crate::DjogiError;
 use crate::context::{AuthStateSnapshot, DjogiContext};
+use crate::descriptor::ModelDescriptor;
 
 mod sealed {
     pub trait Sealed {}
@@ -68,11 +69,19 @@ pub trait MacroSupportExtBase: sealed::Sealed {
     /// Whether this context is backed by a transaction. For macro-emitted code only.
     fn __djogi_is_transaction_backed_for_macros(&self) -> bool;
 
-    /// Read the tenant-scope suppression flag. For macro-emitted code only.
-    fn __tenant_scope_suppressed_for_macros(&self) -> bool;
+    /// Make `app.tenant_id` match the attached auth context before a
+    /// statement on `model`, as every query terminal does. For macro-emitted
+    /// code only.
+    async fn __auto_set_tenant_for_macros(
+        &mut self,
+        model: &'static ModelDescriptor,
+    ) -> Result<(), DjogiError>;
 
-    /// Ensure `app.tenant_id` is set on this context. For macro-emitted code only.
-    async fn __ensure_tenant_set_for_macros(&mut self, tenant_id: &str) -> Result<(), DjogiError>;
+    /// Repeat the tenant setup after a model hook. For macro-emitted code only.
+    async fn __resync_tenant_for_macros(
+        &mut self,
+        model: &'static ModelDescriptor,
+    ) -> Result<(), DjogiError>;
 
     /// Snapshot auth-related mutable state. For macro-emitted code only.
     fn __snapshot_auth_state_for_macros(&self) -> AuthStateSnapshot;
@@ -122,16 +131,18 @@ impl MacroSupportExt for DjogiContext {
         self.is_transaction_backed()
     }
 
-    fn __tenant_scope_suppressed_for_macros(&self) -> bool {
-        // Field read, not a method call: the existing inherent shim reads
-        // `self.tenant_scope_suppressed` directly. There is no accessor method.
-        // `macro_support` is a child module of `context`, so it sees the
-        // private field on `DjogiContext`.
-        self.tenant_scope_suppressed
+    async fn __auto_set_tenant_for_macros(
+        &mut self,
+        model: &'static ModelDescriptor,
+    ) -> Result<(), DjogiError> {
+        crate::query::terminal::auto_set_tenant_for(self, model).await
     }
 
-    async fn __ensure_tenant_set_for_macros(&mut self, tenant_id: &str) -> Result<(), DjogiError> {
-        self.ensure_tenant_set(tenant_id).await
+    async fn __resync_tenant_for_macros(
+        &mut self,
+        model: &'static ModelDescriptor,
+    ) -> Result<(), DjogiError> {
+        crate::query::terminal::resync_tenant_for(self, model).await
     }
 
     fn __snapshot_auth_state_for_macros(&self) -> AuthStateSnapshot {

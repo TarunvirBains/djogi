@@ -35,12 +35,8 @@
 //! `time::Date`, `String`, and the HeeRanjID PK types.
 //! # Chaining `.filter(...)`
 //! `AggregateExpr::filter` attaches a `FILTER (WHERE <cond>)` clause.
-//! Calling `.filter(...)` twice on the same aggregate **overwrites**
-//! the previous filter; users compose multi-predicate filters with the
-//! expression IR's `and_with` / `or_with` helpers before handing the
-//! result to `.filter(...)`. This matches the `QuerySet::limit(n)`
-//! pattern where the last call wins — simplest to reason about,
-//! easiest to document.
+//! Calling `.filter(...)` again adds a condition: the clause joins them
+//! with `AND`, as `QuerySet::filter` does.
 //! # Where
 //! - [`super::node::ExprNode::Aggregate`] / [`super::node::AggOp`] — the
 //!   untyped payload.
@@ -251,11 +247,11 @@ impl<Out, K: KindEvidence> AggregateExpr<Out, K> {
 }
 
 impl<Out> AggregateExpr<Out, ValueAgg> {
-    /// Attach a `FILTER (WHERE <cond>)` clause to this aggregate.
+    /// Fold only the rows `cond` accepts: `FILTER (WHERE <cond>)`.
+    /// A second call narrows further: a row must meet every condition, as
+    /// with [`QuerySet::filter`](crate::query::QuerySet::filter).
     pub fn filter(mut self, cond: Expr<bool>) -> Self {
-        if let ExprNode::Aggregate { filter, .. } = &mut self.node {
-            *filter = Some(Box::new(cond.node));
-        }
+        self.node.push_aggregate_filter(cond.node);
         self
     }
 
@@ -321,12 +317,12 @@ impl<Out> AggregateExpr<Out, ValueAgg> {
 }
 
 impl<Out> AggregateExpr<Out, OrderedSetAgg> {
-    /// Attach a `FILTER (WHERE <cond>)` clause to this aggregate.
+    /// Fold only the rows `cond` accepts: `FILTER (WHERE <cond>)`.
+    /// A second call narrows further: a row must meet every condition, as
+    /// with [`QuerySet::filter`](crate::query::QuerySet::filter).
     #[must_use = "AggregateExpr is a value — dropping discards the FILTER clause"]
     pub fn filter(mut self, cond: Expr<bool>) -> Self {
-        if let ExprNode::Aggregate { filter, .. } = &mut self.node {
-            *filter = Some(Box::new(cond.node));
-        }
+        self.node.push_aggregate_filter(cond.node);
         self
     }
 
@@ -345,12 +341,12 @@ impl<Out> AggregateExpr<Out, OrderedSetAgg> {
 }
 
 impl<Out> AggregateExpr<Out, HypotheticalSetAgg> {
-    /// Attach a `FILTER (WHERE <cond>)` clause to this aggregate.
+    /// Fold only the rows `cond` accepts: `FILTER (WHERE <cond>)`.
+    /// A second call narrows further: a row must meet every condition, as
+    /// with [`QuerySet::filter`](crate::query::QuerySet::filter).
     #[must_use = "AggregateExpr is a value — dropping discards the FILTER clause"]
     pub fn filter(mut self, cond: Expr<bool>) -> Self {
-        if let ExprNode::Aggregate { filter, .. } = &mut self.node {
-            *filter = Some(Box::new(cond.node));
-        }
+        self.node.push_aggregate_filter(cond.node);
         self
     }
 
@@ -1616,24 +1612,19 @@ mod tests {
     }
 
     #[test]
-    fn filter_overwrites_previous_filter() {
-        // The second `.filter(..)` call replaces the first — last
-        // call wins. Matches the `QuerySet::limit` pattern.
+    fn filters_combine_with_and() {
         let f: FieldRef<Txn, i64> = FieldRef::new("amount");
         let g: FieldRef<Txn, i64> = FieldRef::new("amount");
-        let a = f.as_expr().lt(Expr::literal(0i64));
-        let b = g.as_expr().gt(Expr::literal(100i64));
+        let above = f.as_expr().gt(Expr::literal(0i64));
+        let below = g.as_expr().lt(Expr::literal(100i64));
         let h: FieldRef<Txn, i64> = FieldRef::new("amount");
-        let agg = h.count().filter(a).filter(b);
+        let agg = h.count().filter(above).filter(below);
         let mut qb = SqlAccumulator::new("");
         emit_expr(&mut qb, &agg.node, SqlEmitContext::root())
             .expect("aggregate expression should lower to SQL");
-        let sql = qb.sql();
-        // Second filter (gt) should appear; first (lt) should not.
-        assert!(sql.contains("amount > $1"), "got: {sql}");
-        assert!(
-            !sql.contains("amount < "),
-            "first filter should be gone: {sql}"
+        assert_eq!(
+            qb.sql(),
+            "COUNT(amount) FILTER (WHERE amount > $1 AND amount < $2)"
         );
     }
 

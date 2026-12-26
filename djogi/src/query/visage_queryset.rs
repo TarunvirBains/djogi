@@ -535,6 +535,7 @@ where
     {
         async move {
             self.check_operands()?;
+            crate::query::terminal::auto_set_tenant::<V::Model>(ctx).await?;
             let (sql, binds) = run_all_sql(&self)?;
             let params = as_params(&binds);
             let rows = ctx.query_all(&sql, &params).await?;
@@ -554,6 +555,7 @@ where
     {
         async move {
             self.check_operands()?;
+            crate::query::terminal::auto_set_tenant::<V::Model>(ctx).await?;
             // Force LIMIT 2 so we can distinguish single-row success from
             // multi-row failure without a separate COUNT round trip.
             let table = self.table;
@@ -586,6 +588,7 @@ where
     {
         async move {
             self.check_operands()?;
+            crate::query::terminal::auto_set_tenant::<V::Model>(ctx).await?;
             self.limit = Some(1);
             let (sql, binds) = run_all_sql(&self)?;
             let params = as_params(&binds);
@@ -611,6 +614,7 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
     {
         async move {
             self.check_operands()?;
+            crate::query::terminal::auto_set_tenant::<V::Model>(ctx).await?;
             let (sql, binds) = build_visage_count(&self)
                 .map_err(DjogiError::from)?
                 .into_parts();
@@ -630,6 +634,7 @@ impl<V: DjogiVisage> VisageQuerySet<V> {
     {
         async move {
             self.check_operands()?;
+            crate::query::terminal::auto_set_tenant::<V::Model>(ctx).await?;
             let (sql, binds) = build_visage_exists(&self)
                 .map_err(DjogiError::from)?
                 .into_parts();

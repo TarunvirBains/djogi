@@ -275,7 +275,7 @@ impl_into_group_key_tuple_djogi!(
 // cascading through three separate Option fields.
 
 /// Discriminated union of the three spatial group-source strategies.
-/// - `Join` — region path: LEFT JOIN + `ST_Contains` + GROUP BY region PK.
+/// - `Join` — region path: LEFT JOIN + `ST_Covers` + GROUP BY region PK.
 /// - `Cluster` — DBSCAN path: `ST_ClusterDBSCAN(...) OVER ()` window aggregate.
 /// - `Geohash` — geohash path: `ST_GeoHash(..., precision)` scalar function.
 ///   Stored as `Option<SpatialGroupSource>` on `GroupedQuerySet` and
@@ -482,18 +482,23 @@ impl<T: Model, K: IntoGroupKeyTuple> GroupedQuerySet<T, K> {
 impl<T: Model, K: IntoGroupKeyTuple + Clone, A: crate::query::annotate::IntoAggregateTuple + Clone>
     GroupedAnnotatedQuerySet<T, K, A>
 {
-    /// Attach a `HAVING` clause to the grouped query.
+    /// Keep only the groups the condition accepts: a `HAVING` clause.
     /// The closure receives clones of the key tuple and aggregate tuple so the
-    /// caller can call consuming methods directly (e.g. `a.gt(100)`). Calling
-    /// `.having(...)` twice replaces the previous clause — last call wins,
-    /// matching `QuerySet::limit`.
+    /// caller can call consuming methods directly (e.g. `a.gt(100)`). A second
+    /// call adds a condition: a group must meet all of them, as with
+    /// [`QuerySet::filter`].
     #[must_use = "grouped queries are lazy — dropping one silently omits the query"]
     pub fn having<F>(mut self, f: F) -> Self
     where
         F: FnOnce(K, A) -> crate::expr::Expr<bool>,
     {
         let cond = f(self.keys.clone(), self.aggregates.clone());
-        self.having = Some(cond.node);
+        self.having = Some(match self.having.take() {
+            Some(earlier) => {
+                crate::expr::node::ExprNode::And(Box::new(earlier), Box::new(cond.node))
+            }
+            None => cond.node,
+        });
         self
     }
 
@@ -652,9 +657,9 @@ where
     /// Execute the grouped query and collect every result row into
     /// `Vec<(K::Decoded, A::Decoded)>`.
     /// Keys are decoded positionally (ordinals 0..N_keys). Aggregates are
-    /// decoded by alias (`__djogi_agg_N`). For tenant-keyed models, the
-    /// terminal propagates the caller's auth tenant into the RLS GUC after
-    /// local validation and before SQL emission.
+    /// decoded by alias (`__djogi_agg_N`). With an auth context attached,
+    /// the terminal applies its tenant to `app.tenant_id` after local
+    /// validation and before SQL emission.
     #[allow(clippy::type_complexity)]
     pub fn fetch_all<'ctx>(
         self,
@@ -1130,6 +1135,27 @@ mod tests {
         );
     }
 
+    /// Two `having` calls keep the groups both conditions accept.
+    #[test]
+    fn having_calls_combine_with_and() {
+        use crate::expr::Expr;
+        use crate::query::sql::build_grouped_annotated_select;
+        let org: FieldRef<Fake, i64> = FieldRef::new("org_id");
+        let amount: FieldRef<Fake, i64> = FieldRef::new("amount");
+        let gaq = QuerySet::<Fake>::new()
+            .group_by(|_| org)
+            .annotate(|_| amount.sum())
+            .having(|k, _a| k.as_expr().gte(Expr::literal(1i64)))
+            .having(|k, _a| k.as_expr().lt(Expr::literal(9i64)));
+        let acc = build_grouped_annotated_select(&gaq).expect("grouped select");
+        assert!(
+            acc.sql()
+                .ends_with(" GROUP BY org_id HAVING org_id >= $1 AND org_id < $2"),
+            "got: {}",
+            acc.sql()
+        );
+    }
+
     // P1-2 — arity-3 key tuple: same check.
     #[test]
     fn having_on_arity_three_key_emits_having_clause() {
@@ -1220,7 +1246,7 @@ mod region_namespace_tests {
             offset: None,
             spatial_source: Some(SpatialGroupSource::Join(SpatialJoinSpec {
                 t_geo_col: "note",
-                r_table: "vaults",
+                regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<Vault>::new()),
                 r_geo_col: "label",
                 r_pk_col: "id",
                 r_storage: <Vault as Model>::__djogi_table_storage(),

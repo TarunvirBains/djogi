@@ -390,6 +390,21 @@ path = "../tests/integration/auth.rs"
 harness = true
 
 [[test]]
+name = "terminal_tenant_setup"
+path = "../tests/integration/terminal_tenant_setup.rs"
+harness = true
+
+[[test]]
+name = "tenant_policy_reads_live"
+path = "../tests/internal/tenant_policy_reads_live.rs"
+harness = true
+
+[[test]]
+name = "none_queryset_live"
+path = "../tests/integration/none_queryset_live.rs"
+harness = true
+
+[[test]]
 name = "auth_hook_restore"
 path = "../tests/internal/auth_hook_restore.rs"
 harness = true
@@ -667,6 +682,11 @@ harness = true
 [[test]]
 name = "compose_auditable"
 path = "../tests/integration/compose_auditable.rs"
+harness = true
+
+[[test]]
+name = "proxy_relation_loaders"
+path = "../tests/integration/proxy_relation_loaders.rs"
 harness = true
 
 [[test]]

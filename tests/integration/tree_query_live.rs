@@ -609,3 +609,168 @@ async fn full_ancestors_zero_self_fks_errors(mut ctx: DjogiContext) {
         "error must explain the self-FK requirement: {msg}"
     );
 }
+
+// ── State of the queryset a walk starts from ────────────────────────────────
+
+/// The same table as `TreeNode`, narrowed to the rows not named `hidden`.
+#[model(
+    table = "tree_node",
+    pk = HeerId,
+    proxy_for = TreeNode,
+    tree_edge = "parent_id",
+    default_filter = |f| f.name.neq("hidden"),
+    default_order = [(name, Desc)],
+)]
+#[derive(Debug, Clone)]
+pub struct VisibleNode {
+    pub name: String,
+    pub parent_id: Option<ForeignKey<VisibleNode>>,
+}
+
+fn names(rows: Vec<TreeNode>) -> Vec<String> {
+    rows.into_iter().map(|row| row.name).collect()
+}
+
+/// `root -> a -> a1`, `root -> hidden -> below`.
+async fn seed_partly_hidden(ctx: &mut DjogiContext) -> TreeNode {
+    let root = seed_tree_node(ctx, "root", None).await;
+    let a = seed_tree_node(ctx, "a", Some(&root)).await;
+    seed_tree_node(ctx, "a1", Some(&a)).await;
+    let hidden = seed_tree_node(ctx, "hidden", Some(&root)).await;
+    seed_tree_node(ctx, "below", Some(&hidden)).await;
+    root
+}
+
+#[djogi::djogi_test(sync_models = [TreeNode])]
+async fn a_walk_sees_only_the_rows_of_its_queryset(mut ctx: DjogiContext) {
+    let root = seed_partly_hidden(&mut ctx).await;
+
+    let visible = TreeNode::objects()
+        .filter(|f| f.name().neq("hidden".to_string()))
+        .order_by(|f| f.name().asc())
+        .tree_descendants(TreeNodeRelated::parent(), root.id)
+        .fetch_all(&mut ctx)
+        .await
+        .expect("walk");
+    assert_eq!(names(visible), ["a", "a1", "root"]);
+
+    // A root the queryset does not have starts no walk.
+    let filtered_root = TreeNode::objects()
+        .filter(|f| f.name().neq("root".to_string()))
+        .tree_descendants(TreeNodeRelated::parent(), root.id)
+        .count(&mut ctx)
+        .await
+        .expect("count");
+    assert_eq!(filtered_root, 0);
+
+    // A filter added on the walk itself still leaves the root in place.
+    let on_the_walk = TreeNode::objects()
+        .tree_descendants(TreeNodeRelated::parent(), root.id)
+        .filter(|f| f.name().eq("a".to_string()))
+        .order_by(|f| f.name().asc())
+        .fetch_all(&mut ctx)
+        .await
+        .expect("walk");
+    assert_eq!(names(on_the_walk), ["a", "root"]);
+}
+
+#[djogi::djogi_test(sync_models = [TreeNode])]
+async fn a_proxy_walk_keeps_the_default_filter_and_order(mut ctx: DjogiContext) {
+    let root = seed_partly_hidden(&mut ctx).await;
+
+    let rows = VisibleNode::tree_descendants(root.id)
+        .expect("tree edge")
+        .fetch_all(&mut ctx)
+        .await
+        .expect("walk");
+    let found: Vec<String> = rows.into_iter().map(|row| row.name).collect();
+    assert_eq!(found, ["root", "a1", "a"]);
+
+    let hidden = TreeNode::objects()
+        .filter(|f| f.name().eq("hidden".to_string()))
+        .fetch_one(&mut ctx)
+        .await
+        .expect("hidden row");
+    let from_hidden = VisibleNode::full_ancestors(hidden.id)
+        .count(&mut ctx)
+        .await
+        .expect("count");
+    assert_eq!(from_hidden, 0);
+}
+
+/// A tree whose rows can be soft-deleted.
+#[model(
+    table = "tree_soft_node",
+    pk = HeerId,
+    tree_edge = "parent_id",
+    soft_deletable,
+)]
+#[derive(Debug, Clone)]
+pub struct SoftNode {
+    pub name: String,
+    pub parent_id: Option<ForeignKey<SoftNode>>,
+    pub deleted_at: Option<djogi::DateTime>,
+}
+
+/// `root -> deleted -> leaf`: the leaf's walk up ends at the deleted row,
+/// unless it starts from `objects_including_deleted()`.
+#[djogi::djogi_test(sync_models = [SoftNode])]
+async fn a_walk_stops_at_a_soft_deleted_row(mut ctx: DjogiContext) {
+    let mut parent = None;
+    for name in ["root", "deleted", "leaf"] {
+        let node = SoftNode {
+            name: name.into(),
+            parent_id: parent.map(ForeignKey::new),
+            deleted_at: (name == "deleted").then_some(djogi::DateTime::UNIX_EPOCH),
+            ..Default::default()
+        };
+        let node = SoftNode::create(&mut ctx, node).await.expect("create node");
+        parent = Some(node.id);
+    }
+    let leaf = parent.expect("leaf");
+
+    let live = SoftNode::tree_ancestors(leaf)
+        .expect("tree edge")
+        .count(&mut ctx)
+        .await
+        .expect("live ancestors");
+    assert_eq!(live, 1);
+    let all = SoftNode::objects_including_deleted()
+        .tree_ancestors(SoftNodeRelated::parent(), leaf)
+        .count(&mut ctx)
+        .await
+        .expect("all ancestors");
+    assert_eq!(all, 3);
+}
+
+#[djogi::djogi_test(sync_models = [TreeNode])]
+async fn a_walk_refuses_modifiers_it_cannot_apply(mut ctx: DjogiContext) {
+    let root = seed_tree_node(&mut ctx, "root", None).await;
+    let refused = [
+        ("limit", TreeNode::objects().limit(1)),
+        ("offset", TreeNode::objects().offset(1)),
+        ("distinct", TreeNode::objects().distinct()),
+        ("distinct", TreeNode::objects().distinct_on(|f| f.name())),
+        ("row locks", TreeNode::objects().select_for_update()),
+        (
+            "prefetch",
+            TreeNode::objects().prefetch(TreeNodeRelated::parent()),
+        ),
+        (
+            "select_related",
+            TreeNode::objects().select_related(TreeNodeRelated::parent()),
+        ),
+        ("limit", TreeNode::objects().none().limit(1)),
+    ];
+    for (modifier, queryset) in refused {
+        let error = queryset
+            .tree_descendants(TreeNodeRelated::parent(), root.id)
+            .fetch_all(&mut ctx)
+            .await
+            .expect_err(modifier);
+        assert!(
+            matches!(&error, DjogiError::Validation(message) if message.contains(modifier)),
+            "{modifier}: {error:?}"
+        );
+    }
+}

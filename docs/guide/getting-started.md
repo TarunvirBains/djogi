@@ -162,7 +162,7 @@ for the other changes, before you upgrade.
 
 ```toml
 [dependencies]
-djogi = "0.1.0-alpha.24"
+djogi = "0.1.0-alpha.25"
 
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }

@@ -820,14 +820,16 @@ impl<T: Model> QuerySet<T> {
         }
     }
 
-    /// Structural empty QuerySet — every terminal method (Task 6) short-
-    /// circuits to the empty result without touching the database.
-    /// Takes `self` as an instance transform (matching Django's
-    /// `queryset.none()` ergonomics) so `Post::objects().none()` compiles
-    /// and reads naturally. Any filters / ordering / limits already
-    /// accumulated on `self` are discarded — the returned queryset is a
-    /// fresh [`QuerySet::new()`] with `is_empty = true`. From-scratch
-    /// construction is spelled `QuerySet::<T>::new().none()`.
+    /// A queryset with no rows. The row terminals return their empty result
+    /// without touching the database.
+    /// Filters, ordering and limits accumulated on `self` are discarded: the
+    /// result is a fresh queryset whose filter no row matches. Wherever the
+    /// queryset is part of a statement that still runs (a stream, an
+    /// aggregate, a grouped query, a subquery, a lateral join, a tree query,
+    /// a region join), it contributes no row.
+    /// Builder calls after `none()` apply as usual and cannot bring rows
+    /// back. From-scratch construction is spelled
+    /// `QuerySet::<T>::new().none()`.
     /// Useful for authorization / feature-flag branches:
     /// ```ignore
     /// let qs = if user.is_authenticated {
@@ -838,12 +840,12 @@ impl<T: Model> QuerySet<T> {
     /// ```
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn none(self) -> Self {
-        // `self` is intentionally ignored — `.none()` is a structural reset,
-        // not a conjunction with existing filters. Returning a fresh empty-
-        // flagged QuerySet keeps the semantics obvious: "no matter what was
-        // chained before, this matches zero rows."
+        // A reset, not a conjunction with the existing filters. The filter
+        // is `FALSE` as well, so a statement that does not check `is_empty`
+        // still reads no row.
         let _ = self;
         let mut qs = Self::new();
+        qs.condition = Q::always_false();
         qs.is_empty = true;
         qs
     }
@@ -1068,6 +1070,47 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
+    /// The names of the modifiers set on this queryset that a plain `SELECT`
+    /// carries beside its filter and its ordering — `limit`, `offset`,
+    /// `distinct`, row locks, `prefetch`, `select_related` and
+    /// `cache_target`. An operation that cannot apply them names them in its
+    /// error instead of dropping them.
+    pub(crate) fn read_modifiers(&self) -> Vec<&'static str> {
+        let mut set: Vec<&'static str> = Vec::new();
+        if self.limit.is_some() {
+            set.push("limit");
+        }
+        if self.offset.is_some() {
+            set.push("offset");
+        }
+        if !matches!(self.distinct, DistinctMode::None) {
+            set.push("distinct");
+        }
+        if self.lock != crate::query::lock::LockMode::None {
+            set.push("row locks");
+        }
+        if !self.prefetch_paths.is_empty() {
+            set.push("prefetch");
+        }
+        if !self.select_related_paths.is_empty() {
+            set.push("select_related");
+        }
+        if self.cache_target.is_some() {
+            set.push("cache_target");
+        }
+        set
+    }
+
+    /// Whether the queryset picks its rows by more than its filter: with
+    /// `distinct`, `distinct_on`, `limit`, `offset` or a row lock, its rows
+    /// are what a `SELECT` with those clauses returns.
+    pub(crate) fn picks_rows(&self) -> bool {
+        self.limit.is_some()
+            || self.offset.is_some()
+            || !matches!(self.distinct, DistinctMode::None)
+            || self.lock != crate::query::lock::LockMode::None
+    }
+
     /// Reject SELECT-only read-tail modifiers on mutating terminals.
     /// Bulk UPDATE / DELETE currently emit only `WHERE` state; allowing
     /// `limit`, `offset`, `distinct`, row locks, explicit `order_by`,
@@ -1077,30 +1120,9 @@ impl<T: Model> QuerySet<T> {
         &self,
         terminal: &str,
     ) -> Result<(), crate::DjogiError> {
-        let mut rejected: Vec<&'static str> = Vec::new();
-        if self.limit.is_some() {
-            rejected.push("limit");
-        }
-        if self.offset.is_some() {
-            rejected.push("offset");
-        }
-        if !matches!(self.distinct, DistinctMode::None) {
-            rejected.push("distinct");
-        }
-        if self.lock != crate::query::lock::LockMode::None {
-            rejected.push("row locks");
-        }
+        let mut rejected = self.read_modifiers();
         if self.has_explicit_ordering {
             rejected.push("order_by");
-        }
-        if !self.prefetch_paths.is_empty() {
-            rejected.push("prefetch");
-        }
-        if !self.select_related_paths.is_empty() {
-            rejected.push("select_related");
-        }
-        if self.cache_target.is_some() {
-            rejected.push("cache_target");
         }
         if rejected.is_empty() {
             return Ok(());
@@ -1686,16 +1708,9 @@ impl<T: Model> QuerySet<T> {
     }
 
     // ── Tree-recursive transitions ───────────
-    // `tree_descendants` / `tree_ancestors` consume the queryset and
-    // return a [`RecursiveQuerySet<T>`], which has its own filter /
-    // ordering / search-mode builders and its own terminals. The
-    // accumulated `condition` / `ordering` / `limit` / etc. on `self`
-    // are intentionally **discarded**: a recursive walk is anchored
-    // by `id = $root`, and additional filters / orderings only make
-    // sense when re-applied through `RecursiveQuerySet`'s builder
-    // surface (where the emitter knows whether a predicate goes into
-    // the recursive term's `WHERE` or the outer projection's `ORDER
-    // BY`). The `let _ = self;` makes the discard explicit.
+    // `tree_descendants` / `tree_ancestors` consume the queryset and return
+    // a [`RecursiveQuerySet<T>`], which keeps it as the set of rows the walk
+    // can see.
 
     /// Walk the self-FK chain downward — every row whose ancestor
     /// chain reaches `root_id`. Returns a typed [`RecursiveQuerySet<T>`]
@@ -1710,6 +1725,19 @@ impl<T: Model> QuerySet<T> {
     /// For models that declare `#[model(tree_edge = "...")]`, prefer
     /// the inherent sugar [`Model::tree_descendants`] which resolves
     /// the column from the descriptor automatically.
+    /// # State of the queryset
+    /// The walk sees only the rows of this queryset, for the root and for
+    /// every step: a filtered-out row is not returned and nothing beyond it
+    /// is reached, and `none()` reaches nothing. That includes a proxy
+    /// model's `default_filter` and the soft-delete filter; start from
+    /// `objects_including_deleted()` to walk through deleted rows. To keep
+    /// the root whatever it holds, filter on the returned
+    /// [`RecursiveQuerySet`](crate::query::RecursiveQuerySet) instead. The
+    /// ordering orders the result.
+    /// `limit`, `offset`, `distinct`, `distinct_on`, row locks, `prefetch`,
+    /// `select_related` and `cache` cannot apply to a walk: the terminal
+    /// returns [`DjogiError::Validation`](crate::DjogiError::Validation)
+    /// naming them, before any SQL.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn tree_descendants(
         self,
@@ -1719,10 +1747,8 @@ impl<T: Model> QuerySet<T> {
     where
         T::Pk: postgres_types::ToSql + Sync + Send + 'static,
     {
-        // Discard accumulated state — a recursive walk is anchored by
-        // root_id and rebuilds its own filter / ordering pipeline.
-        let _ = self;
         crate::query::recursive::RecursiveQuerySet::from_path(
+            self,
             edge,
             root_id,
             crate::query::recursive::RecursiveDirection::Descendants,
@@ -1736,6 +1762,8 @@ impl<T: Model> QuerySet<T> {
     /// Same descriptor / typed-path requirements as `tree_descendants`;
     /// the inherent sugar [`Model::tree_ancestors`] is the
     /// `tree_edge`-declared shortcut.
+    /// Filters, ordering and the other state of this queryset apply as
+    /// [`tree_descendants`](Self::tree_descendants) describes.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn tree_ancestors(
         self,
@@ -1745,8 +1773,8 @@ impl<T: Model> QuerySet<T> {
     where
         T::Pk: postgres_types::ToSql + Sync + Send + 'static,
     {
-        let _ = self;
         crate::query::recursive::RecursiveQuerySet::from_path(
+            self,
             edge,
             node_id,
             crate::query::recursive::RecursiveDirection::Ancestors,
@@ -1759,13 +1787,21 @@ impl<T: Model> QuerySet<T> {
     /// ```sql
     /// SELECT r.<pk-col> AS rk0, <aggregates>
     /// FROM <t-table> AS t
-    /// LEFT JOIN <r-table> AS r ON ST_Contains(r.<r-geo-col>, t.<t-geo-col>)
+    /// LEFT JOIN <r-table> AS r ON ST_Covers(r.<r-geo-col>, t.<t-geo-col>)
     /// GROUP BY r.<pk-col>
     /// ```
     /// The `LEFT JOIN` gives users the unassigned bucket
     /// `RegionKey { region_pk: None }` — so rows that fall outside all known
     /// regions are visible in the result, not silently dropped (which an
     /// `INNER JOIN` would do).
+    /// ## The region queryset
+    /// Only the rows of `regions` take part in the join. A filter, `limit`,
+    /// `offset`, `distinct` or row lock on it applies before the join, which
+    /// then reads `(SELECT * FROM <r-table> WHERE ... LIMIT ...) AS r`; with
+    /// `none()` every row lands in the unassigned bucket. An ordering matters
+    /// only together with `limit`, `offset` or `distinct_on`. `prefetch`,
+    /// `select_related` and `cache` have no effect, because no region row is
+    /// returned.
     /// ## Runtime warning
     /// If `R` has no GiST index on its geography column, this method warns
     /// once per process via `tracing::warn!`. A spatial JOIN without a GiST
@@ -1787,7 +1823,7 @@ impl<T: Model> QuerySet<T> {
     pub fn group_by_region<F, G, R, S>(
         self,
         field: F,
-        _regions: QuerySet<R>,
+        regions: QuerySet<R>,
     ) -> crate::query::grouped::GroupedQuerySet<T, crate::query::spatial_grouping::RegionKey<R>>
     where
         F: FnOnce(T::Fields) -> S,
@@ -1850,7 +1886,7 @@ impl<T: Model> QuerySet<T> {
         // ── Build the spatial join spec ───────────────────────────────────────
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col,
-            r_table: R::table_name(),
+            regions: crate::query::spatial_grouping::RegionRows::of(regions),
             r_geo_col,
             r_pk_col,
             r_storage: R::__djogi_table_storage(),
@@ -2880,10 +2916,14 @@ mod tests {
             .filter(|_| Condition::Leaf(Leaf::eq_raw("a", FilterValue::Bool(true))))
             .none();
         assert!(qs.is_empty());
+        // The filter itself matches no row, so a statement that never looks
+        // at the flag still reads none.
         assert!(matches!(
             crate::query::q::q_to_condition_ref(&qs.condition),
-            Condition::True
+            Condition::Or(parts) if parts.is_empty()
         ));
+        let sql = crate::query::sql::build_count(&qs).expect("count SQL");
+        assert_eq!(sql.sql(), "SELECT COUNT(*) FROM fake WHERE FALSE");
     }
 
     #[test]

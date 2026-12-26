@@ -1233,6 +1233,57 @@ fn push_tail<T: Model>(
     push_tail_in(acc, qs, &OperandScope::of::<T>())
 }
 
+/// Push the queryset's rows as one `FROM` item named `alias`, or by the
+/// table's own name when `alias` is `None`:
+/// - a queryset with neither a filter nor another row-picking modifier is
+///   its table, `<table> [AS <alias>]`;
+/// - any other is the derived table `(SELECT [DISTINCT [ON (...)]] * FROM
+///   <table> [WHERE ...] [ORDER BY ...] [LIMIT $n] [OFFSET $n] [FOR ...])
+///   AS <alias>`.
+///
+/// The enclosing statement then sees exactly the rows the queryset itself
+/// returns. The queryset's operands render in the scope of a plain query on
+/// `T` — inside the derived table only its own table is visible — and are
+/// checked in it here; a terminal that validates before issuing SQL checks
+/// them with [`crate::query::protected::check_queryset`].
+pub(crate) fn push_rows_as<T: Model>(
+    acc: &mut SqlAccumulator,
+    qs: &QuerySet<T>,
+    alias: Option<&'static str>,
+) -> Result<(), PortablePredicateError> {
+    if !qs.picks_rows() && q_is_vacuously_true(&qs.condition) {
+        acc.push_sql(T::table_name());
+        if let Some(alias) = alias {
+            acc.push_sql(" AS ");
+            acc.push_sql(alias);
+        }
+        return Ok(());
+    }
+    crate::query::protected::check_queryset(qs)?;
+    acc.push_sql("(SELECT ");
+    match &qs.distinct {
+        DistinctMode::None => {}
+        DistinctMode::Plain => acc.push_sql("DISTINCT "),
+        DistinctMode::On(cols) => {
+            acc.push_sql("DISTINCT ON (");
+            acc.push_csv(cols.iter().copied());
+            acc.push_sql(") ");
+        }
+    }
+    acc.push_sql("* FROM ");
+    acc.push_sql(T::table_name());
+    if qs.picks_rows() {
+        push_tail(acc, qs)?;
+    } else {
+        // Without a modifier that depends on it, the ordering cannot change
+        // which rows there are.
+        push_where(acc, qs)?;
+    }
+    acc.push_sql(") AS ");
+    acc.push_sql(alias.unwrap_or(T::table_name()));
+    Ok(())
+}
+
 fn push_order_limit_offset<T: Model>(
     acc: &mut SqlAccumulator,
     qs: &QuerySet<T>,
@@ -1862,21 +1913,43 @@ where
     Ok(acc)
 }
 
+/// Wrap an annotated select in the derived table `__djogi_q`, whose outer
+/// `WHERE` holds every `qualify` condition, joined by `AND`. Without a
+/// condition the select is returned unchanged.
+pub(crate) fn wrap_qualified(
+    inner: SqlAccumulator,
+    qualify: &[crate::expr::QualifyCondition],
+) -> SqlAccumulator {
+    if qualify.is_empty() {
+        return inner;
+    }
+    let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
+    wrapped.extend_with(inner);
+    wrapped.push_sql(") AS __djogi_q WHERE ");
+    for (i, condition) in qualify.iter().enumerate() {
+        if i > 0 {
+            wrapped.push_sql(" AND ");
+        }
+        condition.push_outer_where(&mut wrapped);
+    }
+    wrapped
+}
+
 /// Build the annotated SELECT, optionally wrapping in a derived table so
 /// an outer `WHERE` can filter on a window-function alias.
 /// PostgreSQL has no `QUALIFY` clause, so a window-output filter has
 /// to live in an outer scope where the alias is in scope as a column
-/// reference. When `qualify` is `Some`, this emits:
+/// reference. With a `qualify` condition this emits:
 /// `SELECT * FROM (<inner annotated select>) AS __djogi_q WHERE
-/// <alias> <op> $N`. Bind ordering: inner-query binds first, qualify
-/// bind appended last.
-/// When `qualify` is `None`, this is identical in output to
+/// <alias> <op> $N [AND ...]`. Bind ordering: inner-query binds first,
+/// qualify binds appended last.
+/// When `qualify` is empty, this is identical in output to
 /// [`build_select_with_annotations`] — no derived-table indirection.
 pub(crate) fn build_annotated_select_for_fetch<T, A, F>(
     qs: &QuerySet<T>,
     annotations: &A,
     push_columns: F,
-    qualify: Option<&crate::expr::QualifyCondition>,
+    qualify: &[crate::expr::QualifyCondition],
 ) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
@@ -1887,21 +1960,13 @@ where
     // The outer `WHERE` names the qualify alias bare over the model's
     // columns, as the terminal checks: refuse a collision before the inner
     // select renders.
-    if let Some(qualify) = qualify {
-        qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
+    for condition in qualify {
+        condition.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
     }
     let inner = build_select_with_annotations(qs, annotations.__output_names(), |acc| {
         push_columns(annotations, acc)
     })?;
-    let Some(qualify) = qualify else {
-        return Ok(inner);
-    };
-
-    let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
-    wrapped.extend_with(inner);
-    wrapped.push_sql(") AS __djogi_q WHERE ");
-    qualify.push_outer_where(&mut wrapped);
-    Ok(wrapped)
+    Ok(wrap_qualified(inner, qualify))
 }
 
 /// Build the annotated SELECT used as the inner rowset for PostGIS
@@ -1917,7 +1982,7 @@ pub(crate) fn build_spatial_row_select_with_annotations_for_fetch<T, A, F>(
     qs: &QuerySet<T>,
     annotations: &A,
     push_columns: F,
-    qualify: Option<&crate::expr::QualifyCondition>,
+    qualify: &[crate::expr::QualifyCondition],
 ) -> Result<SqlAccumulator, crate::DjogiError>
 where
     T: Model + FromPgRow,
@@ -1928,22 +1993,14 @@ where
     // As in the ordinary annotated select: the alias must not name a model
     // column the outer `WHERE` would read instead — refused before the
     // inner select renders.
-    if let Some(qualify) = qualify {
-        qualify.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
+    for condition in qualify {
+        condition.check_alias_names_no_column("", <T as FromPgRow>::COLUMNS)?;
     }
     let inner =
         build_spatial_row_select_with_annotations(qs, annotations.__output_names(), |acc| {
             push_columns(annotations, acc)
         })?;
-    let Some(qualify) = qualify else {
-        return Ok(inner);
-    };
-
-    let mut wrapped = SqlAccumulator::new("SELECT * FROM (");
-    wrapped.extend_with(inner);
-    wrapped.push_sql(") AS __djogi_q WHERE ");
-    qualify.push_outer_where(&mut wrapped);
-    Ok(wrapped)
+    Ok(wrap_qualified(inner, qualify))
 }
 
 /// The spatial variant of [`build_select_with_annotations`], which casts
@@ -2120,7 +2177,7 @@ where
 /// semantics are identical to the plain grouped path — the only difference is
 /// the FROM + LEFT JOIN instead of the bare `FROM <t-table> AS t`.
 /// # Column name safety
-/// `spec.t_geo_col`, `spec.r_geo_col`, `spec.r_pk_col`, and `spec.r_table`
+/// `spec.t_geo_col`, `spec.r_geo_col`, `spec.r_pk_col` and the region table
 /// are all `&'static str` baked by the macro or read from `ModelDescriptor`
 /// field names. They are pushed as SQL text (not bound parameters) on the same
 /// basis as every other column or table name in this file. No user input flows
@@ -2180,9 +2237,7 @@ where
         crate::query::spatial_grouping::REGION_ALIAS,
     );
     acc.push_sql(" LEFT JOIN ");
-    acc.push_sql(spec.r_table);
-    acc.push_sql(" AS ");
-    acc.push_sql(region);
+    spec.regions.push(&mut acc)?;
     acc.push_sql(" ON ST_Covers(");
     acc.push_sql(region);
     acc.push_sql(".");
@@ -4717,6 +4772,40 @@ mod tests {
         }
     }
 
+    /// A region queryset with state joins as a derived table under the same
+    /// alias, and its binds precede the grouped queryset's.
+    #[cfg(feature = "spatial")]
+    #[test]
+    fn spatial_join_reads_the_region_queryset() {
+        use crate::query::condition::{Condition, Leaf};
+        let regions = QuerySet::<FakeRegion>::new()
+            .filter(|_| Condition::Leaf(Leaf::eq_raw("active", FilterValue::Bool(true))))
+            .limit(5);
+        let spec = crate::query::spatial_grouping::SpatialJoinSpec {
+            t_geo_col: "location",
+            regions: crate::query::spatial_grouping::RegionRows::of(regions),
+            r_geo_col: "boundary",
+            r_pk_col: "id",
+            r_storage: crate::storage_identity::TableStorage::unclassified(
+                "Region",
+                "neighborhoods",
+            ),
+        };
+        let mut gaq = make_spatial_gaq(spec);
+        gaq.qs = gaq
+            .qs
+            .filter(|_| Condition::Leaf(Leaf::eq_raw("open", FilterValue::Bool(true))));
+        let acc = build_grouped_annotated_select(&gaq);
+        assert!(
+            acc.sql().contains(
+                "LEFT JOIN (SELECT * FROM neighborhoods WHERE active = $1 LIMIT $2) AS r \
+                 ON ST_Covers(r.boundary, t.location) WHERE t.open = $3"
+            ),
+            "{}",
+            acc.sql()
+        );
+    }
+
     /// The emitted SQL must contain `LEFT JOIN <r-table> AS r ON ST_Covers(…)`.
     /// `ST_Covers` is used rather than `ST_Contains` because the former has a
     /// native `geography` overload in PostGIS 3.x; `ST_Contains(geography,
@@ -4727,7 +4816,7 @@ mod tests {
     fn spatial_join_emits_left_join_with_st_covers() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -4755,7 +4844,7 @@ mod tests {
     fn spatial_join_groups_by_region_pk_qualified() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -4779,7 +4868,7 @@ mod tests {
     fn spatial_join_select_list_starts_with_region_pk_alias() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -4805,7 +4894,7 @@ mod tests {
     fn spatial_join_clause_order_is_correct() {
         let spec = crate::query::spatial_grouping::SpatialJoinSpec {
             t_geo_col: "location",
-            r_table: "neighborhoods",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<FakeRegion>::new()),
             r_geo_col: "boundary",
             r_pk_col: "id",
             r_storage: crate::storage_identity::TableStorage::unclassified(
@@ -5423,7 +5512,7 @@ mod joined_filter_scope_tests {
 
         let spec = SpatialJoinSpec {
             t_geo_col: "note",
-            r_table: "vaults",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<Vault>::new()),
             r_geo_col: "label",
             r_pk_col: "id",
             r_storage: <Vault as Model>::__djogi_table_storage(),
@@ -5585,7 +5674,7 @@ mod joined_filter_scope_tests {
         // model's encrypted column.
         let spec = SpatialJoinSpec {
             t_geo_col: "label",
-            r_table: "t",
+            regions: crate::query::spatial_grouping::RegionRows::of(QuerySet::<TableT>::new()),
             r_geo_col: "token",
             r_pk_col: "id",
             r_storage: <TableT as Model>::__djogi_table_storage(),
@@ -5719,6 +5808,7 @@ mod checked_rendering_tests {
         };
         let walk = |column| {
             RecursiveQuerySet::<Vault>::from_path(
+                QuerySet::new(),
                 crate::relation::__macro_support::__make_relation_path::<Vault, Vault>(
                     "id",
                     "vaults",
@@ -5850,7 +5940,7 @@ mod checked_rendering_tests {
             &QuerySet::<Vault>::new(),
             &encrypted,
             |a, acc| a.push_columns(acc),
-            None,
+            &[],
         ));
         let plain = FieldRef::<Vault, i64>::new("label").count();
         renders(
@@ -5858,7 +5948,7 @@ mod checked_rendering_tests {
                 &QuerySet::<Vault>::new(),
                 &plain,
                 |a, acc| a.push_columns(acc),
-                None,
+                &[],
             ),
             "COUNT(label)",
         );
@@ -5866,7 +5956,11 @@ mod checked_rendering_tests {
         let pair = QuerySet::<Vault>::new().cross_join_with(QuerySet::<Entry>::new());
         refused(
             crate::query::joined::build_joined_annotated_select_for_fetch(
-                &pair, &encrypted, None, None, None,
+                &pair,
+                &encrypted,
+                &[],
+                None,
+                None,
             ),
         );
     }
@@ -5900,7 +5994,7 @@ mod checked_rendering_tests {
                 &QuerySet::<Vault>::new(),
                 &plain,
                 |a, acc| a.push_columns(acc),
-                Some(condition),
+                std::slice::from_ref(condition),
             )
         };
         refused_qualify_alias(annotated(&qualify("token")), "token");
@@ -5914,7 +6008,7 @@ mod checked_rendering_tests {
                 &QuerySet::<Vault>::new(),
                 &ranked,
                 |a, acc| a.push_columns(acc),
-                Some(&ranked.lte(3)),
+                &[ranked.lte(3)],
             ),
             "RANK() OVER (ORDER BY label DESC) AS ranked FROM vaults AS t) \
              AS __djogi_q WHERE ranked <= $1",
@@ -5925,7 +6019,7 @@ mod checked_rendering_tests {
             crate::query::joined::build_joined_annotated_select_for_fetch(
                 &pair,
                 &plain,
-                Some(condition),
+                std::slice::from_ref(condition),
                 None,
                 None,
             )
@@ -5937,7 +6031,7 @@ mod checked_rendering_tests {
             crate::query::joined::build_joined_annotated_select_for_fetch(
                 &pair,
                 &pair_ranked,
-                Some(&pair_ranked.lte(3)),
+                &[pair_ranked.lte(3)],
                 None,
                 None,
             ),
@@ -5951,7 +6045,7 @@ mod checked_rendering_tests {
                     &QuerySet::<Vault>::new(),
                     &plain,
                     |a, acc| a.push_columns(acc),
-                    Some(condition),
+                    std::slice::from_ref(condition),
                 )
             };
             refused_qualify_alias(exported(&qualify("token")), "token");
@@ -5960,7 +6054,7 @@ mod checked_rendering_tests {
                     &QuerySet::<Vault>::new(),
                     &ranked,
                     |a, acc| a.push_columns(acc),
-                    Some(&ranked.lte(3)),
+                    &[ranked.lte(3)],
                 ),
                 "RANK() OVER (ORDER BY label DESC) AS ranked FROM vaults AS t) \
                  AS __djogi_q WHERE ranked <= $1",
@@ -6179,7 +6273,7 @@ mod checked_rendering_tests {
                         &qs,
                         &count,
                         |a, acc| a.push_columns(acc),
-                        None,
+                        &[],
                     )),
                 ),
             ];
@@ -6190,7 +6284,7 @@ mod checked_rendering_tests {
                     &qs,
                     &count,
                     |a, acc| a.push_columns(acc),
-                    None,
+                    &[],
                 )),
             ));
             failures.extend(
@@ -6229,7 +6323,7 @@ mod checked_rendering_tests {
         renders(build_count(&keyed), "DISTINCT ON (label)");
         renders(build_select_joined(&sorted), " ORDER BY vaults.label ASC");
         renders(
-            build_annotated_select_for_fetch(&sorted, &count, |a, acc| a.push_columns(acc), None),
+            build_annotated_select_for_fetch(&sorted, &count, |a, acc| a.push_columns(acc), &[]),
             " ORDER BY label ASC",
         );
     }
@@ -6264,6 +6358,7 @@ mod checked_rendering_tests {
         };
         fn walk() -> RecursiveQuerySet<Vault> {
             RecursiveQuerySet::<Vault>::from_path(
+                QuerySet::new(),
                 crate::relation::__macro_support::__make_relation_path::<Vault, Vault>(
                     "id",
                     "vaults",
@@ -6499,6 +6594,7 @@ mod checked_rendering_tests {
             _a: std::marker::PhantomData,
         };
         let walk = crate::query::recursive::RecursiveQuerySet::<M>::from_path(
+            QuerySet::new(),
             crate::relation::__macro_support::__make_relation_path::<M, M>(
                 "id",
                 M::table_name(),
@@ -6571,7 +6667,7 @@ mod checked_rendering_tests {
                     &sorted(),
                     &count,
                     |a, acc| a.push_columns(acc),
-                    None,
+                    &[],
                 )),
             ),
             (
@@ -6743,7 +6839,7 @@ mod checked_rendering_tests {
                 .order_by(move |_| vec![FieldRef::<Vault, String>::new(column).asc()])
         };
         let annotated = |qs: &QuerySet<Vault>| {
-            build_annotated_select_for_fetch(qs, &ranked, |a, acc| a.push_columns(acc), None)
+            build_annotated_select_for_fetch(qs, &ranked, |a, acc| a.push_columns(acc), &[])
         };
         renders(annotated(&by("ranked")), " ORDER BY ranked ASC");
         renders(annotated(&by("RANKED")), " ORDER BY RANKED ASC");
@@ -6765,7 +6861,7 @@ mod checked_rendering_tests {
                     &QuerySet::<Vault>::new(),
                     &windowed,
                     |a, acc| a.push_columns(acc),
-                    None,
+                    &[],
                 )
                 .map(|_| ())
             ),
@@ -6777,7 +6873,7 @@ mod checked_rendering_tests {
                 &by("ranked"),
                 &ranked,
                 |a, acc| a.push_columns(acc),
-                None,
+                &[],
             ),
             " ORDER BY ranked ASC",
         );
@@ -6788,7 +6884,7 @@ mod checked_rendering_tests {
             .order_by(FieldRef::<VaultLabels, i64>::new("label").desc())
             .alias("token");
         let on_proxy = |qs: &QuerySet<VaultLabels>| {
-            build_annotated_select_for_fetch(qs, &token_rank, |a, acc| a.push_columns(acc), None)
+            build_annotated_select_for_fetch(qs, &token_rank, |a, acc| a.push_columns(acc), &[])
         };
         renders(
             on_proxy(
@@ -6938,7 +7034,7 @@ mod checked_rendering_tests {
                 rendered.set(true);
                 a.push_columns(acc);
             },
-            Some(&colliding),
+            std::slice::from_ref(&colliding),
         );
         assert!(refused_label(ordinary), "ordinary annotations");
         assert!(
@@ -6954,7 +7050,7 @@ mod checked_rendering_tests {
                     rendered.set(true);
                     a.push_columns(acc);
                 },
-                Some(&colliding),
+                std::slice::from_ref(&colliding),
             );
             assert!(refused_label(spatial), "spatial annotations");
             assert!(!rendered.get(), "the spatial projection rendered first");
@@ -6966,7 +7062,7 @@ mod checked_rendering_tests {
         match crate::query::joined::build_joined_annotated_select_for_fetch(
             &pair,
             &RenderProbe(&probed),
-            Some(&pair_colliding),
+            &[pair_colliding],
             None,
             None,
         ) {
@@ -6999,7 +7095,7 @@ mod checked_rendering_tests {
         match crate::query::joined::build_joined_annotated_select_for_fetch(
             &long_pair,
             &RenderProbe(&probed),
-            Some(&truncated),
+            &[truncated],
             None,
             None,
         ) {
