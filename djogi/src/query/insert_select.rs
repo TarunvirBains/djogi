@@ -1947,6 +1947,9 @@ pub struct InsertSelectStmt<S: Model, T: Model> {
     pub(crate) columns: Vec<InsertSelectColumn<S, T>>,
     /// Optional ON CONFLICT clause appended after the SELECT tail.
     pub(crate) on_conflict: Option<OnConflictClause<S, T>>,
+    /// Whether an `on_conflict_*` method was called more than once; the
+    /// terminals refuse that.
+    pub(crate) on_conflict_repeated: bool,
     /// Covariant `T` tag — matches [`QuerySet<T>`]'s variance so the
     /// statement composes with the same `Send + Sync` story.
     pub(crate) _target: PhantomData<fn() -> T>,
@@ -1958,6 +1961,7 @@ impl<S: Model, T: Model> Clone for InsertSelectStmt<S, T> {
             source: self.source.clone(),
             columns: self.columns.clone(),
             on_conflict: self.on_conflict.clone(),
+            on_conflict_repeated: self.on_conflict_repeated,
             _target: PhantomData,
         }
     }
@@ -2182,6 +2186,14 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
             )));
         }
 
+        if self.on_conflict_repeated {
+            return Err(DjogiError::Validation(format!(
+                "insert_into::<{}>: an on_conflict_* method was called more than \
+                 once; the statement has one ON CONFLICT clause, so keep the \
+                 one call that describes it",
+                T::table_name(),
+            )));
+        }
         if let Some(clause) = &self.on_conflict {
             if let Some(target) = &clause.target {
                 match target {
@@ -2302,6 +2314,12 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
         Ok(())
     }
 
+    /// Record `clause`, and whether it is a second one.
+    fn set_on_conflict(&mut self, clause: OnConflictClause<S, T>) {
+        self.on_conflict_repeated |= self.on_conflict.is_some();
+        self.on_conflict = Some(clause);
+    }
+
     /// Attach an `ON CONFLICT (...) DO NOTHING` clause: when an incoming
     /// row conflicts on `target`, skip it and leave the existing row
     /// untouched.
@@ -2311,6 +2329,10 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// `target` accepts a [`ConflictTarget`] or
     /// [`ConflictTarget::none`] (bare `ON CONFLICT`, any unique conflict
     /// matches).
+    /// # One clause per statement
+    /// A statement has one `ON CONFLICT` clause. Calling a second
+    /// `on_conflict_*` method makes the terminals return
+    /// [`DjogiError::Validation`].
     /// # Example
     /// ```ignore
     /// CompletedOrder::objects()
@@ -2326,7 +2348,7 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// ```
     #[must_use = "InsertSelectStmt is inert — call .execute(ctx) to run the INSERT ... SELECT"]
     pub fn on_conflict_do_nothing(mut self, target: impl Into<Option<ConflictTarget<T>>>) -> Self {
-        self.on_conflict = Some(OnConflictClause {
+        self.set_on_conflict(OnConflictClause {
             target: target.into(),
             action: ConflictAction::DoNothing,
         });
@@ -2354,6 +2376,10 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// This is deliberate: the SET list is exactly what you specify, with
     /// no hidden columns — consistent with djogi's explicit-over-magic
     /// design.
+    /// # One clause per statement
+    /// A statement has one `ON CONFLICT` clause. Calling a second
+    /// `on_conflict_*` method makes the terminals return
+    /// [`DjogiError::Validation`].
     /// # Example
     /// ```ignore
     /// PageViewBatch::objects()
@@ -2378,7 +2404,7 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
         F: FnOnce(T::Fields) -> U,
         U: IntoConflictUpdates<S, T>,
     {
-        self.on_conflict = Some(OnConflictClause {
+        self.set_on_conflict(OnConflictClause {
             target: Some(target),
             action: ConflictAction::DoUpdate {
                 assignments: updates(T::Fields::default()).into_conflict_updates(),
@@ -2405,6 +2431,10 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
     /// [`FieldRef::conflict_is_not_null`](crate::query::FieldRef::conflict_is_not_null),
     /// and the matching `EXCLUDED` helpers when the guard should depend on
     /// whether a nullable value is present.
+    /// # One clause per statement
+    /// A statement has one `ON CONFLICT` clause. Calling a second
+    /// `on_conflict_*` method makes the terminals return
+    /// [`DjogiError::Validation`].
     /// # Example
     /// ```ignore
     /// .on_conflict_do_update_where(
@@ -2430,7 +2460,7 @@ impl<S: Model, T: Model> InsertSelectStmt<S, T> {
         P: FnOnce(T::Fields) -> C,
         C: IntoConflictCondition<T>,
     {
-        self.on_conflict = Some(OnConflictClause {
+        self.set_on_conflict(OnConflictClause {
             target: Some(target),
             action: ConflictAction::DoUpdate {
                 assignments: updates(T::Fields::default()).into_conflict_updates(),
@@ -2686,6 +2716,7 @@ impl<S: Model> QuerySet<S> {
             source: self,
             columns,
             on_conflict: None,
+            on_conflict_repeated: false,
             _target: PhantomData,
         }
     }
@@ -3387,6 +3418,58 @@ mod tests {
             matches!(err, DjogiError::Validation(ref m) if m.contains("cannot reference EXCLUDED")),
             "expected EXCLUDED rejection, got: {err:?}"
         );
+    }
+
+    /// A statement has one `ON CONFLICT` clause: whichever method adds a
+    /// second one, the statement is refused rather than keeping the last.
+    #[test]
+    fn a_second_on_conflict_clause_is_refused() {
+        let nothing = |stmt: InsertSelectStmt<Source, Target>| {
+            stmt.on_conflict_do_nothing(ConflictTarget::none())
+        };
+        let update = |stmt: InsertSelectStmt<Source, Target>| {
+            stmt.on_conflict_do_update(ConflictTarget::columns([TargetFields.published()]), |_| {
+                vec![TargetFields.view_count().conflict_set_value(1)]
+            })
+        };
+        let guarded = |stmt: InsertSelectStmt<Source, Target>| {
+            stmt.on_conflict_do_update_where(
+                ConflictTarget::columns([TargetFields.published()]),
+                |_| vec![TargetFields.view_count().conflict_set_value(1)],
+                |_| {
+                    TargetFields
+                        .view_count()
+                        .excluded()
+                        .conflict_gt(TargetFields.view_count())
+                },
+            )
+        };
+        let base = QuerySet::<Source>::new().insert_into::<Target, _, _>(|_t, _s| {
+            let source: FieldRef<Source, i32> = FieldRef::new("score");
+            vec![
+                TargetFields
+                    .view_count()
+                    .copy_from(source.as_insert_source()),
+            ]
+        });
+        for (name, once) in [
+            ("on_conflict_do_nothing", nothing(base.clone())),
+            ("on_conflict_do_update", update(base.clone())),
+            ("on_conflict_do_update_where", guarded(base.clone())),
+        ] {
+            assert!(once.validate_execute().is_ok(), "one {name}");
+            for twice in [
+                nothing(once.clone()),
+                update(once.clone()),
+                guarded(once.clone()),
+            ] {
+                let err = twice.validate_execute().unwrap_err();
+                assert!(
+                    matches!(err, DjogiError::Validation(ref m) if m.contains("more than once")),
+                    "a second clause after {name} must be refused, got: {err:?}"
+                );
+            }
+        }
     }
 
     #[test]

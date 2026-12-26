@@ -1182,7 +1182,8 @@ impl<T: Model> QuerySet<T> {
     /// `select_for_update` to pick the contention behaviour. Calling
     /// either without first calling `select_for_update` promotes the
     /// lock to `FOR UPDATE NOWAIT` / `FOR UPDATE SKIP LOCKED`
-    /// respectively — they imply the base lock.
+    /// respectively — they imply the base lock. A queryset has one row
+    /// lock, so this replaces any lock set before.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn select_for_update(mut self) -> Self {
         self.lock = crate::query::lock::LockMode::ForUpdate;
@@ -1248,7 +1249,8 @@ impl<T: Model> QuerySet<T> {
     /// silently swaps the base lock back to FOR UPDATE, which is a
     /// footgun.
     /// Use the FOR SHARE-named modifiers when the base lock is
-    /// FOR SHARE.
+    /// FOR SHARE. A queryset has one row lock, so this replaces any lock
+    /// set before.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn select_for_share(mut self) -> Self {
         self.lock = crate::query::lock::LockMode::ForShare;

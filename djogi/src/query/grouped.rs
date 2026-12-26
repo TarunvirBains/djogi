@@ -521,13 +521,17 @@ impl<T: Model, K: IntoGroupKeyTuple + Clone, A: crate::query::annotate::IntoAggr
 impl<T: Model, K: IntoGroupKeyTuple, A: crate::query::annotate::IntoAggregateTuple>
     GroupedAnnotatedQuerySet<T, K, A>
 {
-    /// Set the `LIMIT` for the grouped query.
+    /// Return at most `n` groups. A second call replaces the first.
+    /// A `limit` set before `group_by` is separate: it picks the rows that
+    /// are grouped.
     pub fn limit(mut self, n: u64) -> Self {
         self.limit = Some(n);
         self
     }
 
-    /// Set the `OFFSET` for the grouped query.
+    /// Skip the first `n` groups. A second call replaces the first. An
+    /// `offset` set before `group_by` is separate, as for
+    /// [`limit`](Self::limit).
     pub fn offset(mut self, n: u64) -> Self {
         self.offset = Some(n);
         self

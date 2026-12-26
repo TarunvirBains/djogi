@@ -392,6 +392,9 @@ pub struct JoinedQuerySet<L: Model, R: Model> {
     /// Optional closure-pair join — set by
     /// [`left_join_closure_pair`](JoinedQuerySet::left_join_closure_pair).
     pub(crate) closure_pair: Option<ClosurePairJoin>,
+    /// Whether [`left_join_closure_pair`](JoinedQuerySet::left_join_closure_pair)
+    /// was called more than once; every terminal refuses that.
+    pub(crate) closure_pair_repeated: bool,
     /// Classifies the joined closure model's key columns against columns
     /// encrypted at rest; set with [`Self::closure_pair`] and run by every
     /// terminal's operand check.
@@ -427,6 +430,7 @@ impl<L: Model, R: Model> Clone for JoinedQuerySet<L, R> {
             limit: self.limit,
             offset: self.offset,
             closure_pair: self.closure_pair.clone(),
+            closure_pair_repeated: self.closure_pair_repeated,
             closure_columns_check: self.closure_columns_check,
             _marker: PhantomData,
         }
@@ -445,6 +449,20 @@ pub(crate) enum PairShape {
 }
 
 impl<L: Model, R: Model> JoinedQuerySet<L, R> {
+    /// Refuse a second [`JoinedQuerySet::left_join_closure_pair`]: the
+    /// statement has one closure join, and the aliases `la` and `ra` name it.
+    fn check_one_closure_pair(&self) -> Result<(), DjogiError> {
+        if self.closure_pair_repeated {
+            return Err(DjogiError::Validation(
+                "left_join_closure_pair was called more than once on one pair query, which \
+                 joins a single closure table; call it once and run a separate query for the \
+                 other closure"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The relations a pair statement of `shape` makes visible:
     /// `<left> AS l CROSS JOIN <right> AS r`, then, for the row shape, the
     /// closure-pair joins `la` and `ra`. Each side is visible only under
@@ -663,6 +681,8 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
 impl<L: Model> JoinedQuerySet<L, L> {
     /// Attach a closure-pair LEFT JOIN to this self-join for
     /// Wright-style shared-ancestor aggregation.
+    /// Call it at most once: a pair query joins one closure table, and its
+    /// terminals return [`DjogiError::Validation`] after a second call.
     /// The bound [`ClosureModel`] `C` names the closure table and
     /// column shape; the emitter splices:
     /// ```sql
@@ -706,6 +726,7 @@ impl<L: Model> JoinedQuerySet<L, L> {
         C: ClosureModel<Source = L>,
     {
         let own = <C as Model>::__djogi_table_storage();
+        self.closure_pair_repeated |= self.closure_pair.is_some();
         self.closure_pair = Some(ClosurePairJoin {
             table: C::table(),
             source_column: C::source_column(),
@@ -744,6 +765,7 @@ where
     {
         async move {
             self.check_operands(PairShape::Rows)?;
+            self.check_one_closure_pair()?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(Vec::new());
             }
@@ -803,6 +825,7 @@ impl<L: Model, R: Model> JoinedQuerySet<L, R> {
     {
         async move {
             self.check_operands(PairShape::Count)?;
+            self.check_one_closure_pair()?;
             if self.left.is_empty() || self.right.is_empty() {
                 return Ok(0);
             }
@@ -869,6 +892,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_pair_repeated: false,
             closure_columns_check: None,
             _marker: PhantomData,
         }
@@ -917,6 +941,7 @@ impl<L: Model> QuerySet<L> {
             limit: None,
             offset: None,
             closure_pair: None,
+            closure_pair_repeated: false,
             closure_columns_check: None,
             _marker: PhantomData,
         }
@@ -1052,6 +1077,7 @@ where
     {
         async move {
             self.inner.check_operands(PairShape::Rows)?;
+            self.inner.check_one_closure_pair()?;
             self.aggregates
                 .__check_operands(&self.inner.pair_scope(PairShape::Rows))?;
             // The qualify wrap's rows expose each side's columns as
@@ -2894,6 +2920,21 @@ mod tests {
             "got: {}",
             acc.sql()
         );
+    }
+
+    /// The statement joins one closure table, so a second call is refused
+    /// rather than replacing the first.
+    #[test]
+    fn a_second_closure_pair_is_refused() {
+        let once = QuerySet::<Mini>::new()
+            .self_pairs()
+            .left_join_closure_pair::<MiniClosure>();
+        assert!(once.check_one_closure_pair().is_ok());
+        let twice = once.left_join_closure_pair::<MiniClosure>();
+        assert!(matches!(
+            twice.clone().check_one_closure_pair(),
+            Err(DjogiError::Validation(message)) if message.contains("left_join_closure_pair")
+        ));
     }
 
     #[test]

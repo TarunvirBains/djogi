@@ -127,6 +127,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: a second `qualify(...)` adds a condition.** It replaced the
   first one, so rows the first condition excluded came back. This applies to
   annotated querysets, annotated pairs, `as_mvt` and `as_geobuf` (#629).
+- **Breaking: a second `on_conflict_*` call on one statement and a second
+  `left_join_closure_pair` call are refused** with `DjogiError::Validation`.
+  The last call silently replaced the earlier one (#629).
 - When a `before_*` hook fails, the caller always gets the hook's own error. A
   hook on a tenant-keyed model that aborted the transaction was reported as
   `25P02`, the error of putting the previous tenant back.

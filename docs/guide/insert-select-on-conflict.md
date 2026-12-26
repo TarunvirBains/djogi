@@ -13,6 +13,10 @@ another table. Adding `ON CONFLICT` turns that copy into a bulk upsert.
 | Delete or flag rows missing from the source | `merge_into` |
 | Multiple conditional branches | `merge_into` |
 
+A statement has one `ON CONFLICT` clause, so call one of the
+`on_conflict_*` methods once. After a second call the terminals return
+`DjogiError::Validation` before any SQL.
+
 ## DO NOTHING
 
 The conflict target names columns through `Model::fields()`, which comes from

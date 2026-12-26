@@ -998,6 +998,9 @@ a `created_at` window.
 - `.on_conflict_do_update_where(target, |t| ..., |t| ...)` adds a conflict-time
   `WHERE` guard.
 
+A statement has one `ON CONFLICT` clause. Calling a second `on_conflict_*`
+method makes the terminals return `DjogiError::Validation`.
+
 Use `ConflictTarget::columns(...)`, `ConflictTarget::columns_of(...)`, or
 `ConflictTarget::constraint(...)` to choose the arbiter. Inside `DO UPDATE`,
 `field.excluded()` references `EXCLUDED.field`, while plain target-side field
@@ -1205,6 +1208,8 @@ Surface notes:
   model (typically the output of `Model::materialize_closure::<C>`). The
   per-pair `GROUP BY l.id, r.id` is auto-emitted because the closure-pair
   annotations report `requires_closure_pair_join()` at validation time.
+  A pair query joins one closure table: a second call makes the terminal
+  return `DjogiError::Validation`.
 - **`PairClosureKinshipSum<C>`** is the typed annotation slot for the
   Wright F sum. Other pair-shaped aggregates live in `djogi::query` next
   to it; adopters can add their own by implementing the
