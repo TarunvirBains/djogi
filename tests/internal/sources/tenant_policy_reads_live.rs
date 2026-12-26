@@ -413,3 +413,81 @@ async fn delete_returning_writes_as_the_callers_tenant(mut ctx: DjogiContext) {
     tx.commit().await.expect("commit");
     assert_eq!(stored(&mut ctx).await, [(2000, 1)]);
 }
+
+#[model(table = "policy_reads_club", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct PolicyClub {
+    pub name: String,
+}
+
+#[model(table = "policy_reads_member", pk = HeerId)]
+#[derive(Debug, Clone)]
+pub struct PolicyMember {
+    pub name: String,
+}
+
+#[model(table = "policy_reads_membership", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct PolicyMembership {
+    pub club_id: ForeignKey<PolicyClub>,
+    pub member_id: ForeignKey<PolicyMember>,
+}
+
+djogi::many_to_many!(
+    PolicyClub,
+    PolicyMember,
+    through = PolicyMembership,
+    this_fk = club_id,
+    that_fk = member_id,
+    relation = "members",
+);
+
+#[djogi::djogi_test(sync_models = [PolicyClub, PolicyMember, PolicyMembership])]
+async fn many_to_many_skips_targets_a_row_policy_hides(mut ctx: DjogiContext) {
+    let club = PolicyClub::create(
+        &mut ctx,
+        PolicyClub {
+            name: "club".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create club");
+    for name in ["shown", "withheld"] {
+        let member = PolicyMember {
+            name: name.into(),
+            ..Default::default()
+        };
+        let member = PolicyMember::create(&mut ctx, member)
+            .await
+            .expect("create member");
+        let membership = PolicyMembership {
+            id: <HeerId as PrimaryKey>::sentinel(),
+            created_at: djogi::DateTime::UNIX_EPOCH,
+            updated_at: djogi::DateTime::UNIX_EPOCH,
+            club_id: ForeignKey::new(club.id),
+            member_id: ForeignKey::new(member.id),
+        };
+        PolicyMembership::create(&mut ctx, membership)
+            .await
+            .expect("create membership");
+    }
+    ensure_restricted_role(&mut ctx).await;
+    for sql in [
+        "ALTER TABLE policy_reads_member ENABLE ROW LEVEL SECURITY",
+        "CREATE POLICY policy_reads_member_shown ON policy_reads_member \
+         USING (name <> 'withheld')",
+        "GRANT SELECT ON policy_reads_club, policy_reads_member, policy_reads_membership \
+         TO djogi_rls_test_user",
+    ] {
+        ctx.raw_execute(sql, &[]).await.expect("policy");
+    }
+    let mut tx = ctx.begin().await.expect("begin");
+    tx.raw_execute("SET LOCAL ROLE djogi_rls_test_user", &[])
+        .await
+        .expect("set role");
+    let members = club.members(&mut tx).await.expect("members");
+    let names: Vec<_> = members.iter().map(|member| member.name.as_str()).collect();
+    assert_eq!(names, ["shown"]);
+    tx.rollback().await.expect("rollback");
+}

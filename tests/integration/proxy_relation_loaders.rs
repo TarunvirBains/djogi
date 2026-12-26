@@ -151,3 +151,65 @@ async fn many_to_many_applies_the_proxys_default_filter(mut ctx: DjogiContext) {
     let names: Vec<_> = members.iter().map(|owner| owner.name.as_str()).collect();
     assert_eq!(names, ["kept"]);
 }
+
+#[model(table = "loader_partner", pk = HeerId, soft_deletable)]
+#[derive(Debug, Clone)]
+pub struct Partner {
+    pub name: String,
+    pub deleted_at: Option<djogi::DateTime>,
+}
+
+#[model(table = "loader_partnership", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct Partnership {
+    pub club_id: ForeignKey<Club>,
+    pub partner_id: ForeignKey<Partner>,
+}
+
+djogi::many_to_many!(
+    Club,
+    Partner,
+    through = Partnership,
+    this_fk = club_id,
+    that_fk = partner_id,
+    relation = "partners",
+);
+
+async fn seed_club(ctx: &mut DjogiContext) -> Club {
+    let club = Club {
+        name: "club".into(),
+        ..Default::default()
+    };
+    Club::create(ctx, club).await.expect("create club")
+}
+
+#[djogi::djogi_test(sync_models = [Club, Partner, Partnership])]
+async fn many_to_many_skips_soft_deleted_targets(mut ctx: DjogiContext) {
+    let club = seed_club(&mut ctx).await;
+    for (name, deleted_at) in [
+        ("present", None),
+        ("deleted", Some(djogi::DateTime::UNIX_EPOCH)),
+    ] {
+        let partner = Partner {
+            name: name.into(),
+            deleted_at,
+            ..Default::default()
+        };
+        let partner = Partner::create(&mut ctx, partner)
+            .await
+            .expect("create partner");
+        let partnership = Partnership {
+            id: <HeerId as PrimaryKey>::sentinel(),
+            created_at: djogi::DateTime::UNIX_EPOCH,
+            updated_at: djogi::DateTime::UNIX_EPOCH,
+            club_id: ForeignKey::new(club.id),
+            partner_id: ForeignKey::new(partner.id),
+        };
+        Partnership::create(&mut ctx, partnership)
+            .await
+            .expect("create partnership");
+    }
+    let partners = club.partners(&mut ctx).await.expect("partners");
+    let names: Vec<_> = partners.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["present"]);
+}
