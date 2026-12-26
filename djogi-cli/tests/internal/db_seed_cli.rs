@@ -94,3 +94,51 @@ async fn log_database_seeds_run_in_the_configured_log_database(mut ctx: DjogiCon
     assert_eq!(rows.len(), 1);
     remove_workspace_dir_all(&workspace, &workspace).expect("remove workspace");
 }
+
+/// A URL that names a second server or database is refused as such, with and
+/// without `--allow-non-localhost`, and nothing is connected to.
+fn assert_ambiguous_url_refused(workspace: &Path, app_url: &str, database: &str) {
+    for extra in [&[][..], &["--allow-non-localhost"][..]] {
+        let mut arguments = vec!["--database", database];
+        arguments.extend_from_slice(extra);
+        let output = seed(workspace, app_url, &arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+        assert!(
+            stderr.contains("the database URL must name one server and one database"),
+            "{arguments:?}: {stderr}"
+        );
+    }
+}
+
+/// Hosts under `.invalid` never resolve, so a run that did connect fails fast.
+const AMBIGUOUS_URLS: [&str; 2] = [
+    "postgres://one.invalid/app?dbname=other",
+    "postgres://one.invalid,two.invalid/app",
+];
+
+#[test]
+fn an_ambiguous_application_url_is_refused_before_the_localhost_gate() {
+    let workspace = temp_workspace("db-seed-ambiguous-main");
+    for url in AMBIGUOUS_URLS {
+        write_minimal_djogi_toml(&workspace, url);
+        assert_ambiguous_url_refused(&workspace, url, "main");
+    }
+    remove_workspace_dir_all(&workspace, &workspace).expect("remove workspace");
+}
+
+#[test]
+fn an_ambiguous_log_url_is_refused_before_the_localhost_gate() {
+    let workspace = temp_workspace("db-seed-ambiguous-crud-log");
+    let app_url = "postgres://localhost/app";
+    for url in AMBIGUOUS_URLS {
+        write_workspace_file(
+            &workspace,
+            workspace.join("Djogi.toml"),
+            format!("[database]\nurl = \"{app_url}\"\ncrud_log_url = \"{url}\"\n").as_bytes(),
+        )
+        .expect("Djogi.toml");
+        assert_ambiguous_url_refused(&workspace, app_url, "crud_log");
+    }
+    remove_workspace_dir_all(&workspace, &workspace).expect("remove workspace");
+}

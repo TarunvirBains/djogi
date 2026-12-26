@@ -192,9 +192,8 @@ impl std::fmt::Display for SeedError {
             ),
             SeedError::MalformedApplicationUrl { .. } => write!(
                 f,
-                "djogi db seed: the database URL must name one server and at \
-                 most one database, and must name a database when --database \
-                 is not main",
+                "djogi db seed: the database URL must name one server and one \
+                 database",
             ),
             SeedError::RunAlreadyInProgress { database } => write!(
                 f,

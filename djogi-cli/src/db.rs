@@ -419,9 +419,9 @@ pub fn seed_cmd(
 /// database the seeds run in, by the same rule as migrations
 /// ([`crate::migrations::resolve_bucket_url`]): `main` is the configured URL
 /// unchanged, a log database uses its own configured URL, and any other name
-/// replaces the database in the configured URL. If the configured URL names no
-/// database, PostgreSQL uses the one named after the user, for migrations and
-/// seeds alike.
+/// replaces the database in the configured URL. The URL must name a database,
+/// and one that names a second server or database is refused before the
+/// localhost gate reads its host.
 async fn run_seed(
     workspace: &Path,
     config: &DjogiConfig,
@@ -430,7 +430,9 @@ async fn run_seed(
 ) -> i32 {
     // The same routing as migrations. The localhost gate below and inside
     // `run_seeds` judges the URL the SQL runs against.
-    let routed_url = match crate::migrations::resolve_bucket_url(&config.database, database) {
+    let routed_url = match crate::migrations::resolve_bucket_url(&config.database, database)
+        .filter(|url| djogi::migrate::is_unambiguous_database_url(url))
+    {
         Some(u) => u,
         None => {
             let err = SeedError::MalformedApplicationUrl {

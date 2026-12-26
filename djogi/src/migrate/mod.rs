@@ -153,7 +153,8 @@ pub use reset::{
     FallbackReplayPlan, FallbackReplayPlanError, ReplayedMigration, ResetError, ResetRefusal,
     ResetReport, ResetRequest, ResetSqlSide, canonical_fallback_replay_plan,
     compute_committed_down_sql_checksum, compute_committed_sql_checksum,
-    find_non_transactional_statement_shape, replace_db_in_url, reset_app_database,
+    find_non_transactional_statement_shape, is_unambiguous_database_url, replace_db_in_url,
+    reset_app_database,
 };
 pub use runner::{
     DriftBaseline, LossyRollbackPolicy, RollbackChecksumSide, RollbackError, RollbackReport,
