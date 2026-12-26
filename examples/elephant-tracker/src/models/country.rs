@@ -11,7 +11,7 @@
 //!   `VARCHAR(3)`.
 //!
 //! Five rows total (Kenya, Tanzania, Uganda, Botswana, Zimbabwe). Seeded
-//! by hand-written SQL in `seeds/countries.sql` because the data is tiny,
+//! by hand-written SQL in `seeds/main/countries.sql` because the data is tiny,
 //! static, and human-curated.
 
 use djogi::prelude::*;

@@ -1,9 +1,9 @@
-//! Programmatic + SQL seed.
+//! Sample data, created through the typed models.
 //!
-//! Layered: `seeds/countries.sql` (idempotent, hand-written) loads the
-//! five reference rows; `seed_herds_and_elephants_and_sightings` runs
-//! the programmatic batch under one `atomic()` scope so a failure
-//! halfway through does not leave the example in a partial state.
+//! The five country rows come from `seeds/main/countries.sql`, which
+//! `cargo djogi db seed` loads. [`run`] creates the rest under one `atomic()`
+//! scope, so a failure halfway through does not leave the example in a
+//! partial state.
 //!
 //! The numbers below match what the demos expect:
 //! - 4 herds, each spanning 2 countries (one in dry season, one in
@@ -17,7 +17,7 @@
 //! - ~50 sightings per herd, distributed in three loose clusters per
 //!   herd so the `cluster-sightings` demo finds real density hotspots.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use djogi::pg::pool::DjogiPool;
 use djogi::prelude::*;
 use djogi::transaction::atomic;
@@ -26,8 +26,6 @@ use time::OffsetDateTime;
 use crate::models::{
     Country, Elephant, ElephantAncestry, ElephantTags, Herd, HerdRange, Researcher, Sighting,
 };
-
-const COUNTRIES_SQL: &str = include_str!("../seeds/countries.sql");
 
 const ORG_ID: i64 = 1;
 
@@ -186,15 +184,10 @@ const HERDS: &[HerdSeed] = &[
     },
 ];
 
-/// Run the full seed.
+/// Create the sample data. The countries must already be loaded.
 #[djogi::deliberately_bypass_convention_with_raw_sql]
-// JUSTIFICATION (djogi#234): example seed loads hand-written SQL fixture and needs pool access for programmatic seeding.
+// JUSTIFICATION (djogi#234): needs pool access for programmatic seeding.
 pub async fn run(ctx: &mut DjogiContext) -> Result<()> {
-    tracing::info!("loading seeds/countries.sql");
-    ctx.raw_ddl(COUNTRIES_SQL)
-        .await
-        .context("apply seeds/countries.sql")?;
-
     let pool = ctx
         .raw_pool()
         .ok_or_else(|| anyhow::anyhow!("ctx must be pool-backed for seed"))?
@@ -285,7 +278,7 @@ async fn seed_one_herd(
             .find(|c| c.iso_alpha3.as_str() == *iso3)
             .ok_or_else(|| {
                 DjogiError::Db(djogi::DbError::other(format!(
-                    "country {iso3} not seeded by countries.sql"
+                    "country {iso3} not found; run `cargo djogi db seed` first"
                 )))
             })?;
         let _ = HerdRange::create(

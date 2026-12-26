@@ -140,7 +140,8 @@ docker run --rm -d --name elephant-pg \
   postgis/postgis:19-3.7
 
 # 2. Apply schema (destructive drop + recreate; writes a new ledger row each
-#    run — prior row data is lost). Creates .djogi-migrations-lock in cwd
+#    run — prior row data is lost). Run the `cargo djogi` commands from
+#    `examples/elephant-tracker`. Creates .djogi-migrations-lock in cwd
 #    while running; the file is gitignored.
 export DATABASE_URL=postgres://djogi:djogi@localhost:5432/djogi_test
 # The `djogi` commands need a wait timeout and a connection headroom. The
@@ -149,10 +150,12 @@ export DATABASE_URL=postgres://djogi:djogi@localhost:5432/djogi_test
 export DJOGI_DATABASE_WAIT_TIMEOUT_MS=5000
 export DJOGI_DATABASE_CONNECTION_HEADROOM=5
 cargo djogi migrations compose --name init
-cargo djogi migrations apply
+cargo djogi migrations apply --single-node-dev
 
-# 3. Seed countries + 4 herds + 120 elephants + 200 sightings.
+# 3. Seed the five countries, then create 4 herds, 120 elephants and
+#    210 sightings.
 cargo djogi db seed
+cargo run -p elephant-tracker -- demo load-sample-data
 
 # 4. Try the demos — each accepts `--format` and `--out`.
 cargo run -p elephant-tracker -- demo herd-summaries
@@ -255,13 +258,14 @@ elephant-tracker/
 ├── Djogi.toml                  # adopter config
 ├── README.md                   # this file
 ├── seeds/
-│   └── countries.sql           # five countries, hand-written
+│   └── main/
+│       └── countries.sql       # five countries, hand-written
 └── src/
-    ├── main.rs                 # CLI dispatch — demo-only app commands
+    ├── main.rs                 # CLI dispatch — `demo` commands
     ├── bin/
     │   └── elephant-tracker-djogi.rs # adopter-linked `djogi` CLI
     ├── migrate.rs              # descriptor-driven schema apply + Phase 0 bootstrap; drop_all is raw DDL
-    ├── seed.rs                 # countries.sql raw-DDL load + programmatic batch wrapped in atomic()
+    ├── seed.rs                 # sample data, created in one `atomic()` scope
     ├── output.rs               # Format enum + JSON / Mermaid / Markdown writers
     ├── models/
     │   ├── mod.rs              # re-exports + the `many_to_many!` invocation
