@@ -170,7 +170,7 @@ Exit codes: `0` on success, `1` on runtime error (config / network / SQL / git),
 
 ## Library APIs
 
-The `apply` command ships as `djogi migrations apply` (with `--fake` / `--reason` flags for existing-database adoption). The `verify` command ships as `djogi migrations verify`. The `repair` family ships as `djogi migrations repair <checksum-drift|partial-apply|resume-partial|snapshot-rebuild>` (see **Repair Commands** below). The `baseline` command ships as `djogi migrations baseline` (see **Baseline Command** below). The `rollback` command ships as `djogi migrations rollback` (see **Rollback Command** below). The library entry points remain available for programmatic callers:
+The `apply` command is available as `djogi migrations apply` (with `--fake` / `--reason` flags for existing-database adoption). The `verify` command is available as `djogi migrations verify`. The `repair` family is available as `djogi migrations repair <checksum-drift|partial-apply|resume-partial|snapshot-rebuild>` (see **Repair Commands** below). The `baseline` command is available as `djogi migrations baseline` (see **Baseline Command** below). The `rollback` command is available as `djogi migrations rollback` (see **Rollback Command** below). The library entry points remain available for programmatic callers:
 
 ```rust
 use djogi::migrate::{

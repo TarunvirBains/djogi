@@ -188,7 +188,7 @@ For `djogi migrations apply`, drift refusals follow the same matrix:
 
 ## 16. Web Framework Integration
 
-Djogi is framework-agnostic at the core. HTTP routing, middleware, and extraction belong to whichever Rust web framework the adopter chooses. Djogi ships no per-framework Cargo features today; first-party adapters (Axum first) are planned but not available yet.
+Djogi is framework-agnostic at the core. HTTP routing, middleware, and extraction belong to whichever Rust web framework the adopter chooses. Djogi has no per-framework Cargo features today; first-party adapters (Axum first) are planned but not available yet.
 
 Node identity does not depend on the web framework either. `HEER_NODE_ID` and `HEER_RANJ_NODE_ID` are selected via environment and must be provisioned in `heer_nodes` before service startup. The pool does not read them: wire the selected values into the pool's `post_connect` hook (see the [pool guide](../guide/pool.md)).
 

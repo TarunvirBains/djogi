@@ -7,7 +7,7 @@ macro justification gate landing 2026-05-15
 **Issue:** https://github.com/TarunvirBains/djogi/issues/195
 **Sassi contract:** `/home/tarunvir/projects/sassi/docs/specs/2026-05-14-jsahibon-portable-json-design-v3.md`
 
-## Shipped in this slice
+## Included in this slice
 
 - `MirJzSON` and `MirJzSONError` (`djogi::jsonb::mirjzson`) — wrapper type
   over `sassi::JSahibON` with `#[repr(transparent)]` layout, no `Default`,

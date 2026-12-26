@@ -4,14 +4,14 @@
 
 ### 13.0 Role of the Shell
 
-> **Current status:** Phase 9 target; `djogi shell` is deferred in v0.1.0 shipped CLI.
+> **Current status:** Phase 9 target; `djogi shell` is deferred in v0.1.0 current CLI.
 
 The Rhai shell is the **primary surface through which application developers iterate on queries**. It is not an admin REPL or an occasional inspection tool — it is the iteration loop where query patterns are discovered, refined, timed, and rewritten before they are committed back to `.rs` files as `QuerySet` chains. Adopters writing non-trivial query code will spend more time in the shell than in their editor for the duration of that work.
 
 This positioning has consequences:
 
 - **Startup latency is a product feature**, not just a developer convenience. A shell that takes seconds to launch fragments the iteration loop; a shell that launches in well under a second supports the rapid try-revise-retry rhythm queries require. Phase 9 treats startup speed as a hard constraint with measurable budgets, not a "nice to have."
-- **Shell ergonomics are first-class.** Persistent history, syntax highlighting, autocomplete on registered model methods, transparent SQL inspection (`EXPLAIN`, last-query echo), and per-call timing all belong in the shell target surface, and the current shipped surface is still closed to this capability.
+- **Shell ergonomics are first-class.** Persistent history, syntax highlighting, autocomplete on registered model methods, transparent SQL inspection (`EXPLAIN`, last-query echo), and per-call timing all belong in the shell target surface, and the current current surface is still closed to this capability.
 - **The shell is where other harnesses defer "workshop" affordances.** `lihaaf`'s v0.1 spec (see `lihaaf-v0.1.md`, TBD) explicitly defers interactive workshop mode to Phase 9 on the basis that the Rhai shell is already that workshop for query authors. Building a second interactive surface elsewhere would fragment the iteration story without serving a use case the shell does not already cover.
 
 The closest external analog is Django's `manage.py shell`, but the comparison undersells what Phase 9 targets: Django's shell loads the ORM and stops. Djogi's shell additionally owns the `djqry` authoring loop (§13.9), splits parse from eval for instant syntax-error feedback (§13.10), and is the binary that the dynamic library architecture (§13.11) is sized for.
@@ -288,7 +288,7 @@ The honest framing: dylib serves the iteration loop (faster shell rebuilds, smal
 
 Phase 9 evaluates `rhai-dylib` (https://crates.io/crates/rhai-dylib) as the plugin-loading mechanism. `rhai-dylib` lets Rhai scripts be precompiled to dynamic libraries and dlopen-ed at runtime — Phase 9 considers it for:
 
-- Shipping precompiled Rhai modules (helper libraries, common query patterns, user-defined macros) as `.so` files alongside the shell binary, avoiding per-startup parse costs for large Rhai script libraries
+- Distributing precompiled Rhai modules (helper libraries, common query patterns, user-defined macros) as `.so` files alongside the shell binary, avoiding per-startup parse costs for large Rhai script libraries
 - Letting the user's project ship "Rhai sidecar" modules that get loaded into the shell session — adopters package query helpers as compiled artifacts that other engineers on the team load with one command
 
 **Audit gate.** Before locking djogi's `[lib]` configuration to satisfy `rhai-dylib`'s requirements, Phase 9 includes a 30-minute audit item with explicit pass/fail thresholds:

@@ -11,7 +11,7 @@ visages — for example, `Profile.metadata` storing the full
 `ProfileMetaPublic` subset.
 
 > **Status:** Design locked for Phase 8.5 (djogi#226). Implementation
-> reuses the visage-derived-field machinery shipped under djogi#231 —
+> reuses the visage-derived-field machinery added under djogi#231 —
 > no new attribute, no new macro emission path, no new descriptor
 > channel. Spec-only PR; implementation lands in a follow-up issue.
 
@@ -481,7 +481,7 @@ or array / map container element shapes).
 2. **Derived-name collision check (E_DJG_VDF_003).** Two
    `#[derived(name = metadata)]` entries cannot share a scope. This
    prevents an adopter from accidentally declaring two narrow shapes
-   for the same audience and shipping the second-declared one
+   for the same audience and emitting the second-declared one
    (whichever the macro happens to pick) without realising the first
    was overwritten.
 3. **`name` lowercase-only (E_DJG_VDF_012).** The visage struct field
@@ -645,7 +645,7 @@ djogi#226-container pending Shape V `aggregate = true` parser support.
    integration tests). For array / map container element shapes, see
    item 2 — those are deferred to djogi#226-container.
 
-   A shallow projection that ships a full sub-object
+   A shallow projection that sends a full sub-object
    (`jsonb_build_object('theme', metadata->'theme')` where the source
    `theme` carries admin-only keys) **leaks recursively**: the inner
    `Jsonb<ThemePublic>::Deserialize` puts the admin-only nested keys
@@ -674,11 +674,11 @@ djogi#226-container pending Shape V `aggregate = true` parser support.
    require the Shape V `aggregate = true` parser key to bypass
    [E_DJG_VDF_009](./visage-derived-fields.md#error-taxonomy); that
    key is not yet accepted by the parser. All container content below
-   is forward-looking for when Shape V support ships — see
+   is forward-looking for when Shape V support lands — see
    [§Aggregate token discipline for container subqueries](#aggregate-token-discipline-for-container-subqueries)
    for the technical rationale.
 
-   When Shape V parser support ships, the canonical shapes for
+   When Shape V parser support lands, the canonical shapes for
    container element narrowing are:
    - Array containers (`Vec<Inner>`): `jsonb_agg(jsonb_build_object(...)
      ORDER BY ord)` over `jsonb_array_elements(metadata->'items') WITH
@@ -926,7 +926,7 @@ across the basic, nested, and compound-passthrough shapes.
 > [`docs/spec/visage-derived-fields.md`](./visage-derived-fields.md)).
 > Container-narrowing compile-pass fixtures and integration tests are
 > deferred to **djogi#226-container**, which lands once Shape V parser
-> support ships. This section documents the technical rationale so
+> support lands. This section documents the technical rationale so
 > future implementers have the context.
 
 Container-element narrowing for `Vec<Inner>` and `IndexMap<String,
@@ -978,7 +978,7 @@ See [§OQ-4](#oq-4--should-e_djg_vdf_009-recognise-subquery-scoped-aggregates)
 for the open question on whether a future E_DJG_VDF_009 extension
 should recognise the `(SELECT jsonb_agg(...) FROM jsonb_array_elements(...))`
 and `(SELECT jsonb_object_agg(...) FROM jsonb_each(...))` shapes
-specifically and elide the Shape V opt-in for them once Shape V ships.
+specifically and elide the Shape V opt-in for them once Shape V lands.
 
 ### Error taxonomy extension
 
@@ -1127,7 +1127,7 @@ below).
 7. **`profile_public_non_recursive_nested_projection_leaks_caught_by_parity`.**
    Same model shape as #6, but the derived `sql` deliberately uses
    the shallow `jsonb_build_object('theme', metadata->'theme')` form
-   (ships the full `theme` sub-object including `internal_palette_id`).
+   (sends the full `theme` sub-object including `internal_palette_id`).
    Fetch `ProfilePublic` via the queryset; build the in-memory
    `ProfilePublic` via `(&profile).into()` (whose `rust` block
    constructs `Jsonb::new(ThemePublic { color: ... })` with empty
@@ -1257,7 +1257,7 @@ below).
     `Err(DerivedParityError::Drift { field: "metadata", .. })`. The
     fetched projection's `Jsonb<ProfileMetaPublic>::Deserialize`
     populates `extra` with `stripe_customer_id`, `analytics_id`,
-    `last_referrer` (the bare `sql = "metadata"` ships the full
+    `last_referrer` (the bare `sql = "metadata"` sends the full
     admin-shaped JSON bytes); the in-memory construction's `extra`
     is empty; the `PartialEq` impl on `Jsonb<ProfileMetaPublic>`
     (implementation prerequisite per
@@ -1622,7 +1622,7 @@ This spec adds **one new mechanical guard, `E_DJG_VDF_017`** (the
 JSONB simple-column passthrough rejector covering same-name,
 cross-name, quoted-identifier, and unresolved type-alias passthrough shapes — see
 [§Error taxonomy extension](#error-taxonomy-extension)) to the
-existing `#[derived(...)]` parser shipped under djogi#231 (Phase 8.5);
+existing `#[derived(...)]` parser added under djogi#231 (Phase 8.5);
 every other surface — codegen, trait emission, descriptor channel,
 parity helper, capability tiers — is reused unchanged.
 
@@ -1696,7 +1696,7 @@ the work breakdown is:
 The implementation issue closes when the fixture corpus is green
 (including the new E_DJG_VDF_017 compile-fail), the ten integration
 tests pass against the real Postgres instance, the user-guide section
-ships, and the doc-gen (`cargo doc --no-deps`) is clean. Container-shape
+is implemented, and the doc-gen (`cargo doc --no-deps`) is clean. Container-shape
 tests (#8 and #9 in the original numbering — array and map container
 narrowing) are resolved under the follow-up djogi#226-container.
 
@@ -1718,7 +1718,7 @@ djogi#227 lands, a worked example combining the two axes (e.g.
 "`Jsonb<ProfileMetaAdmin>` with `protected(redaction = "drop")` on
 self-view PLUS a narrow `Jsonb<ProfileMetaPublic>` projection on
 public") may belong in either spec's guide section. Tracking issue:
-follow-up after #227 ships.
+follow-up after #227 is done.
 
 ### OQ-2 — Should `#[derived]` gain a `jsonb_only = true` helper?
 
@@ -1768,7 +1768,7 @@ Two sequential improvements are tracked under this open question:
    `validate_sql_surface`; when absent or false, E_DJG_VDF_009 fires
    as today. This is the minimum change needed to unlock container
    narrowing. Amend `docs/spec/visage-derived-fields.md` to move
-   Shape V from "out of scope" to "shipped" and amend
+   Shape V from "out of scope" to "implemented" and amend
    `docs/spec/decisions.md` aggregate-annotation row accordingly.
 
 2. **Subquery-shape recognition in E_DJG_VDF_009 (post-v0.1.0).** A

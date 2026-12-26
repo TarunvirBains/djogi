@@ -313,7 +313,7 @@ No heuristic rename guessing is part of the core differ.
 ### 10.6.1 Type-Derived CHECK Projection (djogi#186 / #187 / #188 / #190)
 
 **Status — temporal, integer, and Decimal arms all live.** The contract layer
-ships under djogi#186: the `field_type_check` helper, the differ AMEND
+is implemented under djogi#186: the `field_type_check` helper, the differ AMEND
 DROP+ADD lifecycle, the `FieldSqlType::NumericPrecision { precision, scale }`
 variant, and the `IntoFilterValue for u64` shim. djogi#187 wires the temporal
 family (`time::Date` / `time::OffsetDateTime`) end-to-end through
@@ -345,7 +345,7 @@ at macro-parse time. When a column carries both a type-derived CHECK and
 an adopter CHECK, the projection layer combines them with logical `AND`
 into a single constraint slot (`<table>_<column>_check`).
 
-See "Currently shipped vs deferred" below for the full piece-by-piece state.
+See "Currently implemented vs deferred" below for the full piece-by-piece state.
 
 Under the contract, the differ projects a table-level `CHECK` constraint for
 every column whose Rust source type widens to a Postgres column type. The
@@ -482,7 +482,7 @@ and the differ's drop / amend lifecycle works against both.
 **Family extensibility.** The same `field_type_check` projection helper is
 designed to grow with future type families. djogi#188 (Decimal precision) is
 now live alongside djogi#187 (temporal) and djogi#190 (integer). HeerId /
-RanjId structural validation (djogi#189) ships as a parallel
+RanjId structural validation (djogi#189) is implemented as a parallel
 **opt-in** projection (`strict_id_check_expr`) rather than a new arm
 inside `field_type_check` because the CHECK depends on the column's
 HeerRanjID **semantic family** — the parent `PkType` for the framework
@@ -495,7 +495,7 @@ surface. See `decisions.md` "Type-derived CHECK projection (Phase 8.5
 v3 Cluster 2)" for the type-derived contract and "HeerId / RanjId
 structural CHECK (djogi#189)" for the opt-in surface.
 
-**Currently shipped.** The full projection contract is now live:
+**Currently implemented.** The full projection contract is now live:
 
   * djogi#186 — contract scaffolding: `field_type_check` helper,
     AMEND DROP+ADD lifecycle, `FieldSqlType::NumericPrecision`,
@@ -665,7 +665,7 @@ invariant (`bit 63 = 0`, i.e. non-negative i64). The 41 timestamp + 9
 node + 13 sequence bits saturate the remaining 63 bits without a
 reserved-bit slot to enforce. Verified against
 `~/projects/HeeRanjID/heeranjid/src/heer.rs` at the time this attribute
-shipped.
+implemented.
 
 The RanjId family CHECK enforces UUIDv8 + RFC 4122 variant — the two
 structural invariants `RanjId::from_uuid` rejects. The check extracts
@@ -859,7 +859,7 @@ Advisory lock contract:
 Canonical CLI surface:
 
 ```bash
-# Shipped djogi-cli surface
+# Current djogi-cli surface
 djogi migrations compose
 djogi migrations status
 djogi migrations attune
@@ -1028,7 +1028,7 @@ For supported composite unique/index cases, Djogi must preserve declared column 
 ### 10.10a Primary-Key Flip Support Matrix
 
 The `pk_flip` family that lives under `djogi::migrate::pk_flip`
-ships migration playbooks for the four built-in asc↔desc primary-key
+has migration playbooks for the four built-in asc↔desc primary-key
 pairs only:
 
 | Before                  | After                   | Supported? | Mechanism                  |

@@ -31,7 +31,7 @@ djogi/
   djogi-maahi/          ← planned admin console (this spec)
 ```
 
-The planned `djogi` `admin` feature will pull in `djogi-maahi` as an optional dep, and `djogi::maahi::*` will re-export the public API. From the adopter's perspective, the intended future command is `cargo add djogi --features admin`; in v0.1.0-alpha, that admin surface is not shipped.
+The planned `djogi` `admin` feature will pull in `djogi-maahi` as an optional dep, and `djogi::maahi::*` will re-export the public API. From the adopter's perspective, the intended future command is `cargo add djogi --features admin`; in v0.1.0-alpha, that admin surface is not available.
 
 **Why a separate crate** (when other specialized features stay as feature flags within `djogi`): Dioxus full-stack is a whole UI framework with WASM-target builds and pre-1.0 release cadence. Pulling Dioxus into `djogi` directly would inflate every adopter's lock file with UI-framework deps even when admin is opt-in — Cargo features gate compilation but not lock-file membership — and Dioxus version churn would force `djogi` minor bumps. Carving Maahi out lets `djogi-maahi` track Dioxus releases independently while `djogi` core stays stable.
 

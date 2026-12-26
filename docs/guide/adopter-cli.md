@@ -242,6 +242,6 @@ To intentionally remove an entire app's tables, mark the app as a tombstone in y
 
 ### Verify Degrades Silently
 
-Unlike other commands, `verify` degrades gracefully when no descriptors are present but on-disk snapshots exist: it enumerates buckets from the snapshot files and verifies the live database against them. This is a deliberate standalone capability — checking a deployed database against the shipped snapshot requires no model crates.
+Unlike other commands, `verify` degrades gracefully when no descriptors are present but on-disk snapshots exist: it enumerates buckets from the snapshot files and verifies the live database against them. This is a deliberate standalone capability — checking a deployed database against the recorded snapshot requires no model crates.
 
 If you see no verification output and no errors, check whether your adopter-linked binary is actually linking model crates (see [linkage troubleshooting](#no-djogi-models-are-registered-in-this-binary)).

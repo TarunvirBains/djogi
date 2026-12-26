@@ -1013,7 +1013,7 @@ let mothers_descendants: RecursiveQuerySet<Elephant> = Elephant::objects()
     .tree_descendants(ElephantRelated::mother(), root_id);
 ```
 
-`RecursiveQuerySet` ships three optional modifiers beyond the base
+`RecursiveQuerySet` has three optional modifiers beyond the base
 `filter` / `order_by`:
 
 - **`.with_max_depth(n: u32)`** — adds `AND parent.depth < $n` in the

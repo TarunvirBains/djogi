@@ -1,8 +1,8 @@
-> [Back to roadmap index](./index.md) | [Shipped model guide](../guide/models.md)
+> [Back to roadmap index](./index.md) | [User model guide](../guide/models.md)
 
 # Models (roadmap)
 
-> **Status: SHIPPED.** Phases 3 through 7.5 delivered the model surface
+> **Status: IMPLEMENTED.** Phases 3 through 7.5 delivered the model surface
 > this document was designed against — relations (`ForeignKey<T>`,
 > `OneToOneField<T>`, explicit-through M2M), eager loading, typed JSONB,
 > typed enums, arrays, GeoPoint + spatial geometries, full-text search,
@@ -160,7 +160,7 @@ pub struct Invoice {
 }
 ```
 
-When Phase 5 ships, `tenant_key` will integrate with `djogi::set_tenant()`, `TenantScoped<T>`, and `_insecurely()` methods for complete RLS coverage.
+When Phase 5 is implemented, `tenant_key` will integrate with `djogi::set_tenant()`, `TenantScoped<T>`, and `_insecurely()` methods for complete RLS coverage.
 
 ---
 

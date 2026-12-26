@@ -9,7 +9,7 @@ that recorded baseline with the live PostgreSQL catalog and reports any
 structural mismatch before operators keep composing, applying, or repairing
 history around an unknown database shape.
 
-This guide covers the verification primitives Djogi ships today, how adopters
+This guide covers the verification primitives Djogi provides today, how adopters
 should integrate them, and what the current system intentionally does not try
 to prove.
 

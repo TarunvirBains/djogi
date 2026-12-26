@@ -335,7 +335,7 @@ calls `assert_derived_parity` against `(&model).into()`:
   not `Jsonb<...>`). Leaks; caught by parity. Prefer spelling `Jsonb<...>`
   directly on storage columns so the parse-time guard stays engaged.
 - **Shallow nested projection.** `jsonb_build_object('theme',
-  metadata->'theme')` ships the full `theme` sub-object. Leaks recursively
+  metadata->'theme')` sends the full `theme` sub-object. Leaks recursively
   through the nested `Jsonb<ThemePublic>::extra`; caught by parity. Use the
   recursive form below.
 - **Compound passthrough.** `coalesce(metadata, '{}'::jsonb)`, `(metadata)`,

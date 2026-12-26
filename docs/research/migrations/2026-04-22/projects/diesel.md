@@ -319,7 +319,7 @@ The blanket impl of `MigrationHarness` is on synchronous `Connection` types only
 Diesel's `diff_schema.rs` parses `schema.rs` (a Rust file with `diesel::table!` macros) against the live DB to generate migration SQL. Source: `diesel_cli/src/migrations/diff_schema.rs:28-240`. Djogi's model is different (descriptors → JSON → `build.rs`), but the principle of diffing a desired-state representation against the live DB is applicable. Revisit once Djogi's descriptor → SQL translation layer is stable.
 
 **2. `embed_migrations!` — compile-time migration embedding.**
-Useful for shipping single binaries or testing with in-memory DBs. Source: `diesel_migrations/migrations_macros/src/lib.rs:74-95`. Defer until Djogi has a stable migration directory layout; requires solving the `build.rs` rebuild signal problem (documented at `diesel_migrations/migrations_macros/src/lib.rs:100-113`).
+Useful for distributing single binaries or testing with in-memory DBs. Source: `diesel_migrations/migrations_macros/src/lib.rs:74-95`. Defer until Djogi has a stable migration directory layout; requires solving the `build.rs` rebuild signal problem (documented at `diesel_migrations/migrations_macros/src/lib.rs:100-113`).
 
 **3. `RustMigrationSource` — Rust closures as migrations.**
 `diesel_migrations/src/rust_migrations.rs` allows registering Rust functions as migrations. Useful for data migrations that require typed application logic. Defer — Djogi's current scope is SQL-only migrations; Rust migrations can be added as a feature-flag extension later.

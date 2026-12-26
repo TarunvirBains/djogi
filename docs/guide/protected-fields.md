@@ -66,7 +66,7 @@ Djogi enforces several rules at compile time to ensure your governance metadata 
 
 - **Sensitivity vs. Extra Keys:** If you set `sensitivity = "none"`, you cannot provide any other keys (rationale, redaction, codec, etc.). Either remove the `protected(...)` attribute entirely or raise the sensitivity level.
 - **Mandatory Rationale:** Any field with sensitivity higher than `"none"` must provide a non-empty `rationale`. This ensures your codebase contains the "why" behind sensitive data collection.
-- **Codec Registry:** The `codec` value must match a registered encryption codec (currently only `"aes256_gcm_v1"` is shipped).
+- **Codec Registry:** The `codec` value must match a registered encryption codec (currently only `"aes256_gcm_v1"` is available).
 - **HashID Compatibility:** `redaction = "hash_id"` can only be used on fields whose type is `HeerId`, `RanjId`, or their variants. Using it on a `String` or `Integer` will trigger a compile-time error.
 
 ## Redaction Policies

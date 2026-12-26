@@ -62,7 +62,7 @@ Each of the twelve research topics was read in full, then cross-referenced again
 
 Items marked **[PRIORITY-1]** must be decided before any Phase 7 coding begins.
 Items marked **[PRIORITY-2]** must be decided before Phase 7 is code-complete.
-Items marked **[PRIORITY-3]** can be resolved while shipping Phase 7.5 or shortly after.
+Items marked **[PRIORITY-3]** can be resolved while delivering Phase 7.5 or shortly after.
 
 Sources are cited as abbreviated references:
 - `T01`–`T12` = topic files in `docs/research/migrations/2026-04-22/topics/`
@@ -545,7 +545,7 @@ cutover / finalize operator flows"
 
 **Status: Validated**
 
-T10 confirms that every surveyed migration system punts on online-safe automation. Djogi shipping
+T10 confirms that every surveyed migration system punts on online-safe automation. Djogi delivering
 Phase 7.5 before `0.1.0` would be a genuine differentiator. T10 identifies five specific staged
 patterns that Phase 7.5 must support (matched in P7D §Live Migration Patterns Required Before
 0.1.0).
@@ -1240,7 +1240,7 @@ resolved by an explicit decision in `docs/spec/decisions.md`.
 > system should not reintroduce `sqlx` at the most operationally critical layer."
 
 **Phase 7 v2 plan statement (P7V2 §Critical Design Decision 1):**
-> "No `sqlx::migrate` compatibility layer survives into the real migration system. Phase 7 ships
+> "No `sqlx::migrate` compatibility layer survives into the real migration system. Phase 7 delivers
 > a Djogi-owned planner, SQL emitter, ledger, and runner."
 
 **Resolution:** P7D and P7V2 are authoritative. SPEC-M §10.1 is superseded. The table name

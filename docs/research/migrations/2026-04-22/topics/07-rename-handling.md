@@ -306,7 +306,7 @@ surveyed tools where a rename is auto-detected and emitted without a human confi
 
 **Systems: Liquibase (change types), Djogi (planned, via `#[field(renamed_from)]`)**
 
-Liquibase ships first-class `<renameColumn>` and `<renameTable>` change types. The change types
+Liquibase has first-class `<renameColumn>` and `<renameTable>` change types. The change types
 emit `ALTER TABLE ... RENAME COLUMN` and `ALTER TABLE ... RENAME TO` via `RenameColumnGenerator`
 and `RenameTableGenerator`. The user must write these by hand; the diff tool never emits them.
 

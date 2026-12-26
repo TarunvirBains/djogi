@@ -4,7 +4,7 @@
 
 ## Audit Log Access
 
-Maahi exposes the CRUD audit log shipped by [Logging](../logging.md), gated by the `view_audit_log` system permission and **visibility-filtered** to match the requesting role's effective field visibility on the source model (per the resolution rules in [RBAC](./rbac.md)).
+Maahi exposes the CRUD audit log written by [Logging](../logging.md), gated by the `view_audit_log` system permission and **visibility-filtered** to match the requesting role's effective field visibility on the source model (per the resolution rules in [RBAC](./rbac.md)).
 
 Granting a role `view_audit_log` does not give that role unrestricted access to every model's `_logs` table. The audit log query layer runs the same field-visibility and tenant filters as the live admin queries: an auditor whose granted visages on `User` cover `email` and `created_at` but not `password_hash` will see audit entries for users they can see, with the non-visible columns excluded, scoped to their tenant. An "all-or-nothing" audit grant is not the v1 model and never will be — unconstrained audit access on a multi-tenant or multi-role deployment is a security hole disguised as a feature. A holder of `view_full_struct` sees the full struct (modulo `expose(none)` / `expose(internal)`) in audit entries, just as they do in live views; models marked `#[model(admin = false)]` do not surface audit entries through Maahi at all, even for `view_full_struct` holders, since the model is removed from the Maahi UI substrate end-to-end.
 
@@ -80,7 +80,7 @@ CREATE INDEX _admin_pending_actions_expires_at_idx
     -- Supports the periodic auto-expiry sweep (`expires_at < NOW()`).
 ```
 
-**v1 ships two action kinds**: `BulkDelete` (changelist-initiated mass deletion) and `InlineSave` (the M2M inline-edit variant created by the threshold rule in `ui.md`). Both share the table, lifecycle, and approver-coverage discipline; they differ in payload shape and which actions the package executes. Phase 10.5 extends with additional kinds (`BulkUpdate` approval, configurable per-action gates).
+**v1 has two action kinds**: `BulkDelete` (changelist-initiated mass deletion) and `InlineSave` (the M2M inline-edit variant created by the threshold rule in `ui.md`). Both share the table, lifecycle, and approver-coverage discipline; they differ in payload shape and which actions the package executes. Phase 10.5 extends with additional kinds (`BulkUpdate` approval, configurable per-action gates).
 
 **Payload shape per action_kind:**
 
@@ -149,7 +149,7 @@ Specific threats the gating model must defeat:
 
 - **Web-session compromise.** A stolen session cookie (despite the CSRF triple stack from [Security](./security.md)) must not be sufficient to decode payloads. Decode requires a second factor.
 - **Cross-tenant peek.** An operator with authority in tenant A pasting bytes that originated in tenant B and decoding against tenant B's schema. The decoder must require a declared tenant context and verify the operator has decode authority *within that tenant*.
-- **Forgery via re-encode.** A "decode → edit → re-encode" path turns the decoder into a payload-forgery primitive. Re-encode is explicitly out of scope for this feature; if a future migration-testing tool needs it, it ships as a separately-gated, separately-specced feature.
+- **Forgery via re-encode.** A "decode → edit → re-encode" path turns the decoder into a payload-forgery primitive. Re-encode is explicitly out of scope for this feature; if a future migration-testing tool needs it, it comes as a separately-gated, separately-specced feature.
 - **`expose(none)` leak via parse-failure diagnostics.** A naive postcard error message that includes byte context around the failure offset can disclose `expose(none)` data when the visage's struct layout puts a hidden field near the failure point. Diagnostics must be type-level only.
 
 ### Gating — Superuser + SSH-key-signed challenge
@@ -200,7 +200,7 @@ The signing flow:
 4. Operator declares the tenant context (defaults to current `tenant_scope`; `cross_tenant` operators see a tenant picker).
 5. Maahi server validates byte size against `[admin].decode_max_bytes` (default 1 MiB v1; oversize attempts logged and rejected before challenge issuance).
 6. Maahi server emits the challenge.
-7. Operator signs the challenge on their workstation. v1 ships a CLI helper: `planned `djogi admin` sign-decode-challenge --challenge-file <path>` that wraps `ssh-keygen -Y sign -n maahi-decode-v1` and emits the signature. (Stretch: ssh-agent socket integration; not v1.)
+7. Operator signs the challenge on their workstation. v1 includes a CLI helper: `planned `djogi admin` sign-decode-challenge --challenge-file <path>` that wraps `ssh-keygen -Y sign -n maahi-decode-v1` and emits the signature. (Stretch: ssh-agent socket integration; not v1.)
 8. Operator pastes the signature into Maahi.
 9. Maahi server verifies signature, decodes, renders the result through the standard visibility pipeline.
 
@@ -253,7 +253,7 @@ The following are unresolved as of this rough draft and need revisiting before t
 
 The SSH-key-match doctrine is intentionally forward-compatible with Approach C (WebAuthn fresh user-verification). The upgrade path:
 
-1. Phase 10 v1 ships SSH-key + superuser as specified above.
+1. Phase 10 v1 delivers SSH-key + superuser as specified above.
 2. Phase 10.5 (or a Phase 11+ Maahi compliance milestone) introduces a delegable `decode_wire_payload` system permission with WebAuthn fresh-UV as the second factor (replacing or stacked-with the SSH-key gate, depending on deployment policy).
 3. Deployments that want hardware-attested decode without enrolling WebAuthn can substitute hardware-backed SSH agents (`yubikey-agent`, `ssh-tpm-agent`) at the v1 layer — the SSH-key gate verifies signatures regardless of where the private key lives.
 4. The audit-trail schema is designed to absorb a `verification_mode` column (`ssh_signature` / `webauthn_uv` / both) without migration, so the upgrade does not invalidate historical audit rows.

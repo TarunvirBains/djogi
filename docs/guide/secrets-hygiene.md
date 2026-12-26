@@ -6,7 +6,7 @@
 
 # Secrets Hygiene
 
-Djogi ships a lightweight secret-pattern scanner so credential-shaped
+Djogi provides a lightweight secret-pattern scanner so credential-shaped
 text does not silently land in commits, pull requests, public issues,
 or copy-pasted diagnostic snippets. The scanner is a **guardrail**, not
 a full DLP product — it catches obvious patterns with high precision

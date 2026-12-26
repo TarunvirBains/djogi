@@ -2,7 +2,7 @@
 
 # Full-Text Search
 
-Djogi ships typed full-text search (FTS) as a first-class feature, built on
+Djogi provides typed full-text search (FTS) as a first-class feature, built on
 Postgres's native `tsvector` / `tsquery` engine. A single model attribute
 wires the generated column, GIN index, and query API — no raw SQL required
 for the common path.

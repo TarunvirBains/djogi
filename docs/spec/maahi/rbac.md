@@ -42,7 +42,7 @@ Custom user-defined visage structs (a hand-rolled visage with an arbitrary field
 - Overload an existing canonical scope (e.g., add the support-relevant fields to `expose(admin)`), which broadens that scope across every consumer of `{Model}Admin` (other admin roles, `manage_users` upper-bound checks, transport projections) — not just Maahi.
 - Grant `view_full_struct` / `write_full_struct`, which are global across every model and intentionally broad (operational-tier escape hatches for "data ops engineer" / "deep auditor" roles, not fine-grained admin tiers).
 
-Adopters who need intermediate admin-only field bundles wait for Phase 10.5's custom-visage feature, which will let `#[derive(Visage)]` (or equivalent) define hand-rolled field sets distinct from the canonical four. v1 ships with the limit acknowledged so adopters can plan around it instead of discovering it at deploy.
+Adopters who need intermediate admin-only field bundles wait for Phase 10.5's custom-visage feature, which will let `#[derive(Visage)]` (or equivalent) define hand-rolled field sets distinct from the canonical four. v1 is released with the limit acknowledged so adopters can plan around it instead of discovering it at deploy.
 
 The lone whole-model exception is `#[model(admin = false)]`, which removes a model from Maahi entirely regardless of any visage grant.
 
@@ -91,7 +91,7 @@ CREATE TABLE _admin_roles (
     can_bulk_update   BOOLEAN NOT NULL DEFAULT FALSE,
     can_bulk_delete   BOOLEAN NOT NULL DEFAULT FALSE,
 
-    -- System-level grants. Phase 10 ships view_audit_log, manage_users,
+    -- System-level grants. Phase 10 adds view_audit_log, manage_users,
     -- view_full_struct, write_full_struct (see operations.md).
     -- Shape: JSONB object mapping permission name to boolean,
     --   e.g. {"view_audit_log": true, "manage_users": false,
@@ -216,7 +216,7 @@ fk_label_reachable(role, app, model, fk_field) =
 
 Anchoring update on the editable set (not the visible set) prevents a view-only role from passing the feasibility check and surfacing a "Save" affordance whose submit the server-side write enforcement would later reject; anchoring create on the editable set ensures every required NOT NULL no-default column has a writable widget on the create form rather than just a visible one. FK targets resolve through the apps subsystem: `target_(app, model)_of(fk_field)` walks the registry-recorded relation, so a FK from `(core, Vehicle).fuel_type_id` resolves against whichever `(target_app, FuelType)` actually owns the target model. Bulk actions inherit their per-row counterpart's feasibility plus the bulk bit. The fifth feasibility runs once per FK field on each visible `(app, model)`.
 
-Failures surface at startup as `AppDiagnostic` entries (the diagnostic registry shipped in Phase 7-Zero):
+Failures surface at startup as `AppDiagnostic` entries (the diagnostic registry added in Phase 7-Zero):
 
 ```text
 maahi: role 'admin_lite' cannot create Vehicle —

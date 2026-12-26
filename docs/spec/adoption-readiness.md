@@ -33,7 +33,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Cursor-backed streaming terminals | 5 | `QuerySet::stream` / `DjogiContext::raw_stream` over Postgres named cursors; transaction-scoped |
 | Full-text search | 5 | `#[model(fts = { source, dictionary })]` + `TsVector` / `TsQuery`; GIN index emitted for the tsvector column |
 | Authentication substrate | 5.5 | `DjogiAuth` (`authenticate` / `verify`) + `AuthContext` + `AuthError`, attached to a context with `DjogiContext::with_auth` |
-| Session management | Planned | Session stores, token providers, and cookie handling are application-owned today; Djogi ships the authentication trait and context only |
+| Session management | Planned | Session stores, token providers, and cookie handling are application-owned today; Djogi provides the authentication trait and context only |
 | Password hashing (Argon2) | 5.5 | `PasswordHash` (feature `auth-argon2`) |
 | Axum integration | Planned | Per-framework adapters (for example `FromRequestParts` for Axum) are planned; today adopters wire `DjogiContext` into their handlers directly |
 | Spatial (GeoPoint + ST_DWithin + GIST auto-index) | 6 | PostGIS-backed |

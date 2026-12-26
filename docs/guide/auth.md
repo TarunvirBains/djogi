@@ -2,7 +2,7 @@
 
 > [Back to index](./index.md) · [Back to README](../../README.md)
 
-Djogi ships a **narrow authentication substrate** — typed primitives you plug your own provider into, not a full session platform. Phase 5.5 gives you:
+Djogi provides a **narrow authentication substrate** — typed primitives you plug your own provider into, not a full session platform. Phase 5.5 gives you:
 
 - A pluggable [`DjogiAuth`](#the-djogiauth-trait) trait (not sealed — third-party providers are first-class).
 - An [`AuthContext`](#authcontext) value type attached to [`DjogiContext`](./transactions.md).
@@ -159,7 +159,7 @@ pub struct AuthContext {
 }
 ```
 
-Four fields cover the 95% case. `user_id` is `HeerId` in the shipped auth substrate; applications whose user model uses Djogi's recency-biased default PK should convert or normalize at the auth boundary until the auth context grows a generic/custom-PK story. `tenant_id` is `Option<String>` — strings rather than `HeerId` because tenant identity formats vary across deployments (UUIDs, slugs, external IDs). `scopes` carries OAuth-style permission strings. `ext` is a free-form string-to-string map for app-specific attributes without forcing trait objects or generics on the struct.
+Four fields cover the 95% case. `user_id` is `HeerId` in the built-in auth substrate; applications whose user model uses Djogi's recency-biased default PK should convert or normalize at the auth boundary until the auth context grows a generic/custom-PK story. `tenant_id` is `Option<String>` — strings rather than `HeerId` because tenant identity formats vary across deployments (UUIDs, slugs, external IDs). `scopes` carries OAuth-style permission strings. `ext` is a free-form string-to-string map for app-specific attributes without forcing trait objects or generics on the struct.
 
 Builders:
 

@@ -164,7 +164,7 @@ closed `Option<JsonbSqlCast>` enum (`Int2`, `Int4`, `Int8`, `Float4`,
 `Float8`, `Boolean`, `Timestamptz`, `Date`, `Uuid`, `Numeric`,
 `Interval`, network-gated `Inet` / `Cidr` / `Macaddr`). The default
 trait body walks `std::any::type_name::<V>()` through djogi's built-in
-cast table, covering every primitive `V` djogi ships an
+cast table, covering every primitive `V` djogi provides an
 `IntoFilterValue` impl for.
 
 Adopter-defined scalar types — `primary_key!`-emitted custom PK

@@ -2,7 +2,7 @@
 
 # Spatial
 
-The `spatial` feature ships a typed PostGIS surface — coordinate types,
+The `spatial` feature provides a typed PostGIS surface — coordinate types,
 shape predicates, geo-aware aggregation, and a bbox/distance toolkit —
 built on the Phase 4 expression substrate.
 
@@ -29,7 +29,7 @@ built on the Phase 4 expression substrate.
 
 Djogi v0.1.0 spatial alpha intentionally limits typed coverage to a
 canonical surface (`GeoPoint`, `LineString`, `Polygon`, `MultiPoint`,
-`MultiLineString`, `MultiPolygon`) plus the shipped relationship / distance /
+`MultiLineString`, `MultiPolygon`) plus the existing relationship / distance /
 aggregation expressions. PostGIS constructors are intentionally delayed:
 
 - `ST_TileEnvelope` (escalate only if Cluster 4C [#92](https://github.com/TarunvirBains/djogi/issues/92) makes it a hard requirement for MVT/Geobuf row-shape work)
@@ -271,7 +271,7 @@ Place::objects()
 
 ## Non-point geometries
 
-`GeoPoint` is one of six `GeographyValue` types Djogi ships. Each has an
+`GeoPoint` is one of six `GeographyValue` types Djogi provides. Each has an
 in-crate EWKB codec and a `postgres_types::{ToSql, FromSql}` impl against
 the matching PostGIS `GEOGRAPHY(<subtype>, 4326)` column type.
 
@@ -1047,7 +1047,7 @@ the reviewable migration pair under
 `migrations/<database>/<app>/`. The composer emits the geography column
 plus the GiST index in the correct transactional / non-transactional
 segments — you do not hand-write `ALTER TABLE ... ADD COLUMN GEOGRAPHY` or
-`CREATE INDEX CONCURRENTLY`. Operators apply through the shipped CLI —
+`CREATE INDEX CONCURRENTLY`. Operators apply through the existing CLI —
 `djogi migrations apply` (with `--fake` / `--reason` for existing-database
 adoption), `rollback`, `baseline`, `verify`, and `repair` — and library
 callers reach the same flows through the public `djogi::migrate` entry points
@@ -1122,7 +1122,7 @@ The following are candidates for a future spatial phase — not committed:
   baseline, verify, and repair all ship on the CLI and drive the same library
   entry points without changing the emitted DDL.
 
-Shipped in Phase 6.5 (previously deferred):
+Added in Phase 6.5 (previously deferred):
 
 - Non-point geometries — `LineString`, `Polygon`, `MultiPoint`,
   `MultiLineString`, `MultiPolygon`.

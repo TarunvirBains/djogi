@@ -10,7 +10,7 @@ Djogi emits an RLS policy for the model's table (consumed by Phase 7's migration
 differ) and generates `DjogiContext::set_tenant(...)` as the runtime entry point
 for activating isolation within a transaction.
 
-The auth substrate is shipped: `DjogiAuth`, `AuthContext`, and the model-aware
+The auth substrate is implemented: `DjogiAuth`, `AuthContext`, and the model-aware
 auto-`set_tenant` path activate tenant isolation when a context carries a
 tenant id and the queried model is tenant-keyed. Framework middleware and
 provider adapters remain application-layer concerns unless a later adapter crate
@@ -27,8 +27,8 @@ adds them.
   plans and `djogi migrations apply` with node identity (`--node-id`,
   `HEER_NODE_ID`, or `--single-node-dev`) to run pending plans (or the public
   `djogi::migrate` library APIs when applying from code). `apply --fake`
-  ships as a flag on the apply command, `baseline` ships as
-  `djogi migrations baseline`, and `rollback` ships as
+  is available as a flag on the apply command, `baseline` is available as
+  `djogi migrations baseline`, and `rollback` is available as
   `djogi migrations rollback`. Hand-written RLS
   SQL is an escape hatch, not the default path. The emitted policy is equivalent
   to:

@@ -149,7 +149,7 @@ where
 /// Validate a row-shape export against columns encrypted at rest: the
 /// queryset's filter and ordering, every annotation operand, and the
 /// exported row itself. The export encodes every projected model column
-/// into the payload, so a model projecting an encrypted column would ship
+/// into the payload, so a model projecting an encrypted column would contain
 /// its ciphertext; such an export is refused. Both terminals run this
 /// before their `none()` short-circuit and any tenant statement.
 fn check_row_export<T, A>(

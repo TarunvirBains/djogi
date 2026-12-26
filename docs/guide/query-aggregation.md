@@ -469,7 +469,7 @@ surface (`convex_hull`, `centroid`, `collect`, `union`, `extent`,
 ### Window-only functions (T18-T19)
 
 The window-only family (functions that require `OVER (...)` and don't
-collapse rows) lives in `djogi::expr::*`. Cluster E shipped:
+collapse rows) lives in `djogi::expr::*`. Cluster E provides::
 
 - Zero-arg: `RowNumber`, `Rank`, `DenseRank` (Cluster C),
   `PercentRankWindow`, `CumeDistWindow` (Cluster E T19)

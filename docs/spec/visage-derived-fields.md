@@ -713,7 +713,7 @@ Tier-2 per-entry SQL renderer. It is **not** the surface
 documentation generators read: `ProjectionEntry::Derived` carries
 only `alias` + `sql`, which is insufficient to render a derived
 field's rustdoc (no `ty_path`, `rust`, or `doc`). The richer public
-descriptor/inventory surface for documentation generators ships
+descriptor/inventory surface for documentation generators comes
 alongside this trait in Phase 8.5 — see
 [Stage 2](#stage-2--visage-side-descriptor-inventory) for the
 `VisageDescriptor` / `DerivedProjection` shapes and their
@@ -733,7 +733,7 @@ time — `PROJECTION_LIST` is the textual rendering of
   consumers only — framework-side lints, debug formatters, and
   future Tier-2 per-entry SQL renderers; never on the queryset hot
   path. It is not the public documentation descriptor surface; that
-  richer descriptor/inventory channel ships via `VisageDescriptor`
+  richer descriptor/inventory channel comes via `VisageDescriptor`
   / `DerivedProjection` in
   [Stage 2](#stage-2--visage-side-descriptor-inventory).
 
@@ -1047,7 +1047,7 @@ pub trait DjogiVisage:
     /// reference tables and the `djogi docs` CLI need. The richer
     /// `VisageDescriptor` / `DerivedProjection` inventory channel
     /// (see [Stage 2](#stage-2--visage-side-descriptor-inventory))
-    /// ships in Phase 8.5 alongside this trait — documentation
+    /// comes in Phase 8.5 alongside this trait — documentation
     /// generators reach the richer shape through
     /// `inventory::iter::<VisageDescriptor>()`.
     /// The parity helper does not read this — it is emitted as an
@@ -1176,7 +1176,7 @@ descriptor instead of a projection.
 ## Capability tiers
 
 The full visage-derived-field surface lands in three tiers. Only
-Tier 1 ships in v0.1.0; Tiers 2 and 3 land as anchored deferrals to
+Tier 1 comes in v0.1.0; Tiers 2 and 3 land as anchored deferrals to
 named future phases.
 
 ### Tier 1 — read-time projection (v0.1.0)
@@ -1206,7 +1206,7 @@ exposes `f.<column>()` methods only for column entries; no
 named `facility_site`" error from rustc) rather than at SQL-emit time
 with a less precise framework error.
 
-When Tier 2 ships, the accessor surface widens to include derived
+When Tier 2 lands, the accessor surface widens to include derived
 fields; until then, the exclusion is part of the Tier-1 contract.
 Stage 9 carries a `compile_fail` fixture that asserts this: a visage
 with a derived `facility_site` and a test that calls
@@ -1281,7 +1281,7 @@ emit derived expressions. Adding it requires:
    struct via the existing `FromPgRow` machinery (already correct
    for derived once the SELECT shape is correct).
 
-**Unblock contract.** When the peer-projection cluster ships, it
+**Unblock contract.** When the peer-projection cluster lands, it
 must satisfy the three points above. This spec leaves no Tier-1
 machinery that depends on relation-form support — derived fields and
 relation-form embedding remain independently functional, just not
@@ -1642,7 +1642,7 @@ The two surfaces compose naturally:
   columns, not Phase 8.5 visage projection entries.
 - A `#[derived]` entry never appears on the model struct or in the
   table schema; it exists only on visages. `#[derived(...)]` is the
-  shipped Phase 8.5 surface for adding computed projection fields to
+  existing Phase 8.5 surface for adding computed projection fields to
   generated visages.
 
 The current spec deliberately does not unify the two surfaces under
@@ -1713,7 +1713,7 @@ documentation reference; the user-facing diagnostic uses prose.
 | `E_DJG_VDF_006` | `scopes` contains an unknown scope identifier (not one of `public`, `self_view`, `admin`, `export`) | offending identifier inside `scopes = [...]` |
 | `E_DJG_VDF_007` | `sql` contains a `;` statement separator or leading DDL/DML keyword | `sql = "..."` |
 | `E_DJG_VDF_008` | `sql` contains a reserved `$N` placeholder token | offending `$N` position inside `sql` literal |
-| `E_DJG_VDF_009` | `sql` contains a token from the recognised aggregate-name set (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `ARRAY_AGG`, `STRING_AGG`, `JSONB_AGG`, `JSON_AGG`, `JSONB_OBJECT_AGG`, `JSON_OBJECT_AGG`, `RANGE_AGG`, `MULTIRANGE_AGG`, `XMLAGG`, `BOOL_AND`, `BOOL_OR`, `EVERY`, `BIT_AND`, `BIT_OR`) or the `OVER` keyword, detected by a **context-blind case-insensitive token scan**. The scan skips tokens inside single-quoted string literals and dollar-quoted bodies (`$$...$$` / `$tag$...$tag$`), but does **not** skip tokens inside scalar subqueries — the scan cannot distinguish subquery-scoped aggregates (same-row container reconstruction) from top-level row aggregates without a SQL parser (forbidden by the no-regex, no-in-tree-parser rule). The guard therefore fires unconditionally whenever a recognised aggregate token appears anywhere in the `sql` value outside of single-quoted or dollar-quoted bodies, including inside a `(SELECT jsonb_agg(...) FROM ...)` scalar subquery. Until the Shape V `aggregate = true` marker ships (see `docs/spec/decisions.md` §Aggregate annotation declaration site), this check is unconditional. Detection is best-effort: aggregates outside this set or custom user-defined aggregates pass macro parsing and surface as Postgres errors at query time. | offending function call position |
+| `E_DJG_VDF_009` | `sql` contains a token from the recognised aggregate-name set (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `ARRAY_AGG`, `STRING_AGG`, `JSONB_AGG`, `JSON_AGG`, `JSONB_OBJECT_AGG`, `JSON_OBJECT_AGG`, `RANGE_AGG`, `MULTIRANGE_AGG`, `XMLAGG`, `BOOL_AND`, `BOOL_OR`, `EVERY`, `BIT_AND`, `BIT_OR`) or the `OVER` keyword, detected by a **context-blind case-insensitive token scan**. The scan skips tokens inside single-quoted string literals and dollar-quoted bodies (`$$...$$` / `$tag$...$tag$`), but does **not** skip tokens inside scalar subqueries — the scan cannot distinguish subquery-scoped aggregates (same-row container reconstruction) from top-level row aggregates without a SQL parser (forbidden by the no-regex, no-in-tree-parser rule). The guard therefore fires unconditionally whenever a recognised aggregate token appears anywhere in the `sql` value outside of single-quoted or dollar-quoted bodies, including inside a `(SELECT jsonb_agg(...) FROM ...)` scalar subquery. Until the Shape V `aggregate = true` marker lands (see `docs/spec/decisions.md` §Aggregate annotation declaration site), this check is unconditional. Detection is best-effort: aggregates outside this set or custom user-defined aggregates pass macro parsing and surface as Postgres errors at query time. | offending function call position |
 | `E_DJG_VDF_010` | A scope listed in `scopes` is also declared as a relation-form embedding scope elsewhere on the same model | `scopes = [...]` |
 | `E_DJG_VDF_011` | (Reserved for Tier 2 — emitted by the peer-projection cluster when it lands) | n/a |
 | `E_DJG_VDF_012` | `name` contains an uppercase ASCII byte (Postgres unquoted-identifier case folding would silently rename the alias) | `name = <ident>` |
@@ -1814,7 +1814,7 @@ issue or named future phase.
    [E_DJG_VDF_009](#error-taxonomy) aggregate rejection — without it,
    aggregates inside `#[derived]` `sql` continue to fail at parse
    time. Tracking: future phase (no earlier scheduling commitment,
-   ahead of which a `docs/spec/aggregate-annotations.md` spec ships).
+   ahead of which a `docs/spec/aggregate-annotations.md` spec lands).
 3. **Filter / order-by on derived fields from `VisageQuerySet`.**
    Tier 2 / Tier 3 work; see [Capability tiers](#capability-tiers).
 4. **Cross-model `$N` references.** Reserved syntax only;
@@ -1832,7 +1832,7 @@ issue or named future phase.
    projection-only and never appear in `target/djogi_models.json` /
    the `ModelDescriptor` inventory channel that feeds `build.rs`.
    The richer `VisageDescriptor` / `DerivedProjection` inventory
-   surface that documentation generators consume ships in Phase 8.5
+   surface that documentation generators consume lands in Phase 8.5
    (see [Stage 2](#stage-2--visage-side-descriptor-inventory)) but
    registers against its own `inventory::collect!(VisageDescriptor)`
    collection — structurally separate from the `ModelDescriptor` /
@@ -1851,7 +1851,7 @@ phase and not visible to adopters.
 ### Stage 1 — attribute parser and helper-attribute registration
 
 - **Register `derived` as a `Model`-derive helper attribute.** The
-  shipped proc-macro declaration is
+  existing proc-macro declaration is
   `#[proc_macro_derive(Model, attributes(field, derived))]`. This
   keeps `#[derived(...)]` legal during rustc syntax checking before
   the macro expands. See
@@ -1885,7 +1885,7 @@ phase and not visible to adopters.
 
 ### Stage 2 — visage-side descriptor inventory
 
-A separate visage-side descriptor inventory ships in Phase 8.5
+A separate visage-side descriptor inventory comes in Phase 8.5
 alongside the runtime trait surface. Derived metadata MUST NOT appear
 on `ModelDescriptor` or in the `target/djogi_models.json` channel
 that feeds `build.rs` migrations (see [Non-goals item 8](#non-goals));
@@ -1893,7 +1893,7 @@ the storage / projection split is preserved by registering visage
 metadata against a SEPARATE inventory collection that the migration
 differ does not iterate.
 
-- **Shipped: `VisageDescriptor`.** Lives at
+- **Present: `VisageDescriptor`.** Lives at
   `djogi::descriptor::VisageDescriptor` — one descriptor per
   `(Model, scope)` pair the macro emits that has at least one
   derived entry in scope. Fields:
@@ -1913,7 +1913,7 @@ differ does not iterate.
   `EnumDescriptor` / `AppDescriptor`; migration / snapshot /
   `build.rs` paths walk only their respective collections and never
   observe `VisageDescriptor` entries.
-- **Shipped: `DerivedProjection`.** Per-entry metadata for downstream
+- **Present: `DerivedProjection`.** Per-entry metadata for downstream
   consumers (documentation generation, framework-side lints, debug
   formatting, future Tier-2 predicate rendering):
 
@@ -2115,7 +2115,7 @@ remains unchecked.
   `docs/guide/derived-projections.md` (new) — adopter-facing prose
   covering: the `#[derived(...)]` attribute, the consignment scenario
   end-to-end, the SQL/Rust parity rule, the fallibility detection,
-  the parity helper, the capability tiers (Tier 1 ships here, Tier 2/3
+  the parity helper, the capability tiers (Tier 1 comes here, Tier 2/3
   deferred — name the deferral anchors), and the relation-form
   interaction (deferred and why). The user-guide page is the primary
   artifact adopters reach for — rustdoc supplements it but does not
@@ -2160,7 +2160,7 @@ remains unchecked.
   exists) gets a one-line "see also: derived projections" pointer
   with a link to the new user-guide page.
 
-The user-guide update is non-negotiable: shipping the feature with
+The user-guide update is non-negotiable: releasing the feature with
 only rustdoc would force adopters to assemble the workflow from
 fragmented surface docs, which is exactly the kind of documentation
 debt the framework's docs convention exists to prevent.
@@ -2177,7 +2177,7 @@ debt the framework's docs convention exists to prevent.
   `<V::Model as Model>::table_name()` ergonomics across every
   emitted visage scope.
 - `compile_fail`: one fixture per `E_DJG_VDF_*` macro-time error,
-  with span-anchored expected diagnostic. The shipped inventory:
+  with span-anchored expected diagnostic. The current inventory:
   - `derived_001_missing_required_key.rs` — E_DJG_VDF_001
     (missing required `name` key, anchored at attribute span).
   - `derived_002_column_collision.rs` — E_DJG_VDF_002
@@ -2325,7 +2325,7 @@ The following ship as anchored deferrals to named future phases.
   `.annotate(...)` (Shape Q); per-row aggregates land on the
   `#[derived]` helper attribute with an explicit `aggregate = true`
   marker (Shape V); never on a model field. Implementation spec
-  (`docs/spec/aggregate-annotations.md`) ships when this work is
+  (`docs/spec/aggregate-annotations.md`) lands when this work is
   scheduled and amends the locked rules rather than supplanting them.
 - **Cross-model `$N` references.** Locked grammar; design pending.
 - **Relation-form derived intersection.** Anchored to the

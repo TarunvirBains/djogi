@@ -1,14 +1,14 @@
-> [Back to roadmap index](./index.md) | [Shipped guides](../guide/index.md)
+> [Back to roadmap index](./index.md) | [User guides](../guide/index.md)
 
 # Security
 
-> **Status: SHIPPED.** RLS via `#[model(tenant_key = "...")]` plus the
+> **Status: IMPLEMENTED.** RLS via `#[model(tenant_key = "...")]` plus the
 > `DjogiAuth` trait, `AuthContext`, password hashing, and per-tenant
-> auto-`set_tenant` shipped through Phases 5 + 5.5. The authoritative
+> auto-`set_tenant` landed through Phases 5 + 5.5. The authoritative
 > current API lives in [`docs/guide/auth.md`](../guide/auth.md) and
 > [`docs/guide/tenancy.md`](../guide/tenancy.md). This roadmap document
 > is preserved as design history — the snippets here may not match the
-> shipped surface byte-for-byte.
+> current surface byte-for-byte.
 
 This guide covers Row Level Security (RLS) isolation for multi-tenant models, the `_insecurely()` escape hatch, the `DjogiAuth` trait, role switching, schema snapshot signing, and common security anti-patterns.
 
@@ -121,7 +121,7 @@ SET LOCAL app.tenant_id = '8312847293';
 
 ### Using `DjogiContext::set_tenant(...)` in middleware
 
-The standard pattern is a web-framework middleware layer that extracts the tenant from the authenticated session and injects it into the request. The example below uses Axum; the same pattern works with any other Rust web framework. Djogi ships no per-framework Cargo features, so you wire the middleware yourself.
+The standard pattern is a web-framework middleware layer that extracts the tenant from the authenticated session and injects it into the request. The example below uses Axum; the same pattern works with any other Rust web framework. Djogi has no per-framework Cargo features, so you wire the middleware yourself.
 
 ```rust
 // auth/middleware.rs — Axum example (application code; add `axum` to your own dependencies)

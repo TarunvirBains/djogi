@@ -21,7 +21,7 @@ Maintainability matters as much as capability here. Djogi should make the common
 
 ### 9.0 Logging Profiles
 
-Djogi ships three named logging profiles:
+Djogi provides three named logging profiles:
 
 | Profile | CRUD Log Behavior | Event Log Behavior | Intended Use |
 |---|---|---|---|
@@ -161,9 +161,9 @@ The operator workflow should stay unified even though the databases are separate
 
 Where a migration affects both app and log schemas, Djogi should generate and apply the required work per target database with explicit labeling of which database each step touches.
 
-Migration execution remains target-scoped at the library and configuration level. The shipped `djogi migrations` CLI currently exposes `compose`, `status`, `attune`, and `verify` without a `--target` selector; target-specific app/log database flows are represented through configured migration buckets and direct library entry points until a dedicated CLI target selector is registered. `verify` is the exception that already routes per target: it walks every configured migration bucket and connects each bucket to the pool for its database, so a single `djogi migrations verify` checks the app, CRUD-log, and event-log schemas in one run.
+Migration execution remains target-scoped at the library and configuration level. The available `djogi migrations` CLI currently exposes `compose`, `status`, `attune`, and `verify` without a `--target` selector; target-specific app/log database flows are represented through configured migration buckets and direct library entry points until a dedicated CLI target selector is registered. `verify` is the exception that already routes per target: it walks every configured migration bucket and connects each bucket to the pool for its database, so a single `djogi migrations verify` checks the app, CRUD-log, and event-log schemas in one run.
 
-Each target owns its own ledger, snapshot, and advisory-lock scope. Djogi may later coordinate ordered multi-target workflows, but it does not claim distributed atomic migration across the app, CRUD-log, and event-log databases. `apply` ships as `djogi migrations apply`, `verify` ships as `djogi migrations verify`, `repair` ships as `djogi migrations repair`, `baseline` ships as `djogi migrations baseline`, and `rollback` ships as `djogi migrations rollback`.
+Each target owns its own ledger, snapshot, and advisory-lock scope. Djogi may later coordinate ordered multi-target workflows, but it does not claim distributed atomic migration across the app, CRUD-log, and event-log databases. `apply` is available as `djogi migrations apply`, `verify` is available as `djogi migrations verify`, `repair` is available as `djogi migrations repair`, `baseline` is available as `djogi migrations baseline`, and `rollback` is available as `djogi migrations rollback`.
 
 ### 9.3 Log Database Retention
 
@@ -173,11 +173,11 @@ Each target owns its own ledger, snapshot, and advisory-lock scope. Djogi may la
 # Wipe app DB only — both log databases untouched
 djogi db reset
 
-# Log database wipe flags are planned, not registered in the shipped CLI.
+# Log database wipe flags are planned, not registered in the current CLI.
 # Until they land, reset log databases through operator-owned maintenance
 # scripts rather than `djogi db reset`.
 ```
-`db reset` guards (`dev_mode`, localhost URL, `DJOGI_ENV`) apply to the shipped app-database reset path; log-database wipe flows must preserve the same guard posture when implemented.
+`db reset` guards (`dev_mode`, localhost URL, `DJOGI_ENV`) apply to the current app-database reset path; log-database wipe flows must preserve the same guard posture when implemented.
 
 `db reset` remains app-first UX:
 

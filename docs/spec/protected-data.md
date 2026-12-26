@@ -65,7 +65,7 @@ struct.
   Adopter custom-PK newtypes from `djogi::primary_key!` are NOT
   recognised by this rule today — the macro cannot prove a user-named
   ident implements `PrimaryKey` at parse time, and a wrong accept
-  ships an unsafe redaction policy at runtime, so the recogniser is
+  allows an unsafe redaction policy at runtime, so the recogniser is
   conservative. Custom-PK support for this rule is a deferred
   capability tied to a later phase that gives the macro full
   descriptor-pass visibility.

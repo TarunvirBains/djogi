@@ -265,7 +265,7 @@ ActiveVehicle::objects()
 Automatic soft-delete default-filter composition (making `objects()`
 exclude soft-deleted rows without an explicit `.not_deleted()` call) is
 planned for a later phase. See [Hooks and Composition](./hooks.md) for the
-`.not_deleted()` filter and the shipped soft-delete contract.
+`.not_deleted()` filter and the existing soft-delete contract.
 
 **`#[model(auditable)]` populator behaviour:** the parent's auditable
 composition populator fires; the proxy's per-type lifecycle hooks (if any)

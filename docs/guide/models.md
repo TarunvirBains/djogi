@@ -335,7 +335,7 @@ and pulls in no third-party crate.
 
 #### `djogi::Range<T>` — Postgres typed range columns
 
-Djogi ships typed support for six Postgres range columns:
+Djogi provides typed support for six Postgres range columns:
 `Range<i32>` (`int4range`), `Range<i64>` (`int8range`),
 `Range<rust_decimal::Decimal>` (`numrange`),
 `Range<time::PrimitiveDateTime>` (`tsrange`), `Range<DateTime>`
@@ -384,7 +384,7 @@ maximum on a discrete range column. The continuous subtypes
 
 A `Vec<u8>` field lowers to a Postgres `BYTEA` column (raw binary, NOT a
 `SMALLINT[]` array — the array arms recognise `Vec<u8>` ahead of the generic
-`Vec<T>` lowering). `tokio-postgres` ships the native `ToSql`/`FromSql` codec
+`Vec<T>` lowering). `tokio-postgres` provides the native `ToSql`/`FromSql` codec
 for `Vec<u8>` ↔ `BYTEA`, so reads and writes round-trip with no widening shim.
 
 **Non-nullable `Vec<u8>`** exposes equality and membership predicates via the
@@ -505,7 +505,7 @@ paired with a manual `postgres_types::ToSql` / `FromSql` implementation.
 |---|---|---|---|
 | `MONEY` | Presently uses `NUMERIC` | Use `rust_decimal::Decimal` with a `NUMERIC` column; `Custom("MONEY")` for legacy columns | djogi#214 |
 | Postgres multirange types | Presently covers single-range columns only | `Custom("int4multirange")` / sibling SQL type plus adopter newtype | — |
-| `DOMAIN` declarations — Piece B (`CREATE DOMAIN` emission via `#[model(domains = [...])]`) | Piece A shipped; Piece B deferred | Declare the domain in raw SQL (adopter-owned bootstrap migration) and reference it via `#[field(domain = "<name>")]` (Piece A) | djogi#216 |
+| `DOMAIN` declarations — Piece B (`CREATE DOMAIN` emission via `#[model(domains = [...])]`) | Piece A implemented; Piece B deferred | Declare the domain in raw SQL (adopter-owned bootstrap migration) and reference it via `#[field(domain = "<name>")]` (Piece A) | djogi#216 |
 
 ### `#[field(domain = "<name>")]`
 
@@ -562,7 +562,7 @@ have two options:
 2. Reach for raw SQL via the bypass attribute under
    `#[djogi::deliberately_bypass_convention_with_raw_sql]`
    for INSERTs / UPDATEs against the column, until a future
-   wire-codec relaxation or Piece B ships.
+   wire-codec relaxation or Piece B is implemented.
 
 The domain CHECK still fires server-side under both options — the
 integrity guarantee is independent of the bind path.

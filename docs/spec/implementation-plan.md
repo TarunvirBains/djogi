@@ -5,14 +5,14 @@
 *Sequenced to reach production-readiness for a real-world Postgres-backed application built on any Rust web framework, with Axum used as the best-covered example today. The target shape includes non-trivial schema breadth, complex queries, PostGIS, and a strong fit alongside popular Rust ORM alternatives for Postgres-heavy applications.*
 
 > **Note on accuracy:** This file captures the *original* phased
-> plan and the per-phase intent. Phases marked `*(shipped)*` have
+> plan and the per-phase intent. Phases marked `*(delivered)*` have
 > landed on `main`; phases without that marker may be either
-> upcoming or shipped (this file is updated periodically, not
-> continuously). For the **current authoritative shipped status**,
-> see [`README.md`](../../README.md) — its "Shipped" section is
+> upcoming or delivered (this file is updated periodically, not
+> continuously). For the **current authoritative delivery status**,
+> see [`README.md`](../../README.md) — its "Status" section is
 > kept in lock-step with `main` after each phase merges.
 
-> **Post-Phase-5-Zero substrate note.** The Phase 0–3 task lists below reference SQLx — that was the substrate at the time those phases shipped. Phase 5-Zero retired SQLx in favor of `tokio-postgres` + `deadpool-postgres` + `postgres-types`. The framework today routes every connection-bearing call through `DjogiContext`, every row decode through `FromPgRow`, every test through `#[djogi::djogi_test]`, and every raw call through `ctx.raw_query` / `raw_scalar` / `raw_execute`. The historical task lists are kept verbatim because they document what shipped at each phase boundary; do not retro-edit them.
+> **Post-Phase-5-Zero substrate note.** The Phase 0–3 task lists below reference SQLx — that was the substrate at the time those phases landed. Phase 5-Zero retired SQLx in favor of `tokio-postgres` + `deadpool-postgres` + `postgres-types`. The framework today routes every connection-bearing call through `DjogiContext`, every row decode through `FromPgRow`, every test through `#[djogi::djogi_test]`, and every raw call through `ctx.raw_query` / `raw_scalar` / `raw_execute`. The historical task lists are kept verbatim because they document what landed at each phase boundary; do not retro-edit them.
 
 ---
 
@@ -20,7 +20,7 @@
 
 1. **Each phase produces a usable, testable crate** — not a waterfall of unshippable code
 2. **The model macro system (`djogi-macros`) is the foundation** — descriptor generation and model metadata land before higher-level APIs
-3. **Raw SQL escape hatch ships in Phase 1** — the framework must never trap the developer
+3. **Raw SQL escape hatch is included in Phase 1** — the framework must never trap the developer
 4. **Tests against real Postgres** — no mocking the database; use the `#[djogi_test]` harness (which spins up a per-test database and runs the runtime helper Phase 0 install with the default node seed/GUCs). The earlier-phase mention of `sqlx::test` is historical — `sqlx` was retired in Phase 5-Zero.
 5. **Postgres-only from day one** — every SQL string targets Postgres directly
 6. **Efficient Postgres forms belong in-framework for common work** — raw SQL is for unusual SQL shape, not for recovering performance lost to the ORM
@@ -128,10 +128,10 @@ Every workstream should review new public API against the idiomatic-Rust guardra
 
 ### 1d: Raw SQL Escape Hatch
 
-- [x] Raw SQL escape hatch shipped — see `djogi::__bypass::RawAccessExt` (`raw_query`, `raw_scalar`, `raw_execute`, plus `raw_rows` / `raw_fetch_one` / `raw_ddl` / `raw_stream` / `raw_stream_with_fetch_size`) and `djogi::__bypass::RawPoolAccessExt` (`raw_pool` / `raw_conn` / `raw_with_client`). All require the `#[djogi::deliberately_bypass_convention_with_raw_sql]` attribute and `// JUSTIFICATION ...` comment at the call site; see [`docs/spec/raw-sql-escape-hatches.md`](raw-sql-escape-hatches.md) for the full contract. The pre-1.0 Phase 1d sketch listed three task names under a `djogi::raw` namespace that was never used — `RawAccessExt` is the shipped surface, with the names superseded as follows:
-- [x] Typed-row raw read shipped as `RawAccessExt::raw_query<T>` (called `ctx.raw_query::<T>(sql, params).await`).
-- [x] Scalar raw read shipped as `RawAccessExt::raw_scalar<T>`.
-- [x] Side-effecting raw write shipped as `RawAccessExt::raw_execute`.
+- [x] Raw SQL escape hatch included — see `djogi::__bypass::RawAccessExt` (`raw_query`, `raw_scalar`, `raw_execute`, plus `raw_rows` / `raw_fetch_one` / `raw_ddl` / `raw_stream` / `raw_stream_with_fetch_size`) and `djogi::__bypass::RawPoolAccessExt` (`raw_pool` / `raw_conn` / `raw_with_client`). All require the `#[djogi::deliberately_bypass_convention_with_raw_sql]` attribute and `// JUSTIFICATION ...` comment at the call site; see [`docs/spec/raw-sql-escape-hatches.md`](raw-sql-escape-hatches.md) for the full contract. The pre-1.0 Phase 1d sketch listed three task names under a `djogi::raw` namespace that was never used — `RawAccessExt` is the current surface, with the names superseded as follows:
+- [x] Typed-row raw read provided as `RawAccessExt::raw_query<T>` (called `ctx.raw_query::<T>(sql, params).await`).
+- [x] Scalar raw read provided as `RawAccessExt::raw_scalar<T>`.
+- [x] Side-effecting raw write provided as `RawAccessExt::raw_execute`.
 - [x] Raw methods route through `&mut DjogiContext` (which pattern-matches on pool-vs-transaction), so a single call site works for either backing — see `RawAccessExt` impls in `djogi/src/__bypass.rs`.
 
 ### 1e: Connection Generics
@@ -141,7 +141,7 @@ Every workstream should review new public API against the idiomatic-Rust guardra
 
 **Phase 1.5 amendment (2026-04-16):** Phase 1 canonicalizes `sqlx::Executor<Database = Postgres>` as the connection abstraction for all CRUD operations. Later phases may introduce a thin Djogi-owned adapter (e.g. `DjogiContext`, planned in Phase 4) if transaction-context policies or pool safety guards require more structure — but such an adapter must extend, not replace, the Phase 1 `Executor` contract. No `DjogiConnection` type exists in Phase 1.
 
-**Phase 4 amendment (2026-04-19):** Per Phase 4 v3's Q1 resolution, the Phase 1 `sqlx::Executor` contract was **replaced** (not extended) by `&mut DjogiContext`. `DjogiContext` carries either a pool or an active transaction and pattern-matches on the inner variant at each sqlx boundary. Every Phase 1/2/3 CRUD / QuerySet / relation signature retrofitted accordingly; the retrofit shipped as a single concentrated commit on `phase4-retrofit`.
+**Phase 4 amendment (2026-04-19):** Per Phase 4 v3's Q1 resolution, the Phase 1 `sqlx::Executor` contract was **replaced** (not extended) by `&mut DjogiContext`. `DjogiContext` carries either a pool or an active transaction and pattern-matches on the inner variant at each sqlx boundary. Every Phase 1/2/3 CRUD / QuerySet / relation signature retrofitted accordingly; the retrofit landed as a single concentrated commit on `phase4-retrofit`.
 
 ### Phase 1 Parallel Tracks
 
@@ -391,7 +391,7 @@ This phase is also where Djogi should prefer typed value wrappers and closed int
 - [ ] `ts_rank` / `ts_rank_cd` as aggregate helpers for ranking result ordering
 - [ ] Dictionary choice surfaced in migration diffs (so dictionary changes show up as an alteration)
 
-## Phase 7-Zero-2: Visage Query Surface + PK Refinements *(shipped)*
+## Phase 7-Zero-2: Visage Query Surface + PK Refinements *(complete)*
 
 **Goal:** Freeze the PK substrate and make visages first-class query
 entities before the Phase 7 migration engine and later consumer phases
@@ -405,9 +405,9 @@ build on those contracts.
 - [x] Ambient PK usability: all built-in and custom PK kinds usable outside the PK slot
 - [x] `bulk_create` pre-allocation retrofit via PK-kind dispatch and `generate_many`
 
-### 7-Zero-2a: Visage Query Surface + Boundary Enforcement *(shipped)*
+### 7-Zero-2a: Visage Query Surface + Boundary Enforcement *(complete)*
 
-Phase 4.5 shipped visages as output-shape types only: `{Model}Public` / `SelfView` / `Admin` / `Export` carry `impl TryFrom<&Model>` for conversion but have no query-side surface. Phase 7-Zero-2 makes visages first-class query entities with compile-time scope enforcement, filling Phase 4.5's explicit M2M visage deferral in the process.
+Phase 4.5 added visages as output-shape types only: `{Model}Public` / `SelfView` / `Admin` / `Export` carry `impl TryFrom<&Model>` for conversion but have no query-side surface. Phase 7-Zero-2 makes visages first-class query entities with compile-time scope enforcement, filling Phase 4.5's explicit M2M visage deferral in the process.
 
 - [x] Visage as query entry point: `PublicRegisteredOwner::filter(|o| o.display_name.eq("Ada")).fetch_all(&mut ctx).await?` — every visage type gets the full QuerySet surface (filter, order, limit, fetch terminals) that models already have
 - [x] Per-visage generated field-accessor types: alongside `{Model}Fields`, each visage emits `{Visage}Fields` surfacing only the fields the visage exposes. Attempting to reference a non-exposed field in a closure is a compile error, not a runtime omission
@@ -424,21 +424,21 @@ Phase 4.5 shipped visages as output-shape types only: `{Model}Public` / `SelfVie
 
 ---
 
-## Phase 5.5: Auth Substrate *(shipped)*
+## Phase 5.5: Auth Substrate *(complete)*
 
 **Goal:** Framework-owned auth primitives that pair with Phase 5's tenant-key RLS and Phase 4's transaction substrate.
 
-Shipped 2026-04-22 as squash `dfdfc7d` (PR #10). Ships `DjogiAuth` trait + `AuthContext` + `AuthError` + `PasswordHash` (feature `auth-argon2`) + automatic `set_tenant` with `applied_tenant_id` tracking + nested-atomic snapshot/restore + `_insecurely()` escape-hatch warnings. Session stores, token providers, and per-framework HTTP extractors (Axum, etc.) are deferred to a future adapter phase.
+Merged 2026-04-22 as squash `dfdfc7d` (PR #10). Provides `DjogiAuth` trait + `AuthContext` + `AuthError` + `PasswordHash` (feature `auth-argon2`) + automatic `set_tenant` with `applied_tenant_id` tracking + nested-atomic snapshot/restore + `_insecurely()` escape-hatch warnings. Session stores, token providers, and per-framework HTTP extractors (Axum, etc.) are deferred to a future adapter phase.
 
 **Deliverable:** Every query inside an authenticated context automatically scopes to the correct tenant; password hashing is strongly-typed; `_insecurely()` only compiles where explicitly allowed.
 
 ---
 
-## Phase 6: Spatial *(shipped)*
+## Phase 6: Spatial *(complete)*
 
 **Goal:** First-class typed spatial surface — `GeoPoint` runtime, PostGIS-backed radius/ordering predicates, automatic GiST index metadata, migration-emission contract for Phase 7.
 
-Shipped 2026-04-22 as squash `b9e9860` (PR #11). Ships the `spatial` feature flag within the `djogi` crate — never a separate `djogi-spatial` crate per the locked one-crate rule. Surface: `GeoPoint { lat, lon }` with constructor validation + Haversine distance + WKT `Display`; manual 25-byte EWKB codec for `GEOGRAPHY(Point, 4326)`; `within_km(center, km)` / `order_by_distance(center)` with deterministic PK tiebreak; `OrderExpr` promoted to `#[non_exhaustive]` enum; `IndexSpec` extended with `requires_out_of_transaction` + `extension_dependency` migration-policy fields; `MigrationShape` contract helper that Phase 7's differ consumes. Zero new runtime dependencies beyond what Phase 6 integrated explicitly.
+Merged 2026-04-22 as squash `b9e9860` (PR #11). Provides the `spatial` feature flag within the `djogi` crate — never a separate `djogi-spatial` crate per the locked one-crate rule. Surface: `GeoPoint { lat, lon }` with constructor validation + Haversine distance + WKT `Display`; manual 25-byte EWKB codec for `GEOGRAPHY(Point, 4326)`; `within_km(center, km)` / `order_by_distance(center)` with deterministic PK tiebreak; `OrderExpr` promoted to `#[non_exhaustive]` enum; `IndexSpec` extended with `requires_out_of_transaction` + `extension_dependency` migration-policy fields; `MigrationShape` contract helper that Phase 7's differ consumes. Zero new runtime dependencies beyond what Phase 6 integrated explicitly.
 
 **Deliverable:** Model authors store `GeoPoint` fields, write radius filters against them, and order by distance — all type-safe, all feature-gated, all ready for Phase 7 migration emission to consume without further descriptor work.
 
@@ -448,7 +448,7 @@ Shipped 2026-04-22 as squash `b9e9860` (PR #11). Ships the `spatial` feature fla
 
 **Goal:** Two coupled deliverables — (1) the full default-feature grouped + windowed query surface Djogi still lacks (`.group_by` / `.having` / grouped `.order_by` / ROLLUP / CUBE / GROUPING SETS / `.over(window_spec)` / aggregate `.distinct()`); and (2) a `spatial`-gated PostGIS application layer (non-point geometries, shape predicates, bbox prefilter, distance-as-expression, named-region grouping, DBSCAN clustering, geohash bucketing, extension-aware `#[djogi_test]`). Together these make v0.1.0's spatial story a genuine differentiator rather than a point solution, and close the grouped/windowed query gap in the default ORM surface.
 
-**Ordering.** 6.5 ships **before** Phase 7. The coupling is the descriptor contract (typed `GeographySubtype` discriminant on `FieldSqlType::Geography`, `IndexSpec` usage patterns) — contracts freeze upstream of their consumers, so 6.5 locks the final shape and Phase 7's migration differ is designed once against it. Phase 7's v3 plan must absorb 6.5's final descriptor shape; no "Phase 7 follow-up" task lives inside 6.5.
+**Ordering.** 6.5 lands **before** Phase 7. The coupling is the descriptor contract (typed `GeographySubtype` discriminant on `FieldSqlType::Geography`, `IndexSpec` usage patterns) — contracts freeze upstream of their consumers, so 6.5 locks the final shape and Phase 7's migration differ is designed once against it. Phase 7's v3 plan must absorb 6.5's final descriptor shape; no "Phase 7 follow-up" task lives inside 6.5.
 
 **SRID 4326 stays locked — matching Phase 6.** Arbitrary-SRID generalization is roadmap work (see `docs/roadmap/future-work.md` §4.6), explicitly kept out of 6.5 to avoid the ergonomic tax of const-generic SRIDs on the 95% of users who only need WGS84.
 
@@ -473,15 +473,15 @@ Spatial-gated surface (`spatial` feature):
 - [ ] Geohash bucketing: `.bucket_by_cell(|f| geo_field, GeohashPrecision)` → `GroupedQuerySet<T, GeohashKey>` via `ST_GeoHash`. `GeohashPrecision::P1..=P12`
 - [ ] `#[djogi_test(extensions = ["postgis"])]` attribute argument auto-provisions extensions at per-test DB creation time — removes the per-test `ctx.raw_ddl("CREATE EXTENSION ...")` pattern from Phase 6
 
-**Deliverable:** Djogi ships a complete grouped / windowed aggregation surface in the default feature, and a PostGIS application layer (polygon containment, line adjacency, multi-geometry operations, bbox prefilter, distance-as-expression, region grouping, DBSCAN clustering, geohash bucketing) behind the `spatial` gate. Construction APIs bias toward "obvious correct default" with power-user escape hatches. Zero new runtime crate dependencies.
+**Deliverable:** Djogi has a complete grouped / windowed aggregation surface in the default feature, and a PostGIS application layer (polygon containment, line adjacency, multi-geometry operations, bbox prefilter, distance-as-expression, region grouping, DBSCAN clustering, geohash bucketing) behind the `spatial` gate. Construction APIs bias toward "obvious correct default" with power-user escape hatches. Zero new runtime crate dependencies.
 
 ---
 
-## Phase 7: Migration System *(shipped)*
+## Phase 7: Migration System *(complete)*
 
 **Goal:** Drift diagnostics, explicit SQL composition, target-scoped apply/rollback/repair.
 
-Phase 7 shipped 2026-04-25 as task chain T1–T8 against the v3 plan:
+Phase 7 landed 2026-04-25 as task chain T1–T8 against the v3 plan:
 
 - T1–T2 — schema snapshot data model + projection.
 - T3 — diff + SQL emitter.
@@ -521,14 +521,14 @@ Filenames are `V<YYYYMMDDHHMMSS>__<slug>.sdjql` plus `.down.sdjql`. Every Phase 
 
 - [x] `djogi migrations compose` — compose pending up/down SQL pairs from descriptor drift
 - [x] `djogi migrations apply` — apply pending migrations (also available via `djogi::migrate::apply_plan` library entry point)
-- [x] `djogi migrations rollback` — shipped CLI dispatcher (issue #355) for rolling back applied migrations for one target in reverse ledger insertion order; supports `--to <version>`, `--dry-run`, and explicit `--allow-data-loss --reason`; library callers use `djogi::migrate::rollback_plan`
+- [x] `djogi migrations rollback` — available CLI dispatcher (issue #355) for rolling back applied migrations for one target in reverse ledger insertion order; supports `--to <version>`, `--dry-run`, and explicit `--allow-data-loss --reason`; library callers use `djogi::migrate::rollback_plan`
 - [x] `djogi migrations status` — show file / snapshot / ledger / live-DB state for one target
-- [x] `djogi migrations verify` — shipped CLI dispatcher (issue #352)
-- [x] `djogi migrations repair` — shipped CLI dispatcher (issue #353) for repairing failed or partially applied target-local migration state; subcommands `checksum-drift` / `partial-apply` / `resume-partial` / `snapshot-rebuild`
-- [x] `djogi migrations baseline` — shipped CLI dispatcher (issue #354) for adopting an existing database: projects the live schema into a single `baseline` ledger row + snapshot without replay; library callers use `djogi::migrate::baseline_plan`
+- [x] `djogi migrations verify` — available CLI dispatcher (issue #352)
+- [x] `djogi migrations repair` — available CLI dispatcher (issue #353) for repairing failed or partially applied target-local migration state; subcommands `checksum-drift` / `partial-apply` / `resume-partial` / `snapshot-rebuild`
+- [x] `djogi migrations baseline` — available CLI dispatcher (issue #354) for adopting an existing database: projects the live schema into a single `baseline` ledger row + snapshot without replay; library callers use `djogi::migrate::baseline_plan`
 - [x] `djogi migrations attune` — `--record` / `--squash --from <ver>` with `--publish`; localhost + dev-profile gates on squash
-- [x] `djogi migrations apply --fake` — shipped as boolean flag on `apply` command, requires `--reason` argument; library callers use `djogi::migrate::fake_apply_plan`
-- [x] `djogi db reset` — shipped convenience wrapper around drop + recreate + migration apply (triple-gated: localhost + non-production profile + explicit `--yes`)
+- [x] `djogi migrations apply --fake` — added as boolean flag on `apply` command, requires `--reason` argument; library callers use `djogi::migrate::fake_apply_plan`
+- [x] `djogi db reset` — added convenience wrapper around drop + recreate + migration apply (triple-gated: localhost + non-production profile + explicit `--yes`)
 - [x] `djogi db seed` — run `seeds/<database>/*.sql` files; `djogi_seed_runs` ledger; checksum-drift refusal; `--allow-non-localhost` opt-in
 - [x] `djogi docs` — render Markdown reference pages from `inventory::iter::<ModelDescriptor>()` to `target/djogi-docs/<app>/<Model>.md`
 
@@ -556,11 +556,11 @@ Phase 7's migration CLI is explicitly target-scoped. App, CRUD-log, and event-lo
 
 ---
 
-## Phase 7.5: Live-Migration Substrate + Protected Data Metadata & Field Codecs *(substrate shipped; operator runner deferred)*
+## Phase 7.5: Live-Migration Substrate + Protected Data Metadata & Field Codecs *(substrate complete; operator runner deferred)*
 
 **Goal:** Add descriptor-level protected-field semantics and storage transforms; add the live-migration substrate that classifies schema operations by online-safety and prepares safe rollout plans. Full operator-driven live execution (`djogi live run/resume/finalize`, status, abandon, daemon resume) is documented but deferred in v0.1.0.
 
-Phase 7.5 expanded beyond the original protected-data scope to absorb the live-migration safety classifier (per the v3 plan). The shipped scope is the classifier/planning/protected-field substrate:
+Phase 7.5 expanded beyond the original protected-data scope to absorb the live-migration safety classifier (per the v3 plan). The delivered scope is the classifier/planning/protected-field substrate:
 
 **Protected-data side (original scope):**
 
@@ -582,7 +582,7 @@ Phase 7.5 expanded beyond the original protected-data scope to absorb the live-m
 - [ ] `djogi live` plan resume and daemon-mode runner
       (documented/stubbed; operator runner deferred)
 - [ ] `djogi live` CLI command bodies
-      (show/status/run/resume/finalize/abandon documented/stubbed; not shipped)
+      (show/status/run/resume/finalize/abandon documented/stubbed; not available)
 - [x] `db cleanup-test-dbs`
 - [x] EXCLUSION + stored-generated descriptor extension
       (`ExclusionConstraintSpec`, `GeneratedColumnSpec`,
@@ -616,7 +616,7 @@ typed-pool integration via the new `sassi` sibling crate.
 - **During Phase 8 development through 8η**, djogi consumes sassi via a path dependency (`sassi = { path = "../sassi" }`) so the two repos can co-evolve.
 - **At Phase 8.5 publish housekeeping**, sassi v0.1.0 publishes to crates.io first; djogi then flips its Cargo.toml to `sassi = "0.1"`, re-runs its full test sweep against the published crate to confirm no path-vs-published divergence, then publishes djogi v0.1.0.
 
-v0.1.0 ships when **both** are true: (1) djogi Phase 8 complete through 8η plus Phase 8.5 publish housekeeping merged with green CI, including the post-flip re-test; (2) sassi v0.1.0 live on crates.io. The publish order within Phase 8.5 is sassi → djogi; that ordering is what the gate enforces.
+v0.1.0 is released when **both** are true: (1) djogi Phase 8 complete through 8η plus Phase 8.5 publish housekeeping merged with green CI, including the post-flip re-test; (2) sassi v0.1.0 live on crates.io. The publish order within Phase 8.5 is sassi → djogi; that ordering is what the gate enforces.
 
 ### 8a: Trait-Based Model Hooks
 
@@ -650,7 +650,7 @@ v0.1.0 ships when **both** are true: (1) djogi Phase 8 complete through 8η plus
 
 - [x] `#[djogi::trait_impl]` macro on a trait impl block — registers the impl in the cross-type trait registry
 - [x] `Sassi::all_impl::<Trait>()` — query across every Punnu whose type registered an impl of `Trait`; returns `Vec<Arc<dyn Trait>>`
-- [x] `Punnu::scope().filter_impl::<Trait>()` — single-type trait queries restricted to entries impl-ing `Trait` (shipped in sassi 0.1.0-beta.5; see sassi #37)
+- [x] `Punnu::scope().filter_impl::<Trait>()` — single-type trait queries restricted to entries impl-ing `Trait` (available in sassi 0.1.0-beta.5; see sassi #37)
 - [ ] Documentation: when to choose 8d-SQL vs 8d-Trait
   - SQL-projectable: depends only on existing columns; runs equally on backend (DB-side) and frontend (struct value)
   - Rust-trait: depends on Rust logic that can't be expressed in SQL; runs only on materialized objects via `.cache(&punnu)`
@@ -673,10 +673,10 @@ v0.1.0 ships when **both** are true: (1) djogi Phase 8 complete through 8η plus
 - [ ] Cross-tenant safety guards: panic in debug builds when accessing a Punnu created from a different tenant_key; `tracing::error!` + return empty in release
 - [ ] `djogi::cache` re-export module — `pub use sassi::{Sassi, Punnu, MemQ, BasicPredicate, Cacheable, CacheBackend}` so users can `use djogi::cache::*` without explicitly adding sassi as a dep. Re-exported `BasicPredicate` is for direct Punnu use; Djogi SQL/cache entry points accept Djogi-provenanced `PortablePredicate<T>`, not arbitrary raw Sassi predicates.
 - [ ] **Delta-sync via watermark field** — incremental cache refresh primitive. Builds on sassi §3.9.1 `MonotonicWatermark` + `DeltaSyncCacheable` + `DeltaPunnuFetcher` traits. Surface:
-  - Watermark type is gated by sassi's `MonotonicWatermark` marker trait. Sassi crate ships std-only blanket impls (`SystemTime`, signed/unsigned integers `i32`/`i64`/`i128`/`u32`/`u64`/`u128`, tuples up to arity-4) plus opt-in feature gates for popular third-party time crates (`watermark-time`, `watermark-chrono`); `()`, `bool`, and `Duration` are deliberately not covered (the first two for trivial-Ord degeneracy, the third for elapsed-time semantics that don't match watermark contracts). djogi Models default to `Watermark = OffsetDateTime` (the type of `updated_at`); djogi's `Cargo.toml` declares `sassi = { version = "0.1", features = ["watermark-time"] }` so the `time::OffsetDateTime` blanket impl is present transitively for every adopter.
+  - Watermark type is gated by sassi's `MonotonicWatermark` marker trait. Sassi crate provides std-only blanket impls (`SystemTime`, signed/unsigned integers `i32`/`i64`/`i128`/`u32`/`u64`/`u128`, tuples up to arity-4) plus opt-in feature gates for popular third-party time crates (`watermark-time`, `watermark-chrono`); `()`, `bool`, and `Duration` are deliberately not covered (the first two for trivial-Ord degeneracy, the third for elapsed-time semantics that don't match watermark contracts). djogi Models default to `Watermark = OffsetDateTime` (the type of `updated_at`); djogi's `Cargo.toml` declares `sassi = { version = "0.1", features = ["watermark-time"] }` so the `time::OffsetDateTime` blanket impl is present transitively for every adopter.
   - `#[model(...)]` auto-emits the `Cacheable` and `DeltaSyncCacheable` impls in one expansion (via the shared `sassi-codegen` library) — adopter writes no extra derive attribute, gets `fn watermark(&self) -> OffsetDateTime { self.updated_at }` for free. Adopters who want a different condition override via `#[model(... watermark_field = "<field_name>")]` (alternate field, type read from the named field — must satisfy `MonotonicWatermark` or compile error), or implement `DeltaSyncCacheable` manually for composite watermarks (e.g., `type Watermark = (OffsetDateTime, i64);` for transaction-tied disambiguation) and computed watermarks (e.g., `fn watermark(&self) { max(self.updated_at, self.deleted_at, self.reviewed_at) }`). Adopter custom types (Lamport clocks, BigInt newtypes) implement `MonotonicWatermark` themselves with a one-line marker impl.
   - `QuerySet<T>::refresh_into(self, punnu: &Punnu<T>, pool: deadpool::Pool<PgConnection>, auth: AuthContext) -> Result<DeltaRefreshHandle<T>, (Self, PortablePredicateError)>` — first gates the QuerySet through Djogi's trusted portable-predicate reducer. SQL-only `Q<T>` arms return the original QuerySet plus a typed portability error before a subscription starts. On success, the fetcher captures owned substrate (pool clone, AuthContext-by-value, and the QuerySet's Djogi-provenanced `PortablePredicate<T>` filter) and starts a `RefreshSubscription` on the Punnu. The fetcher does NOT capture `&mut DjogiContext` (that would require a non-'static lifetime). On each `update()` tick, the fetcher acquires a connection from the pool, constructs a fresh `DjogiContext` from `(conn, auth.clone())`, and dispatches by mode: initial no-watermark loads apply `WHERE <captured_filter>` and observe the unfiltered source high watermark, while watermark ticks fetch changed rows by `<watermark_field> >= since` plus any eviction-recovery id clause without re-applying the filter. Changed live rows are upserted into the Punnu even when they transitioned out of the captured predicate; subsequent cache reads apply `filter_basic` using the Sassi predicate lowered from the trusted `PortablePredicate<T>` to hide non-matches. Watermark field is read from the Model's `DeltaSyncCacheable::watermark` extractor — defaults to `updated_at` for djogi Models, configurable per the override paths above. The returned `DeltaRefreshHandle<T>` exposes `update()`, `update_full()`, `with_eviction_recovery(bool)`, `with_periodic_full_refresh(Option<NonZeroUsize>)`, and `cancel()` per sassi §3.9.1.
-  - `Punnu<T>::start_delta_refresh(interval, fetcher)` — sassi-side, ships in sassi v0.1.0.
+  - `Punnu<T>::start_delta_refresh(interval, fetcher)` — sassi-side, in sassi v0.1.0.
   - LRU-eviction handling: three independent composable knobs per sassi §3.9.1. (1) Sized-to-fit + warn-on-eviction is always on — one-shot `tracing::warn!` per `(Punnu, RefreshSubscription)` on first eviction collision, no overhead beyond an `AtomicBool` flip. (2) `RefreshSubscription::with_eviction_recovery(bool)` (default false) wires per-subscription event-subscriber + recovery query for high-churn workloads. (3) `RefreshSubscription::with_periodic_full_refresh(Option<NonZeroUsize>)` (default None) re-baselines watermark + refreshes LRU/schema drift via full re-fetch every Nth tick without (2)'s broadcast cost; hard deletes still require tombstones from soft-delete (Tracked) or outbox subscription paths. Adopters compose (2) and (3) based on workload shape; Phase 8 exposes both via the djogi-side `QuerySet::refresh_into` builder.
   - Compile-time enforcement: closure-flavored filters (anything that contains `MemQ::Closure`) and SQL-only `Q<T>` arms cannot construct a fetcher — `refresh_into` is gated on `PortablePredicate<T>`-only filters at the call site. Diagnostic points at the offending closure or non-portable predicate arm.
   - Deletion handling via tombstones (per sassi §3.9.1 "Deletion handling — tombstones, not absence"). The fetcher's `DeltaResult { items, tombstones }` carries explicit deletion notifications; sassi commits items + tombstones atomically via `Punnu::apply_delta`, where the tombstone-precedence rule evicts soft-deleted rows at commit time, emitting `PunnuEvent::Invalidate { id, reason: EventReason::OnDelete }` per evicted id. Sassi never infers deletion from absence (load-bearing for multi-subscription Punnu coherence — full-refresh is "delta with `since=None`" semantically and does NOT remove rows by absence). Three patterns djogi adopters compose: (1) soft-delete via `Tracked` — fetcher includes deleted rows in `items` so the delta-sync layer derives tombstones via `collect_tombstones`; sassi's `apply_delta` tombstone-precedence rule evicts soft-deleted rows at commit time. Application UI applies a visibility predicate (`deleted_at.is_null()`) over the cached scope via `MemQ::filter` — defensive against partial ticks, but the canonical post-commit cache state already excludes soft-deleted rows. (2) Outbox subscription — backend fetcher subscribes to djogi's outbox `OnDelete` stream, accumulates IDs into a local set drained as `tombstones` on the next `fetch_delta` call. Sassi applies via `Punnu::apply_delta`. Catches hard-deletes (DELETE FROM, no soft-delete trail) backend-side. (3) Periodic full-refresh — re-baselines watermark + refreshes LRU/schema drift; combine with (1) and/or (2) for deletion coverage (hard-deletes via outbox, soft-deletes via Tracked-derived tombstones).
@@ -692,7 +692,7 @@ Lands after 8η predicate/cache correctness, before the publish run. Each item i
    3. Djogi re-runs the full test sweep against the published crate to confirm no path-vs-published divergence.
    4. Only after step 3 passes does djogi cut its own `v0.1.0` tag.
 - [ ] **Reference-symlink cleanup** — remove the design-mining `*-reference` symlinks at the djogi project root (django, sqlalchemy, diesel, sea-orm, sea-query, prisma, cot, alembic, flyway, liquibase, refinery). Keep only `HeeRanjID-reference` and `sassi-reference` (the actual integration siblings). `.gitignore` entries for `*-reference` stay as a re-introduction guard. Rationale: djogi goes public at v0.1.0; gitignored design-mining symlinks make the repo root look stale on github.
-- [ ] **Docs sweep** — README accuracy pass against shipped surface, doc-link audit (no broken `docs/spec/` references), `cargo doc --no-deps` clean.
+- [ ] **Docs sweep** — README accuracy pass against current surface, doc-link audit (no broken `docs/spec/` references), `cargo doc --no-deps` clean.
 - [ ] **Drift-detection guide + apply-time pre-flight gate** — close djogi#152 before publish. Guide first: add `docs/spec/drift-detection.md` explaining how adopters should invoke `djogi migrations verify` across local dev, CI, deploy, and production-monitoring pipelines. Code second: `apply_plan` runs the existing D6xx `verify` pass before executing migration SQL and fails with a typed `RunnerError::DriftDetected { report }` on drift, with CLI output that points operators at the drift guide. This is catalog drift detection, not Phase 13's D7xx runtime-query prepare-protocol verifier.
 - [ ] **Repo-flip readiness** — branch protection re-enabled (currently off per `project_djogi_gha_billing.md`), CI-required-for-merge configured, `act` workflow validation green.
 
@@ -701,7 +701,7 @@ properties (both halves), public `Q<T>` algebra with XOR + programmatic `.exclud
 typed in-memory pool with cross-runtime predicate semantics via the sassi sibling crate.
 **Phase 8 close → v0.1.0 publish (gated on sassi v0.1.0 also being live on crates.io).**
 
-> **Phase 8 cluster status note (2026-05-08).** Phase 8α–8ζ have shipped on
+> **Phase 8 cluster status note (2026-05-08).** Phase 8α–8ζ have merged on
 > `main`. The pre-publish housekeeping originally sketched in 8g has been
 > refactored into a dedicated **Phase 8.5** alpha-readiness cluster, while the
 > remaining predicate/cache correctness work is now scoped to a separate
@@ -726,8 +726,8 @@ typed in-memory pool with cross-runtime predicate semantics via the sassi siblin
 > `#[sassi::trait_impl]` + `Sassi::all_impl::<dyn T>()` (cross-type,
 > materialized `Arc<dyn T>` across pools), and
 > `Punnu::scope().filter_impl::<dyn T>()` (single-type, compile-time
-> trait-narrowed; shipped in sassi 0.1.0-beta.5, sassi #37). `all_impl`'s
-> round-trip-to-trait-object was already shipped and tested; `filter_impl`
+> trait-narrowed; available in sassi 0.1.0-beta.5, sassi #37). `all_impl`'s
+> round-trip-to-trait-object was already present and tested; `filter_impl`
 > was the lone gap and was built in sassi per sibling-repo ownership.
 
 ### Predicate Portability
@@ -792,7 +792,7 @@ These surfaces are intentionally downstream of the core ORM/runtime. They are us
 1. **Shell is the primary query-construction surface for users**, not an admin REPL or occasional inspection tool. Adopters writing non-trivial query code spend more time in the shell than in their editor for the duration of that work. Shell startup latency is a product feature with measurable budgets (see `docs/spec/shell.md` §13.0); shell ergonomics (history, syntax highlighting, autocomplete on registered model methods, transparent SQL inspection, per-call timing) are first-class deliverables, not deferrable polish. The Rhai shell is also the workshop surface that other harnesses (lihaaf v0.1) defer to.
 2. **djogi-as-dylib is a load-bearing Phase 9 dependency**, shared with lihaaf. The shell binary is small (~5 MB) and dlopens `libdjogi.so` (~30 MB) at startup. See `docs/spec/decisions.md` *Djogi-as-dylib for shell + lihaaf (Phase 9)* row and `docs/spec/shell.md` §13.11 for the rationale (build iteration, plugin ecosystem, memory hygiene, distribution size — explicitly NOT runtime query speed).
 3. **`rhai-dylib` is the planned plugin-loading mechanism, evaluation pending** a 30-minute audit (§13.12) that confirms the crate's symbol-visibility requirements, Rhai-version compatibility, and maintenance status before djogi commits its `[lib]` configuration to satisfy it.
-4. **Parse-vs-eval split for syntax-error UX** (§13.10). The shell calls `Engine::compile(&input)` first to surface syntax errors instantly with caret positioning, only then calls `Engine::eval_ast(&ast)` so the user never waits on a database round-trip to discover a typo. Ships with `Engine::set_strict_variables(true)` and an `OnVarFn` resolver that validates model-binding identifiers against the inventory-collected descriptor set.
+4. **Parse-vs-eval split for syntax-error UX** (§13.10). The shell calls `Engine::compile(&input)` first to surface syntax errors instantly with caret positioning, only then calls `Engine::eval_ast(&ast)` so the user never waits on a database round-trip to discover a typo. Comes with `Engine::set_strict_variables(true)` and an `OnVarFn` resolver that validates model-binding identifiers against the inventory-collected descriptor set.
 
 ### 9-Zero: Inventory-on-Dylib Spike
 
@@ -806,7 +806,7 @@ The dylib coupling is gated on a research spike that validates (a) `cargo rustc 
   - `GO_WITH_MANIFEST` — djogi's `[lib]` adds `crate-type = ["lib", "dylib"]`
   - `GO_WITH_WORKAROUND` — djogi exposes `pub fn lihaaf_inventory_collect_<T>()` per-collection re-exports; shared naming convention with lihaaf; spike must evaluate `linkme` / `ctor` / manual init alternatives before locking in the workaround
   - `RUNTIME_INCOMPATIBLE` — build succeeds but dylib fails at runtime (TLS init, loader compat, global-init races); same scoping as `NO_GO` but different remediation
-  - `NO_GO` — Phase 9 ships statically-linked; dylib-dependent items deferred until toolchain blocker resolves (parse-vs-eval split, djqry authoring loop, ergonomics work all still ship; only the dylib-dependent items defer)
+  - `NO_GO` — Phase 9 is statically-linked; dylib-dependent items deferred until toolchain blocker resolves (parse-vs-eval split, djqry authoring loop, ergonomics work all still ship; only the dylib-dependent items defer)
 
 **Phase ordering (sequencing constraints).** Phase 9 milestones depend on upstream work landing in a specific order:
 
@@ -846,7 +846,7 @@ The dylib coupling is gated on a research spike that validates (a) `cargo rustc 
 
 ### 9b: Static Query Analyzer
 
-The analyzer ships as two tiers with different fidelity guarantees. Tier 1 is mainline and intended for CI gating by default. Tier 2 is experimental and best-effort — surfaced as warnings, never as `--deny` targets unless explicitly requested.
+The analyzer comes as two tiers with different fidelity guarantees. Tier 1 is mainline and intended for CI gating by default. Tier 2 is experimental and best-effort — surfaced as warnings, never as `--deny` targets unless explicitly requested.
 
 **Data sources.** Call-site discovery comes from source AST via `syn`. Model metadata (FK topology, visage maps, field descriptors) comes from `target/djogi_models.json`, which is planned to be emitted by `#[model]` + `build.rs` pipeline during a normal `cargo build`. The analyzer requires a successful build to run — the metadata file is the FK graph's authoritative source, not a guess inferred from AST.
 
@@ -906,12 +906,12 @@ When a multi-hop macro-query compiles to a plan that is significantly worse than
 
 **Goal:** Auto-generated admin console (Maahi) with its own visage-grant RBAC layer (visages remain pure compile-time projections — Maahi is the runtime authorization system that consumes them), multi-tenancy-aware, with a first-class security floor (CSRF triple stack, session rotation, server-side write enforcement, visibility-aware `Label` trait, inline-bulk approval threshold).
 
-The full design is in [`docs/spec/maahi/`](./maahi/index.md). Maahi ships as the `djogi-maahi` workspace crate behind the existing `admin` feature flag; per the carve-out reasoning in `CLAUDE.md`, Maahi is the lone admin-tier exception to the one-djogi-crate rule.
+The full design is in [`docs/spec/maahi/`](./maahi/index.md). Maahi comes as the `djogi-maahi` workspace crate behind the existing `admin` feature flag; per the carve-out reasoning in `CLAUDE.md`, Maahi is the lone admin-tier exception to the one-djogi-crate rule.
 
 ### 10a: Crate Substrate + Auth
 
 - [ ] `djogi-maahi` workspace crate scaffolded; `djogi`'s `admin` feature pulls it in as optional dep; `djogi::maahi::*` re-exports
-- [ ] `_admin_users` / `_admin_sessions` / `_admin_roles` / `_admin_role_visage_perms` / `_admin_role_model_perms` / `_admin_pending_actions` schemas in the audit DB (per `docs/spec/maahi/architecture.md`, `rbac.md`, `operations.md`); explicit `ON DELETE RESTRICT` on `_admin_users.role_id` and `_admin_roles.parent_role_id`; `ON DELETE CASCADE` on the two `_admin_role_*_perms` tables; `_admin_sessions.token_hash` is HMAC-SHA256 keyed by `session_secret_env` (UNIQUE INDEX); `_admin_pending_actions` ships with partial-unresolved + `expires_at` indexes
+- [ ] `_admin_users` / `_admin_sessions` / `_admin_roles` / `_admin_role_visage_perms` / `_admin_role_model_perms` / `_admin_pending_actions` schemas in the audit DB (per `docs/spec/maahi/architecture.md`, `rbac.md`, `operations.md`); explicit `ON DELETE RESTRICT` on `_admin_users.role_id` and `_admin_roles.parent_role_id`; `ON DELETE CASCADE` on the two `_admin_role_*_perms` tables; `_admin_sessions.token_hash` is HMAC-SHA256 keyed by `session_secret_env` (UNIQUE INDEX); `_admin_pending_actions` is with partial-unresolved + `expires_at` indexes
 - [ ] `djogi admin set-password --superuser <email>` bootstrap CLI; `reset-password`, `build`, `info` companions
 
 ### 10b: Permission Model + Feasibility Analysis
@@ -1042,7 +1042,7 @@ Full deferral list at [`docs/spec/maahi/phase-map.md`](./maahi/phase-map.md).
 - [ ] Click-to-EXPLAIN: each drawer row exposes an "Explain" action that runs `EXPLAIN (FORMAT JSON)` by default — pure planner inspection, no execution, zero side effects regardless of statement kind. An explicit "Explain with Analyze" opt-in is available for SELECTs only; for INSERT/UPDATE/DELETE the `ANALYZE` variant is disabled in the UI with a visible note that `EXPLAIN ANALYZE` executes the statement and that non-transactional effects (`nextval` advancement, `LISTEN/NOTIFY`, deferred trigger side-channels) are not reclaimed by a wrapping savepoint. Plans render as a collapsible tree with per-node cost and row-count estimates
 - [ ] Semantic N+1 flag: because Djogi knows the FK topology at compile time, the drawer annotates any relation fetched more than K times within a single request span with the exact model + FK name and the `.prefetch()` call that would collapse it — no pattern-matching heuristics, the detection is driven by declared structure
 - [ ] Dev-only scope: the drawer is feature-flagged out of release builds and has no staging/canary mode. Non-dev environments rely on §11b/11c/11d (tracing spans, slow-query callbacks, metrics) for query visibility. If a team wants drawer-like introspection in staging, that is a separate future item, not a Phase 11e deliverable
-- [ ] Optional middleware hook (shipped as an optional per-framework adapter) that injects the drawer into any HTML response in dev mode, not just admin pages. API-only apps get per-request correlation via a stable request ID — the middleware generates an ID per request and the response carries it in a compact `X-Djogi-Queries` header of the form `id=<token>; count=12; slow=2; total_ms=47`. Full per-query detail is retrieved (dev-mode only) by calling `GET /_djogi/debug/request/<id>`, which looks up the trace in a bounded in-memory ring buffer keyed by ID. This is correlation-safe under HTTP/1.1 keep-alive, HTTP/2 multiplexing, client-side connection pooling, and multi-instance deployments where "most recent on this connection" would be ambiguous or racy. Ring buffer size is configurable with a sensible default (128 entries, oldest-evicted); entries carry the full query list, per-query durations, binds, and the originating tracing span ID
+- [ ] Optional middleware hook (available as an optional per-framework adapter) that injects the drawer into any HTML response in dev mode, not just admin pages. API-only apps get per-request correlation via a stable request ID — the middleware generates an ID per request and the response carries it in a compact `X-Djogi-Queries` header of the form `id=<token>; count=12; slow=2; total_ms=47`. Full per-query detail is retrieved (dev-mode only) by calling `GET /_djogi/debug/request/<id>`, which looks up the trace in a bounded in-memory ring buffer keyed by ID. This is correlation-safe under HTTP/1.1 keep-alive, HTTP/2 multiplexing, client-side connection pooling, and multi-instance deployments where "most recent on this connection" would be ambiguous or racy. Ring buffer size is configurable with a sensible default (128 entries, oldest-evicted); entries carry the full query list, per-query durations, binds, and the originating tracing span ID
 
 ### 11f: Event Logging
 
@@ -1149,8 +1149,8 @@ Built natively on `tokio_postgres::Client::prepare`. No new external dependencie
 | 4.5: Visages | Medium | Shared transport-safe contracts derived from models |
 | **→ Strong option among Rust ORM alternatives for write-heavy Postgres services** | | **Phases 0-4 cover the blocking transaction, expression, and bulk-write substrate** |
 | 5: Postgres Native | Medium | Enums, arrays, JSONB, native aggregates, streaming terminals, full-text search |
-| 5.5: Auth Substrate *(shipped)* | Medium | `DjogiAuth` trait, `AuthContext`, password hashing, auto-tenant scoping |
-| 6: Spatial *(shipped)* | Medium | `GeoPoint`, PostGIS-backed radius/order-by-distance, GiST index metadata |
+| 5.5: Auth Substrate *(complete)* | Medium | `DjogiAuth` trait, `AuthContext`, password hashing, auto-tenant scoping |
+| 6: Spatial *(complete)* | Medium | `GeoPoint`, PostGIS-backed radius/order-by-distance, GiST index metadata |
 | 6.5: Spatial Polish | Medium | Non-point geometries, more predicates, bbox prefilter, test extensions arg |
 | 7: Migrations | Large | Full migration system including online / zero-downtime patterns |
 | 7.5: Protected Data | Medium | Sensitive-field metadata and codecs |

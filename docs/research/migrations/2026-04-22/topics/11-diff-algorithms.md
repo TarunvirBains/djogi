@@ -321,7 +321,7 @@ Data probes (`COUNT(*)`, `COUNT(*) WHERE col IS NOT NULL`) run against the **pro
 
 **Dependency ordering** (`migration_generator.rs:1058-1115`): Circular FK dependencies are detected and broken by removing the FK from the `CreateModel` and emitting it as a later `AddField` operation — so both tables are created before the FK is added. Non-circular FK dependencies are resolved by topological sort.
 
-**Field-type-change:** `make_alter_field_operation` (`migration_generator.rs:817-845`) hits `todo!()` at line 835 when a field exists in both app and snapshot but has changed type. This is an unimplemented panic shipped in cot 0.6.0. Any `cot migration make` invocation on a project with a type-changed field will crash the CLI.
+**Field-type-change:** `make_alter_field_operation` (`migration_generator.rs:817-845`) hits `todo!()` at line 835 when a field exists in both app and snapshot but has changed type. This is an unimplemented panic present in cot 0.6.0. Any `cot migration make` invocation on a project with a type-changed field will crash the CLI.
 
 **Rename handling:** None. `RemoveField` + `AddField` with data loss, no warning, no heuristic. (`migration_generator.rs:848-875`)
 

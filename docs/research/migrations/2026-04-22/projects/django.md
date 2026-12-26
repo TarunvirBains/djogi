@@ -180,7 +180,7 @@ Django has **no advisory lock or distributed lock** on migration execution. The 
 
 **How non-transactional DDL is handled:**
 
-Django ships `AddIndexConcurrently` and `RemoveIndexConcurrently` in `django.contrib.postgres.operations`. Both set `atomic = False` at the class level and use a `NotInTransactionMixin` that raises `NotSupportedError` if called inside a transaction block:
+Django provides `AddIndexConcurrently` and `RemoveIndexConcurrently` in `django.contrib.postgres.operations`. Both set `atomic = False` at the class level and use a `NotInTransactionMixin` that raises `NotSupportedError` if called inside a transaction block:
 
 ```python
 # django/contrib/postgres/operations.py:123-126
@@ -587,7 +587,7 @@ Without this, a data migration that was correct when written (operating on e.g.,
 
 ## Open questions for synthesis
 
-1. **Advisory lock vs. none**: Django's no-lock approach has shipped at massive scale (most Django deployments). Is an advisory lock at the runner level sufficient, or does Djogi need a row-level lock in the ledger table as well (e.g., `SELECT FOR UPDATE` on the ledger row for the migration being applied)?
+1. **Advisory lock vs. none**: Django's no-lock approach has worked at massive scale (most Django deployments). Is an advisory lock at the runner level sufficient, or does Djogi need a row-level lock in the ledger table as well (e.g., `SELECT FOR UPDATE` on the ledger row for the migration being applied)?
 
 2. **Segment boundary semantics for non-transactional DDL**: Django's model is "set `atomic = False` on the whole migration and use `AddIndexConcurrently`." Djogi's model is auto-detected segments. Should Djogi also support a manual segment boundary annotation for cases where the auto-detection is insufficient?
 

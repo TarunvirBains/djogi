@@ -2,7 +2,7 @@
 
 > [Back to index](./index.md) · [Back to README](../../README.md)
 
-Djogi ships a built-in **encrypted-at-rest field codec** — `aes256_gcm_v1` —
+Djogi has a built-in **encrypted-at-rest field codec** — `aes256_gcm_v1` —
 that transparently encrypts a model's `String` field on write and decrypts it on
 read. The ciphertext is stored in a Postgres `BYTEA` column; your application
 code sees and sets the plaintext `String` as if the column were ordinary text.

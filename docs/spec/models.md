@@ -223,7 +223,7 @@ The `String -> TEXT` rule represents **unbounded text storage**. Use
 | `RanjId` | `UUID` (opt-in via `#[model(pk = RanjId)]`) |
 | `Option<T>` | nullable wrapper around T's SQL type |
 
-`ForeignKey<T>` and typed `Jsonb<T>` are shipped APIs; see the [Relations spec](./relations.md) and [JSONB spec](./jsonb.md) for their full contracts.
+`ForeignKey<T>` and typed `Jsonb<T>` are available APIs; see the [Relations spec](./relations.md) and [JSONB spec](./jsonb.md) for their full contracts.
 
 ### 4.5 Field Annotations
 

@@ -2,7 +2,7 @@
 
 # Djogi Guides
 
-Documents describing the shipped framework surface (Phases 1 through 8.5).
+Documents describing the current framework surface (Phases 1 through 8.5).
 For design history and items still on the horizon, see
 [the roadmap](../roadmap/index.md).
 

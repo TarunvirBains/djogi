@@ -2,7 +2,7 @@
 
 # Hooks and Composition
 
-Djogi ships two complementary systems for attaching cross-cutting
+Djogi provides two complementary systems for attaching cross-cutting
 behaviour to model CRUD operations:
 
 - **`#[model(hooks)]` + `ModelHooks`** — per-model lifecycle callbacks

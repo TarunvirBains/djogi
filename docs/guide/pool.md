@@ -497,7 +497,7 @@ impl UserService {
 
 ## Performance reference
 
-djogi ships smoke benchmarks at `tests/integration/phase8_zero_pool_bench.rs`.
+djogi has smoke benchmarks at `tests/integration/phase8_zero_pool_bench.rs`.
 Run
 
 ```bash

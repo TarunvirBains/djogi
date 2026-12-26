@@ -565,7 +565,7 @@ pub(crate) enum ExprNode {
     },
 
     /// A Postgres `INTERVAL` value derived from a `time::Duration`.
-    /// `tokio-postgres` / `postgres-types` ship no `ToSql` impl for
+    /// `tokio-postgres` / `postgres-types` have no `ToSql` impl for
     /// `time::Duration`, so the emitter binds the microsecond count as a
     /// [`crate::Interval`] (`months = 0`, `days = 0`) parameter cast to
     /// `interval` — `$n::interval`, the same value the literal
