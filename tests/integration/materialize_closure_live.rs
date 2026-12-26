@@ -12,6 +12,8 @@
 // - `with_max_depth` truncation.
 // - `with_roots(...)` subset walk.
 // - Zero-self-FK descriptive error.
+// - Soft-deleted rows and rows outside a proxy's `default_filter` stop the
+//   walk, and the queryset it starts from decides which rows it sees.
 //
 // Each test uses `#[djogi::djogi_test(sync_models = [...])]` for
 // per-database isolation. Closure-table uniqueness is declared through model
@@ -135,6 +137,91 @@ impl djogi::query::ClosureModel for ClosureOrphanAncestry {
     type Source = ClosureOrphan;
     fn source_column() -> &'static str {
         "orphan_id"
+    }
+    fn ancestor_column() -> &'static str {
+        "ancestor_id"
+    }
+    fn depth_column() -> &'static str {
+        "depth"
+    }
+    fn path_count_column() -> &'static str {
+        "path_count"
+    }
+}
+
+// ── Soft-deletable tree ────────────────────────────────────────────────────
+
+#[model(table = "closure_soft_node", pk = HeerId, soft_deletable)]
+#[derive(Debug, Clone)]
+pub struct ClosureSoftNode {
+    pub name: String,
+    pub parent_id: Option<ForeignKey<ClosureSoftNode>>,
+    pub deleted_at: Option<djogi::DateTime>,
+}
+
+#[model(
+    table = "closure_soft_ancestry",
+    pk = HeerId,
+    no_default,
+    indexes(unique(fields = [node_id, ancestor_id, depth]))
+)]
+#[derive(Debug, Clone)]
+pub struct ClosureSoftAncestry {
+    pub node_id: ForeignKey<ClosureSoftNode>,
+    pub ancestor_id: ForeignKey<ClosureSoftNode>,
+    pub depth: i32,
+    pub path_count: i64,
+}
+
+impl djogi::query::ClosureModel for ClosureSoftAncestry {
+    type Source = ClosureSoftNode;
+    fn source_column() -> &'static str {
+        "node_id"
+    }
+    fn ancestor_column() -> &'static str {
+        "ancestor_id"
+    }
+    fn depth_column() -> &'static str {
+        "depth"
+    }
+    fn path_count_column() -> &'static str {
+        "path_count"
+    }
+}
+
+// ── Proxy over `ClosureTreeNode` with a default filter ─────────────────────
+
+#[model(
+    table = "closure_tree_node",
+    pk = HeerId,
+    proxy_for = ClosureTreeNode,
+    tree_edge = "parent_id",
+    default_filter = |f| f.name.neq("hidden"),
+)]
+#[derive(Debug, Clone)]
+pub struct VisibleClosureNode {
+    pub name: String,
+    pub parent_id: Option<ForeignKey<VisibleClosureNode>>,
+}
+
+#[model(
+    table = "closure_visible_ancestry",
+    pk = HeerId,
+    no_default,
+    indexes(unique(fields = [node_id, ancestor_id, depth]))
+)]
+#[derive(Debug, Clone)]
+pub struct ClosureVisibleAncestry {
+    pub node_id: ForeignKey<ClosureTreeNode>,
+    pub ancestor_id: ForeignKey<ClosureTreeNode>,
+    pub depth: i32,
+    pub path_count: i64,
+}
+
+impl djogi::query::ClosureModel for ClosureVisibleAncestry {
+    type Source = VisibleClosureNode;
+    fn source_column() -> &'static str {
+        "node_id"
     }
     fn ancestor_column() -> &'static str {
         "ancestor_id"
@@ -429,4 +516,193 @@ async fn closure_zero_edges_errors_descriptively(mut ctx: DjogiContext) {
         msg.contains("self-FK"),
         "error must explain the self-FK requirement: {msg}"
     );
+}
+
+// ── 7. Rows the default filters hide stop the walk ─────────────────────────
+
+/// `root -> deleted -> leaf`, with `deleted` soft-deleted. Returns the ids in
+/// that order.
+async fn seed_soft_chain(ctx: &mut DjogiContext) -> [HeerId; 3] {
+    let mut ids = Vec::new();
+    let mut parent = None;
+    for name in ["root", "deleted", "leaf"] {
+        let node = ClosureSoftNode {
+            name: name.into(),
+            parent_id: parent.map(ForeignKey::new),
+            deleted_at: (name == "deleted").then_some(djogi::DateTime::UNIX_EPOCH),
+            ..Default::default()
+        };
+        let node = ClosureSoftNode::create(ctx, node)
+            .await
+            .expect("create node");
+        parent = Some(node.id);
+        ids.push(node.id);
+    }
+    ids.try_into().expect("three nodes")
+}
+
+/// The `(source, ancestor, depth)` triples of the soft-delete closure, sorted.
+async fn soft_triples(ctx: &mut DjogiContext) -> Vec<(i64, i64, i32)> {
+    let mut triples: Vec<_> = ClosureSoftAncestry::objects()
+        .fetch_all(ctx)
+        .await
+        .expect("closure read")
+        .iter()
+        .map(|r| {
+            (
+                r.node_id.key().as_i64(),
+                r.ancestor_id.key().as_i64(),
+                r.depth,
+            )
+        })
+        .collect();
+    triples.sort();
+    triples
+}
+
+#[djogi::djogi_test(sync_models = [ClosureSoftNode, ClosureSoftAncestry])]
+async fn closure_stops_at_a_soft_deleted_row(mut ctx: DjogiContext) {
+    let [root, _deleted, leaf] = seed_soft_chain(&mut ctx).await;
+
+    let report = ClosureSoftNode::materialize_closure::<ClosureSoftAncestry>(
+        &mut ctx,
+        djogi::query::MaterializeClosureOptions::default(),
+    )
+    .await
+    .expect("materialize");
+    assert_eq!(report.sources_visited, 2, "the deleted row is no source");
+
+    let mut expected = vec![
+        (root.as_i64(), root.as_i64(), 0),
+        (leaf.as_i64(), leaf.as_i64(), 0),
+    ];
+    expected.sort();
+    assert_eq!(soft_triples(&mut ctx).await, expected);
+}
+
+/// `root -> hidden -> leaf`: the proxy's default filter keeps `hidden` out, so
+/// neither it nor anything above it reaches `leaf`'s closure.
+#[djogi::djogi_test(sync_models = [ClosureTreeNode, ClosureVisibleAncestry])]
+async fn closure_stops_at_a_row_the_proxy_filter_hides(mut ctx: DjogiContext) {
+    let root = seed_tree(&mut ctx, "root", None).await;
+    let hidden = seed_tree(&mut ctx, "hidden", Some(&root)).await;
+    let leaf = seed_tree(&mut ctx, "leaf", Some(&hidden)).await;
+
+    let report = VisibleClosureNode::materialize_closure::<ClosureVisibleAncestry>(
+        &mut ctx,
+        djogi::query::MaterializeClosureOptions::default(),
+    )
+    .await
+    .expect("materialize");
+    assert_eq!(report.sources_visited, 2, "the hidden row is no source");
+
+    let mut triples: Vec<_> = ClosureVisibleAncestry::objects()
+        .fetch_all(&mut ctx)
+        .await
+        .expect("closure read")
+        .iter()
+        .map(|r| {
+            (
+                r.node_id.key().as_i64(),
+                r.ancestor_id.key().as_i64(),
+                r.depth,
+            )
+        })
+        .collect();
+    triples.sort();
+    let mut expected = vec![
+        (root.id.as_i64(), root.id.as_i64(), 0),
+        (leaf.id.as_i64(), leaf.id.as_i64(), 0),
+    ];
+    expected.sort();
+    assert_eq!(triples, expected);
+}
+
+// ── 8. The queryset the walk starts from ───────────────────────────────────
+
+#[djogi::djogi_test(sync_models = [ClosureSoftNode, ClosureSoftAncestry])]
+async fn closure_from_objects_including_deleted_walks_through_them(mut ctx: DjogiContext) {
+    let [root, deleted, leaf] = seed_soft_chain(&mut ctx).await;
+
+    let report = ClosureSoftNode::objects_including_deleted()
+        .materialize_closure::<ClosureSoftAncestry>(
+            &mut ctx,
+            djogi::query::MaterializeClosureOptions::default(),
+        )
+        .await
+        .expect("materialize");
+    assert_eq!(report.sources_visited, 3);
+
+    let (root, deleted, leaf) = (root.as_i64(), deleted.as_i64(), leaf.as_i64());
+    let mut expected = vec![
+        (root, root, 0),
+        (deleted, deleted, 0),
+        (deleted, root, 1),
+        (leaf, leaf, 0),
+        (leaf, deleted, 1),
+        (leaf, root, 2),
+    ];
+    expected.sort();
+    assert_eq!(soft_triples(&mut ctx).await, expected);
+}
+
+/// A filter keeps a row out of the walk, both as a source and as an ancestor,
+/// and a root it keeps out is not walked. `none()` walks nothing.
+#[djogi::djogi_test(sync_models = [ClosureTreeNode, ClosureTreeNodeAncestry])]
+async fn closure_sees_only_the_rows_of_its_queryset(mut ctx: DjogiContext) {
+    let root = seed_tree(&mut ctx, "root", None).await;
+    let hidden = seed_tree(&mut ctx, "hidden", Some(&root)).await;
+    let leaf = seed_tree(&mut ctx, "leaf", Some(&hidden)).await;
+
+    let report = ClosureTreeNode::objects()
+        .none()
+        .materialize_closure::<ClosureTreeNodeAncestry>(
+            &mut ctx,
+            djogi::query::MaterializeClosureOptions::default(),
+        )
+        .await
+        .expect("none");
+    assert_eq!((report.rows_written, report.sources_visited), (0, 0));
+    assert!(closure_rows_tree(&mut ctx).await.is_empty());
+
+    let report = ClosureTreeNode::objects()
+        .filter(|f| f.name().neq("hidden".to_string()))
+        .materialize_closure::<ClosureTreeNodeAncestry>(
+            &mut ctx,
+            djogi::query::MaterializeClosureOptions::default()
+                .with_roots(vec![hidden.id, leaf.id])
+                .with_max_depth(5),
+        )
+        .await
+        .expect("filtered");
+    assert_eq!((report.rows_written, report.sources_visited), (1, 1));
+    assert_eq!(
+        closure_rows_tree(&mut ctx).await,
+        [(leaf.id.as_i64(), leaf.id.as_i64(), 0, 1)]
+    );
+}
+
+#[djogi::djogi_test(sync_models = [ClosureTreeNode, ClosureTreeNodeAncestry])]
+async fn closure_refuses_modifiers_it_cannot_apply(mut ctx: DjogiContext) {
+    seed_tree(&mut ctx, "root", None).await;
+    let refused = [
+        ("limit", ClosureTreeNode::objects().limit(1)),
+        ("offset", ClosureTreeNode::objects().offset(1)),
+        ("distinct", ClosureTreeNode::objects().distinct()),
+        ("row locks", ClosureTreeNode::objects().select_for_update()),
+    ];
+    for (modifier, queryset) in refused {
+        let error = queryset
+            .materialize_closure::<ClosureTreeNodeAncestry>(
+                &mut ctx,
+                djogi::query::MaterializeClosureOptions::default(),
+            )
+            .await
+            .expect_err(modifier);
+        assert!(
+            matches!(&error, DjogiError::Validation(message) if message.contains(modifier)),
+            "{modifier}: {error:?}"
+        );
+    }
+    assert!(closure_rows_tree(&mut ctx).await.is_empty());
 }

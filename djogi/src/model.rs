@@ -760,8 +760,8 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     ///   `(source, ancestor, depth)` triple, which is the input to
     ///   coefficient sums.
     /// # Behaviour
-    /// - **`opts.roots = None`** — walks every row in the source
-    ///   table. Right shape for the initial population.
+    /// - **`opts.roots = None`** — walks every row of [`Model::objects`].
+    ///   Right shape for the initial population.
     /// - **`opts.roots = Some(ids)`** — walks only those source rows.
     ///   Right shape for incremental updates after inserts (call with
     ///   the newly-inserted ids).
@@ -773,12 +773,16 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     ///   is genuinely idempotent: each invocation walks the current
     ///   graph from scratch, so EXCLUDED's count is already the
     ///   correct total. `TRUNCATE` the closure table first only when
-    ///   stale rows for *deleted* edges must be purged (the helper
-    ///   does not garbage-collect rows whose path no longer exists).
-    /// - **Default filters do not apply.** The walk reads the whole source
-    ///   table, soft-deleted rows included, unlike
-    ///   [`Model::tree_descendants`]. Filter the closure table's sources
-    ///   when you read it.
+    ///   stale rows for removed edges or hidden rows must be purged (the
+    ///   helper does not garbage-collect rows whose path no longer exists).
+    /// - **Default filters apply**, as for [`Model::tree_descendants`]: a
+    ///   soft-deleted row, or a row outside a proxy's `default_filter`, is
+    ///   neither a source nor an ancestor, and nothing reached only through
+    ///   it is written. To include soft-deleted rows, call
+    ///   [`QuerySet::materialize_closure`](crate::query::QuerySet::materialize_closure)
+    ///   on `objects_including_deleted()`.
+    /// - **Old rows stay.** A row written before a source or ancestor was
+    ///   hidden is not removed; clear the closure table and rebuild it.
     /// # Required closure-table schema
     /// The closure table **must** carry a unique constraint on
     /// `(source_column, ancestor_column, depth_column)` — Postgres
@@ -827,7 +831,11 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
         C: crate::query::ClosureModel<Source = Self> + 'ctx,
         Self::Pk: postgres_types::ToSql + Sync + Send + 'static,
     {
-        crate::query::closure::materialize_closure_impl::<Self, C>(ctx, opts)
+        crate::query::closure::materialize_closure_impl::<Self, C>(
+            crate::query::QuerySet::new(),
+            ctx,
+            opts,
+        )
     }
 }
 

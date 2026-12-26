@@ -14,6 +14,17 @@
 //! [`ClosureModel`] trait to surface the column names, and call
 //! `T::materialize_closure::<MyClosure>(ctx, opts).await?` to (re)populate
 //! the table.
+//! # Which rows the walk sees
+//!
+//! The walk starts from a queryset and sees exactly its rows, for every
+//! source and every step, as a tree query does.
+//! [`Model::materialize_closure`](crate::model::Model::materialize_closure)
+//! starts from [`Model::objects`](crate::model::Model::objects), so a proxy
+//! model's `default_filter` and the soft-delete filter apply: a hidden row is
+//! neither a source nor an ancestor, and nothing reached only through it is
+//! written. [`QuerySet::materialize_closure`] starts from a queryset you
+//! choose, `objects_including_deleted()` for instance.
+//!
 //! # SQL shape
 //! ```sql
 //! WITH inserted AS (
@@ -24,7 +35,7 @@
 //!         -- anchor: every source row is its own ancestor at depth 0
 //!         SELECT s.id AS source_id, s.id AS ancestor_id, 0 AS depth,
 //!                ARRAY[]::text[] AS path
-//!         FROM <source_table> s
+//!         FROM <source_rows> AS s
 //!         WHERE <root_predicate or TRUE>
 //!         UNION ALL
 //!         -- recursive: walk every self-FK edge inside ONE recursive
@@ -47,7 +58,7 @@
 //!             (a.<edge_col_2>, '<edge_col_2>'::text),
 //!             ...
 //!         ) AS step(pid, label)
-//!         JOIN <source_table> p ON p.id = step.pid
+//!         JOIN <source_rows> AS p ON p.id = step.pid
 //!         WHERE closure.depth < <max_depth>?
 //!     ) CYCLE source_id, ancestor_id SET is_cycle USING cycle_path
 //!     SELECT
@@ -64,6 +75,10 @@
 //!        COUNT(DISTINCT <source_col>) AS sources_visited
 //! FROM inserted;
 //! ```
+//! `<source_rows>` is `<source_table>`, or
+//! `(SELECT * FROM <source_table> WHERE <filter>)` when the queryset has a
+//! filter.
+//!
 //! ## Design notes baked into the SQL
 //! - **Direction is ANCESTORS.** The closure table walks *up* from each
 //!   source row to its transitive ancestors. The named driver for this
@@ -139,6 +154,8 @@ use crate::ident::check_user_supplied_ident;
 use crate::model::Model;
 use crate::pg::accumulator::{SqlAccumulator, as_params};
 use crate::pg::decode::try_get_scalar;
+use crate::query::queryset::QuerySet;
+use crate::query::sql::push_rows_as;
 use crate::query::terminal::auto_set_tenant;
 use postgres_types::ToSql;
 use std::future::Future;
@@ -166,7 +183,8 @@ pub struct MaterializeClosureOptions<Pk: ToSql + Sync + Send + 'static> {
     /// renders more than five generations).
     pub max_depth: Option<u32>,
     /// Walk closure only for these source rows. When `None`, the walk
-    /// covers every row in the source table (anchor `WHERE TRUE`).
+    /// covers every row of the queryset it starts from. An id that queryset
+    /// does not contain is not walked.
     /// Passing an empty `Some(vec![])` is equivalent to "no work to
     /// do" — the anchor `WHERE` evaluates to `FALSE` and the helper
     /// returns a zeroed [`MaterializeClosureReport`].
@@ -224,11 +242,11 @@ pub struct MaterializeClosureReport {
     /// also count once (Postgres returns the same set of rows from
     /// `RETURNING` for both branches).
     pub rows_written: u64,
-    /// Number of distinct source rows whose ancestor chain was walked
-    /// equivalent to the size of the anchor's row set after the
-    /// `roots` predicate filter. Useful as a sanity check when
-    /// `roots: Some(ids)` was passed: the count should equal `ids.len()`
-    /// minus any ids that did not exist in the source table.
+    /// Number of distinct source rows whose ancestor chain was walked:
+    /// the rows of the queryset the walk starts from, narrowed to `roots`.
+    /// Useful as a sanity check when `roots: Some(ids)` was passed: the
+    /// count should equal `ids.len()` minus any ids that queryset does not
+    /// contain.
     pub sources_visited: usize,
 }
 
@@ -293,6 +311,48 @@ pub trait ClosureModel: Model {
     fn path_count_column() -> &'static str;
 }
 
+impl<T: Model> QuerySet<T> {
+    /// [`Model::materialize_closure`](crate::model::Model::materialize_closure)
+    /// over the rows of this queryset.
+    ///
+    /// The walk sees only these rows, as sources and as ancestors: a row the
+    /// queryset leaves out is not written and nothing is reached through it,
+    /// and `none()` writes nothing. That includes a proxy model's
+    /// `default_filter` and the soft-delete filter; start from
+    /// `objects_including_deleted()` to walk through deleted rows. The
+    /// ordering has no effect.
+    ///
+    /// Rows already in the closure table are not removed, whatever this
+    /// queryset contains.
+    ///
+    /// ```ignore
+    /// Elephant::objects_including_deleted()
+    ///     .materialize_closure::<ElephantAncestry>(&mut ctx, Default::default())
+    ///     .await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of
+    /// [`Model::materialize_closure`](crate::model::Model::materialize_closure),
+    /// and [`DjogiError::Validation`] naming them when the queryset carries
+    /// `limit`, `offset`, `distinct`, `distinct_on`, a row lock, `prefetch`,
+    /// `select_related` or `cache`, which a walk cannot apply. Both are
+    /// raised before any SQL, also for `none()`.
+    pub fn materialize_closure<'ctx, C>(
+        self,
+        ctx: &'ctx mut DjogiContext,
+        opts: MaterializeClosureOptions<T::Pk>,
+    ) -> impl Future<Output = Result<MaterializeClosureReport, DjogiError>> + Send + 'ctx
+    where
+        T: 'ctx,
+        T::Pk: ToSql + Sync + Send + 'static,
+        C: ClosureModel<Source = T> + 'ctx,
+    {
+        materialize_closure_impl::<T, C>(self, ctx, opts)
+    }
+}
+
 /// Build the closure SQL for `T` and `C` and execute it against `ctx`.
 /// Routed through here (rather than the
 /// [`Model::materialize_closure`](crate::model::Model::materialize_closure)
@@ -301,11 +361,12 @@ pub trait ClosureModel: Model {
 /// coverage in `#[cfg(test)]` exercises the pure SQL emitter
 /// [`build_materialize_closure_sql`] directly.
 pub(crate) fn materialize_closure_impl<'ctx, T, C>(
+    source: QuerySet<T>,
     ctx: &'ctx mut DjogiContext,
     opts: MaterializeClosureOptions<T::Pk>,
 ) -> impl Future<Output = Result<MaterializeClosureReport, DjogiError>> + Send + 'ctx
 where
-    T: Model,
+    T: Model + 'ctx,
     T::Pk: ToSql + Sync + Send + 'static,
     C: ClosureModel<Source = T>,
 {
@@ -339,13 +400,25 @@ where
             ));
         }
 
+        crate::query::protected::check_queryset(&source)?;
+        let refused = source.read_modifiers();
+        if !refused.is_empty() {
+            return Err(DjogiError::Validation(format!(
+                "materialize_closure on '{}' cannot apply {} from the queryset it starts from; \
+                 remove them, or use with_max_depth to bound the walk",
+                T::table_name(),
+                refused.join(", "),
+            )));
+        }
+
         // Empty-roots short-circuit. `roots: Some(vec![])` means
         // "walk closure for no source rows" — we honour that by
         // returning a zeroed report rather than emitting `WHERE id
         // IN ()` which Postgres rejects as a syntax error. It runs
         // after validation, so a misconfigured closure model fails for
         // every input rather than only once there is work to do.
-        if matches!(&opts.roots, Some(ids) if ids.is_empty()) {
+        // A `none()` queryset has no rows to walk either.
+        if source.is_empty() || matches!(&opts.roots, Some(ids) if ids.is_empty()) {
             return Ok(MaterializeClosureReport {
                 rows_written: 0,
                 sources_visited: 0,
@@ -354,7 +427,7 @@ where
 
         auto_set_tenant::<T>(ctx).await?;
 
-        let acc = build_materialize_closure_sql::<T, C>(opts)?;
+        let acc = build_materialize_closure_sql::<T, C>(&source, opts)?;
         let (sql, binds) = acc.into_parts();
         let params = as_params(&binds);
 
@@ -532,9 +605,11 @@ pub(crate) fn check_closure_join_columns<C: ClosureModel>()
 /// columns, which it writes and compares ([`DjogiError::ProtectedOperand`]
 /// for one encrypted at rest).
 /// # Bind ordering
-/// 1. `roots` ids (when `Some(ids)` with non-empty `ids`)
+/// 1. The `source` queryset's filter values, for the anchor.
+/// 2. `roots` ids (when `Some(ids)` with non-empty `ids`)
 ///    one bind slot per id, in caller-supplied order.
-/// 2. `max_depth` — one bind slot total, attached to the WHERE on
+/// 3. The `source` filter values again, for the recursive term.
+/// 4. `max_depth` — one bind slot total, attached to the WHERE on
 ///    the consolidated single recursive SELECT. Bound as `i32` to
 ///    match `closure.depth` (INTEGER / int4); `tokio_postgres`
 ///    requires exact bind/column type match. Edge count does not
@@ -546,6 +621,7 @@ pub(crate) fn check_closure_join_columns<C: ClosureModel>()
 ///    `max_depth` etc. The bind count returned by
 ///    [`SqlAccumulator::bind_count`] is the authoritative ordering.
 pub(crate) fn build_materialize_closure_sql<T, C>(
+    source: &QuerySet<T>,
     opts: MaterializeClosureOptions<T::Pk>,
 ) -> Result<SqlAccumulator, DjogiError>
 where
@@ -590,9 +666,11 @@ where
     // identity path). The anchor's `WHERE` either selects every
     // source row (`TRUE`) or restricts to the explicit `roots` Vec
     // via `s.id IN ($a, $b, ...)`.
+    // The anchor and each step read the source queryset's rows, so a row its
+    // filter leaves out is neither a source nor an ancestor.
     acc.push_sql("SELECT s.id, s.id, 0, ARRAY[]::text[] FROM ");
-    acc.push_sql(T::table_name());
-    acc.push_sql(" s WHERE ");
+    push_rows_as(&mut acc, source, Some("s"))?;
+    acc.push_sql(" WHERE ");
     // Move `roots` out of `opts` so we can consume the Vec into bind
     // slots without re-borrowing `opts` later.
     let roots = opts.roots;
@@ -661,8 +739,8 @@ where
         acc.push_sql("'::text)");
     }
     acc.push_sql(") AS step(pid, label) JOIN ");
-    acc.push_sql(T::table_name());
-    acc.push_sql(" p ON p.id = step.pid");
+    push_rows_as(&mut acc, source, Some("p"))?;
+    acc.push_sql(" ON p.id = step.pid");
     if let Some(n) = max_depth {
         acc.push_sql(" WHERE closure.depth < ");
         // `closure.depth` is INTEGER (int4) in Postgres — bind as
@@ -1051,23 +1129,29 @@ mod tests {
         // text array. The closure CTE column shape is fundamentally
         // different from the recursive-CTE shape (`(depth, path,
         // <T cols>)`) — this assertion pins it.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("__djogi_closure (source_id, ancestor_id, depth, path)"),
             "CTE column list must be (source_id, ancestor_id, depth, path): {sql}"
         );
         assert!(
-            sql.contains("SELECT s.id, s.id, 0, ARRAY[]::text[] FROM mini_trees s"),
+            sql.contains("SELECT s.id, s.id, 0, ARRAY[]::text[] FROM mini_trees AS s"),
             "anchor must project (s.id, s.id, 0, empty path): {sql}"
         );
     }
 
     #[test]
     fn one_edge_emits_single_recursive_term() {
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         // anchor + one recursive term = exactly one UNION ALL.
         let union_count = sql.matches("UNION ALL").count();
@@ -1101,8 +1185,11 @@ mod tests {
         // UNION ALL branches. The per-edge form would fail with "recursive
         // reference must not appear more than once".
         let opts = MaterializeClosureOptions::<HeerId>::default();
-        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(opts)
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(
+            &QuerySet::new(),
+            opts,
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         let union_count = sql.matches("UNION ALL").count();
         assert_eq!(
@@ -1126,8 +1213,11 @@ mod tests {
         // detection key is (source_id, ancestor_id), not just
         // ancestor_id. `cycle_path` (not `path`) frees `path` for
         // the user-visible edge-name accumulator.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("CYCLE source_id, ancestor_id SET is_cycle USING cycle_path"),
@@ -1142,8 +1232,11 @@ mod tests {
         // surfaces the path multiplicity as path_count. Without
         // this aggregate the ON CONFLICT would silently drop
         // multi-path information.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("SELECT source_id, ancestor_id, depth, COUNT(*) AS path_count"),
@@ -1162,8 +1255,11 @@ mod tests {
         // from scratch via the recursive CTE, so EXCLUDED's path_count
         // is already the correct total. Additive merge would double on
         // straight rerun and over-count on incremental rerun.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains(
@@ -1183,8 +1279,11 @@ mod tests {
         // feeds a CTE named `inserted`; the outer SELECT computes
         // (COUNT(*), COUNT(DISTINCT <source_col>)) in a single round
         // trip. Verifies both halves are present.
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.starts_with("WITH inserted AS (INSERT INTO mini_tree_closures"),
@@ -1202,8 +1301,11 @@ mod tests {
 
     #[test]
     fn no_max_depth_no_predicate() {
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             !sql.contains("closure.depth <"),
@@ -1214,7 +1316,7 @@ mod tests {
     #[test]
     fn with_max_depth_emits_depth_predicate_and_binds() {
         let opts = MaterializeClosureOptions::<HeerId>::default().with_max_depth(5);
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(&QuerySet::new(), opts)
             .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
@@ -1237,8 +1339,11 @@ mod tests {
         // that single SELECT, so multi-edge models emit one
         // max_depth bind regardless of edge count.
         let opts = MaterializeClosureOptions::<HeerId>::default().with_max_depth(3);
-        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(opts)
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniPedigree, MiniPedigreeClosure>(
+            &QuerySet::new(),
+            opts,
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
             sql.contains("closure.depth < $1"),
@@ -1258,11 +1363,14 @@ mod tests {
 
     #[test]
     fn no_roots_emits_where_true() {
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts_default())
-            .expect("a valid closure renders");
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(
+            &QuerySet::new(),
+            opts_default(),
+        )
+        .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
-            sql.contains("FROM mini_trees s WHERE TRUE"),
+            sql.contains("FROM mini_trees AS s WHERE TRUE"),
             "no roots must emit WHERE TRUE: {sql}"
         );
     }
@@ -1275,11 +1383,11 @@ mod tests {
             HeerId::from_i64(3).unwrap(),
         ];
         let opts = MaterializeClosureOptions::<HeerId>::default().with_roots(ids);
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(&QuerySet::new(), opts)
             .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
-            sql.contains("FROM mini_trees s WHERE s.id IN ($1, $2, $3)"),
+            sql.contains("FROM mini_trees AS s WHERE s.id IN ($1, $2, $3)"),
             "with_roots must emit s.id IN (<binds>) with one bind per id: {sql}"
         );
         assert_eq!(
@@ -1309,7 +1417,7 @@ mod tests {
         let opts = MaterializeClosureOptions::<HeerId>::default()
             .with_roots(ids)
             .with_max_depth(7);
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(&QuerySet::new(), opts)
             .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(
@@ -1340,7 +1448,7 @@ mod tests {
             .with_max_depth(2)
             .with_max_depth(3);
         assert_eq!(opts.max_depth, Some(3));
-        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(opts)
+        let acc = build_materialize_closure_sql::<MiniTree, MiniClosure>(&QuerySet::new(), opts)
             .expect("a valid closure renders");
         let sql = acc.sql();
         assert!(sql.contains("s.id IN ($1)"), "{sql}");
@@ -1527,6 +1635,7 @@ mod tests {
         #[test]
         fn the_closure_builder_checks_the_columns_it_writes() {
             match build_materialize_closure_sql::<super::MiniTree, VaultClosure>(
+                &QuerySet::new(),
                 super::opts_default(),
             ) {
                 Err(DjogiError::ProtectedOperand(ProtectedOperandError::EncryptedColumn {
