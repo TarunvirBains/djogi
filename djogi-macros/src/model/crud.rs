@@ -76,7 +76,7 @@
 //! `.refresh_from_db()`.
 //! A future phase will introduce a separate trait or code path for
 //! composite/user-managed PK models. deliberately excludes them
-//! from `impl Model` rather than shipping a shim that lies about the key.
+//! from `impl Model` rather than adding a shim that lies about the key.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -771,8 +771,7 @@ pub fn expand(
     // state already AND-composed / appended.
     // Non-proxy models emit nothing here — the trait's default impls
     // (`None` / empty `Vec`) inline to a no-op at every `QuerySet::new()`
-    // call site. Zero-cost for the common case per the lens (`feedback_
-    // decision_priorities.md`).
+    // call site. Zero-cost for the common case.
     // The default-filter override threads the lowered SQL fragment
     // through `Condition::__from_raw_sql_fragment` — the
     // `#[doc(hidden)]` constructor that wraps the `pub(crate)`
@@ -933,7 +932,7 @@ pub fn expand(
     // 2. `model_attrs.soft_deletable` is already read by path-routing (see
     // `soft_deletable::expand`) so reading it here adds zero new state.
     // Path routing: `::djogi::SoftDeletable` follows the macro-path-routing
-    // convention (`feedback_macro_path_routing.md`) — public re-export path,
+    // convention — public re-export path,
     // no `__private` indirection needed because the trait is not sealed via a
     // private token.
     // -------------------------------------------------------------------------
@@ -984,7 +983,7 @@ pub fn expand(
     // `DjogiField`.
     // # Path routing
     // The override spells Sassi inspection types through
-    // `::djogi::types::*` (per `feedback_macro_path_routing.md`),
+    // `::djogi::types::*`,
     // emit helpers through `::djogi::__private::query::portable_emit::*`,
     // and all error / context types through
     // `::djogi::__private::query::*` so the impl block compiles in
@@ -1007,8 +1006,7 @@ pub fn expand(
     // can take `&mut ctx` without a simultaneous immutable borrow. The
     // `__djogi_auth_present` bool also captures the `is_some()` result
     // before the clone so no second borrow is needed in the `None` arm.
-    // Path routing: bare `Option` paths are spelled `::std::option::Option::*`
-    // per the `feedback_macro_path_routing` convention; temp bindings are
+    // Path routing: bare `Option` paths are spelled `::std::option::Option::*`; temp bindings are
     // prefixed `__djogi_` to avoid colliding with user-chosen field names.
     // Tracing path: `::tracing::warn!` is used bare here. The `tracing` crate
     // is a workspace dependency of `djogi` and is re-exported via
@@ -2867,7 +2865,7 @@ pub fn expand(
                 /// `#[model(idempotency_key = "...")]`, this method
                 /// emits [`DjogiError::MissingIdempotencyKey`] at
                 /// runtime pointing at the attribute that must be
-                /// added. Shipping the stub (rather than hiding the
+                /// added. Emitting the stub (rather than hiding the
                 /// method behind a cfg flag) keeps the API shape
                 /// uniform across models and surfaces the missing
                 /// attribute eagerly when a consumer expects it.
@@ -2950,12 +2948,10 @@ pub fn expand(
     // other model this block is empty — no inherent methods, no associated
     // items, no compile-time surface at all.
     // ## Bypass mechanism
-    // RLS is enforced at the Postgres level via a `CREATE POLICY ... USING`
-    // expression that checks `col = current_setting('app.tenant_id', true)::T`.
-    // Issuing `SET LOCAL row_security = off` inside a transaction disables that
-    // check for the duration of the transaction. Outside `atomic()` `SET LOCAL`
-    // silently no-ops (Postgres emits a WARNING but accepts the statement), so
-    // the bypass only takes effect when the caller wraps the call in `atomic()`.
+    // RLS, when the adopter has applied a policy (no migration does,
+    // djogi#610), is enforced by Postgres. `SET LOCAL row_security = off`
+    // does **not** skip a policy: a statement the policy would filter fails
+    // instead. Only roles that already bypass RLS see every row.
     // ## `#[track_caller]` + caller capture
     // For async methods we use the "sync wrapper returns impl Future" pattern:
     // #[track_caller]
@@ -3046,10 +3042,9 @@ pub fn expand(
                 /// A zero-user-field table has no non-framework columns — emitting
                 /// `INSERT INTO t () VALUES ()` is invalid SQL. Use
                 /// [`create_insecurely`] row-by-row instead.
-                /// The `_insecurely` suffix means RLS tenant isolation is bypassed.
-                /// Bypass only takes effect inside [`atomic()`](::djogi::transaction::atomic);
-                /// on a pool-backed context the call still executes but RLS remains active.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// The `_insecurely` suffix does not mean row-level security is bypassed:
+                /// `SET LOCAL row_security = off` makes a filtered statement fail for a
+                /// role subject to a policy.
                 #[track_caller]
                 pub fn bulk_create_insecurely(
                     _ctx: &mut ::djogi::context::DjogiContext,
@@ -3074,19 +3069,17 @@ pub fn expand(
             }
         } else {
             quote! {
-                /// Bulk-insert rows, bypassing the RLS tenant predicate.
-                /// One `INSERT` round trip; framework columns are populated
-                /// by column defaults. The RLS bypass is issued via
-                /// `SET LOCAL row_security = off` before the insert.
-                /// For a `#[model(events)]` model, publishes one `Create`
-                /// event per inserted row, exactly as `bulk_create` does.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the statement still executes but RLS remains active
-                /// because `SET LOCAL` is a no-op outside a transaction.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Bulk-insert rows.
+                /// One `INSERT` round trip; framework columns are populated by column
+                /// defaults. For a `#[model(events)]` model, publishes one `Create` event per
+                /// inserted row, exactly as `bulk_create` does.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn bulk_create_insecurely<'ctx>(
                     ctx: &'ctx mut ::djogi::context::DjogiContext,
@@ -3118,10 +3111,8 @@ pub fn expand(
             quote! {
                 /// Not supported for zero-user-field models.
                 /// See [`bulk_create_insecurely`] for the rationale.
-                /// The `_insecurely` suffix means RLS tenant isolation is bypassed.
-                /// Bypass only takes effect inside [`atomic()`](::djogi::transaction::atomic);
-                /// on a pool-backed context the call still executes but RLS remains active.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// The `_insecurely` suffix does not mean row-level security is bypassed;
+                /// see [`bulk_create_insecurely`].
                 #[doc(hidden)]
                 #[track_caller]
                 pub fn bulk_upsert_insecurely(
@@ -3221,17 +3212,16 @@ pub fn expand(
                 event_scoped(model_attrs.events, insecure_bulk_upsert_statements);
 
             quote! {
-                /// Bulk-upsert rows, bypassing the RLS tenant predicate.
-                /// Identical to [`bulk_upsert`] — including its `Save`
-                /// event per returned row on a `#[model(events)]` model —
-                /// but issues `SET LOCAL row_security = off` before the
-                /// statement.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the statement still executes but RLS remains active.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Bulk-upsert rows.
+                /// Identical to [`bulk_upsert`], including its `Save` event per returned
+                /// row on a `#[model(events)]` model.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn bulk_upsert_insecurely<'ctx>(
                     ctx: &'ctx mut ::djogi::context::DjogiContext,
@@ -3267,16 +3257,14 @@ pub fn expand(
 
         quote! {
             impl #impl_generics #name #ty_generics #where_clause {
-                /// Fetch a single row by primary key, bypassing the RLS tenant predicate.
-                /// Issues `SET LOCAL row_security = off` before the SELECT to
-                /// lift the per-row policy for this statement.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the call still executes but RLS remains active because
-                /// `SET LOCAL` is a no-op outside a transaction.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call to aid audit trails.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Fetch a single row by primary key without a tenant predicate in the SQL.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn get_insecurely<'ctx>(
                     ctx: &'ctx mut ::djogi::context::DjogiContext,
@@ -3297,17 +3285,14 @@ pub fn expand(
                     }
                 }
 
-                /// Insert a new row, bypassing the RLS `WITH CHECK` tenant predicate.
-                /// Issues `SET LOCAL row_security = off` before the INSERT so the
-                /// `WITH CHECK` clause on the policy is not evaluated — the row is
-                /// written regardless of whether its tenant-key field matches
-                /// `app.tenant_id`.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the call still executes but RLS remains active.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Insert a new row.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn create_insecurely<'ctx>(
                     ctx: &'ctx mut ::djogi::context::DjogiContext,
@@ -3329,16 +3314,14 @@ pub fn expand(
                     }
                 }
 
-                /// Save (UPDATE) this row, bypassing the RLS tenant predicate.
-                /// Issues `SET LOCAL row_security = off` before the UPDATE so both
-                /// the `USING` (row visibility) and `WITH CHECK` (write restriction)
-                /// clauses are lifted for this statement.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the call still executes but RLS remains active.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Save (UPDATE) this row.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn save_insecurely<'ctx>(
                     &'ctx mut self,
@@ -3360,15 +3343,14 @@ pub fn expand(
                     }
                 }
 
-                /// Delete this row, bypassing the RLS tenant predicate.
-                /// Issues `SET LOCAL row_security = off` before the DELETE so the
-                /// `USING` clause on the policy is lifted for this statement.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the call still executes but RLS remains active.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Delete this row.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn delete_insecurely<'ctx>(
                     self,
@@ -3390,16 +3372,14 @@ pub fn expand(
                     }
                 }
 
-                /// Delete this row and return the pre-delete snapshot,
-                /// bypassing the RLS tenant predicate.
-                /// Issues `SET LOCAL row_security = off` before the DELETE so the
-                /// policy's `USING` clause is lifted for this statement.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the call still executes but RLS remains active.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Delete this row and return the pre-delete snapshot.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn delete_returning_insecurely<'ctx>(
                     self,
@@ -3426,17 +3406,14 @@ pub fn expand(
                     }
                 }
 
-                /// Update this row and return old/new snapshots, bypassing the
-                /// RLS tenant predicate.
-                /// Issues `SET LOCAL row_security = off` before the UPDATE so both
-                /// the `USING` (row visibility) and `WITH CHECK` (write restriction)
-                /// clauses are lifted for this statement.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the call still executes but RLS remains active.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Update this row and return old/new snapshots.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn update_returning_pair_insecurely<'ctx>(
                     self,
@@ -3467,17 +3444,12 @@ pub fn expand(
                 }
 
                 /// Return a lazy `QuerySet<Self>` without any tenant predicate.
-                /// This method itself is synchronous — it just constructs the
-                /// queryset; no SQL is issued until a terminal method (`.fetch_all`,
-                /// `.fetch_one`, etc.) is called.
-                /// **The `SET LOCAL row_security = off` bypass cannot be issued
-                /// here** because there is no `DjogiContext` at queryset-construction
-                /// time. To bypass RLS on the fetch, the caller must issue
-                /// `ctx.raw_execute("SET LOCAL row_security = off", &[]).await?`
-                /// inside an `atomic()` scope _before_ calling the terminal method.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted synchronously when the queryset is constructed.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// This method is synchronous and issues no SQL until a terminal method
+                /// (`.fetch_all`, `.fetch_one`, etc.) is called. It does not bypass
+                /// row-level security: a role subject to a policy still sees only what the
+                /// policy allows.
+                /// It emits a `tracing::warn!` with `model`, `method` and `caller` fields
+                /// when the queryset is constructed; call sites are grep-able via `_insecurely`.
                 #[track_caller]
                 pub fn objects_insecurely() -> ::djogi::query::QuerySet<Self> {
                     ::djogi::__private::tracing::warn!(
@@ -3489,15 +3461,14 @@ pub fn expand(
                     <Self as ::djogi::model::Model>::objects()
                 }
 
-                /// Bulk-update rows by primary key, bypassing the RLS tenant predicate.
-                /// Issues `SET LOCAL row_security = off` before the UPDATE so the
-                /// policy's `USING` clause does not filter the target rows.
-                /// **Bypass only takes effect inside
-                /// [`atomic()`](::djogi::transaction::atomic).** On a pool-backed
-                /// context the call still executes but RLS remains active.
-                /// A `tracing::warn!` with `model`, `method`, and `caller` fields
-                /// is emitted on every call.
-                /// **Audit**: every bypass call site is grep-able via `_insecurely`.
+                /// Bulk-update rows by primary key without a tenant predicate in the SQL.
+                /// Issues `SET LOCAL row_security = off` before the statement. That
+                /// setting **does not bypass** row-level security: for a role subject to a
+                /// policy the statement fails, and only a role that already bypasses RLS
+                /// reaches every row. It applies only inside
+                /// [`atomic()`](::djogi::transaction::atomic).
+                /// Every call emits a `tracing::warn!` with `model`, `method` and `caller`
+                /// fields; call sites are grep-able via `_insecurely`.
                 /// # Type-parameter bounds
                 /// The `F: Send + 'ctx` bound is tighter than [`bulk_update`]'s
                 /// because the sync-wrapper + `#[track_caller]` pattern requires

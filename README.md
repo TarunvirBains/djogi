@@ -4,7 +4,7 @@
 
 ---
 
-Most Rust data libraries solve one slice — a query builder, migrations, or an audit log. Djogi treats the data tier as a single, model-first surface: typed queries, typed CTEs, schema evolution, relations, change tracking, row-level security, transport projections via visages, in-memory cache, cross-runtime predicate algebra, and spatial predicates all derive from your model declarations. You bring your own HTTP/application stack; Djogi owns the data layer end-to-end.
+Most Rust data libraries solve one slice — a query builder, migrations, or an audit log. Djogi treats the data tier as a single, model-first surface: typed queries, typed CTEs, schema evolution, relations, change tracking, tenant context for row-level security, transport projections via visages, in-memory cache, cross-runtime predicate algebra, and spatial predicates all derive from your model declarations. You bring your own HTTP/application stack; Djogi owns the data layer end-to-end.
 
 ## Why Postgres Only
 
@@ -25,10 +25,10 @@ Djogi targets PostgreSQL exclusively — permanently, not as a temporary limitat
 | Models & schema derivation via `#[model(...)]` | [Models guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/models.md) |
 | Lazy typed queries with relations and eager loading | [Queries guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/queries.md), [Relations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/relations.md) |
 | Typed `WITH` / `WITH RECURSIVE` queries with cycle filtering | [Queries guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/queries.md) |
-| Build-time migrations with advisory-locked runner | [Migrations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/migrations.md) |
+| Descriptor-driven migrations with advisory-locked runner | [Migrations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/migrations.md) |
 | Typed JSONB columns preserving unknown fields | [JSONB guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/jsonb.md) |
 | Spatial types and geographic predicates | [Spatial guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/spatial.md) |
-| Auth context, password hashing, multi-tenancy & RLS | [Auth guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/auth.md), [Tenancy guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/tenancy.md) |
+| Auth context, password hashing, tenant scoping (you write the RLS policy) | [Auth guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/auth.md), [Tenancy guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/tenancy.md) |
 | Audience-specific transport projections via visages, in-memory cache, and cross-runtime predicate algebra | [Visages guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/visages.md) |
 | Transactions, outbox pattern, expressions & aggregates | [Transactions](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/transactions.md), [Outbox](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/outbox.md), [Expressions](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/expressions.md) guides |
 
@@ -65,11 +65,9 @@ let ancestors = Category::objects()
 
 When a query shape still falls outside the typed surface, the raw SQL escape hatches remain available. The point is that ordinary non-recursive and recursive CTE work no longer needs them.
 
-**Planned (not yet shipped):** Rhai interactive shell for model inspection and query building; Maahi admin console — a Dioxus operations UI derived from your model descriptors.
+**Planned (not available yet):** Rhai interactive shell for model inspection and query building; Maahi admin console — a Dioxus operations UI derived from your model descriptors.
 
 ## Visage Subquery Predicates
-
-*Shipped in issues #309 / #446 / #447.*
 
 A **visage** is a typed projection of a model — a smaller struct that exposes only the fields relevant for a given audience or query. `VisageQuerySet` lets you build a subquery from a visage and embed it directly into a model filter without a round-trip.
 
@@ -152,18 +150,17 @@ my-app/
         mod.rs              # djogi::apps! { ... }
         models.rs           # #[model(...)] structs + relations
         routes.rs           # handlers for your application stack
-  build.rs                  # drift detection + migration generation
   Djogi.toml                # configuration
   migrations/               # managed by pipeline (git submodule)
 
 djogi/                      # core data library crate
 djogi-macros/               # proc macro crate
-djogi-cli/                  # CLI package — ships `djogi` + `cargo-djogi` executables
+djogi-cli/                  # CLI package: the `djogi` + `cargo-djogi` executables
 ```
 
 ### CLI install
 
-The entire CLI ships from one package:
+The entire CLI installs from one package:
 
 ```bash
 cargo install djogi-cli
@@ -214,7 +211,7 @@ The full specification lives in [`docs/spec/`](https://github.com/TarunvirBains/
 | [JSONB Schema Fields](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/jsonb.md) | `Jsonb<T>`, unknown field preservation, subfield queries |
 | [Primary Keys](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/primary-keys.md) | HeerId, RanjId, custom PK integration |
 | [Migrations](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/migrations.md) | Drift detection, schema snapshots, differ |
-| [Logging](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/logging.md) | CRUD audit trail, event tracing |
+| [Logging](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/logging.md) | Design for CRUD audit trail and event tracing (not available yet) |
 | [Configuration & CLI](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/configuration.md) | `Djogi.toml`, CLI commands, app registration |
 | [Architecture Principles](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/architecture-principles.md) | Framework boundaries and design decisions |
 | [Raw SQL Escape Hatches](https://github.com/TarunvirBains/djogi/blob/main/docs/spec/raw-sql-escape-hatches.md) | Bypass points for hand-rolled SQL and direct driver access |

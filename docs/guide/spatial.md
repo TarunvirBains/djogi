@@ -2,7 +2,7 @@
 
 # Spatial
 
-The `spatial` feature ships a typed PostGIS surface — coordinate types,
+The `spatial` feature provides a typed PostGIS surface — coordinate types,
 shape predicates, geo-aware aggregation, and a bbox/distance toolkit —
 built on the Phase 4 expression substrate.
 
@@ -29,7 +29,7 @@ built on the Phase 4 expression substrate.
 
 Djogi v0.1.0 spatial alpha intentionally limits typed coverage to a
 canonical surface (`GeoPoint`, `LineString`, `Polygon`, `MultiPoint`,
-`MultiLineString`, `MultiPolygon`) plus the shipped relationship / distance /
+`MultiLineString`, `MultiPolygon`) plus the existing relationship / distance /
 aggregation expressions. PostGIS constructors are intentionally delayed:
 
 - `ST_TileEnvelope` (escalate only if Cluster 4C [#92](https://github.com/TarunvirBains/djogi/issues/92) makes it a hard requirement for MVT/Geobuf row-shape work)
@@ -54,7 +54,7 @@ Add `spatial` to your `djogi` dependency in `Cargo.toml`:
 
 ```toml
 [dependencies]
-djogi = { version = "...", features = ["spatial"] }
+djogi = { version = "0.1.0-alpha.24", features = ["spatial"] }
 ```
 
 **Requirements:**
@@ -71,8 +71,8 @@ djogi = { version = "...", features = ["spatial"] }
   If your application role does not have `CREATE EXTENSION` privileges, a
  database administrator must install it. When the migration that introduces a
    spatial index is applied (via `djogi migrations apply` or the library entry
-   point `djogi::migrate::apply_plan`), the runner reads the `extension_dependency` metadata on the
-  index and surfaces a clear error if PostGIS is absent.
+   point `djogi::migrate::apply_plan`), PostgreSQL itself
+  rejects the index DDL if PostGIS is absent.
 
 ---
 
@@ -135,7 +135,7 @@ This matches PostGIS's `ST_AsText` output for `GEOGRAPHY` points.
 ```rust
 use djogi::prelude::*;
 
-#[model(table = "places")]
+#[model(table = "places", no_default)] // `GeoPoint` has no `Default`
 #[derive(Debug, Clone)]
 pub struct Place {
     pub name: String,
@@ -173,7 +173,7 @@ Three things follow from that:
 - **Projects that already have one.** Earlier versions recorded these
   indexes as in-transaction and without the PostGIS dependency. The index in
   the database is the same, so `djogi migrations compose` writes no migration
-  for the difference, the build-time drift check stays quiet, and the
+  for the difference, and the
   applied snapshot file is left untouched. The next migration you apply
   records the current metadata. Until then, and again after a snapshot is
   rebuilt from the live catalog, removing such an index uses the plain
@@ -189,6 +189,11 @@ Three things follow from that:
 
 ## Querying — `within_km`
 
+In a model filter closure (`filter` / `filter_expr`), `within_km`,
+`distance_to`, `bounded_by` and the shape predicates are Postgres-only and are
+reached through `.explicit_pg_predicate()`. `order_by_distance` and the spatial
+aggregates are called on the field directly.
+
 Filter rows within a given radius of a center point:
 
 ```rust
@@ -197,7 +202,7 @@ use djogi::prelude::*;
 let center = GeoPoint::new(37.7749, -122.4194)?;
 
 let nearby = Place::objects()
-    .filter(|p| p.location().within_km(center, 10.0))
+    .filter(|p| p.location().explicit_pg_predicate().within_km(center, 10.0))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -217,16 +222,13 @@ The radius is converted from kilometers to meters before binding so the
 parameter type matches `ST_DWithin`'s `GEOGRAPHY` distance-in-meters signature.
 
 `within_km` returns a `Condition::Expr(Expr<bool>)` — the same IR node type
-the Phase 4 expression substrate uses for all typed predicates. It composes
-with `.and_with` / `.or_with` and with any other `Condition` in a filter
-closure:
+the expression substrate uses for all typed predicates. It composes
+with `&` / `|` and with any other predicate in a filter closure:
 
 ```rust
 let results = Place::objects()
-    .filter(|p| {
-        p.location().within_km(center, 10.0)
-            .and_with(p.name().contains("airport"))
-    })
+    .filter(|p| p.location().explicit_pg_predicate().within_km(center, 10.0))
+    .filter(|p| p.name().contains("airport"))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -271,7 +273,7 @@ Place::objects()
 
 ## Non-point geometries
 
-`GeoPoint` is one of six `GeographyValue` types Djogi ships. Each has an
+`GeoPoint` is one of six `GeographyValue` types Djogi provides. Each has an
 in-crate EWKB codec and a `postgres_types::{ToSql, FromSql}` impl against
 the matching PostGIS `GEOGRAPHY(<subtype>, 4326)` column type.
 
@@ -352,25 +354,25 @@ let sfo_box   = some_polygon();
 
 // ST_Contains — polygon field contains point / geometry.
 let matches = Neighborhood::objects()
-    .filter(|n| n.boundary().contains(&sfo_point))
+    .filter(|n| n.boundary().explicit_pg_predicate().contains(&sfo_point))
     .fetch_all(&mut ctx)
     .await?;
 
 // ST_Intersects — two geometries share at least one point.
 let crossing = Route::objects()
-    .filter(|r| r.path().intersects(&sfo_box))
+    .filter(|r| r.path().explicit_pg_predicate().intersects(&sfo_box))
     .fetch_all(&mut ctx)
     .await?;
 
 // ST_Touches — share boundary points but no interior points.
 let adjacent = Parcel::objects()
-    .filter(|p| p.shape().touches(&left))
+    .filter(|p| p.shape().explicit_pg_predicate().touches(&left))
     .fetch_all(&mut ctx)
     .await?;
 
 // ST_Within — field geometry is entirely inside the argument.
 let inside = Parcel::objects()
-    .filter(|p| p.shape().within(&region))
+    .filter(|p| p.shape().explicit_pg_predicate().within(&region))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -404,14 +406,14 @@ across geometry types (`contains(&point)`, `intersects(&polygon)`,
 
 ### `bounded_by` — GiST-accelerated bbox prefilter
 
-`.filter_expr(|f| f.col().bounded_by(min_lat, min_lon, max_lat, max_lon))`
+`.filter_expr(|f| f.col().explicit_pg_predicate().bounded_by(min_lat, min_lon, max_lat, max_lon))`
 emits a `ST_MakeEnvelope(...) && <col>` predicate. The `&&` operator is
 GiST-indexable, so this prefilter reaches the index even in front of more
 expensive shape predicates:
 
 ```rust
 let in_box = Store::objects()
-    .filter_expr(|f| f.location().bounded_by(37.0, -123.0, 38.0, -122.0))
+    .filter_expr(|f| f.location().explicit_pg_predicate().bounded_by(37.0, -123.0, 38.0, -122.0))
     .order_by(|f| f.location().order_by_distance(sfo))
     .fetch_all(&mut ctx)
     .await?;
@@ -439,7 +441,7 @@ convention internally.
 let sfo = GeoPoint::new(37.618, -122.375)?;
 
 let near = Store::objects()
-    .filter_expr(|f| f.location().distance_to(&sfo).lt(Expr::literal(50_000.0_f64)))
+    .filter_expr(|f| f.location().explicit_pg_predicate().distance_to(&sfo).lt(Expr::literal(50_000.0_f64)))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -555,7 +557,9 @@ per-cluster centroid + count + ID rollup in one typed chain — see
 full retrofit.
 
 ```rust
-let rows: Vec<(ClusterId, (i64, GeoPoint, Vec<HeerId>))> = Sighting::objects()
+use djogi::query::spatial_grouping::{ClusterId, ClusterRadius};
+
+let rows: Vec<(ClusterId, (i64, GeoPoint, Vec<HeerIdRecencyBiased>))> = Sighting::objects()
     .cluster_by_proximity(
         |f| f.location(),
         ClusterRadius::meters(50_000.0).min_points(3),
@@ -579,7 +583,7 @@ surface:
 use djogi::prelude::*;
 
 let tile: Vec<u8> = Store::objects()
-    .filter(|s| s.name().icontains("airport".to_string()))
+    .filter(|s| s.name().icontains("airport"))
     .as_mvt_with_options(
         MvtOptions::new("stores")
             .with_geom_name("location")
@@ -1007,9 +1011,9 @@ typed-surface gap (see [Raw SQL escape hatches](../spec/raw-sql-escape-hatches.m
 ```rust
 use djogi::prelude::*;
 
-// Declare a custom column type in the descriptor:
-// #[field(sql_type = "GEOMETRY(Polygon, 32618)")]
-// pub boundary: SomeCustomType,
+// Query a column the typed surface does not cover:
+// A column such as `boundary GEOMETRY(Polygon, 32618)` has no typed
+// field declaration; `#[field(...)]` cannot set a column type.
 
 #[djogi::deliberately_bypass_convention_with_raw_sql]
 // JUSTIFICATION (djogi#234): typed spatial surface is locked to GEOGRAPHY(Point, 4326);
@@ -1041,13 +1045,13 @@ The descriptor-driven migration system consumes the spatial metadata on
 `IndexSpec` and splits the GiST index into a separate
 `CREATE INDEX CONCURRENTLY` step — that DDL form cannot run inside a
 transaction, and PostGIS must be installed before it runs. Change the
-`#[model]` struct, rebuild (`cargo build` emits the drift warning), then
+`#[model]` struct, rebuild, then
 run `djogi migrations compose --name add_places_location` to write
 the reviewable migration pair under
 `migrations/<database>/<app>/`. The composer emits the geography column
 plus the GiST index in the correct transactional / non-transactional
 segments — you do not hand-write `ALTER TABLE ... ADD COLUMN GEOGRAPHY` or
-`CREATE INDEX CONCURRENTLY`. Operators apply through the shipped CLI —
+`CREATE INDEX CONCURRENTLY`. Operators apply through the existing CLI —
 `djogi migrations apply` (with `--fake` / `--reason` for existing-database
 adoption), `rollback`, `baseline`, `verify`, and `repair` — and library
 callers reach the same flows through the public `djogi::migrate` entry points
@@ -1071,8 +1075,8 @@ The spatial GiST index emitted by `#[model(...)]` sets:
 
 - `requires_out_of_transaction = true` — the runner places this index into a
   `CREATE INDEX CONCURRENTLY` step that runs outside any transaction.
-- `extension_dependency = Some("postgis")` — the runner verifies the
-  extension is installed before emitting the index DDL.
+- `extension_dependency = Some("postgis")` — recorded so that
+  the bootstrap migration can install the extension. The runner does not check it.
 
 These fields live on `IndexSpec` in `ModelDescriptor::indexes`. The
 `MigrationShape` contract helper (used in tests) validates that the descriptor
@@ -1100,7 +1104,7 @@ async fn within_km_filters_correctly(mut ctx: DjogiContext) {
 }
 ```
 
-The integration tests at `tests/integration/phase6_spatial.rs` in the repo are
+The integration tests at `tests/integration/spatial.rs` in the repo are
 the canonical reference for this pattern.
 
 ---
@@ -1119,10 +1123,10 @@ The following are candidates for a future spatial phase — not committed:
   composer already emits the geography column and the
   `CREATE INDEX CONCURRENTLY` segment from `IndexSpec` metadata
   (`requires_out_of_transaction`, `extension_dependency`); apply, rollback,
-  baseline, verify, and repair all ship on the CLI and drive the same library
+  baseline, verify, and repair are all available on the CLI and drive the same library
   entry points without changing the emitted DDL.
 
-Shipped in Phase 6.5 (previously deferred):
+Added in Phase 6.5 (previously deferred):
 
 - Non-point geometries — `LineString`, `Polygon`, `MultiPoint`,
   `MultiLineString`, `MultiPolygon`.

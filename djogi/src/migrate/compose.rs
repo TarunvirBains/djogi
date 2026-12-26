@@ -772,7 +772,7 @@ fn table_to_bucket_index(
 }
 
 /// Collect the FK target-table names an operation introduces.
-/// Family-complete over every op variant in the shipped IR that
+/// Family-complete over every op variant in the IR that
 /// carries an FK reference: AddTable (inline column FKs), AddForeignKey,
 /// AddColumn with an FK-bearing column.
 ///

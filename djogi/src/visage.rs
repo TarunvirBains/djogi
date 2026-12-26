@@ -267,7 +267,8 @@ pub trait DjogiVisage:
     type Model: crate::model::Model;
 
     /// Stable scope key (`"public"` / `"self_view"` / `"admin"` /
-    /// `"export"`). A `&'static str` rather than a typed enum to
+    /// `"export"`, or a name declared with `visage_scopes(...)` on the
+    /// model). A `&'static str` rather than a typed enum to
     /// match the existing `SCOPES` tuple shape inside
     /// `djogi-macros::model::visages::SCOPES` and to avoid
     /// introducing a sibling enum to `VisageError`'s string-typed
@@ -320,8 +321,7 @@ pub trait DjogiVisage:
 /// `crate::visage::private::Sealed` directly. The single externally
 /// reachable path is `::djogi::__private::DjogiVisageSealed`
 /// (re-exported through the `#[doc(hidden)] __private` convention
-/// boundary), and macro-emitted code routes through that path per
-/// `feedback_macro_path_routing.md`. `pub(crate)` is the
+/// boundary), and macro-emitted code routes through that path. `pub(crate)` is the
 /// visibility floor `lib.rs` needs to `pub use`-route the trait
 /// through `__private` while keeping the `crate::visage::private`
 /// path itself non-public — `pub mod private` would expose a
@@ -438,12 +438,13 @@ pub mod projection {
 #[derive(Debug, thiserror::Error)]
 pub enum VisageError {
     /// A relation field was projected before the relation was loaded.
-    /// Fix: call `.prefetch(|r| r.<field>())` (or `.select_related(...)` for
-    /// SQL-JOIN eager loading) on the queryset before invoking
-    /// `TryFrom::try_from(&model)`.
+    /// Converting a fetched model is not available for relation-nesting
+    /// visages: `.prefetch(...)` and `.select_related(...)` return the
+    /// related rows beside the model and do not fill its relation field.
     #[error(
         "visage of {model}.{field} for scope `{scope}` failed: \
-         relation is not resolved (call .prefetch() before projecting)"
+         relation is not resolved (a fetched model does not carry its related rows; \
+         relation-nesting visages cannot yet be built from one, see djogi#680)"
     )]
     UnresolvedRelation {
         /// Name of the owning model (`struct` ident).
@@ -637,7 +638,7 @@ mod tests {
         assert!(msg.contains("Vehicle"));
         assert!(msg.contains("owner"));
         assert!(msg.contains("public"));
-        assert!(msg.contains(".prefetch()"));
+        assert!(msg.contains("djogi#680"));
     }
 
     #[test]

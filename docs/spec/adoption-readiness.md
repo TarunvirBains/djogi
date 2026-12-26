@@ -1,6 +1,6 @@
 # Adoption Readiness
 
-This document maps common app patterns to the earliest Djogi phase at which they are "safe to adopt" — meaning the needed primitives ship, are tested, and have the performance and concurrency semantics required for production app code.
+This document maps common app patterns to the earliest Djogi phase at which they are "safe to adopt" — meaning the needed primitives are released, are tested, and have the performance and concurrency semantics required for production app code.
 
 **Sourcing:** this table is maintained as phases merge. Each phase plan owns the patterns it introduces; this doc aggregates them in one place. The initial population covers Phases 1 through 11 from the canonical implementation plan (`docs/spec/implementation-plan.md`) and the planned midpoint phases (4.5, 5.5, 6.5, 7.5, 8.5, 9.5).
 
@@ -27,23 +27,23 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Typed Postgres enums | 5 | `#[derive(DjogiEnum)]` |
 | Array fields with native operators | 5 | `contains` / `contained_by` / `overlap` / `len`; keeps native Postgres operators in-framework |
 | `Jsonb<T>` with unknown-field preservation | 5 | Both flat `.path::<V>("...")` and typed `#[derive(JsonbSchema)]`; keeps JSON-heavy query paths typed and native |
-| Multi-tenancy (RLS + `set_tenant`) | 5 | `#[model(tenant_key)]` + `ctx.set_tenant` |
+| Multi-tenancy (RLS + `set_tenant`) | 5 | `#[model(tenant_key)]` + `ctx.set_tenant`; you apply the RLS policy yourself (djogi#610) |
 | `_insecurely()` bypass surface | 5 | Searchable + observable via `tracing::warn!` |
 | Outbox worker + publishers | 5 | `NotifyPublisher` (Postgres NOTIFY) plus the `Publisher` trait for custom transports; exponential backoff on retryable failures. Redis / Kafka / NATS publishers are not available yet |
 | Cursor-backed streaming terminals | 5 | `QuerySet::stream` / `DjogiContext::raw_stream` over Postgres named cursors; transaction-scoped |
-| Full-text search | 5 | `#[model(fts = { source, dictionary })]` + `TsVector` / `TsQuery`; GIN index emitted for the tsvector column |
+| Full-text search | 5 | `#[model(fts(source = "...", dictionary = "..."))]` + `TsVector` / `TsQuery`; GIN index emitted for the tsvector column |
 | Authentication substrate | 5.5 | `DjogiAuth` (`authenticate` / `verify`) + `AuthContext` + `AuthError`, attached to a context with `DjogiContext::with_auth` |
-| Session management | Planned | Session stores, token providers, and cookie handling are application-owned today; Djogi ships the authentication trait and context only |
+| Session management | Planned | Session stores, token providers, and cookie handling are application-owned today; Djogi provides the authentication trait and context only |
 | Password hashing (Argon2) | 5.5 | `PasswordHash` (feature `auth-argon2`) |
 | Axum integration | Planned | Per-framework adapters (for example `FromRequestParts` for Axum) are planned; today adopters wire `DjogiContext` into their handlers directly |
 | Spatial (GeoPoint + ST_DWithin + GIST auto-index) | 6 | PostGIS-backed |
 | Production migrations | 7 | Descriptor differ + `djogi migrations apply`/`compose`/`status`/`attune`/`verify`/`repair`/`baseline`/`rollback`, and target-scoped ledger/snapshot |
-| Protected-data metadata + field codecs | 7.5 | `#[field(sensitive, codec)]` |
+| Protected-data metadata + field codecs | 7.5 | `#[field(protected(sensitivity, rationale, codec))]` |
 | Live-migration planning/classification substrate | 7.5 | Expand/contract classification and backfill planning substrate; operator execution is deferred |
-| Online-safe staged live migrations | Deferred | Not safe to adopt until `djogi live run/resume/finalize` and daemon-mode resume are implemented, tested, and released |
-| Lifecycle hooks + computed properties + composition | 8 | `#[abstract_model]` + `SoftDeletable` / `Auditable` |
-| Partition-aware QuerySet | 8 | `#[model(partition_by)]` |
-| Shell + analyzer + djqry | 9 | Rhai REPL (planned; `djogi shell` is not available in this release) + static query analyzer + `djqry` SQL override registry |
+| Online-safe staged live migrations | Not available | `djogi live` cannot produce or run a plan; use `djogi migrations compose` and `apply` |
+| Lifecycle hooks + computed properties + composition | 8 | `soft_deletable` / `auditable` model attributes (`#[abstract_model]` is not available) |
+| Partition-aware QuerySet | 8 | Not available (`#[model(partition_by)]` is not accepted) |
+| Shell + analyzer + djqry | 9 | Rhai REPL (planned; `djogi shell` is not available in this release) + static query analyzer; the `djqry` SQL override registry is not available |
 | Lifecycle governance + data purge / anonymize / archive | 9.5 | `djogi plan` → `show` → `apply` |
 | Maahi (admin console) | 10 | Visage-RBAC, Dioxus full-stack, multi-tenancy, M2M with bulk threshold |
 | CRUD log + observability + optional Redis cache | 11 | Three-DB architecture + `#[model(cache_ttl)]` |
@@ -55,7 +55,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 
 A pattern is "safe at Phase N" when all four of the following hold:
 
-1. The required primitives ship in Phase N's merged code.
+1. The required primitives are in Phase N's merged code.
 2. The primitives pass Phase N's test suite including integration tests.
 3. The canonical guide (`docs/guide/*.md`) documents the pattern with a runnable example.
 4. No explicit deferral marker in Phase N's plan points at a later phase as the home.

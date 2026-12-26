@@ -7,7 +7,7 @@
 // `rust_decimal::Decimal` cannot construct — the type carries no
 // non-finite states — so the only way to exercise the special-value
 // rejection path is to drive raw SQL through `raw_execute`. Adopter-
-// shaped integration tests stay raw-free per CLAUDE.md.
+// shaped integration tests stay raw-free.
 
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::module_inception)]

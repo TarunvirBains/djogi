@@ -2218,7 +2218,7 @@ impl<C: ClosureModel> crate::query::annotate::annotation_slot_sealed::Sealed
 ///    `Expr::area_of_intersection(&a, &b)` API per pair — N round trips.
 /// 2. Drop to raw SQL via the bypass attribute — escapes the typed
 ///    projection pipeline.
-/// 3. Compute the intersection in Rust — djogi does not ship a polygon-
+/// 3. Compute the intersection in Rust — djogi does not provide a polygon-
 ///    intersection algorithm and pulling in `geo` is outside the
 ///    framework's spatial scope (the framework's role is to expose
 ///    PostGIS, not to wrap it locally).
@@ -4070,7 +4070,7 @@ mod tests {
     // and the joined-safe gate so a future refactor can't regress the
     // shape silently.
     // The whole bank is gated behind `feature = "spatial"`: the slot
-    // itself ships only with the spatial feature on, and these tests
+    // itself exists only with the spatial feature on, and these tests
     // reference `crate::geo::Polygon` (also spatial-gated) so they
     // cannot compile in the no-spatial configuration.
 

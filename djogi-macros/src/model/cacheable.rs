@@ -1,6 +1,6 @@
 //! Auto-emit `impl ::djogi::types::Cacheable for {Model}` and
 //! `impl ::djogi::types::DeltaSyncCacheable for {Model}` from
-//! `#[derive(Model)]` — 2.
+//! `#[model]` — 2.
 //! # What
 //! Every `#[model]` struct (with the single exception of `pk = None`)
 //! gets an auto-emitted `Cacheable` implementation. Adopters write zero
@@ -18,7 +18,7 @@
 //! stays in lock-step with sassi's own `#[derive(Cacheable)]` macro on
 //! a future trait-shape change.
 //! # `sassi_path = ::djogi::types`
-//! Per `feedback_macro_path_routing.md`, proc-macro-emitted code must
+//! Proc-macro-emitted code must
 //! route through `::djogi::*` paths only — never `::sassi::*` directly.
 //! `sassi-codegen` exposes a `sassi_path: &TokenStream` parameter to
 //! every entry point so consumers can target their own re-export
@@ -30,8 +30,8 @@
 //! their own `Cargo.toml`.
 //! # `pk = None` skip
 //! Models with `pk = None` do NOT get a `Model` trait impl (per
-//! `crud::expand`'s `Model::Pk: Encode` constraint and
-//! `feedback_pk_and_fk_cascades_are_core.md`). They likewise do NOT
+//! `crud::expand`'s `Model::Pk: Encode` constraint).
+//! They likewise do NOT
 //! get a `Cacheable` impl emitted here — the cache surface cannot
 //! ride the `QuerySet`-driven cache modifier path when the
 //! model has no `Model` impl, so the `Cacheable` impl in isolation
@@ -44,8 +44,7 @@
 //! (PR #116) extends the precedent.
 //! # Companion `{Model}Fields` shape — `CacheableFieldsMode::External`
 //! Sassi's [`Cacheable`](::djogi::types::Cacheable) trait declares
-//! `type Fields: Default + Send + Sync + 'static`
-//! (`sassi-reference/sassi/src/cacheable.rs:66`). Djogi already emits
+//! `type Fields: Default + Send + Sync + 'static`. Djogi already emits
 //! its own `{Model}Fields` companion through `model::stubs::expand`
 //! a ZST whose accessors return [`DjogiField<Self, V>`](::djogi::query::DjogiField),
 //! a wrapper that owns both the portable Sassi field and the SQL-only
@@ -222,7 +221,7 @@ fn expand_inner(
         type_name: None,
         // `wire_portable` is sassi's opt-in postcard wire-portability guard
         // (added in sassi-codegen 0.1.0-beta.3). Djogi does not surface
-        // `#[cacheable(wire_portable)]` from `#[derive(Model)]` today — the
+        // `#[cacheable(wire_portable)]` from `#[model]` today — the
         // guard is owned by sassi's own derive surface for consumers writing
         // hand-authored `#[derive(Cacheable)]`. Initialising to `None` keeps
         // djogi-macros forward-compatible with sister-repo field additions
@@ -244,8 +243,7 @@ fn expand_inner(
     // 4 — emit a `SassiBootHook` inventory submission so
     // `DjogiContext::from_pool` (and `from_connection`) can walk the inventory
     // at boot time and register a `Punnu<{Model}>` without adopter glue.
-    // Path-routing: every path in this emission goes through `::djogi::*` per
-    // `feedback_macro_path_routing.md`. `::djogi::SassiBootHook` is re-exported
+    // Path-routing: every path in this emission goes through `::djogi::*`. `::djogi::SassiBootHook` is re-exported
     // at the djogi crate root. `::djogi::cache::Sassi` and
     // `::djogi::cache::Punnu` are both re-exported through `djogi::cache`
     // `::djogi::__private::inventory::submit!` is already available
@@ -271,8 +269,7 @@ fn expand_inner(
     // delta-sync fetcher can retrieve the watermark column name at compile
     // time. `WATERMARK_COLUMN` is the same field name resolved above for the
     // `DeltaSyncCacheable` impl — they are always consistent.
-    // Path-routing: `::djogi::cache::DjogiDeltaSyncMeta` per
-    // `feedback_macro_path_routing.md`.
+    // Path-routing: `::djogi::cache::DjogiDeltaSyncMeta`.
     let watermark_name_lit = watermark_name.as_str();
     let delta_sync_meta_impl = quote! {
         impl ::djogi::cache::DjogiDeltaSyncMeta for #struct_name {

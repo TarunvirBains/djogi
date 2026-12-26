@@ -11,7 +11,7 @@ visages — for example, `Profile.metadata` storing the full
 `ProfileMetaPublic` subset.
 
 > **Status:** Design locked for Phase 8.5 (djogi#226). Implementation
-> reuses the visage-derived-field machinery shipped under djogi#231 —
+> reuses the visage-derived-field machinery added under djogi#231 —
 > no new attribute, no new macro emission path, no new descriptor
 > channel. Spec-only PR; implementation lands in a follow-up issue.
 
@@ -288,7 +288,7 @@ The macro auto-generates a narrow struct for each scope-field pair
   sees only the narrow keys and `extra` is structurally empty at every
   nesting level, so no admin-only key can reach `ProfilePublic`. Simple-column
   passthrough (`sql = "metadata"`) and shallow projections that
-  ship full sub-objects (`jsonb_build_object('theme', metadata->'theme')`
+  emit full sub-objects (`jsonb_build_object('theme', metadata->'theme')`
   where the source `theme` carries admin-only keys) **do not narrow**;
   the framework adds one mechanical guard for the simple-column shape
   against any same-host `Jsonb` storage column
@@ -371,7 +371,7 @@ Notes on this pattern:
   `metadata` (simple-column passthrough) over any same-host storage
   `Jsonb<...>` column is **mechanically rejected at parse time by
   [E_DJG_VDF_017](#error-taxonomy-extension)** — regardless of whether
-  the derived `name` matches the source column name. It would ship the
+  the derived `name` matches the source column name. It would emit the
   full JSON to the wire and rely on Rust-side filtering, which the
   storage wrapper's unknown-field preservation contract converts into a
   silent leak via `Jsonb::extra` on re-serialize; the visage field
@@ -481,7 +481,7 @@ or array / map container element shapes).
 2. **Derived-name collision check (E_DJG_VDF_003).** Two
    `#[derived(name = metadata)]` entries cannot share a scope. This
    prevents an adopter from accidentally declaring two narrow shapes
-   for the same audience and shipping the second-declared one
+   for the same audience and emitting the second-declared one
    (whichever the macro happens to pick) without realising the first
    was overwritten.
 3. **`name` lowercase-only (E_DJG_VDF_012).** The visage struct field
@@ -600,10 +600,10 @@ fixture corpus pins five E_DJG_VDF_017 shapes:
 
 | `name` / `ty` shape | `sql` value (Rust literal) | Fixture |
 |---|---|---|
-| `name = metadata`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `phase85_jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs` |
-| `name = metadata_public_view`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs` |
-| `name = metadata`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "\"metadata\""` | `phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs` |
-| `name = metadata`, `ty = PublicMeta` where `type PublicMeta = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs` |
+| `name = metadata`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs` |
+| `name = metadata_public_view`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs` |
+| `name = metadata`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "\"metadata\""` | `jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs` |
+| `name = metadata`, `ty = PublicMeta` where `type PublicMeta = Jsonb<ProfileMetaPublic>` | `sql = "metadata"` | `jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs` |
 | `name = metadata`, `ty = Jsonb<ProfileMetaPublic>` | `sql = "METADATA"` | `jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs` |
 
 **Adopter-owned compound — not mechanically rejected; runtime parity
@@ -645,7 +645,7 @@ djogi#226-container pending Shape V `aggregate = true` parser support.
    integration tests). For array / map container element shapes, see
    item 2 — those are deferred to djogi#226-container.
 
-   A shallow projection that ships a full sub-object
+   A shallow projection that sends a full sub-object
    (`jsonb_build_object('theme', metadata->'theme')` where the source
    `theme` carries admin-only keys) **leaks recursively**: the inner
    `Jsonb<ThemePublic>::Deserialize` puts the admin-only nested keys
@@ -674,11 +674,11 @@ djogi#226-container pending Shape V `aggregate = true` parser support.
    require the Shape V `aggregate = true` parser key to bypass
    [E_DJG_VDF_009](./visage-derived-fields.md#error-taxonomy); that
    key is not yet accepted by the parser. All container content below
-   is forward-looking for when Shape V support ships — see
+   is forward-looking for when Shape V support lands — see
    [§Aggregate token discipline for container subqueries](#aggregate-token-discipline-for-container-subqueries)
    for the technical rationale.
 
-   When Shape V parser support ships, the canonical shapes for
+   When Shape V parser support lands, the canonical shapes for
    container element narrowing are:
    - Array containers (`Vec<Inner>`): `jsonb_agg(jsonb_build_object(...)
      ORDER BY ord)` over `jsonb_array_elements(metadata->'items') WITH
@@ -784,7 +784,7 @@ djogi#226-container pending Shape V `aggregate = true` parser support.
    A compile-pass-only assertion that constructs both visages
    in-memory and runs parity catches `rust`-block bugs and synthetic
    `extra` population (fixture
-   `phase85_jsonb_per_audience_004_parity_helper_catches_synthetic_drift.rs`)
+   `jsonb_per_audience_004_parity_helper_catches_synthetic_drift.rs`)
    but **cannot** catch DB-fetch leaks (no DB round-trip happens at
    compile time); the integration test is the binding runtime
    guarantee.
@@ -824,10 +824,10 @@ integration test corpus for the runtime decode / parity gate. The fixture corpus
 assertion (in-memory construction of both paths plus synthetic
 `extra`-populated drift), the type-alias canonical-builder compile-pass
 fixture, AND the five E_DJG_VDF_017 compile-fail
-fixtures (`phase85_jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs`,
-`phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs`,
-`phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs`,
-`phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`, and
+fixtures (`jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs`,
+`jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs`,
+`jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs`,
+`jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`, and
 `jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs`);
 the integration test corpus carries the DB-fetch parity assertions
 across the basic, nested, and compound-passthrough shapes.
@@ -926,7 +926,7 @@ across the basic, nested, and compound-passthrough shapes.
 > [`docs/spec/visage-derived-fields.md`](./visage-derived-fields.md)).
 > Container-narrowing compile-pass fixtures and integration tests are
 > deferred to **djogi#226-container**, which lands once Shape V parser
-> support ships. This section documents the technical rationale so
+> support lands. This section documents the technical rationale so
 > future implementers have the context.
 
 Container-element narrowing for `Vec<Inner>` and `IndexMap<String,
@@ -967,7 +967,7 @@ a recognised aggregate token is rejected at parse time.
 Top-level row aggregation (e.g. an unconditioned `sql =
 "jsonb_agg(metadata)"` outside any subquery wrapping) is rejected the
 same way — the E_DJG_VDF_009 token-scan fires regardless. The
-compile-fail fixture `phase85_jsonb_per_audience_fail_004_aggregate_token_rejected.rs`
+compile-fail fixture `jsonb_per_audience_fail_004_aggregate_token_rejected.rs`
 pins this rejection at parse time on the simplest top-level aggregate
 shape. When Shape V lands under djogi#226-container, the Shape V
 opt-in will allow both the container-reconstruction subquery shapes and
@@ -978,7 +978,7 @@ See [§OQ-4](#oq-4--should-e_djg_vdf_009-recognise-subquery-scoped-aggregates)
 for the open question on whether a future E_DJG_VDF_009 extension
 should recognise the `(SELECT jsonb_agg(...) FROM jsonb_array_elements(...))`
 and `(SELECT jsonb_object_agg(...) FROM jsonb_each(...))` shapes
-specifically and elide the Shape V opt-in for them once Shape V ships.
+specifically and elide the Shape V opt-in for them once Shape V lands.
 
 ### Error taxonomy extension
 
@@ -999,15 +999,15 @@ of the derived `name`), the derived `ty`, and a "replace with
 [§Canonical pattern](#canonical-pattern). Five lihaaf
 compile-fail fixtures pin the `.stderr` snapshots — one for the
 same-name bare-ident alias shape
-(`phase85_jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs`),
+(`jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs`),
 one for the cross-name bare-ident alias shape
-(`phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs`),
+(`jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs`),
 one for the lowercase-quoted-ident shape covering both
 same-name and cross-name aliases through the single normalised
 match
-(`phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs`),
+(`jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs`),
 one for the derived-side type-alias passthrough shape
-(`phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`),
+(`jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs`),
 and one for a differently cased unquoted name
 (`jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs`).
 
@@ -1022,20 +1022,19 @@ Every fixture lives under the existing lihaaf-managed corpus:
 
 The lihaaf harness (which replaced trybuild per Phase 8.5) drives both
 directories. Snapshot blessing follows the existing
-`cargo lihaaf --filter compile_fail --bless -j 4` workflow per
-`CLAUDE.md`.
+`cargo lihaaf --filter compile_fail --bless -j 4` workflow.
 
 ### Compile-pass fixtures
 
 | Fixture | Asserts |
 |---|---|
-| `phase85_jsonb_per_audience_001_basic_narrowing.rs` | Storage `Jsonb<ProfileMetaAdmin>` exposed to `[self_view, admin, export]`; `#[derived(name = metadata, ty = Jsonb<ProfileMetaPublic>, scopes = [public], sql = "jsonb_build_object(...)", rust = "Jsonb::new(ProfileMetaPublic { ... })")]`. Assert: `ProfilePublic` has `metadata: Jsonb<ProfileMetaPublic>`; `ProfileAdmin` has `metadata: Jsonb<ProfileMetaAdmin>`; `<ProfilePublic as DjogiVisage>::PROJECTION_LIST` contains `jsonb_build_object` and `AS metadata`; `<ProfileAdmin as DjogiVisage>::COLUMNS` ends in `metadata`. |
-| `phase85_jsonb_per_audience_002_two_narrow_audiences.rs` | Two `#[derived]` entries on the same source column with different `ty` and different `scopes` — e.g. `Jsonb<ProfileMetaPublic>` for `[public]` and `Jsonb<ProfileMetaExport>` for `[export]`. Assert both visages compile with the narrower types and that the two derived entries register independently in `VisageDescriptor`. |
-| `phase85_jsonb_per_audience_003_storage_hidden_from_every_scope.rs` | Model field carries `#[field(expose(none))]`; three `#[derived]` entries supply the three audience-shaped projections (`Jsonb<X>` for `public`, `Jsonb<Y>` for `self_view`, `Jsonb<Z>` for `admin`). Assert no visage carries the storage schema; every projected visage carries the narrow type. |
-| `phase85_jsonb_per_audience_004_parity_helper_catches_synthetic_drift.rs` | In-memory only (no DB): constructs both the in-memory `ProfilePublic` (via `(&profile).into()`) and a deliberately leaky synthetic `ProfilePublic` with `extra` populated, then asserts `assert_derived_parity` returns `Err(DerivedParityError::Drift)`. The leaky synthetic value MUST be constructed via `serde_json::from_value::<Jsonb<NarrowSchema>>(serde_json::json!({...with-leak-keys...}))` so that `Jsonb<T>::Deserialize` populates `extra` from the raw JSON — `Jsonb<T>::extra` is `pub(crate)` with no public mutator, so struct-literal construction from external code is not available. Pins the parity-helper regression behavior at compile-pass scope only. **Runtime DB-fetch parity is exercised by the integration tests** in [§Integration tests](#integration-tests); a compile-pass fixture cannot connect to a DB so cannot assert DB-fetch parity. |
-| `phase85_jsonb_per_audience_005_typed_path_filter_on_storage_field.rs` | The storage `Jsonb<ProfileMetaAdmin>` field still supports typed-path filters via the existing `JsonbSchema` typed-accessor surface. The narrower visage projections are read-only and do not participate in `{Model}Fields` typed-path filters (consistent with the Tier-1 derived-field rule excluding derived names from `{Visage}Fields`). |
-| `phase85_jsonb_per_audience_006_nested_recursive_narrow_schema.rs` | The narrow schema itself contains nested `Jsonb<Sub>` — e.g. `ProfileMetaPublic` has `theme: Jsonb<ThemePublic>`. The fixture uses the canonical **recursive** narrowing: `sql = "jsonb_build_object('theme', jsonb_build_object('color', metadata->'theme'->'color'))"`. Asserts the macro accepts nested Jsonb in the derived `ty` and that the recursive `jsonb_build_object` shape composes through the SQL grammar guard. The non-recursive shallow `jsonb_build_object('theme', metadata->'theme')` form is exercised as the unsafe counterexample by the integration test `profile_public_non_recursive_nested_projection_leaks_caught_by_parity` (see [§Integration tests](#integration-tests)). |
-| `phase85_jsonb_per_audience_007_type_alias_canonical_narrowing.rs` | `type PublicMeta = Jsonb<ProfileMetaPublic>; #[derived(name = metadata, ty = PublicMeta, scopes = [public], sql = "jsonb_build_object('display_name', metadata->'display_name')", rust = "Jsonb::new(ProfileMetaPublic { ... })")]` on a model whose storage column is declared directly as `Jsonb<ProfileMetaAdmin>`. Asserts a derived-side alias is accepted when paired with a real narrowing expression, and that E_DJG_VDF_017's alias coverage is limited to simple same-host JSONB passthrough rather than rejecting Rust type aliases by themselves. |
+| `jsonb_per_audience_001_basic_narrowing.rs` | Storage `Jsonb<ProfileMetaAdmin>` exposed to `[self_view, admin, export]`; `#[derived(name = metadata, ty = Jsonb<ProfileMetaPublic>, scopes = [public], sql = "jsonb_build_object(...)", rust = "Jsonb::new(ProfileMetaPublic { ... })")]`. Assert: `ProfilePublic` has `metadata: Jsonb<ProfileMetaPublic>`; `ProfileAdmin` has `metadata: Jsonb<ProfileMetaAdmin>`; `<ProfilePublic as DjogiVisage>::PROJECTION_LIST` contains `jsonb_build_object` and `AS metadata`; `<ProfileAdmin as DjogiVisage>::COLUMNS` ends in `metadata`. |
+| `jsonb_per_audience_002_two_narrow_audiences.rs` | Two `#[derived]` entries on the same source column with different `ty` and different `scopes` — e.g. `Jsonb<ProfileMetaPublic>` for `[public]` and `Jsonb<ProfileMetaExport>` for `[export]`. Assert both visages compile with the narrower types and that the two derived entries register independently in `VisageDescriptor`. |
+| `jsonb_per_audience_003_storage_hidden_from_every_scope.rs` | Model field carries `#[field(expose(none))]`; three `#[derived]` entries supply the three audience-shaped projections (`Jsonb<X>` for `public`, `Jsonb<Y>` for `self_view`, `Jsonb<Z>` for `admin`). Assert no visage carries the storage schema; every projected visage carries the narrow type. |
+| `jsonb_per_audience_004_parity_helper_catches_synthetic_drift.rs` | In-memory only (no DB): constructs both the in-memory `ProfilePublic` (via `(&profile).into()`) and a deliberately leaky synthetic `ProfilePublic` with `extra` populated, then asserts `assert_derived_parity` returns `Err(DerivedParityError::Drift)`. The leaky synthetic value MUST be constructed via `serde_json::from_value::<Jsonb<NarrowSchema>>(serde_json::json!({...with-leak-keys...}))` so that `Jsonb<T>::Deserialize` populates `extra` from the raw JSON — `Jsonb<T>::extra` is `pub(crate)` with no public mutator, so struct-literal construction from external code is not available. Pins the parity-helper regression behavior at compile-pass scope only. **Runtime DB-fetch parity is exercised by the integration tests** in [§Integration tests](#integration-tests); a compile-pass fixture cannot connect to a DB so cannot assert DB-fetch parity. |
+| `jsonb_per_audience_005_typed_path_filter_on_storage_field.rs` | The storage `Jsonb<ProfileMetaAdmin>` field still supports typed-path filters via the existing `JsonbSchema` typed-accessor surface. The narrower visage projections are read-only and do not participate in `{Model}Fields` typed-path filters (consistent with the Tier-1 derived-field rule excluding derived names from `{Visage}Fields`). |
+| `jsonb_per_audience_006_nested_recursive_narrow_schema.rs` | The narrow schema itself contains nested `Jsonb<Sub>` — e.g. `ProfileMetaPublic` has `theme: Jsonb<ThemePublic>`. The fixture uses the canonical **recursive** narrowing: `sql = "jsonb_build_object('theme', jsonb_build_object('color', metadata->'theme'->'color'))"`. Asserts the macro accepts nested Jsonb in the derived `ty` and that the recursive `jsonb_build_object` shape composes through the SQL grammar guard. The non-recursive shallow `jsonb_build_object('theme', metadata->'theme')` form is exercised as the unsafe counterexample by the integration test `profile_public_non_recursive_nested_projection_leaks_caught_by_parity` (see [§Integration tests](#integration-tests)). |
+| `jsonb_per_audience_007_type_alias_canonical_narrowing.rs` | `type PublicMeta = Jsonb<ProfileMetaPublic>; #[derived(name = metadata, ty = PublicMeta, scopes = [public], sql = "jsonb_build_object('display_name', metadata->'display_name')", rust = "Jsonb::new(ProfileMetaPublic { ... })")]` on a model whose storage column is declared directly as `Jsonb<ProfileMetaAdmin>`. Asserts a derived-side alias is accepted when paired with a real narrowing expression, and that E_DJG_VDF_017's alias coverage is limited to simple same-host JSONB passthrough rather than rejecting Rust type aliases by themselves. |
 
 The array-container and map-container compile-pass fixtures require the Shape V
 `aggregate = true` parser key (not yet implemented) and are deferred to
@@ -1053,20 +1052,20 @@ derived-side type-alias passthrough shape.
 
 | Fixture | Rejects with | Error code |
 |---|---|---|
-| `phase85_jsonb_per_audience_fail_001_double_exposure.rs` | Storage field is `#[field(expose(public, admin, ...))]` AND `#[derived(name = metadata, scopes = [public], ...)]`. The `public` scope has both a column entry and a derived entry with the same `name`. | [E_DJG_VDF_002](./visage-derived-fields.md#error-taxonomy) (column-name collision in same scope) |
-| `phase85_jsonb_per_audience_fail_002_duplicate_derived_in_scope.rs` | Two `#[derived(name = metadata, scopes = [public], ...)]` entries — second one would overwrite first; rejected at parse time the moment the same `name` hits the same scope. | [E_DJG_VDF_003](./visage-derived-fields.md#error-taxonomy) (derived-name collision in same scope) |
-| `phase85_jsonb_per_audience_fail_003_uppercase_name.rs` | `#[derived(name = Metadata, ...)]` with uppercase byte. | [E_DJG_VDF_012](./visage-derived-fields.md#error-taxonomy) (uppercase byte in name) |
-| `phase85_jsonb_per_audience_fail_004_aggregate_token_rejected.rs` | `sql = "jsonb_agg(metadata)"` — recognised aggregate token (`jsonb_agg`) present in the derived `sql`. E_DJG_VDF_009's token-scan is context-blind (see [§Aggregate token discipline for container subqueries](#aggregate-token-discipline-for-container-subqueries)) and fires unconditionally on any `#[derived]` `sql` that contains a recognised aggregate token; this fixture exercises the simplest top-level aggregate shape. | [E_DJG_VDF_009](./visage-derived-fields.md#error-taxonomy) (aggregate / window-function token detection) |
-| `phase85_jsonb_per_audience_fail_005_statement_separator.rs` | `sql = "metadata; DROP TABLE profiles"` — semicolon outside string literal. | [E_DJG_VDF_007](./visage-derived-fields.md#error-taxonomy) |
-| `phase85_jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs` | `#[derived(name = metadata, ty = Jsonb<ProfileMetaPublic>, scopes = [public], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. E_DJG_VDF_017 rejects the unquoted same-name simple passthrough from a same-host `Jsonb<_>` storage column. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
-| `phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs` | `#[derived(name = metadata_public_view, ty = Jsonb<ProfileMetaPublic>, scopes = [admin], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. The derived `name` differs from the source column ident, but E_DJG_VDF_017 still fires because the storage-column passthrough and source `Jsonb<_>` type are what matter. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
-| `phase85_jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs` | `#[derived(name = metadata, ty = Jsonb<ProfileMetaPublic>, scopes = [public], sql = "\"metadata\"", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. The trimmed `sql` literal is a simple quoted identifier whose unquoted body is byte-identical to the storage column ident, so E_DJG_VDF_017 rejects it the same way it rejects `sql = "metadata"`. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
-| `phase85_jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs` | `type PublicMeta = Jsonb<ProfileMetaPublic>; #[derived(name = metadata, ty = PublicMeta, scopes = [public], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. E_DJG_VDF_017 rejects the same-host JSONB passthrough even though the projected `ty` token string is `PublicMeta`; derived-side aliases are not escape hatches from the storage-column passthrough guard. The paired compile-pass fixture `phase85_jsonb_per_audience_007_type_alias_canonical_narrowing.rs` confirms the same alias is accepted with canonical `jsonb_build_object(...)` narrowing. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough / unresolved alias — new in this spec) |
+| `jsonb_per_audience_fail_001_double_exposure.rs` | Storage field is `#[field(expose(public, admin, ...))]` AND `#[derived(name = metadata, scopes = [public], ...)]`. The `public` scope has both a column entry and a derived entry with the same `name`. | [E_DJG_VDF_002](./visage-derived-fields.md#error-taxonomy) (column-name collision in same scope) |
+| `jsonb_per_audience_fail_002_duplicate_derived_in_scope.rs` | Two `#[derived(name = metadata, scopes = [public], ...)]` entries — second one would overwrite first; rejected at parse time the moment the same `name` hits the same scope. | [E_DJG_VDF_003](./visage-derived-fields.md#error-taxonomy) (derived-name collision in same scope) |
+| `jsonb_per_audience_fail_003_uppercase_name.rs` | `#[derived(name = Metadata, ...)]` with uppercase byte. | [E_DJG_VDF_012](./visage-derived-fields.md#error-taxonomy) (uppercase byte in name) |
+| `jsonb_per_audience_fail_004_aggregate_token_rejected.rs` | `sql = "jsonb_agg(metadata)"` — recognised aggregate token (`jsonb_agg`) present in the derived `sql`. E_DJG_VDF_009's token-scan is context-blind (see [§Aggregate token discipline for container subqueries](#aggregate-token-discipline-for-container-subqueries)) and fires unconditionally on any `#[derived]` `sql` that contains a recognised aggregate token; this fixture exercises the simplest top-level aggregate shape. | [E_DJG_VDF_009](./visage-derived-fields.md#error-taxonomy) (aggregate / window-function token detection) |
+| `jsonb_per_audience_fail_005_statement_separator.rs` | `sql = "metadata; DROP TABLE profiles"` — semicolon outside string literal. | [E_DJG_VDF_007](./visage-derived-fields.md#error-taxonomy) |
+| `jsonb_per_audience_fail_006_same_name_simple_column_passthrough.rs` | `#[derived(name = metadata, ty = Jsonb<ProfileMetaPublic>, scopes = [public], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. E_DJG_VDF_017 rejects the unquoted same-name simple passthrough from a same-host `Jsonb<_>` storage column. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
+| `jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs` | `#[derived(name = metadata_public_view, ty = Jsonb<ProfileMetaPublic>, scopes = [admin], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. The derived `name` differs from the source column ident, but E_DJG_VDF_017 still fires because the storage-column passthrough and source `Jsonb<_>` type are what matter. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
+| `jsonb_per_audience_fail_008_quoted_simple_column_passthrough.rs` | `#[derived(name = metadata, ty = Jsonb<ProfileMetaPublic>, scopes = [public], sql = "\"metadata\"", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. The trimmed `sql` literal is a simple quoted identifier whose unquoted body is byte-identical to the storage column ident, so E_DJG_VDF_017 rejects it the same way it rejects `sql = "metadata"`. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough — new in this spec) |
+| `jsonb_per_audience_fail_009_type_alias_simple_column_passthrough.rs` | `type PublicMeta = Jsonb<ProfileMetaPublic>; #[derived(name = metadata, ty = PublicMeta, scopes = [public], sql = "metadata", rust = "...")]` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. E_DJG_VDF_017 rejects the same-host JSONB passthrough even though the projected `ty` token string is `PublicMeta`; derived-side aliases are not escape hatches from the storage-column passthrough guard. The paired compile-pass fixture `jsonb_per_audience_007_type_alias_canonical_narrowing.rs` confirms the same alias is accepted with canonical `jsonb_build_object(...)` narrowing. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough / unresolved alias — new in this spec) |
 | `jsonb_per_audience_fail_010_folded_simple_column_passthrough.rs` | `sql = "METADATA"` on a model with `pub metadata: Jsonb<ProfileMetaAdmin>`. Postgres folds the unquoted name to the storage column, so E_DJG_VDF_017 rejects it the same way it rejects `sql = "metadata"`. | [E_DJG_VDF_017](#error-taxonomy-extension) (JSONB simple-column passthrough) |
 
 The lihaaf fixture corpus is the SOLE compile-time gate; trybuild was
 removed in Phase 8.5 per the [`Spatial cfg flag in djogi-macros (Phase 7.5)`](./decisions.md)
-row and the workspace `CLAUDE.md`.
+row.
 
 ---
 
@@ -1083,7 +1082,7 @@ below).
 
 ### Integration tests
 
-`tests/integration/phase85_jsonb_per_audience.rs` — at least:
+`tests/integration/jsonb_per_audience.rs` — at least:
 
 1. **`profile_public_omits_admin_only_keys`.** Insert a profile with a
    `metadata: Jsonb<ProfileMetaAdmin>` carrying every admin-only key.
@@ -1127,7 +1126,7 @@ below).
 7. **`profile_public_non_recursive_nested_projection_leaks_caught_by_parity`.**
    Same model shape as #6, but the derived `sql` deliberately uses
    the shallow `jsonb_build_object('theme', metadata->'theme')` form
-   (ships the full `theme` sub-object including `internal_palette_id`).
+   (sends the full `theme` sub-object including `internal_palette_id`).
    Fetch `ProfilePublic` via the queryset; build the in-memory
    `ProfilePublic` via `(&profile).into()` (whose `rust` block
    constructs `Jsonb::new(ThemePublic { color: ... })` with empty
@@ -1257,7 +1256,7 @@ below).
     `Err(DerivedParityError::Drift { field: "metadata", .. })`. The
     fetched projection's `Jsonb<ProfileMetaPublic>::Deserialize`
     populates `extra` with `stripe_customer_id`, `analytics_id`,
-    `last_referrer` (the bare `sql = "metadata"` ships the full
+    `last_referrer` (the bare `sql = "metadata"` sends the full
     admin-shaped JSON bytes); the in-memory construction's `extra`
     is empty; the `PartialEq` impl on `Jsonb<ProfileMetaPublic>`
     (implementation prerequisite per
@@ -1611,7 +1610,7 @@ an escape hatch from the guard, because the projected
 `Jsonb<ProfileMetaPublic>::Deserialize` / `Serialize` leak path runs
 regardless of the visage field alias (see the [§E_DJG_VDF_017](#new-mechanical-guard-e_djg_vdf_017-jsonb-simple-column-passthrough)
 discussion for the full rationale and the
-`phase85_jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs`
+`jsonb_per_audience_fail_007_cross_name_simple_column_passthrough.rs`
 compile-fail fixture).
 
 ---
@@ -1622,7 +1621,7 @@ This spec adds **one new mechanical guard, `E_DJG_VDF_017`** (the
 JSONB simple-column passthrough rejector covering same-name,
 cross-name, quoted-identifier, and unresolved type-alias passthrough shapes — see
 [§Error taxonomy extension](#error-taxonomy-extension)) to the
-existing `#[derived(...)]` parser shipped under djogi#231 (Phase 8.5);
+existing `#[derived(...)]` parser added under djogi#231 (Phase 8.5);
 every other surface — codegen, trait emission, descriptor channel,
 parity helper, capability tiers — is reused unchanged.
 
@@ -1696,7 +1695,7 @@ the work breakdown is:
 The implementation issue closes when the fixture corpus is green
 (including the new E_DJG_VDF_017 compile-fail), the ten integration
 tests pass against the real Postgres instance, the user-guide section
-ships, and the doc-gen (`cargo doc --no-deps`) is clean. Container-shape
+is implemented, and the doc-gen (`cargo doc --no-deps`) is clean. Container-shape
 tests (#8 and #9 in the original numbering — array and map container
 narrowing) are resolved under the follow-up djogi#226-container.
 
@@ -1708,7 +1707,7 @@ This spec resolves none of these — they remain open for follow-up
 phases. They are filed here so future readers find them anchored to the
 correct surface.
 
-### OQ-1 — Should the user-guide ship a `protected`-aware example?
+### OQ-1 — Should the user-guide include a `protected`-aware example?
 
 The interaction between this spec (per-audience JSONB *schema*) and
 djogi#227 (per-audience JSONB *value* redaction) is described above as
@@ -1718,7 +1717,7 @@ djogi#227 lands, a worked example combining the two axes (e.g.
 "`Jsonb<ProfileMetaAdmin>` with `protected(redaction = "drop")` on
 self-view PLUS a narrow `Jsonb<ProfileMetaPublic>` projection on
 public") may belong in either spec's guide section. Tracking issue:
-follow-up after #227 ships.
+follow-up after #227 is done.
 
 ### OQ-2 — Should `#[derived]` gain a `jsonb_only = true` helper?
 
@@ -1768,7 +1767,7 @@ Two sequential improvements are tracked under this open question:
    `validate_sql_surface`; when absent or false, E_DJG_VDF_009 fires
    as today. This is the minimum change needed to unlock container
    narrowing. Amend `docs/spec/visage-derived-fields.md` to move
-   Shape V from "out of scope" to "shipped" and amend
+   Shape V from "out of scope" to "implemented" and amend
    `docs/spec/decisions.md` aggregate-annotation row accordingly.
 
 2. **Subquery-shape recognition in E_DJG_VDF_009 (post-v0.1.0).** A

@@ -147,7 +147,7 @@ for the other changes, before you upgrade.
 
 ```toml
 [dependencies]
-djogi = "0.1"
+djogi = "0.1.0-alpha.24"
 
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
@@ -300,8 +300,8 @@ struct definition.
 differ to compose a migration from descriptor drift:
 
 ```bash
-djogi migrations compose          # generate up/down SQL from descriptor drift
-djogi migrations status           # show ledger / snapshot / live-DB state
+cargo djogi migrations compose    # needs your models: see the Adopter CLI guide
+djogi migrations status           # show the migration ledger
 djogi migrations attune           # reconcile disk / ledger / live DB
 ```
 
@@ -375,7 +375,7 @@ async fn fetch_article(ctx: &mut DjogiContext, id: HeerIdRecencyBiased) -> djogi
 }
 ```
 
-Returns `Err(DjogiError::NotFound)` when no row matches.
+Returns `Err(DjogiError::NotFound { .. })` when no row matches.
 
 ### Update
 
@@ -460,8 +460,8 @@ async fn published_articles(ctx: &mut DjogiContext) -> djogi::Result<Vec<Article
 
 All three methods take `&mut DjogiContext` — the same call site works
 against a pool-backed context or a transaction-backed one. Parameters
-go in `&[&dyn ToSql]` form using `postgres-types::ToSql` (re-exported as
-`djogi::ToSql`).
+go in `&[&(dyn ToSql + Sync)]` form using `postgres_types::ToSql` (from the
+`postgres-types` crate; Djogi does not re-export it).
 
 The bypass attribute is mandatory: without it, `RawAccessExt` is not in
 scope and `ctx.raw_*` does not resolve. Inside djogi's own integration
@@ -525,7 +525,7 @@ the same projection pipeline the production runner uses — no
 hand-written DDL, no `raw_*` reach.
 
 ```rust
-// tests/integration/articles.rs
+// tests/articles.rs
 use djogi::prelude::*;
 
 #[djogi::djogi_test(sync_models = [Article])]
@@ -591,7 +591,7 @@ async fn delete_removes_row(mut ctx: DjogiContext) {
 
     assert!(matches!(
         Article::get(&mut ctx, id).await,
-        Err(DjogiError::NotFound)
+        Err(DjogiError::NotFound { .. })
     ));
 }
 ```
@@ -623,7 +623,7 @@ node-id config — should keep the serialized flag.
   `select_related`, aggregates and annotations, raw-SQL escape hatch.
 - [Migrations guide](./migrations.md) — the descriptor-driven differ,
   `djogi migrations compose / status / attune`, online-safety
-  classification, and the `djogi live` backfill-orchestrator surface
-  (declared, with `run` / `resume` / `status` behavior deferred in v0.1.0).
+  classification. Live migration (`djogi live`) is not available; use
+  `djogi migrations compose` and `apply`.
 - [Agent guide](./agent-guide.md) — if you are an AI coding agent working
   in a Djogi codebase, start here.

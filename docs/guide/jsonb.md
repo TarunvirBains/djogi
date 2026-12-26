@@ -11,9 +11,10 @@ merges both halves back into a single JSON object so no key is ever silently
 dropped — even keys added by a newer service version or a manual migration are
 preserved across round-trips.
 
-Phase 5 adds two query surfaces for filtering on JSONB subfields: a flat
-`path::<V>("dot.path")` escape hatch (available now) and a
-`#[derive(JsonbSchema)]` typed deep-path tree (Task 6).
+There are two query surfaces for filtering on JSONB subfields: a flat
+`path::<V>("dot.path")` escape hatch and a `#[derive(JsonbSchema)]` typed
+deep-path tree. In a model filter closure both are Postgres-only predicates,
+reached through `.explicit_pg_predicate()`.
 
 ---
 
@@ -28,6 +29,9 @@ Phase 5 adds two query surfaces for filtering on JSONB subfields: a flat
   before `save()` if you want pre-write validation.
 - `FromSql` constructs `Jsonb<T>` from the wire bytes. `ToSql` merges `data`
   and `extra` before encoding.
+
+The samples below also need `serde`, `serde_json` and `validator` (with its
+`derive` feature) in your `Cargo.toml`.
 
 ---
 
@@ -65,7 +69,7 @@ async fn example(pool: &DjogiPool) -> Result<(), DjogiError> {
 
     // Filter on a known JSONB subfield via the flat path escape hatch.
     let utc_users = User::objects()
-        .filter(|f| f.meta().path::<String>("timezone").eq("UTC".to_string()))
+        .filter(|f| f.meta().explicit_pg_predicate().path::<String>("timezone").eq("UTC".to_string()))
         .fetch_all(&mut ctx).await?;
     // Emits: WHERE (meta->>'timezone') = $1
 
@@ -98,12 +102,12 @@ compile-time literals — do not interpolate user input into path strings.
 ```rust
 // Single-level
 User::objects()
-    .filter(|f| f.meta().path::<String>("locale").eq("en-US".to_string()))
+    .filter(|f| f.meta().explicit_pg_predicate().path::<String>("locale").eq("en-US".to_string()));
     // WHERE (meta->>'locale') = $1
 
 // Two-level nesting
 Vehicle::objects()
-    .filter(|f| f.specs().path::<i32>("engine.cylinders").gt(4))
+    .filter(|f| f.specs().explicit_pg_predicate().path::<i32>("engine.cylinders").gt(4))
     // WHERE (specs->'engine'->>'cylinders')::int > $1
 ```
 
@@ -119,13 +123,13 @@ a compile-checked path tree:
 ```rust
 use djogi::prelude::*;
 
-#[derive(JsonbSchema, Serialize, Deserialize, Default)]
+#[derive(JsonbSchema, Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EngineSpec {
     pub cylinders: i32,
     pub displacement_cc: f32,
 }
 
-#[derive(JsonbSchema, Serialize, Deserialize, Default)]
+#[derive(JsonbSchema, Debug, Clone, Serialize, Deserialize, Default)]
 pub struct VehicleSpec {
     pub engine: EngineSpec,
     pub weight_kg: f32,
@@ -137,10 +141,10 @@ pub struct Vehicle {
     pub spec: Jsonb<VehicleSpec>,
 }
 
-// Typed path — compile-checked. Call .typed() to enter the path tree,
+// Typed path — compile-checked. Call .explicit_pg_predicate().typed() to enter the path tree,
 // then drill down with method calls (not field access).
 Vehicle::objects()
-    .filter(|f| f.spec().typed().engine().cylinders().gt(4))
+    .filter(|f| f.spec().explicit_pg_predicate().typed().engine().cylinders().gt(4))
     // WHERE (spec->'engine'->>'cylinders')::int > $1
 ```
 
@@ -231,7 +235,7 @@ each narrow audience receives a projected shape through a struct-level
 `stripe_customer_id`. The `public` audience must never see it.
 
 ```rust
-#[derive(serde::Serialize, serde::Deserialize, validator::Validate, Default, PartialEq)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, validator::Validate, Default, PartialEq)]
 pub struct ProfileMetaAdmin {
     pub display_name: String,
     pub bio: String,
@@ -239,7 +243,7 @@ pub struct ProfileMetaAdmin {
     pub stripe_customer_id: String,  // admin-only
 }
 
-#[derive(serde::Serialize, serde::Deserialize, validator::Validate, Default, PartialEq)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, validator::Validate, Default, PartialEq)]
 pub struct ProfileMetaPublic {
     pub display_name: String,
     pub bio: String,
@@ -254,8 +258,8 @@ allowed to see every field. The narrow `public` shape is a derived
 projection built with `jsonb_build_object(...)`:
 
 ```rust
-#[derive(Model, Debug, Clone)]
 #[model(table = "profiles")]
+#[derive(Debug, Clone)]
 #[derived(
     name   = metadata,
     ty     = "Jsonb<ProfileMetaPublic>",
@@ -335,7 +339,7 @@ calls `assert_derived_parity` against `(&model).into()`:
   not `Jsonb<...>`). Leaks; caught by parity. Prefer spelling `Jsonb<...>`
   directly on storage columns so the parse-time guard stays engaged.
 - **Shallow nested projection.** `jsonb_build_object('theme',
-  metadata->'theme')` ships the full `theme` sub-object. Leaks recursively
+  metadata->'theme')` sends the full `theme` sub-object. Leaks recursively
   through the nested `Jsonb<ThemePublic>::extra`; caught by parity. Use the
   recursive form below.
 - **Compound passthrough.** `coalesce(metadata, '{}'::jsonb)`, `(metadata)`,
@@ -383,8 +387,10 @@ let user = User::get(&mut ctx, user_id).await?;
 
 // "beta_features" landed in extra — access it:
 if let Some(val) = user.meta.extra().get("beta_features") {
-    let arr = val.try_as_array()?;
-    println!("{} beta features", arr.len());
+    match val.try_as_array() {
+        Ok(arr) => println!("{} beta features", arr.len()),
+        Err(err) => eprintln!("beta_features is not an array: {err}"),
+    }
 }
 
 // Iterate all unknown keys:
@@ -450,10 +456,8 @@ To bind a `Jsonb<T>` value as a parameter in a raw query, the simplest path is
 to pass `&jsonb` directly — `Jsonb<T>` implements `ToSql` against `JSONB` and
 round-trips the merged (typed + unknown) payload without extra code. If you
 only need the typed portion, `serde_json::to_value(&jsonb.data)` is public
-because `data` is a public field; the unknown-field map lives in a
-crate-private `extra` field and is not accessible from user code. Use
-`Jsonb<T>`'s `ToSql` or a fresh struct you control rather than reaching for
-`extra` directly.
+because `data` is a public field. The unknown-field map is readable through
+`jsonb.extra()`.
 
 ---
 
@@ -494,9 +498,7 @@ let mir1: MirJzSON = JSahibON::I64(42).into();
 
 // From a `serde_json::Value` (fallible — rejects non-finite f64,
 // out-of-range arbitrary-precision numbers):
-let mir2: MirJzSON = serde_json::Value::try_into(json!({"a": 1, "b": "two"}))
-    .or_else(|err: MirJzSONError| panic!("unsupported: {err}"))
-    .unwrap();
+let mir2: MirJzSON = json!({"a": 1, "b": "two"}).try_into()?;
 // or with `TryFrom` directly:
 let mir3 = MirJzSON::try_from(json!({"c": 3}))?;
 
@@ -650,7 +652,7 @@ Event::objects().filter(|f| f.maybe_payload().jsahibon().is_json_null());
 
 ### Sassi cache-boundary projection — `Jsonb<T>::to_jsahibon()`
 
-When you ship a `Jsonb<T>` model through a Sassi-backed cache (Punnu) that
+When you send a `Jsonb<T>` model through a Sassi-backed cache (Punnu) that
 expects `JSahibON` on the wire, project explicitly:
 
 ```rust

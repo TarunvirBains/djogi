@@ -381,7 +381,7 @@ pub trait ModelFilter {
 /// need to call this from the adopter crate; the
 /// `pub(crate)` shape blocks that, while `pub` + `__private`-only
 /// re-export preserves the same "internal" contract every other
-/// `__private` helper carries (see `feedback_macro_path_routing.md`).
+/// `__private` helper carries.
 pub fn clauses_into_condition(clauses: Vec<FilterClause>) -> Condition {
     match clauses.len() {
         0 => Condition::True,

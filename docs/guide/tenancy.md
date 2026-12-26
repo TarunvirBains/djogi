@@ -4,13 +4,18 @@ Spec: [`docs/spec/models.md`](../spec/models.md) — Phase 5 RLS / tenant-key co
 
 # Tenancy
 
-Djogi's tenancy support isolates rows at the database level using Postgres
-Row-Level Security (RLS). You declare which column is the tenant discriminator;
-Djogi emits an RLS policy for the model's table (consumed by Phase 7's migration
-differ) and generates `DjogiContext::set_tenant(...)` as the runtime entry point
-for activating isolation within a transaction.
+Djogi's tenancy support is built on Postgres Row-Level Security (RLS). You
+declare which column is the tenant discriminator, and
+`DjogiContext::set_tenant(...)` passes the tenant to the database for a
+transaction.
 
-The auth substrate is shipped: `DjogiAuth`, `AuthContext`, and the model-aware
+> **Djogi does not create the RLS policy.** No migration and no `sync_models`
+> call enables row-level security or runs `CREATE POLICY`
+> ([djogi#610](https://github.com/TarunvirBains/djogi/issues/610)). A model with
+> `tenant_key` has **no database isolation** until you apply the policy
+> yourself.
+
+The auth substrate is implemented: `DjogiAuth`, `AuthContext`, and the model-aware
 auto-`set_tenant` path activate tenant isolation when a context carries a
 tenant id and the queried model is tenant-keyed. Framework middleware and
 provider adapters remain application-layer concerns unless a later adapter crate
@@ -22,19 +27,13 @@ adds them.
 
 - You declare `#[model(tenant_key = "col_name")]` on a model. The named column
   must exist as a user-declared field on the struct.
-- Djogi's descriptor-driven migration flow includes the tenant RLS policy for
-  the model. Use `djogi migrations compose` for generated migration
-  plans and `djogi migrations apply` with node identity (`--node-id`,
-  `HEER_NODE_ID`, or `--single-node-dev`) to run pending plans (or the public
-  `djogi::migrate` library APIs when applying from code). `apply --fake`
-  ships as a flag on the apply command, `baseline` ships as
-  `djogi migrations baseline`, and `rollback` ships as
-  `djogi migrations rollback`. Hand-written RLS
-  SQL is an escape hatch, not the default path. The emitted policy is equivalent
-  to:
+- You write and apply the tenant policy yourself, with your own database
+  tooling. The macro writes a copy of the statements to
+  `target/djogi_rls/<table>_rls.sql`; nothing reads that file. They have this
+  form:
   ```sql
   ALTER TABLE posts ENABLE ROW LEVEL SECURITY;
-  CREATE POLICY tenant_isolation ON posts
+  CREATE POLICY posts_tenant_isolation ON posts
       USING (org_id = current_setting('app.tenant_id', true)::bigint);
   ```
 - `ctx.set_tenant(tenant_id)` issues
@@ -50,11 +49,9 @@ adds them.
 - `_insecurely()` suffix methods are generated only on tenant-keyed models and
   emit a `tracing::warn!` on every call. The async variants (`get_insecurely`,
   `create_insecurely`, `save_insecurely`, `delete_insecurely`,
-  `bulk_*_insecurely`) bypass RLS by issuing `SET LOCAL row_security = off`
-  themselves before running their query. `objects_insecurely()` is the
-  exception: it is synchronous with no ctx, so it cannot issue `SET LOCAL` —
-  the caller must issue the bypass on the ctx before the terminal method (see
-  the `objects_insecurely` pattern below).
+  `bulk_*_insecurely`) issue `SET LOCAL row_security = off` before their
+  query. **That setting does not bypass RLS:** see
+  [Cross-tenant access](#admin-override-using-_insecurely).
 
 ---
 
@@ -109,55 +106,16 @@ async fn create_post_for_org(
 
 ### Admin override using `_insecurely`
 
-Tenant-keyed models gain `_insecurely`-suffixed variants of every CRUD method.
-Use them for admin tooling, cross-tenant analytics, or migration scripts that
-must see all rows:
+Tenant-keyed models gain `_insecurely`-suffixed variants of the CRUD methods.
+Each call emits a `tracing::warn!` with the model name, method name and caller
+location, so `grep -r _insecurely src/` finds them.
 
-The async `_insecurely` methods (`get_insecurely`, `create_insecurely`,
-`save_insecurely`, `delete_insecurely`, `bulk_*_insecurely`) issue
-`SET LOCAL row_security = off` themselves, so they deliver the bypass as long
-as the ctx is inside an `atomic()` scope (`SET LOCAL` outside a transaction
-silently no-ops). `objects_insecurely()` is different: it is a synchronous
-method with no ctx, so it cannot issue `SET LOCAL` — it only logs the warn
-and hands back `Model::objects()`. To bypass RLS on a queryset fetch, the
-caller has to issue the `SET LOCAL` on the ctx before the terminal method.
-
-```rust
-use djogi::prelude::*;
-
-// Async method — bypass is internal; just wrap the call in atomic():
-async fn fetch_one(pool: &DjogiPool, post_id: HeerIdRecencyBiased) -> djogi::Result<Post> {
-    djogi::transaction::atomic(pool, |ctx| Box::pin(async move {
-        let post = Post::get_insecurely(ctx, post_id).await?;
-        Ok(post)
-    })).await
-}
-
-// Lazy queryset — caller issues SET LOCAL before the terminal method.
-// `ctx.raw_execute` requires the bypass attribute + JUSTIFICATION because raw
-// SQL is djogi's `unsafe`-equivalent (see ../spec/raw-sql-escape-hatches.md).
-#[djogi::deliberately_bypass_convention_with_raw_sql]
-// JUSTIFICATION (djogi#234): `SET LOCAL row_security` is a session GUC; no typed surface covers it.
-async fn fetch_all_insecurely(pool: &DjogiPool) -> djogi::Result<Vec<Post>> {
-    djogi::transaction::atomic(pool, |ctx| Box::pin(async move {
-        // Emits: tracing::warn!(model = "Post", method = "objects_insecurely", ...)
-        let qs = Post::objects_insecurely();
-        ctx.raw_execute("SET LOCAL row_security = off", &[]).await?;
-        let all_posts = qs.fetch_all(ctx).await?;
-        Ok(all_posts)
-    })).await
-}
-```
-
-Every `_insecurely` terminal call emits a `tracing::warn!` with the model name,
-method name, and caller location. This makes audit scanning straightforward:
-
-```text
-grep -r _insecurely src/
-```
-
-All results are intentional bypasses; accidental use is visible in both the
-source search and the runtime warning log.
+They do **not** give a restricted role access to other tenants' rows. In
+PostgreSQL, `SET LOCAL row_security = off` does not skip a policy: it makes a
+query that a policy would filter fail with an error. Only a role that bypasses
+RLS anyway (a superuser, a role with `BYPASSRLS`, or the table owner when RLS
+is not forced) sees every row, with or without these methods. For admin tooling
+and cross-tenant analytics, connect with such a role.
 
 ### Interaction with `FORCE ROW LEVEL SECURITY`
 
@@ -170,9 +128,9 @@ ALTER TABLE posts FORCE ROW LEVEL SECURITY;
 ```
 
 With `FORCE ROW LEVEL SECURITY`, every connection — including application roles —
-must satisfy the policy. `set_tenant` activates the policy; an unset GUC causes
-Postgres to reject the query (the `current_setting(..., true)` call returns
-`NULL`, and `NULL = col` evaluates to `FALSE`, so no rows pass the policy).
+must satisfy the policy. `set_tenant` supplies the value the policy compares
+against. With the GUC unset, `current_setting(..., true)` returns `NULL`, the
+comparison is not true, and reads return no rows without raising an error.
 
 > **Note on superusers.** `FORCE ROW LEVEL SECURITY` covers the **owner**
 > bypass but does NOT cover Postgres **superusers** — superuser bypass is a
@@ -205,35 +163,3 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON posts TO app_role;
 
 Connect the application pool as `app_role`. RLS is always active for
 non-owner roles; `FORCE ROW LEVEL SECURITY` is only needed for the owner role.
-
----
-
-## Escape Hatch
-
-When you need to issue queries outside the RLS policy from a context that is
-already transaction-bound (for example, reading a lookup table that does not
-have tenant isolation), issue `SET LOCAL row_security = off` manually via
-`raw_execute`. `ctx.raw_execute` is part of djogi's raw escape surface, so
-the enclosing item must be decorated with
-`#[djogi::deliberately_bypass_convention_with_raw_sql]` and paired with an
-adjacent `// JUSTIFICATION (djogi#<n>): ...` comment (see
-[Raw SQL escape hatches](../spec/raw-sql-escape-hatches.md)):
-
-```rust
-use djogi::prelude::*;
-
-#[djogi::deliberately_bypass_convention_with_raw_sql]
-// JUSTIFICATION (djogi#234): SET LOCAL row_security toggles a session GUC; no typed surface covers it.
-async fn cross_tenant_window(ctx: &mut DjogiContext) -> djogi::Result<Vec<Post>> {
-    ctx.raw_execute("SET LOCAL row_security = off", &[]).await?;
-    // Queries here bypass RLS until the transaction commits or rolls back.
-    let cross_tenant_rows = Post::objects_insecurely().fetch_all(ctx).await?;
-    // Re-enable before continuing with tenant-isolated work:
-    ctx.raw_execute("SET LOCAL row_security = on", &[]).await?;
-    Ok(cross_tenant_rows)
-}
-```
-
-This pattern is what the generated `_insecurely` methods automate internally.
-Using `raw_execute` directly is appropriate when you need finer-grained control
-over which statements bypass the policy within the same transaction.

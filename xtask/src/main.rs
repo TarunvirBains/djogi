@@ -2,6 +2,7 @@ mod check_justifications;
 mod check_secrets;
 mod check_spatial_ci;
 mod check_test_surface;
+mod check_versions;
 mod database_images;
 mod gc_target_cache;
 
@@ -14,6 +15,7 @@ const USAGE: &str = "usage: cargo xtask <subcommand>\n\
                      \x20 check-secrets [--staged | --stdin]\n\
                      \x20 check-spatial-ci\n\
                      \x20 check-test-surface [--list]\n\
+                     \x20 check-versions [--write | --warn]\n\
                      \x20 gc-target-cache [--dry-run]";
 
 fn main() -> ExitCode {
@@ -31,6 +33,13 @@ fn main() -> ExitCode {
         (Some("check-spatial-ci"), None, None) => check_spatial_ci::run(),
         (Some("check-test-surface"), None, None) => check_test_surface::run(false),
         (Some("check-test-surface"), Some("--list"), None) => check_test_surface::run(true),
+        (Some("check-versions"), None, None) => check_versions::run(check_versions::Mode::Check),
+        (Some("check-versions"), Some("--write"), None) => {
+            check_versions::run(check_versions::Mode::Write)
+        }
+        (Some("check-versions"), Some("--warn"), None) => {
+            check_versions::run(check_versions::Mode::Warn)
+        }
         (Some("gc-target-cache"), None, None) => gc_target_cache::run(false),
         (Some("gc-target-cache"), Some("--dry-run"), None) => gc_target_cache::run(true),
         _ => {

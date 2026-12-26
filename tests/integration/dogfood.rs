@@ -23,7 +23,7 @@
 // workaround adopters reach for today and route to the named GH issue.
 //
 // Every scenario uses `#[djogi::djogi_test(sync_models = [...])]` and the
-// typed surface only — no raw_* escape hatches (per CLAUDE.md). When a gap
+// typed surface only — no raw_* escape hatches. When a gap
 // is still live, the scenario body falls back to a typed workaround (a
 // separate query, an `.is_not_null()` predicate, etc.) — never to raw SQL.
 
@@ -844,7 +844,7 @@ async fn cat5_a_check_constraint_blocked_by_105(mut ctx: djogi::DjogiContext) {
             // GAP(#105): `weight_kg` should be `> 0` per the model
             // invariant, but no `#[field(check = "weight_kg > 0")]`
             // attribute exists today. Negative weight inserts succeed
-            // unless the adopter ships a hand-written CHECK migration.
+            // unless the adopter adds a hand-written CHECK migration.
             weight_kg: -1.0,
             ..Default::default()
         },

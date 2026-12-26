@@ -16,7 +16,7 @@
 // The fixture is gated on `#[cfg(feature = "spatial")]` to mirror the
 // pattern in `phase6_spatial_field.rs`: under default features the
 // fixture compiles trivially as `fn main() {}`; under
-// `--features spatial` the full surface is exercised. Both runs ship
+// `--features spatial` the full surface is exercised. Both runs are kept
 // lihaaf-clean.
 
 #[cfg(feature = "spatial")]

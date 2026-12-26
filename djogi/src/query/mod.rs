@@ -19,15 +19,11 @@
 //! they are not peer public API with `Q` / `FieldRef`. Treat paths inside
 //! `internal` as unstable — variant names, payload shapes, and the
 //! module layout can shift across phases without a semver bump.
-//! # Substrate — Q<T> alongside Condition
-//! `Condition` is the legacy filter tree; `Q<T>` is the
-//! public algebra. The refactor introduces `Q<T>` as an
-//! additive surface first so adopters can compose against the new shape
-//! while the substrate swap completes. The internal `Condition` enum
-//! is retired and every `QuerySet<T>::filter` routes through `Q<T>`.
-//! Both types remain reachable; `pub use condition::Condition` stays in
-//! place so existing
-//! `FieldRef::eq` / `gt` / `ilike` etc. callers continue compiling.
+//! # Substrate
+//!
+//! `Q<T>` is the public predicate algebra and every `QuerySet<T>::filter` routes
+//! through it. The older `Condition` filter tree is reachable only as
+//! `djogi::query::internal::Condition`.
 
 pub mod aggregate;
 pub mod annotate;
@@ -87,7 +83,7 @@ pub mod recursive;
 pub(crate) mod refresh;
 // Row-shape aggregate terminals (#92)
 // (`as_mvt(...)` / `as_geobuf(...)`). Gated on `feature = "spatial"`
-// because both shipped row aggregates are PostGIS surfaces.
+// because both row aggregates are PostGIS surfaces.
 #[cfg(feature = "spatial")]
 pub mod row_aggregate_terminal;
 // #101) — typed set operations between same-model
@@ -175,7 +171,7 @@ pub use merge::{
     MergeMatchKind, MergeOnEq, MergeStmt, MergeTargetExpr, MergeUpdateAssignment,
     MergeWhenCondition,
 };
-// `PairAreaOverlapRatio<L, R>` ships only with the `spatial` feature
+// `PairAreaOverlapRatio<L, R>` exists only with the `spatial` feature
 // flag enabled: its constructor's `SpatialColumnValue` bound and the
 // `crate::geo::*` types its SQL emitter references are themselves
 // `#[cfg(feature = "spatial")]`. Re-exporting it unconditionally would

@@ -1,7 +1,7 @@
 //! `djogi migrations` subcommand glue
-//! Two leaves: `compose` and `status`. Both flow through the public
-//! `djogi::migrate` API. Compose acquires the workspace file lock for
-//! the duration of the call; status is read-only and does not.
+//! The subcommands flow through the public `djogi::migrate` API. `compose`
+//! acquires the workspace file lock for the duration of the call; `status`
+//! is read-only and does not.
 //! The CLI surface here is intentionally thin — all the real logic
 //! lives in the library so integration tests can exercise it without
 //! spawning subprocesses.
@@ -4964,7 +4964,7 @@ mod tests {
         djogi::migrate::write_workspace_file(&ws_canon, &global_path, b"{}").unwrap();
         // A third on-disk directory WITHOUT a snapshot file — must
         // not be reported (we only union buckets that actually
-        // shipped a snapshot).
+        // have a snapshot).
         let no_snap_dir =
             vetted_workspace_path(&work.join("migrations/main/empty_app/.keep"), &ws_canon);
         djogi::migrate::write_workspace_file(&ws_canon, &no_snap_dir, b"").unwrap();

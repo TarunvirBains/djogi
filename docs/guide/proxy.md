@@ -26,7 +26,7 @@ This guide covers:
 Reach for a proxy when **all four** apply:
 
 1. The behavioural slice has a stable name worth modelling at the type level
-   (`ActiveVehicle`, not `Vehicle::objects().filter(|f| f.active.eq(true))`
+   (`ActiveVehicle`, not `Vehicle::objects().filter(|f| f.active().eq(true))`
    sprinkled across the codebase).
 2. The slice always applies — every query against `ActiveVehicle` should
    include the `active = TRUE` filter; forgetting the filter would be a
@@ -112,18 +112,12 @@ v0.1.0 surface accepts:
 
 Anything outside this grammar — runtime variables, function calls,
 unrecognised methods — surfaces a span-precise compile error pointing at the
-offending node and instructing you to implement
-`Model::default_filter_condition` by hand for the runtime-bound RHS case.
+offending node. The compile error suggests implementing
+`Model::default_filter_condition` by hand, which is not possible: `#[model]`
+already writes the whole `impl Model`.
 
-The closed grammar is intentionally narrow (per the project's
-`feedback_no_regex_in_djogi.md` no-regex rule + the lens resolution that
-runtime-bound closures depend on cluster 8γ's Q-Algebra). Adopters who hit
-the rejection path either:
-
-- Use an inline literal where possible.
-- Implement `Model::default_filter_condition` by hand (returns
-  `Option<Condition>` constructed via the typed `Condition::and()` /
-  `Condition::or()` builders).
+The closed grammar is intentionally narrow. Use an inline literal, or apply
+a runtime value with `.filter(...)` where you build the query.
 
 ### Column references must be declared
 
@@ -161,7 +155,7 @@ The proxy default filter is the **prefix** that no adopter call can drop:
 
 ```rust
 ActiveVehicle::objects()
-    .filter(|f| f.price.gte(50000))
+    .filter(|f| f.price().gte(50000))
     .fetch_all(&mut ctx).await?;
 
 // Emits SQL roughly:
@@ -174,7 +168,7 @@ calls append:
 
 ```rust
 ActiveVehicle::objects()
-    .order_by(|f| f.id.asc())
+    .order_by(|f| f.id().asc())
     .fetch_all(&mut ctx).await?;
 
 // Emits SQL roughly:
@@ -200,8 +194,8 @@ proxy bulk-delete — the proxy filter scopes the operation correctly by
 construction. Adopters who want to bypass the proxy filter and operate on the
 parent table use `Vehicle::objects().delete()` directly.
 
-The same scoping applies to `bulk_update`, `bulk_upsert`, and any other
-operation that translates to a WHERE-clause-bearing SQL statement.
+The same scoping applies to queryset updates. `bulk_upsert` is an
+`INSERT ... ON CONFLICT` statement and does **not** apply the default filter.
 
 ## Migration-differ behaviour (schema-passthrough)
 
@@ -248,24 +242,11 @@ unaffected. See [Transactional Outbox](./outbox.md#proxies-follow-their-tables-o
 
 ## Composition with `#[model(soft_deletable)]` / `#[model(auditable)]`
 
-**`#[model(soft_deletable)]` — no automatic default-filter inheritance.**
-Soft-delete awareness is opt-in at every queryset. If the parent model
-carries `#[model(soft_deletable)]`, the proxy's `default_filter` does
-**not** automatically AND-compose a `deleted_at IS NULL` predicate. Each
-queryset — proxy or parent — must call `.not_deleted()` explicitly when
-soft-deleted rows should be excluded:
-
-```rust
-// Correct: call .not_deleted() on the proxy queryset when needed.
-ActiveVehicle::objects()
-    .not_deleted()
-    .fetch_all(&mut ctx).await?;
-```
-
-Automatic soft-delete default-filter composition (making `objects()`
-exclude soft-deleted rows without an explicit `.not_deleted()` call) is
-planned for a later phase. See [Hooks and Composition](./hooks.md) for the
-`.not_deleted()` filter and the shipped soft-delete contract.
+**`#[model(soft_deletable)]`.** A model declared `soft_deletable` excludes
+deleted rows from `objects()` automatically. A proxy does not inherit this
+from its parent: declare `soft_deletable` on the proxy too, and its
+`default_filter` and the `deleted_at IS NULL` filter are both applied.
+`objects_including_deleted()` drops only the soft-delete filter.
 
 **`#[model(auditable)]` populator behaviour:** the parent's auditable
 composition populator fires; the proxy's per-type lifecycle hooks (if any)
@@ -286,8 +267,8 @@ fire alongside in the normal hook sequence.
   error otherwise). Field types SHOULD match the parent's (mismatched types
   fail decode).
 - `default_filter` accepts only inline-literal RHS (bool / integer / float /
-  string / `null`); runtime-bound RHS requires hand-implementing
-  `Model::default_filter_condition`.
+  string / `null`); a runtime value goes in a `.filter(...)` call
+  instead.
 - `default_order` requires a non-empty array if present.
 - A proxy cannot declare `events` or `#[field(outbox = "...")]`, and refuses
   every write when its storage owner publishes events.

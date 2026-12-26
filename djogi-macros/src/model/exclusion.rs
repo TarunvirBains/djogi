@@ -31,8 +31,7 @@
 //! `" WITH "` (uppercase, single space on each side) — exactly two
 //! non-empty halves produces an `ExclusionElement`. Anything else
 //! (missing delimiter, extra delimiter, empty halves, leading/trailing
-//! whitespace artefacts) is a parse error. Per
-//! `feedback_no_regex_in_djogi`, no regex engine and no regex notation.
+//! whitespace artefacts) is a parse error. No regex engine and no regex notation.
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
@@ -518,7 +517,7 @@ fn derive_extension_dependency(decl: &ExclusionDecl) -> Option<&'static str> {
 /// slice consulted via `binary_search` per the no-regex policy.
 /// The list matches Postgres's `btree_gist` operator class coverage:
 /// the six standard btree comparison operators. Other GiST operators
-/// (range `&&`, geometric `~`, `<<`, `>>`, `-|-`, etc.) ship with stock
+/// (range `&&`, geometric `~`, `<<`, `>>`, `-|-`, etc.) come with stock
 /// GiST and do not require the extension.
 fn is_btree_comparison_operator(op: &str) -> bool {
     /// Lexically sorted so `binary_search` is correct.

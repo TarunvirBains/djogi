@@ -36,7 +36,7 @@
 //! Non-joined callers (the vast majority — single-Model `filter`,
 //! aggregate scalar terminals, `update`, `delete`, etc.) pass
 //! [`SqlEmitContext::root()`] which qualifies nothing, preserving
-//! the bare-column emission shipped.
+//! the bare-column emission.
 
 use crate::expr::node::{
     AggOp, CmpOp, ExprNode, QuantifiedCmpOp, SubqueryNode, SubqueryQuantifier,
@@ -1987,7 +1987,7 @@ mod tests {
         // arithmetic sub-expression, so the emitter wraps it. That's
         // structurally accurate — `(a + b) + c` and `a + b + c` are
         // semantically identical, and the explicit grouping hurts
-        // nothing. The test pins the shipped behaviour so a future
+        // nothing. The test pins the current behaviour so a future
         // optimisation that elides parens for associative peers
         // (same-op chains) has an explicit decision point.
         let a: FieldRef<Post, i32> = FieldRef::new("a");

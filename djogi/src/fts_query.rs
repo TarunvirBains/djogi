@@ -2,7 +2,7 @@
 //! # What
 //! `FtsFieldRef` is the typed handle returned by a macro-generated
 //! `{Model}Fields::search()` accessor on models that declare
-//! `#[model(fts = { ... })]`. It carries the tsvector column name and the
+//! `#[model(fts(...))]`. It carries the tsvector column name and the
 //! Postgres text-search dictionary name baked in at codegen time, so call
 //! sites only supply the user-facing `TsQuery` value.
 //! Two operations are available:
@@ -19,7 +19,7 @@
 //! ```ignore
 //! use djogi::prelude::*;
 //!
-//! #[model(app = "library", fts = { source = "title, body", dictionary = "english" })]
+//! #[model(table = "books", app = Library, fts(source = "title, body", dictionary = "english"))]
 //! pub struct Book {
 //!     pub title: String,
 //!     pub body: String,
@@ -27,14 +27,13 @@
 //!
 //! let hits = Book::objects()
 //!     .filter(|b| b.search().matches(TsQuery::new("planet & earth")))
-//!     .order_by(|b| b.search().rank(TsQuery::new("planet & earth")).desc())
 //!     .fetch_all(&mut ctx).await?;
 //! ```
 //! # Note on dictionary embedding
 //! The dictionary name in the emitted SQL is a literal (single-quoted),
 //! not a bind parameter, because it is a Postgres configuration name
 //! validated at macro parse time. It originates from
-//! `#[model(fts = { dictionary = "english" })]` and passes through
+//! `#[model(fts(dictionary = "english"))]` and passes through
 //! byte-level identifier validation before landing in the `&'static str`
 //! baked into the generated accessor. It is never user-controlled at runtime.
 
@@ -47,7 +46,7 @@ use std::marker::PhantomData;
 
 /// Typed handle for a model's FTS column.
 /// Returned by `{Model}Fields::search()` on models that declare
-/// `#[model(fts = { source = "...", dictionary = "..." })]`. Carry the
+/// `#[model(fts(source = "...", dictionary = "..."))]`. Carry the
 /// validated tsvector column name and dictionary name as `&'static str`s
 /// baked in by the macro.
 /// `Copy` — the struct is three static string pointers plus a phantom
@@ -105,8 +104,8 @@ impl<M: Model> FtsFieldRef<M> {
 
     /// Build an `Expr<f32>` that emits
     /// `ts_rank(<column>, to_tsquery('<dictionary>', $n))`.
-    /// Use it in `.order_by(|b| b.search().rank(q).desc())` to sort by
-    /// relevance. Higher scores mean higher relevance.
+    /// Higher scores mean higher relevance. Ordering a queryset by this
+    /// expression is not available: `order_by` does not accept an `Expr`.
     /// Returns `Expr<f32>` — Postgres's `ts_rank` function returns a
     /// `float4` (which maps to Rust `f32`).
     pub fn rank(self, query: TsQuery) -> Expr<f32> {

@@ -18,6 +18,9 @@
 //!   `Error = VisageError`. Optional FK relations emit
 //!   `Option<PeerVisage>` and route the resolved relation through
 //!   `<PeerVisage as TryFrom<&Target>>::try_from` only when `Some`.
+//!
+//!   A fetched model never has its relation fields resolved, so this conversion
+//!   returns `VisageError::UnresolvedRelation` for it (djogi#680).
 //! ## `expose(scope -> Peer)` grammar
 //! Selects one of two embed shapes based on the peer path's last segment:
 //! - **Narrow visage** — last segment is a `{Model}{Scope}` shape
@@ -666,11 +669,11 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                 let msg = if detect_relation(fty).is_some() {
                     format!(
                         "relation fields require an explicit peer visage name; \
-                         write `expose({scope} = \"PeerProjection\")`"
+                         write `expose({scope} -> PeerProjection)`"
                     )
                 } else {
                     format!(
-                        "the `expose({scope} = \"...\")` form is only valid on \
+                        "the `expose({scope} -> Peer)` form is only valid on \
                          relation fields (`ForeignKey<T>` / `OneToOneField<T>`)"
                     )
                 };
@@ -1423,8 +1426,7 @@ fn emit_assert_derived_parity(
     // diagnostic anchors at one stable site (E_DJG_VDF_016).
     quote! {
         // #231 reconciliation — route the seal through
-        // `::djogi::__private::DerivedParitySealed` per
-        // `feedback_macro_path_routing.md` (macro paths route through
+        // `::djogi::__private::DerivedParitySealed`.md` (macro paths route through
         // `::djogi::*` only; never through `::djogi::testing::*`
         // submodules). The `__private` re-export aliases the same
         // `djogi::testing::private::DerivedParitySealed` trait, so

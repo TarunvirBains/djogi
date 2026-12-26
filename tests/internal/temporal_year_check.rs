@@ -5,8 +5,7 @@
 // that the `time` crate's default API cannot construct — `time::Date`
 // caps at ±9999 without the `large-dates` feature, which djogi does
 // NOT enable. The only way to exercise OOB write rejection is through
-// raw SQL, so this fixture lives under `tests/internal/` per the
-// CLAUDE.md rule that adopter-shaped integration tests stay raw-free.
+// raw SQL, so this fixture lives under `tests/internal/`.
 
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::module_inception)]

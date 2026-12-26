@@ -8,9 +8,8 @@
 //! `pk` takes a bare identifier — `HeerId`,
 //! `HeerIdRecencyBiased`, `RanjId`, etc. The old string-literal form
 //! (`pk = "heerid"`) is rejected with a span-carrying diagnostic.
-//! `ModelAttrs` keeps a hand-rolled parser: the surface is three keys, the
-//! error messages from `syn::Error::new_spanned` already carry precise
-//! source spans, and there is no incentive to grow it.
+//! `ModelAttrs` uses a hand-rolled parser so that every error carries a
+//! precise source span through `syn::Error::new_spanned`.
 //! `FieldAttrs` parses via `darling::FromField`. Per-field attrs grow over
 //! time (later phases add `db_column`, `choices`, `validators`, etc.), and
 //! darling's declarative derive gives us span-aware errors for unknown
@@ -30,7 +29,7 @@ use syn::{Expr, ExprLit, Lit, Meta, MetaNameValue, Token};
 /// Both fields are required. `source` is a comma-separated list of column
 /// names (e.g. `"title, body"`); `dictionary` is a Postgres text-search
 /// configuration name (e.g. `"english"`). Both are validated byte-level at
-/// parse time per `feedback_no_regex_in_djogi`.
+/// parse time.
 #[derive(Debug, Clone)]
 pub struct FtsSpec {
     /// Comma-separated source column names, e.g. `"title, body"`.
@@ -65,7 +64,7 @@ pub struct ModelAttrs {
     ///   admin/routing affordances for through tables (deferred).
     ///   Through models remain ordinary queryable `Model`s — the flag is
     ///   documentation and future differentiation, not a structural
-    ///   constraint. Users still `#[derive(Model)]` them as normal and
+    ///   constraint. Users still declare them with `#[model]` as normal and
     ///   query them with the standard `QuerySet` API.
     pub through: bool,
     /// When `true`, this model emits a transactional outbox row on every
@@ -75,11 +74,8 @@ pub struct ModelAttrs {
     /// to [`ModelDescriptor::has_outbox`](djogi::descriptor::ModelDescriptor::has_outbox)
     /// at codegen time, where `djogi::outbox::emit_event` keys off it to
     /// decide whether to write to `{table}_outbox` inside the active
-    /// transaction. The macro emits the CRUD side; macro-
-    /// side DDL emission to `target/djogi_outbox/{table}_outbox.sql` (so
-    /// the migration differ can consume it) is **deferred**. For
-    /// now, downstream crates hand-write the `{table}_outbox` DDL
-    /// alongside their own migrations.
+    /// transaction. The macro emits the CRUD side; the migration differ
+    /// projects the `{table}_outbox` table from the descriptor.
     /// Models without `events` skip the outbox call entirely at
     /// macro-expansion time — there is no runtime cost for opt-out.
     pub events: bool,
@@ -111,8 +107,8 @@ pub struct ModelAttrs {
     /// the macro emits a side-channel `target/djogi_rls/{table}_rls.sql` file
     /// containing `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and a
     /// `CREATE POLICY … USING (col = current_setting('app.tenant_id')::type)`
-    /// statement. the migration differ will consume this file; for now
-    /// it is hand-applied in integration tests.
+    /// statement. Nothing reads that file: no migration enables
+    /// row-level security, so apply the policy yourself (djogi#610).
     /// The column referenced by `tenant_key` must be one of: `BigInt`
     /// (HeerId), `Uuid` (RanjId), `Text`, or `Citext`. Any other SQL type
     /// triggers a span-precise compile error at the `tenant_key` attribute.
@@ -127,8 +123,7 @@ pub struct ModelAttrs {
     /// accessor that returns a typed `FtsFieldRef` for building
     /// `@@` / `ts_rank` predicates.
     /// Both `source` and `dictionary` are required; omitting either is a
-    /// compile error. Both values are validated byte-level at parse time
-    /// per `feedback_no_regex_in_djogi`.
+    /// compile error. Both values are validated byte-level at parse time.
     pub fts: Option<FtsSpec>,
 
     /// Model-level index declarations parsed from `#[model(indexes(...))]`
@@ -244,12 +239,12 @@ pub struct ModelAttrs {
     ///    are rejected, mirroring the convention `hooks`, `events`,
     ///    `through`, and `no_default` already follow.
     /// # 2026-05-03 design pivot
-    /// Commit 939b9ab shipped `#[derive(Auditable)]` as the
+    /// An earlier design used `#[derive(Auditable)]` as the
     /// opt-in surface; the current design supersedes it with this attribute and the
     /// derive is removed from the current surface. Per spec line 1037
     /// (locked 2026-05-03): proc macros cannot observe sibling derives,
     /// so the derive could not deterministically signal to
-    /// `#[derive(Model)]` / `#[model(...)]`. Single
+    /// `#[model(...)]`. Single
     /// `#[model(auditable)]` solves this cleanly — model macro emits
     /// the trait impl AND the populator hook wiring in one expansion.
     /// [`Auditable`]: ::djogi::Auditable
@@ -273,7 +268,7 @@ pub struct ModelAttrs {
     /// `auditable`, `hooks`, `events`, `through`, and `no_default` already
     /// follow.
     /// # 2026-05-03 design pivot
-    /// Commit 863c4cb shipped `#[derive(SoftDeletable)]` as the
+    /// An earlier design used `#[derive(SoftDeletable)]` as the
     /// opt-in surface; the current design supersedes it with this attribute and the
     /// derive is removed from the current surface — same constraint that drove
     /// the Auditable pivot. Proc macros cannot observe sibling
@@ -344,8 +339,7 @@ pub struct ModelAttrs {
     /// pattern as `tree_edge`.
     /// Byte-level grammar enforced at parse time: ASCII letter or
     /// underscore first byte, ASCII alphanumerics or underscores
-    /// thereafter, ≤ 63 bytes (the standard Djogi identifier rule per
-    /// `feedback_no_regex_in_djogi`).
+    /// thereafter, ≤ 63 bytes (the standard Djogi identifier rule).
     pub watermark_field: Option<syn::LitStr>,
 
     /// `#[model(table_comment = "<text>")]`.
@@ -393,7 +387,7 @@ pub struct ModelAttrs {
     ///   name.
     /// - Scope keys must satisfy the standard Djogi identifier grammar
     ///   (ASCII letter or underscore start, alphanumerics / underscores
-    ///   after, ≤ 63 bytes) — per [`feedback_no_regex_in_djogi`], spelled
+    ///   after, ≤ 63 bytes), spelled
     ///   out byte-level.
     /// - Struct suffix idents must start with an uppercase ASCII letter
     ///   (matching the built-in `Public` / `SelfView` casing convention).
@@ -972,7 +966,7 @@ impl ModelAttrs {
                         }
                         let key_val = s.value();
                         // Validate: plain ASCII identifier. Spelled out
-                        // byte-level per `feedback_no_regex_in_djogi`
+                        // byte-level
                         // leading letter/underscore, rest alnum/underscore.
                         let bytes = key_val.as_bytes();
                         let ident_ok = !bytes.is_empty()
@@ -997,8 +991,7 @@ impl ModelAttrs {
                             ));
                         }
                         let key_val = s.value();
-                        // Validate: plain ASCII identifier. Byte-level check
-                        // per `feedback_no_regex_in_djogi` — leading
+                        // Validate: plain ASCII identifier. Byte-level check — leading
                         // letter/underscore, rest alnum/underscore.
                         let bytes = key_val.as_bytes();
                         let ident_ok = !bytes.is_empty()
@@ -1043,8 +1036,7 @@ impl ModelAttrs {
                         }
                         let key_val = s.value();
                         let bytes = key_val.as_bytes();
-                        // Standard Djogi identifier rule, byte-level
-                        // per `feedback_no_regex_in_djogi`: ASCII letter
+                        // Standard Djogi identifier rule, byte-level: ASCII letter
                         // or underscore first byte, alphanumerics or
                         // underscores after, ≤ 63 bytes.
                         let ident_ok = !bytes.is_empty()
@@ -1085,8 +1077,7 @@ impl ModelAttrs {
                         }
                         let key_val = s.value();
                         let bytes = key_val.as_bytes();
-                        // Standard Djogi identifier rule, byte-level
-                        // per `feedback_no_regex_in_djogi`: ASCII letter
+                        // Standard Djogi identifier rule, byte-level: ASCII letter
                         // or underscore first byte, alphanumerics or
                         // underscores after, ≤ 63 bytes.
                         let ident_ok = !bytes.is_empty()
@@ -1586,10 +1577,10 @@ impl PkStrategy {
 }
 
 impl FtsSpec {
-    /// Parse `{ source = "col1, col2", dictionary = "english" }` from a
-    /// `Meta::List` (the `{ ... }` token stream inside `fts = { ... }`).
+    /// Parse `source = "col1, col2", dictionary = "english"` from the
+    /// `Meta::List` of `fts(...)`.
     /// Both `source` and `dictionary` are required. Values are validated
-    /// byte-level per `feedback_no_regex_in_djogi` — no regex engine.
+    /// byte-level — no regex engine.
     fn parse_from_list(list: &syn::MetaList) -> syn::Result<Self> {
         let inner_metas = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
 
@@ -1615,7 +1606,7 @@ impl FtsSpec {
                         }
                         let val = s.value();
                         // Validate each column name in the comma-separated list.
-                        // Byte-level checks per `feedback_no_regex_in_djogi`.
+                        // Byte-level checks.
                         for col_raw in val.split(',') {
                             let col = col_raw.trim();
                             let bytes = col.as_bytes();
@@ -1667,7 +1658,7 @@ impl FtsSpec {
                         }
                         let val = s.value();
                         // Validate dictionary name: ASCII identifier, max 63 bytes.
-                        // Byte-level checks per `feedback_no_regex_in_djogi`.
+                        // Byte-level checks.
                         // Rule: letter or underscore start, alphanumerics or
                         // underscores after, up to 63 bytes.
                         let bytes = val.as_bytes();
@@ -1848,7 +1839,7 @@ pub struct FieldAttrs {
     /// future extension.
     /// The attribute value must be a plain ASCII identifier — it is
     /// embedded directly into the counter-upsert SQL. Byte-level
-    /// validation per `feedback_no_regex_in_djogi`.
+    /// validation.
     /// The companion-table DDL emission is DEFERRED to
     /// (migration system). Until then, downstream crates hand-write
     /// the `<table>_seq_<parent_fk_column>` table alongside their
@@ -2372,8 +2363,8 @@ impl ExposeSpec {
         if input.peek(syn::token::Brace) {
             return Err(input.error(
                 "nested traversal `{ ... }` inside `expose(scope -> Peer { ... })` \
-                 is not yet implemented by the visage emitter — ships in a later \
-                 phase task. Use `scope -> PeerPath` (no braces) for now.",
+                 is not yet implemented by the visage emitter. \
+                 Use `scope -> PeerPath` (no braces) for now.",
             ));
         }
         Ok(RelationExposure {
@@ -2955,7 +2946,7 @@ impl FieldAttrs {
 
         if let Some(seq) = &attrs.sequence_within {
             // Byte-level identifier check — no regex engine, no
-            // regex notation per `feedback_no_regex_in_djogi`.
+            // regex notation.
             // ASCII letter or underscore start, alphanumerics or
             // underscores after.
             let bytes = seq.as_bytes();
@@ -3015,7 +3006,7 @@ impl FieldAttrs {
                      or drop the override.",
                 ));
             }
-            // TODO: once `pg_volatility.rs` ships, warn (not error)
+            // TODO: once `pg_volatility.rs` exists, warn (not error)
             // when the override matches the static-table
             // classification. Until the lookup table exists we accept
             // the redundancy silently.
@@ -3345,7 +3336,7 @@ fn parse_index_method(s: &str, span: proc_macro2::Span) -> syn::Result<()> {
 ///    scope), which contradicts the single-visage-per-scope invariant.
 /// 2. Scope keys follow the standard Djogi identifier grammar (ASCII
 ///    letter / underscore start, alphanumerics / underscores after,
-///    ≤ 63 bytes) per `feedback_no_regex_in_djogi`.
+///    ≤ 63 bytes).
 /// 3. Struct suffix idents must start with an uppercase ASCII letter so
 ///    `{Model}{Suffix}` mirrors the `{Model}Public` casing convention.
 /// 4. Scope keys must be unique within the same `visage_scopes(...)`
@@ -3393,8 +3384,7 @@ fn parse_visage_scopes_list(list: &syn::MetaList) -> syn::Result<Vec<(String, St
             ));
         }
 
-        // Rule (2): byte-level identifier grammar — no regex per
-        // `feedback_no_regex_in_djogi`. Spelled out: ASCII letter or
+        // Rule (2): byte-level identifier grammar — no regex. Spelled out: ASCII letter or
         // underscore first byte, alphanumerics / underscores after,
         // ≤ 63 bytes (Postgres unquoted-identifier cap mirrored for
         // consistency with the rest of the macro's identifier rules).
@@ -3969,7 +3959,7 @@ pub fn rust_type_to_sql(ty: &syn::Type) -> Option<&'static str> {
         // feature off, the compile error surfaces at the model struct as
         // "unresolved type `MacAddr`" rather than from the macro.
         // INET routes through `std::net::IpAddr` — the postgres-types
-        // crate ships the native ToSql/FromSql for INET already.
+        // crate provides the native ToSql/FromSql for INET already.
         // The path forms accepted here mirror the bare / std-qualified /
         // absolute spellings adopters might reach for.
         "IpAddr"
@@ -4744,7 +4734,7 @@ mod tests {
     // ── `#[model(tree_edge = "...")]` ──
     // Parser-side coverage. Field-existence + self-FK validation runs
     // at descriptor-emit time (where the user-field list is in scope)
-    // and is exercised by 's lihaaf compile-fail fixtures
+    // and is exercised by the lihaaf compile-fail fixtures
     // the parser itself only enforces the standard Djogi identifier
     // grammar.
     use super::ModelAttrs;

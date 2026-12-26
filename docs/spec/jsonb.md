@@ -4,7 +4,7 @@
 
 ## 6. JSONB Schema Fields — `Jsonb<T>`
 
-`Jsonb<T>` is a first-class Djogi field type that combines Postgres's `JSONB` column with a Rust schema type, serde deserialization, and validator-based validation. Unlike bare JSON fields that store and retrieve without any schema awareness, `Jsonb<T>` enforces typed schemas while preserving unknown fields.
+`Jsonb<T>` is a first-class Djogi field type that combines Postgres's `JSONB` column with a Rust schema type, serde deserialization. Validation is something you call yourself. Unlike bare JSON fields that store and retrieve without any schema awareness, `Jsonb<T>` enforces typed schemas while preserving unknown fields.
 ### 6.1 Defining a JSONB Field
 ```rust
 use djogi::prelude::*;
@@ -86,20 +86,20 @@ Examples:
 // DB has: "legacy_ecu_code": "M62B44"
 car.engine.extra()
     .get("legacy_ecu_code")
-    .ok_or(JsonbError::FieldNotFound { field: "legacy_ecu_code".into() })?
+    .expect("field present")
     .try_as_str()
 // Ok("M62B44")
 
 car.engine.extra()
     .get("legacy_ecu_code")
-    .ok_or(JsonbError::FieldNotFound { field: "legacy_ecu_code".into() })?
+    .expect("field present")
     .try_as_f64()
 // Err(TypeMismatch { field: "legacy_ecu_code", expected: "f64", actual: "String" })
 
 // DB has: "boost_psi": "18.5"  ← string, not float — data quality problem
 turbo.extra()
     .get("boost_psi")
-    .ok_or(JsonbError::FieldNotFound { field: "boost_psi".into() })?
+    .expect("field present")
     .try_as_f64()
 // Err(NoImplicitCoercion { field: "boost_psi", value: "18.5", into: "f64" })
 // Not silently Ok(18.5) — the caller must fix the data
@@ -120,22 +120,11 @@ for (key, val) in car.engine.extra() {
     println!("{}: {:?}", key, val);
 }
 ```
-### 6.6 Validation on Save
+### 6.6 Validation
 
-Validation runs through the full schema tree before any write touches the database. If any level fails, the save is aborted with a structured error — nothing is written.
-```rust
-car.engine.data.horsepower = 5000;  // exceeds range(max = 2000)
-car.save(&mut ctx).await?;
-// Err: validation failed: engine.horsepower must be <= 2000
-
-car.engine.data.turbo = Some(Jsonb::new(TurboSpec {
-    boost_psi: 18.5,
-    manufacturer: "".into(),   // violates length(min = 1)
-}));
-car.save(&mut ctx).await?;
-// Err: validation failed: engine.turbo.manufacturer must not be empty
-```
-Error paths use dot-notation through the full nesting depth so the developer knows exactly where the failure is.
+Djogi does **not** validate on `save()`. Call
+`validator::Validate::validate` on the schema value yourself before writing
+if you want pre-write validation.
 ### 6.7 Subfield Query Filters
 
 The proc macro generates typed filter accessors for all known fields at every nesting level, using Postgres's JSONB path operators. Accessors are method-style — `.engine().horsepower()` rather than `.engine.horsepower` — so the derive can honour `#[serde(rename)]` and visibility settings on the schema struct. Enter the typed path tree via `.typed()` on the outer `JsonbPathRef` returned by the model's `Fields` accessor.
@@ -164,7 +153,7 @@ closed `Option<JsonbSqlCast>` enum (`Int2`, `Int4`, `Int8`, `Float4`,
 `Float8`, `Boolean`, `Timestamptz`, `Date`, `Uuid`, `Numeric`,
 `Interval`, network-gated `Inet` / `Cidr` / `Macaddr`). The default
 trait body walks `std::any::type_name::<V>()` through djogi's built-in
-cast table, covering every primitive `V` djogi ships an
+cast table, covering every primitive `V` djogi provides an
 `IntoFilterValue` impl for.
 
 Adopter-defined scalar types — `primary_key!`-emitted custom PK
@@ -194,6 +183,9 @@ IntoFilterValue` — adopters override `jsonb_sql_cast` on their type to
 return the matching `JsonbSqlCast` variant. Path keys remain literal
 and validated; values remain bound parameters.
 ### 6.8 Shell Access
+
+Planned design: `djogi shell` is not available in this release.
+
 ```rhai
 let car = Vehicle::get(42);
 

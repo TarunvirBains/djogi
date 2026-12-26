@@ -52,7 +52,7 @@
 // TIMESTAMPTZ special value is to hand-craft
 // `INSERT … DATE '-infinity'` / `ARRAY['-infinity'::date]` via
 // `raw_execute`. Hand-crafted SQL belongs under `tests/internal/`;
-// integration tests stay raw-free per CLAUDE.md.
+// integration tests stay raw-free.
 //
 // # Spec anchors
 //

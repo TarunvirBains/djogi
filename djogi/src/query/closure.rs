@@ -8,7 +8,7 @@
 //! of rows. Every adopter doing tree queries at non-trivial scale needs
 //! it; without a framework helper, every adopter hand-rolls the walker.
 //! [`Model::materialize_closure`](crate::model::Model::materialize_closure)
-//! ships the helper. Adopters declare a closure model with the same five
+//! provides the helper. Adopters declare a closure model with the same five
 //! columns the helper writes (`source`, `ancestor`, `depth`, `path_count`,
 //! plus a unique index on `(source, ancestor, depth)`), implement the
 //! [`ClosureModel`] trait to surface the column names, and call
@@ -170,7 +170,7 @@ pub struct MaterializeClosureOptions<Pk: ToSql + Sync + Send + 'static> {
     /// Passing an empty `Some(vec![])` is equivalent to "no work to
     /// do" — the anchor `WHERE` evaluates to `FALSE` and the helper
     /// returns a zeroed [`MaterializeClosureReport`].
-    /// Pre-1.0 we ship the simplest shape that closes the contract:
+    /// Pre-1.0 we provide the simplest shape that closes the contract:
     /// a `Vec<T::Pk>` of source ids. A predicate-tree shape (composing
     /// arbitrary `Condition` expressions) is a post-publish addition
     /// Wright kinship use cases want "rebuild closure for these

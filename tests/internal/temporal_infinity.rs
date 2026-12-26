@@ -10,8 +10,7 @@
 // `Vec<time::OffsetDateTime>` cannot construct — none of these types
 // carry a non-finite state — so the only way to exercise the
 // special-value rejection path is to drive raw SQL through
-// `raw_execute`. Adopter-shaped integration tests stay raw-free per
-// CLAUDE.md.
+// `raw_execute`. Adopter-shaped integration tests stay raw-free.
 
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::module_inception)]

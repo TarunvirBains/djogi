@@ -2,7 +2,7 @@
 
 # Hooks and Composition
 
-Djogi ships two complementary systems for attaching cross-cutting
+Djogi provides two complementary systems for attaching cross-cutting
 behaviour to model CRUD operations:
 
 - **`#[model(hooks)]` + `ModelHooks`** — per-model lifecycle callbacks
@@ -256,12 +256,9 @@ let posts = Post::objects()
 // WHERE deleted_at IS NULL
 ```
 
-> **Note: automatic default-filter is deferred.** In v0.1.0, `objects()`
-> does **not** automatically exclude soft-deleted rows — you must call
-> `.not_deleted()` explicitly on every queryset where you want the filter.
-> Automatic composition (making `objects()` exclude soft-deleted rows by
-> default with an `_insecurely()` bypass) is planned for a later phase
-> alongside the `Q<T>` substrate.
+On a `soft_deletable` model, `objects()` already excludes soft-deleted rows,
+so `.not_deleted()` is redundant there. Use `objects_including_deleted()` to
+see them; each call logs a warning.
 
 ### Soft deletes in practice
 

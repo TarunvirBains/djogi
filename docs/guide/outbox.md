@@ -16,8 +16,8 @@ that publishes events (see [Semantics](#semantics)).
 ```rust
 use djogi::prelude::*;
 
-#[derive(Model)]
 #[model(table = "notifications", events)]
+#[derive(Debug, Clone, Serialize)] // the event payload is the serialised row
 pub struct Notification {
     pub kind: String,
     #[field(outbox = "ignore")]
@@ -126,9 +126,8 @@ primary-key SQL type.
   `tokio_postgres::Client`, changes rows without writing an outbox row.
   Inside `atomic()` such a statement commits or rolls back with the
   transaction, but publishes nothing.
-- Live-migration backfill chunks (`djogi live run`) rewrite rows with a
-  SQL `UPDATE` and publish no events either: a schema change is not a
-  domain event, and a backfill must not replay every row to subscribers.
+- Backfill statements in a migration rewrite rows with a SQL `UPDATE`
+  and publish no events either.
 
 ### Every write commits with its events
 
@@ -214,7 +213,7 @@ through these primitives rather than a hand-declared model.
 ### Built-in publisher
 
 `djogi::outbox::publishers::NotifyPublisher` (feature `outbox`) is the only
-publisher that ships. It delivers rows with Postgres `NOTIFY` and is what the
+publisher that is included. It delivers rows with Postgres `NOTIFY` and is what the
 reference `djogi-outbox-relay` binary uses. To deliver rows elsewhere (Kafka,
 Redis, NATS, a webhook, …), implement the `djogi::outbox::Publisher` trait in
 your application.

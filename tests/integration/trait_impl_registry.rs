@@ -17,7 +17,7 @@
 //!
 //! The cross-type Sassi-consumer query test
 //! is deferred to a later integration suite (it depends on
-//! `DjogiContext::punnu<T>()`). This file ships only the
+//! `DjogiContext::punnu<T>()`). This file covers only the
 //! registration-side coverage here.
 //!
 //! No DB required — this test exercises only the inventory + caster

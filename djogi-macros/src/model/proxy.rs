@@ -20,7 +20,7 @@
 //!   `Model::default_filter_condition` which `QuerySet::new()` AND-composes
 //!   with any user-supplied filter at queryset construction time.
 //! # Identifier validation
-//! Per `feedback_no_regex_in_djogi` — no regex engine, no regex notation
+//! No regex engine, no regex notation
 //! in this module's text. The `proxy_for` identifier validator uses the
 //! same byte-level rules as
 //! [`crate::ident::check_table_name`]: ASCII letter or underscore first
@@ -29,7 +29,8 @@
 //! the lihaaf compile-fail fixtures get span-precise diagnostics
 //! before any expansion code runs.
 //! # Why bare-identifier `proxy_for` (not string-literal)?
-//! Per the lens (`feedback_decision_priorities.md`), bare-identifier
+//!
+//! A bare identifier
 //! catches typos at compile time — the path either resolves to a
 //! declared type or rustc emits an unresolved-type error at the
 //! emission site. The string-literal alternative would silently accept
@@ -63,7 +64,7 @@ pub enum OrderDir {
 /// 3. First byte is an ASCII letter (uppercase or lowercase) or
 ///    underscore.
 /// 4. Every remaining byte is ASCII alphanumeric or underscore.
-///    Spelled out in plain English per `feedback_no_regex_in_djogi`. The
+///    Spelled out in plain English. The
 ///    byte-level implementation mirrors `check_ident` in
 ///    `djogi-macros/src/ident.rs` so the safety contract stays in sync
 ///    with the column / table validators.
@@ -485,7 +486,6 @@ mod tests {
 // `{Model}Fields` binding and lowers each into a SQL fragment string that
 // becomes the `&'static str` value of `ModelDescriptor.default_filter_sql`.
 // # Why a closed grammar (not a full Rust expression walker)
-// Per the lens (`feedback_decision_priorities.md`, `feedback_no_regex_in_djogi.md`)
 // and v3 plan.3 §7 #3 (resolved 2026-05-03): inline-only literal RHS
 // for v0.1.0. The macro recognises a small, explicit grammar and returns
 // span-precise errors for anything outside it. The grammar:
@@ -509,7 +509,7 @@ mod tests {
 // `Like` shapes carry a wildcard convention that's better reasoned about
 // at typed call sites than via raw SQL fragments. Both can be added in a
 // later phase once the macro pipeline has grown an `Expr<T>`-typed
-// closure walker; v0.1.0 ships the equality/range/null
+// closure walker; v0.1.0 supports the equality/range/null
 // surface adopters most often want for proxy default filters.
 // # Output format
 // A single SQL fragment string suitable for splicing into a WHERE clause
@@ -1000,7 +1000,7 @@ fn lower_field_accessor(expr: &Expr, f_binding: &syn::Ident) -> syn::Result<Stri
 /// # String escaping
 /// String literals are rendered as Postgres single-quoted form with
 /// embedded single quotes doubled: `O'Brien` becomes `'O''Brien'`. Per
-/// the no-regex policy and `feedback_decision_priorities.md`, this is a
+/// the no-regex policy, this is a
 /// byte-level scan rather than a fancy escaping helper. ASCII-only
 /// strings are accepted; non-ASCII bytes (which would still be valid
 /// UTF-8 in Postgres but require careful encoding) emit an error

@@ -69,7 +69,7 @@ Predicates are passed through as raw SQL strings. Djogi does not parse, lint, or
 
 Rationale:
 
-- Writing a reliable SQL parser inside the macro is a very large engineering project; the benefit is at most "the error surfaces seconds earlier" because `djogi migrations compose` runs a dry-apply check.
+- Writing a reliable SQL parser inside the macro is a very large engineering project; the benefit is at most that the error surfaces before the migration is applied.
 - A DSL — "only these operators, only these functions" — would lag Postgres and permanently limit what users can express.
 - The no-regex rule (`docs/spec/decisions.md`) rules out pattern-matching shortcuts.
 
@@ -130,7 +130,7 @@ Lock-mode reference for comparison (see item 4 for how these play out in practic
 
 #### 2. When to use it
 
-Adding an index to a production table that already contains meaningful data — especially a write-hot table where blocking writes would be visible to users. Default bias: **if in doubt on a table that will ship to production, set it.**
+Adding an index to a production table that already contains meaningful data — especially a write-hot table where blocking writes would be visible to users. Default bias: **if in doubt on a table that will reach production, set it.**
 
 #### 3. When not to use it
 
@@ -178,9 +178,9 @@ When a migration adds an index *without* `concurrently = true` to a table whose 
 Configure in `Djogi.toml`:
 
 ```toml
-[migrations.advisory]
-concurrent_index_warning_page_threshold = 10000   # pages (8 KiB each); default tunable
-strict_mode = false                               # true = ERROR instead of WARN
+[migrate]
+concurrent_warn_relpages = 128      # pages (8 KiB each)
+strict_concurrent_warnings = false  # true = ERROR instead of WARN
 ```
 
 The warning is a rescue only. It fires on the table's current size, not its projected production size; a table that is small in CI and large in production will pass CI silently. Declare intent correctly at the source.
@@ -216,7 +216,7 @@ amplification.
 | Audit timeline, seeded integration tests, time-range exports | explicit ascending `HeerId` / `RanjId` + reverse secondary index on the occasional descending query |
 | Mixed read patterns (forward and reverse equally hot) | default PK + secondary index — avoid the migration cost below |
 
-**Migration has a point of no return.** Flipping a table from ascending to descending (or back) is supported by Phase 7's `SchemaDelta::Classification::PkTypeFlip` path, but it rewrites every row, cascades to every FK that references the PK, and must run as a coordinated cutover — every child table with a `ForeignKey<Parent>` to the migrating PK migrates in the same Phase 7 migration, not a later follow-up. There is no per-row backfill window. Plan the flip for a maintenance slot and own the choice up front; the default is more often the right answer than first-time adopters expect.
+**Migration has a point of no return.** Flipping a table from ascending to descending (or back) is supported by Phase 7's `Classification::PkTypeFlip` path, but it rewrites every row, cascades to every FK that references the PK, and must run as a coordinated cutover — every child table with a `ForeignKey<Parent>` to the migrating PK migrates in the same Phase 7 migration, not a later follow-up. There is no per-row backfill window. Plan the flip for a maintenance slot and own the choice up front; the default is more often the right answer than first-time adopters expect.
 
 ---
 
@@ -233,7 +233,7 @@ Index names are derived from the table name, the target, and the kind. Format:
 
 Example: `users_email_key`, `orders_tenant_id_created_at_idx`, `messages_expr_uidx`.
 
-When the naïve name would exceed Postgres' 63-byte identifier limit, the stem is truncated to 55 bytes and an 8-character hex digest of the full pre-truncation name is appended so near-duplicate inputs cannot collide. The hash uses `std::hash::DefaultHasher` (SipHash-1-3 with a fixed seed), which is deterministic across runs of the same Rust toolchain — identical descriptor inputs produce byte-identical names on every build. The migration emitter and the runtime `index_name` helper both use the same hasher and are pinned to byte-for-byte parity by a unit test.
+When the naïve name would exceed Postgres' 63-byte identifier limit, the stem is truncated to 46 bytes and an underscore plus a 16-character hex digest of the full pre-truncation name is appended so near-duplicate inputs cannot collide. The hash uses `std::hash::DefaultHasher` (SipHash-1-3 with a fixed seed), which is deterministic across runs of the same Rust toolchain — identical descriptor inputs produce byte-identical names on every build. The migration emitter and the runtime `index_name` helper both use the same hasher and are pinned to byte-for-byte parity by a unit test.
 
 **Toolchain-upgrade caveat:** Rust's standard library reserves the right to change `DefaultHasher`'s algorithm across releases. If that happens, index names that previously needed truncation would change on the first build under the new toolchain, surfacing as additive migration diffs (new index with a different name, old index dropped). Names that do not need truncation — the vast majority — are unaffected. A future Djogi release may pin a fixed hasher if this becomes a real-world pain point; for now, names stay stable within a toolchain and renames under a toolchain upgrade are a recoverable migration event, not data loss.
 
@@ -245,7 +245,7 @@ Both the descriptor runtime (`djogi::descriptor::index_name`) and the macro emit
 
 Columns whose names collide with Rust keywords (`r#yield`, `r#async`, `r#move`, …) are declared on the struct with the `r#` prefix and referenced in `fields = [...]` with the same prefix. The macro normalises via `syn::ext::IdentExt::unraw` before matching against declared columns, so `fields = [r#yield]` matches `pub r#yield: String`.
 
-This is a Rust-side concern only. The column name stored in the descriptor and emitted in DDL is `yield` (Postgres reserves a different set of keywords than Rust; the two lists overlap but are not identical). If a column name collides with a Postgres reserved word, quote it at the table level by picking a different column name — Djogi does not emit `"quoted"` identifiers in generated DDL.
+This is a Rust-side concern only. The column name stored in the descriptor and emitted in DDL is `yield` (Postgres reserves a different set of keywords than Rust; the two lists overlap but are not identical). If a column name collides with a Postgres reserved word, the generated DDL quotes identifiers.
 
 ---
 

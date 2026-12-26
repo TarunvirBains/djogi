@@ -419,7 +419,7 @@ Migration tests are split between unit and integration:
 
 ### Reject
 
-1. **No advisory lock.** cot's complete absence of concurrency control is a hard gap vs. Djogi's planned `pg_advisory_lock(...)` via Flyway pattern. cot proves that you can ship a migration system without it, but concurrent deploy scenarios will silently double-apply or interleave migrations. Djogi must not skip this.
+1. **No advisory lock.** cot's complete absence of concurrency control is a hard gap vs. Djogi's planned `pg_advisory_lock(...)` via Flyway pattern. cot proves that you can provide a migration system without it, but concurrent deploy scenarios will silently double-apply or interleave migrations. Djogi must not skip this.
 
 2. **No checksum.** cot has no way to detect post-apply mutation of migration files. Djogi's planned `V:hex` Liquibase-style versioned checksum format is essential for trust in the migration ledger. This is a gap cot proves is painful in practice.
 
@@ -471,7 +471,7 @@ Migration tests are split between unit and integration:
 
 ### Surprises
 
-1. **`todo!()` panic in `make_alter_field_operation` is shipped in 0.6.0.** The field-type-change path of the diff engine will crash the CLI. This is a documented-by-silence gap: cot cannot generate a migration when you change `i32` to `i64` on an existing field. Users must write a `Custom` migration manually. Djogi must not ship with this gap.
+1. **`todo!()` panic in `make_alter_field_operation` is present in 0.6.0.** The field-type-change path of the diff engine will crash the CLI. This is a documented-by-silence gap: cot cannot generate a migration when you change `i32` to `i64` on an existing field. Users must write a `Custom` migration manually. Djogi must not be released with this gap.
 
 2. **No sea-schema despite sea-query.** Given that cot uses sea-query for DDL, the natural extension would be sea-schema for introspection. cot explicitly does not use it. This validates Djogi's descriptor-only approach — live schema introspection is not required to build a functional migration system.
 

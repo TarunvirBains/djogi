@@ -14,7 +14,7 @@
 //! `djogi::apps::AppRegistry` — compile-time submission, one-shot
 //! at first read, downstream consumers iterate.
 //! # Relationship to sassi's `Sassi::all_impl::<dyn T>()`
-//! Sassi ships its own `#[sassi::trait_impl]` attribute macro and
+//! Sassi has its own `#[sassi::trait_impl]` attribute macro and
 //! `inventory` registry (`sassi::trait_registry`). Sassi's registry
 //! is keyed off `Punnu<T>`-scoped models — Sassi knows about
 //! per-model pools and uses the registry to construct `Vec<Arc<dyn T>>`

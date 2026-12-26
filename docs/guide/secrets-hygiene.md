@@ -6,7 +6,7 @@
 
 # Secrets Hygiene
 
-Djogi ships a lightweight secret-pattern scanner so credential-shaped
+Djogi provides a lightweight secret-pattern scanner so credential-shaped
 text does not silently land in commits, pull requests, public issues,
 or copy-pasted diagnostic snippets. The scanner is a **guardrail**, not
 a full DLP product — it catches obvious patterns with high precision
@@ -182,7 +182,8 @@ short-circuits the URL scanner. The current list is:
 - `user:password`
 - `user:pass`
 
-These pairs are only allowed in URLs (e.g. `postgres://djogi:djogi@localhost`).
+These pairs are only allowed in URLs whose host is local (e.g.
+`postgres://djogi:djogi@localhost`).
 A bare `POSTGRES_PASSWORD: djogi` line is still flagged by the
 env-assignment scanner and requires an explicit marker — this is
 intentional, because the YAML / shell shape can travel into production
@@ -212,7 +213,7 @@ URL scheme, is a one-line change in
 `xtask/src/check_secrets.rs`. Keep the const tables sorted in ASCII
 order — the compile-time guard panics if the invariant breaks.
 
-Each new pattern should ship with at least one positive test (the
+Each new pattern should come with at least one positive test (the
 pattern fires) and one negative test (a placeholder form is allowed).
 The scanner tests live under `#[cfg(test)] mod tests` in the same
 file; run them with `cargo test -p xtask check_secrets`.

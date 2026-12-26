@@ -82,7 +82,7 @@ pub trait FromPgRow: Sized {
     /// [`COLUMNS`](Self::COLUMNS) index-for-index. Callers must
     /// supply a row produced by a SELECT whose projection matches
     /// [`COLUMN_LIST`](Self::COLUMN_LIST) — the CRUD and QuerySet
-    /// terminals shipped by Djogi guarantee this; hand-rolled SELECTs
+    /// terminals provided by Djogi guarantee this; hand-rolled SELECTs
     /// must either interpolate `COLUMN_LIST` or supply columns in the
     /// same order.
     /// Returns [`DjogiError::Decode`](crate::DjogiError::Decode) with

@@ -57,7 +57,6 @@ These three fields are real struct fields after expansion. You must use
 | `pk` | `pk = RanjId` | Use `UUID` PK via `ranjid_next()` |
 | `pk` | `pk = HeerId` | Use ascending BIGINT HeerId (historical default) |
 | `no_default` | `no_default` | Suppress generated `Default` impl (needed when fields lack `Default`) |
-| `rationale` | `rationale = "..."` | Documents behavioral constraints — read before writing code |
 
 For the full attribute list, see [the models guide](./models.md).
 
@@ -66,12 +65,12 @@ For the full attribute list, see [the models guide](./models.md).
 | Method | Signature | Notes |
 |---|---|---|
 | `Post::create(&mut ctx, value)` | `async -> Result<Post>` | INSERT + RETURNING; framework fields populated |
-| `Post::get(&mut ctx, id)` | `async -> Result<Post>` | Fetch by PK; returns `Err(DjogiError::NotFound)` if missing |
+| `Post::get(&mut ctx, id)` | `async -> Result<Post>` | Fetch by PK; returns `Err(DjogiError::NotFound { .. })` if missing |
 | `post.save(&mut ctx)` | `async -> Result<()>` | Full-row UPDATE; `updated_at` refreshed |
 | `post.delete(&mut ctx)` | `async -> Result<()>` | DELETE; consumes the instance |
 | `post.refresh_from_db(&mut ctx)` | `async -> Result<Post>` | Returns fresh copy from DB |
 | `Post::create_with_id(&mut ctx, id, value)` | `async -> Result<Post>` | Only for explicit `pk = HeerId`; INSERT ... ON CONFLICT DO NOTHING for pre-generated IDs |
-| `Post::descriptor()` | `-> &'static ModelDescriptor` | For inventory registration — do not call manually |
+| `Post::descriptor()` | `-> &'static ModelDescriptor` | The model's schema metadata, used by migrations and tooling |
 
 All methods take `&mut DjogiContext` — construct one with
 `DjogiContext::from_pool(pool)` for pool-backed work, or wrap a call
@@ -100,8 +99,9 @@ for desc in inventory::iter::<ModelDescriptor> {
 }
 ```
 
-`inventory::iter::<T>` is a zero-sized type implementing `IntoIterator` —
-use it WITHOUT parentheses (not `inventory::iter::<T>()`).
+`inventory::iter::<T>` is a value that implements `IntoIterator`. Calling it,
+`inventory::iter::<T>()`, returns an iterator over the same entries, so both
+forms work.
 
 This is how you enumerate the schema at runtime without touching Postgres.
 The descriptor for each model is submitted at link time.
@@ -139,10 +139,9 @@ Post::create(&mut ctx, Post {
 }).await?;
 ```
 
-### Rule 2: Read `rationale` before touching a model
+### Rule 2: Read `rationale` before touching a field
 
-If a model or field has a `#[model(rationale = "...")]` or
-`#[field(rationale = "...")]`, read it before writing any code. The
+If a field has a `#[field(protected(rationale = "...", ...))]`, read it before writing any code. The
 rationale captures behavioral constraints, write patterns, and ownership
 rules that the type system cannot encode. Ignoring it produces bugs that are
 invisible until production.
@@ -228,7 +227,11 @@ async fn create_post_with_tag(
         Tag::create(tx, Tag {
             post_id: ForeignKey::new(post.id),
             name: "rust".into(),
-            ..Default::default()
+            // A model with a required ForeignKey is `no_default`, so the
+            // framework columns are written out; the database fills them.
+            id: <HeerIdRecencyBiased as djogi::PrimaryKey>::sentinel(),
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
         }).await?;
 
         Ok(post)
@@ -313,8 +316,7 @@ Djogi is descriptor-driven: the `#[model]` macro emits a `ModelDescriptor`
 that the migration system and test harness project into SQL. You do not
 write `CREATE TABLE` by hand.
 
-- In **production code**, change the struct, rebuild (`cargo build` emits a
-  drift warning), then run `djogi migrations compose --name
+- In **production code**, change the struct, rebuild, then run `djogi migrations compose --name
   add_subscriptions` to generate a reviewable `V<ts>__add_subscriptions.sdjql`
   pair under `migrations/<database>/<app>/`. Apply it with
   `djogi migrations apply`; library callers can use
@@ -367,8 +369,7 @@ pub struct Subscription {
 }
 ```
 
-`cargo build` re-runs the proc macro, updates `target/djogi_models.json`,
-and `build.rs` emits a `cargo:warning=` drift line. Run
+`cargo build` re-runs the proc macro. No build-time drift warning appears. Run
 `djogi migrations compose --name add_subscription_notes` to write
 `V<ts>__add_subscription_notes.sdjql` + `.down.sdjql` into the appropriate
 `migrations/<database>/<app>/` bucket — review the SQL in your PR, then
@@ -396,10 +397,10 @@ descriptor diff is structurally indistinguishable from a drop-and-add.
 
 ```bash
 # Run integration tests
-cargo test -p djogi --test phase1_model -- --test-threads=1
+cargo test -p djogi --test integration -- --test-threads=1
 
 # Run a specific test
-cargo test -p djogi --test phase1_model create_returns_full_row -- --test-threads=1
+cargo test -p djogi --test integration create_returns_full_row -- --test-threads=1
 ```
 
 `--test-threads=1` is the safe default when tests share a Postgres
@@ -469,8 +470,9 @@ query code.
   state; the whole struct is a `&'static str` column name plus two
   zero-sized tags.
 
-- **`UpdateAssignment` is constructor-locked.** `FieldRef::set(value)`
-  is the only public path to an `UpdateAssignment`. The struct's fields
+- **`UpdateAssignment` is constructor-locked.** Only the typed
+  field methods (`set`, `set_expr`, `set_field`, `increment`, `decrement`)
+  produce an `UpdateAssignment<M>`. The struct's fields
   are `pub(crate)` so downstream crates cannot hand-craft assignments
   with arbitrary column strings or mismatched value shapes — the SQL
   emitter's `unreachable!()` branches on `List`/`Pair`/`Null` values are
@@ -534,14 +536,16 @@ Djogi uses the `time` crate. `time::OffsetDateTime` for timestamps,
 fail at compile time because `postgres-types` does not implement
 `ToSql` / `FromSql` for `chrono` types under Djogi's feature set.
 
-### Reading `inventory::iter` with parentheses
+### The two forms of `inventory::iter`
 
-`inventory::iter::<ModelDescriptor>` is a ZST that implements
-`IntoIterator`. Do not call it: `inventory::iter::<ModelDescriptor>()` is a
-compile error. Use it as a value:
+`inventory::iter::<ModelDescriptor>` implements `IntoIterator` as a value, and
+it can also be called to get the iterator:
 
 ```rust
 for desc in inventory::iter::<ModelDescriptor> {
+    // ...
+}
+for desc in inventory::iter::<ModelDescriptor>() {
     // ...
 }
 ```
@@ -569,4 +573,4 @@ for desc in inventory::iter::<ModelDescriptor> {
 | Iterate all models | `for desc in inventory::iter::<djogi::ModelDescriptor> { ... }` |
 | Check trait contract | Read `djogi/src/model.rs` |
 | Check field-type mapping | Read `djogi-macros/src/model/attrs.rs::rust_type_to_sql` |
-| Run integration tests | `cargo test -p djogi --test phase1_model -- --test-threads=1` |
+| Run integration tests | `cargo test -p djogi --test integration -- --test-threads=1` |

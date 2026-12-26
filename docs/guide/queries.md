@@ -48,7 +48,7 @@ let qs = if show_archive {
 
 `.filter(|f| ...)` AND-s a closure's return value onto the accumulating
 condition tree. The closure receives a default-constructed `T::Fields`
-(a ZST) whose methods return typed `FieldRef<T, V>` handles:
+(a ZST) whose methods return typed `DjogiField<T, V>` handles:
 
 ```rust
 Post::objects()
@@ -57,21 +57,21 @@ Post::objects()
     // published = $1 AND view_count >= $2
 ```
 
-Each lookup method consumes the `FieldRef` and returns a `Condition` leaf.
-`FieldRef<T, V>` is `Copy + 'static` so the same handle can be used twice
-in one closure:
+Each lookup method consumes the field handle and returns one predicate leaf.
+The handle is `Copy`, so the same one can be used twice in one closure:
 
 ```rust
 Post::objects().filter(|f| {
     let v = f.view_count();
-    v.gte(10).and_with(v.lte(100))
+    v.gte(10) & v.lte(100)
     // view_count >= $1 AND view_count <= $2
 });
 ```
 
-Fluent combinators `and_with` and `or_with` chain conditions
-left-to-right; `Condition::and(a, b)` / `Condition::or(a, b)` are the
-equivalent prefix-form constructors.
+Predicates combine with `&` and `|`. Predicates that are already `Condition`
+values (for example the spatial `within_km`) also have the fluent `and_with` /
+`or_with` methods and the prefix forms `Condition::and(a, b)` /
+`Condition::or(a, b)`.
 
 ### `.exclude(|f| ...)` — negation
 
@@ -101,15 +101,15 @@ string-only methods require `V = String`.
 | `.between(a, b)` | `col BETWEEN $1 AND $2` | any |
 | `.in_(it)` | `col IN ($1, $2, …)`; empty → `FALSE` | any; portable / cache-binding eligible; accepts `IntoIterator<Item = V>` |
 | `.not_in(it)` | `col NOT IN (…)`; empty → `TRUE` | any; portable / cache-binding eligible |
-| `.in_list(it)` | `col IN ($1, $2, …)`; empty → `FALSE` | any; non-portable (raw `Condition`); accepts `IntoIterator<Item = V>` |
-| `.not_in_list(it)` | `col NOT IN (…)`; empty → `TRUE` | any; non-portable (raw `Condition`) |
-| `.is_null()` / `.is_not_null()` | `col IS [NOT] NULL` | any `V` (column need not be `Option<T>`) |
-| `.iexact(v)` | `LOWER(col) = LOWER($1)` | any |
+| `.explicit_pg_predicate().in_list(it)` | `col IN ($1, $2, …)`; empty → `FALSE` | any; non-portable (raw `Condition`); accepts `IntoIterator<Item = V>` |
+| `.explicit_pg_predicate().not_in_list(it)` | `col NOT IN (…)`; empty → `TRUE` | any; non-portable (raw `Condition`) |
+| `.is_null()` / `.is_not_null()` | `col IS [NOT] NULL` | directly on `Option<T>` columns of a portable type; any column through `.explicit_pg_predicate()` |
+| `.iexact(s)` | `LOWER(col) = LOWER($1)` | `V = String` only; takes `&str` |
 | `.contains(s)` / `.icontains(s)` | `col ILIKE '%…%'` | `V = String` only |
 | `.starts_with(s)` / `.istarts_with(s)` | `col ILIKE '…%'` | `V = String` only |
 | `.ends_with(s)` / `.iends_with(s)` | `col ILIKE '%…'` | `V = String` only |
-| `.regex(s)` | `col ~ $1` — Postgres POSIX regex operator | `V = String` only |
-| `.iregex(s)` | `col ~* $1` — case-insensitive Postgres POSIX regex | `V = String` only |
+| `.explicit_pg_predicate().regex(s)` | `col ~ $1` — Postgres POSIX regex operator | `V = String` only |
+| `.explicit_pg_predicate().iregex(s)` | `col ~* $1` — case-insensitive Postgres POSIX regex | `V = String` only |
 
 `contains` / `starts_with` / `ends_with` escape `%`, `_`, and `\` in the
 user input before wrapping with the appropriate prefix/suffix `%` — a
@@ -150,8 +150,8 @@ This means library code can add a stable tiebreaker without clobbering
 the caller's primary sort key. If you need replace semantics, build the
 queryset in one chain rather than calling `order_by` twice.
 
-The closure returns either a single `OrderExpr` (`f.col.asc()` /
-`f.col.desc()`) or a `Vec<OrderExpr>` (`vec![f.a.desc(), f.b.asc()]`).
+The closure returns either a single `OrderExpr` (`f.col().asc()` /
+`f.col().desc()`) or a `Vec<OrderExpr>` (`vec![f.a().desc(), f.b().asc()]`).
 
 ### NULL positioning
 
@@ -172,7 +172,7 @@ Post::objects()
 `.limit(n: u64)` and `.offset(n: u64)` set the SQL `LIMIT` / `OFFSET`.
 Both take `u64` so negative values cannot be constructed; the builder
 stores them as `Option<i64>` to match Postgres' `BIGINT` bind type and
-`debug_assert!`s against `i64::MAX` overflow.
+panics if `n` exceeds `i64::MAX`, in debug and release builds.
 
 ```rust
 Post::objects()
@@ -435,11 +435,11 @@ one-element `And`.
 
 ## Bulk update and delete
 
-### `update(|f| f.col.set(v)).execute(&mut ctx)`
+### `update(|f| f.col().set(v)).execute(&mut ctx)`
 
 `.update(...)` builds a pending `UpdateStmt<T>`; the actual `UPDATE`
 runs when the caller invokes `.execute(&mut ctx)`. The closure returns a
-single `UpdateAssignment` or a `Vec<UpdateAssignment>` built via
+single `UpdateAssignment<M>` or a `Vec<UpdateAssignment<M>>` built via
 `FieldRef::set`:
 
 ```rust
@@ -572,7 +572,7 @@ Post::objects()
     .limit(1)
     .update(|f| f.published().set(false))
     .execute(&mut ctx)
-    .await
+    .await;
 // Err(DjogiError::Validation("update() does not support queryset read-tail modifiers (limit); ..."))
 
 // Rejected: inert paths still validate — none() does not bypass the guard.
@@ -580,7 +580,7 @@ Post::objects()
     .none()
     .limit(1)
     .delete(&mut ctx)
-    .await
+    .await;
 // Err(DjogiError::Validation("delete() does not support queryset read-tail modifiers (limit); ..."))
 
 // Ok — pure none(), no read-tail state.
@@ -1013,7 +1013,7 @@ let mothers_descendants: RecursiveQuerySet<Elephant> = Elephant::objects()
     .tree_descendants(ElephantRelated::mother(), root_id);
 ```
 
-`RecursiveQuerySet` ships three optional modifiers beyond the base
+`RecursiveQuerySet` has three optional modifiers beyond the base
 `filter` / `order_by`:
 
 - **`.with_max_depth(n: u32)`** — adds `AND parent.depth < $n` in the
@@ -1043,7 +1043,7 @@ closure table:
 ```rust
 use djogi::prelude::*;
 
-#[model(table = "category_ancestries")]
+#[model(table = "category_ancestries", no_default)]
 #[derive(Debug, Clone)]
 pub struct CategoryAncestry {
     pub category_id: ForeignKey<Category>,
@@ -1188,13 +1188,14 @@ column-type rules.
 
 ---
 
-## Cache-bound terminals — `.cache(&pool)?`
+## Cache-bound terminals — `.cache(&pool)`
 
 Repeat-read query patterns (request handlers re-reading the same row
 across endpoints, periodic scoring jobs re-evaluating the same
 candidate set) amortise the DB round-trip by binding a queryset to a
 `Punnu<T>` L1 identity-map pool. Djogi's typed surface for this
-exposes the `.cache(&pool)?` modifier:
+exposes the `.cache(&pool)` modifier. Its error is a tuple that does not
+convert with `?`, so handle it explicitly:
 
 ```rust
 use djogi::prelude::*;
@@ -1212,7 +1213,8 @@ let recent: Vec<Post> = Post::objects()
     .filter(|f| f.published().eq(true))
     .order_by(|f| f.created_at().desc())
     .limit(20)
-    .cache(&pool)?                              // ← portable-gated binding
+    .cache(&pool)
+    .unwrap_or_else(|(_, error)| panic!("{error}")) // ← portable-gated binding
     .fetch_all(&mut ctx)
     .await?;
 
@@ -1289,7 +1291,9 @@ Common use cases include:
 ### Basic Syntax
 
 ```rust
+use djogi::cache::Cacheable; // provides `Model::fields()`
 use djogi::prelude::*;
+use djogi::query::MergeWhenCondition;
 
 source_qs.merge_into::<Target, _, _>(|target, source| {
     target.external_id().merge_on_eq(source.external_id())
@@ -1299,7 +1303,8 @@ source_qs.merge_into::<Target, _, _>(|target, source| {
 ), vec![
     Target::fields().payload().merge_copy_from(Source::fields().payload()),
 ])
-.when_not_matched_then_insert(None, vec![
+// A branch without a condition needs the type of the absent one.
+.when_not_matched_then_insert(None::<MergeWhenCondition<Source, Target>>, vec![
     Target::fields().external_id().merge_insert_from(Source::fields().external_id()),
     Target::fields().payload().merge_insert_from(Source::fields().payload()),
 ])

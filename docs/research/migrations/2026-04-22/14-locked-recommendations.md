@@ -579,7 +579,7 @@ Lock in `docs/spec/decisions.md`. `docs/spec/migrations.md` §10.2 documents the
 
 **Priority:** P0
 
-**Recommendation:** Djogi MUST ship the following adoption-flow commands before v0.1.0:
+**Recommendation:** Djogi MUST provide the following adoption-flow commands before v0.1.0:
 
 - **`cargo djogi migrate baseline <version>`:** Inserts ledger rows with `status = 'applied'`
   for all migrations up to and including `<version>` without executing any SQL. The DDL for

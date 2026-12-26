@@ -15,10 +15,10 @@
 //! recorded explicitly. The `inventory` crate solves that: every
 //! invocation emits a static record into a link-time-collected slice,
 //! walkable at startup.
-//! 's projection generator — the first real consumer — walks
+//! The projection generator — the first real consumer — walks
 //! these records to discover which reverse accessors live on each
 //! model without re-parsing source or inspecting method tables. Phase
-//! 3 itself does not consume them; shipping the registry now is
+//! 3 itself does not consume them; adding the registry now is
 //! forward-compatibility infrastructure.
 //! ## Collision detection
 //! rustc covers the trait-layer half; the registry walker
@@ -124,7 +124,7 @@ pub enum RelationKind {
 /// `#[model]` expansion order: a marker submitted by a macro-expanded
 /// `reverse_one_to_many!` in crate `A` can reference types declared in
 /// crate `B` without forcing ordering between the two expansions.
-/// 's projection generator is the first real consumer — it
+/// The projection generator is the first real consumer — it
 /// maps `source`/`target` strings to the correspondingly-registered
 /// `ModelDescriptor` entries (which carry the same `&'static str`
 /// identifier). itself does not walk these records; they are

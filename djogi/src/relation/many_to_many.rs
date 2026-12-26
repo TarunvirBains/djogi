@@ -67,7 +67,7 @@
 //! `Self::that_fk()` into a SQL accumulator MUST first run the value
 //! through [`crate::ident::assert_plain_ident`] (or the
 //! `crate::ident::debug_assert_ident!` macro for debug-only checks). Djogi
-//! ships no SQL-emitting consumer of either method, so the contract is
+//! has no SQL-emitting consumer of either method, so the contract is
 //! documentary today; the `many_to_many!` macro validates its identifier
 //! inputs at compile time, and any hand-written SQL emitter
 //! must follow the same rule. Without that gate the trait would be a

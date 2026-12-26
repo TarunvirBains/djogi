@@ -31,7 +31,7 @@
 // NOT enable). The only way to exercise OOB-upper write rejection is
 // to hand-craft the SQL literal via `raw_execute`. Tests that reach
 // for raw access live under `tests/internal/`; adopter-shaped
-// integration tests stay raw-free per CLAUDE.md.
+// integration tests stay raw-free.
 //
 // # Spec anchors
 //

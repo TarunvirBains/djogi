@@ -2,7 +2,7 @@
 
 CLI for the Djogi Model-first Postgres framework — schema migrations, database management, and descriptor tooling.
 
-**djogi-cli** is the single CLI package for Djogi adopters. It ships **two** installed executables — **`djogi`** (the canonical operator command) and **`cargo-djogi`** (the `cargo djogi` developer wrapper). It handles schema migrations, live-database operations, reference generation, and adopter-linked descriptor integration.
+**djogi-cli** is the single CLI package for Djogi adopters. It installs **two** executables — **`djogi`** (the canonical operator command) and **`cargo-djogi`** (the `cargo djogi` developer wrapper). It handles schema migrations, live-database operations, reference generation, and adopter-linked descriptor integration.
 
 Install both with one command:
 
@@ -53,14 +53,14 @@ Descriptor-dependent commands (`compose`, `verify`, `schema`, `docs`) require an
 
 ```toml
 [dependencies]
-djogi = "0.1.0-alpha.7"
-djogi-cli = "0.1.0-alpha.7"
+djogi = "0.1.0-alpha.24"
+djogi-cli = "0.1.0-alpha.24"
 ```
 
 And a tiny binary entry point named `djogi` (`src/bin/djogi.rs`). The `djogi_main!` macro *generates* a `main` that references one model type per linked crate — forcing the linker to retain each crate's model inventory — then runs the CLI:
 
 ```rust
-// List at least one #[derive(Model)] type from every model crate.
+// List at least one #[model] type from every model crate.
 djogi_cli::djogi_main!(my_models::Vehicle, my_models::Person);
 ```
 
@@ -78,7 +78,7 @@ fn main() -> std::process::ExitCode {
 
 - **0** — Command succeeded.
 - **1** — Runtime error (e.g., database unavailable, migration failed).
-- **2** — Refusal (e.g., `--fake` rejected due to data drift, `reset` cancelled by user).
+- **2** — Refusal (e.g., drift found by the `apply` pre-flight, or a refused `db reset`).
 
 ## Targets
 
@@ -89,4 +89,4 @@ PostgreSQL 19 and later.
 - **[djogi](https://crates.io/crates/djogi)** — The main framework crate.
 - **[Migrations guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/migrations.md)** — Schema evolution, drift detection, and recovery workflows.
 - **[Adopter CLI guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/adopter-cli.md)** — How to build and wire the adopter-linked CLI in your workspace.
-- The previously-published standalone **`cargo-djogi`** crate is superseded — both executables now ship from `djogi-cli`. Install `djogi-cli`; there is no separate `cargo-djogi` package.
+- The previously-published standalone **`cargo-djogi`** crate is superseded — both executables now come from `djogi-cli`. Install `djogi-cli`; there is no separate `cargo-djogi` package.

@@ -1003,7 +1003,7 @@ fn next_fn_name(family: PkFlipFamily, direction: PkFlipDirection) -> &'static st
 /// procedure dispatches on this string. The procedure exposes only
 /// the desc direction; for reverse migrations the procedure calls
 /// would use a parallel `_to_asc` procedure that the playbook
-/// promises ships alongside. For we always emit the
+/// promises. For we always emit the
 /// `'heer'` / `'ranj'` literal and rely on the procedure's flip-fn
 /// dispatch — the desc-only procedure satisfies the asc→desc path
 /// (the asc→desc case); the reverse path is unblocked by the
@@ -1519,11 +1519,11 @@ fn emit_backfill_and_verification(group: &PkTypeFlipGroup) -> OperationSql {
 /// transaction termination` per the playbook's "must not be wrapped
 /// in pool.begin()" warning.
 /// **Forward direction (Asc → Desc).** The HeeRanjID procedure
-/// `heeranjid_bulk_backfill` ships with a `'heer'` / `'ranj'`
+/// `heeranjid_bulk_backfill` has a `'heer'` / `'ranj'`
 /// `kind` parameter that dispatches to `heerid_to_desc` /
 /// `ranjid_to_desc` server-side. Forward backfills emit one CALL
 /// per `(table, src_col, dst_col)` tuple.
-/// **Reverse direction (Desc → Asc).** The shipped procedure does
+/// **Reverse direction (Desc → Asc).** The HeeRanjID procedure does
 /// NOT cover this — its `kind` switch only handles the desc flip
 /// primitives. Rather than depend on an unreleased
 /// `heeranjid_bulk_backfill_to_asc`, we emit a hand-rolled `DO $$
@@ -1616,8 +1616,8 @@ fn emit_backfill_statements_with_mode(
 }
 
 /// Pick the right backfill body for `(family, direction)`.
-/// AscToDesc → forward CALL into the shipped HeeRanjID procedure.
-/// DescToAsc → hand-rolled DO block (the procedure ships only the
+/// AscToDesc → forward CALL into the HeeRanjID procedure.
+/// DescToAsc → hand-rolled DO block (the procedure has only the
 /// desc direction; see [`emit_reverse_backfill`] for the loop body).
 fn emit_backfill_body(
     table: &str,
@@ -2879,7 +2879,7 @@ fn emit_partitioned_backfill_only(
          -- with the concrete partition name. Operators hand-running this\n\
          -- file MUST expand the placeholder themselves before executing.",
     );
-    // Direction-aware body: forward dispatches to the shipped CALL,
+    // Direction-aware body: forward dispatches to the procedure CALL,
     // reverse uses the hand-rolled DO block.
     let body = emit_backfill_body(
         "<EACH_LEAF_TABLE>",
@@ -4781,8 +4781,7 @@ mod tests {
     ///    the symlink at the project root (per project
     ///    memory rule).
     /// 2. `<workspace>/../HeeRanjID/docs/migrations/asc-to-desc.md`
-    ///    the sibling-workspace layout (per CLAUDE.md
-    ///    "Workspace Layout" section).
+    ///    the sibling-workspace layout.
     ///    Returns `None` if neither path resolves to an existing
     ///    file. Caller skips the test with a clear message.
     fn locate_playbook_md() -> Option<std::path::PathBuf> {

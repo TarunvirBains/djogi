@@ -26,7 +26,7 @@
 //! │       └── audit/
 //! │           └── …
 //! └── target/                                  build artifact; gitignored
-//!     ├── djogi_models.json                    written by `#[derive(Model)]`
+//!     ├── djogi_models.json                    reserved; nothing writes it yet
 //!     └── djogi_pending/                       written by `migrations compose`
 //!         ├── main/
 //!         │   └── billing.json
@@ -81,7 +81,7 @@ pub const GLOBAL_BUCKET_DIRNAME: &str = "_global_";
 pub const SNAPSHOT_FILENAME: &str = "schema_snapshot.json";
 
 /// Filename of the side-channel descriptor inventory written by
-/// `#[derive(Model)]` (and read by build.rs). Lives at
+/// `#[model]` (and read by build.rs). Lives at
 /// `target/<this>` (the parent directory comes from `OUT_DIR` /
 /// `CARGO_TARGET_DIR` resolution at build time, not from this
 /// constant).

@@ -71,7 +71,7 @@
 //!   `decisions.md` row 78 pattern)."
 //! - v3 §D6 lines 149–157 — `created_by` nullable, AuthContext-
 //!   driven population, no warn on null.
-//! - `feedback_macro_path_routing.md` — runtime trait module routes
+//! - Path routing — runtime trait module routes
 //!   directly through `crate::types::DateTime`, **not** via
 //!   `crate::__private::time` (the `__private` re-export exists for
 //!   macro-emitted code, not for hand-written framework modules).

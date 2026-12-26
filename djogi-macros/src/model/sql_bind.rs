@@ -398,7 +398,7 @@ fn bound_value(
     codec: Option<&FieldCodecBinding>,
 ) -> TokenStream {
     if let Some(codec) = codec {
-        // The codec output binds directly (BYTEA for every shipped codec), so
+        // The codec output binds directly (BYTEA for every built-in codec), so
         // the widening logic below never applies to an encoded field.
         return codec.encode_expr(shape, place);
     }

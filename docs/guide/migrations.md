@@ -7,11 +7,10 @@ Djogi's migration system is **descriptor-driven**: your model definitions are th
 pub struct User {
     pub email: String,
     pub display_name: String,
-    pub created_at: OffsetDateTime,
 }
 ```
 
-Add `pub bio: Option<String>` to the struct, run `cargo build`, and the build emits a drift warning. Run `djogi migrations compose --name add_user_bio` to generate `migrations/main/auth/V<timestamp>__add_user_bio.sdjql` (and `.down.sdjql`). Review the SQL in your PR. Apply via the public `djogi::migrate::apply_plan` library API. `attune` records, squashes, and publishes reviewed migration state; it does not execute migration SQL.
+Add `pub bio: Option<String>` to the struct, and run `djogi migrations compose --name add_user_bio` to generate `migrations/main/auth/V<timestamp>__add_user_bio.sdjql` (and `.down.sdjql`). Review the SQL in your PR. Apply it with `djogi migrations apply` or the `djogi::migrate::apply_plan` library API. `attune` records, squashes, and publishes reviewed migration state; it does not execute migration SQL.
 
 The system enforces three separate truths:
 
@@ -24,18 +23,18 @@ Drift between any two surfaces is a typed diagnostic, not a silent recovery.
 ## The compose cycle
 
 ```
-edit #[model]   →   cargo build (drift warning)   →   djogi migrations compose
+edit #[model]   →   cargo build   →   djogi migrations compose
                                                          ↓
                                               review V<ts>__name.sdjql + .down.sdjql
                                                          ↓
                                                    commit + open PR
                                                          ↓
-                                          apply via `djogi::migrate::apply_plan`
+                                          djogi migrations apply
                                                          ↓
                                   schema_snapshot.json updated atomically
 ```
 
-`build.rs` is **diagnostic-only** — it never writes migration files, never mutates snapshots, and never touches the `migrations/` submodule. It reads `target/djogi_models.json` (proc-macro side-channel), compares against the committed snapshot + any pending JSON staging, and emits `cargo:warning=` lines on drift.
+`cargo build` does not tell you that your models have drifted from the snapshot: that warning is not available, because nothing writes the model inventory it would compare. The `djogi` crate's build script never writes migration files, snapshots, or the `migrations/` submodule; run `djogi migrations compose` to see the difference.
 
 The compose step is operator-driven. Reviewers see the SQL diff in the PR; nobody approves a black box.
 
@@ -62,7 +61,7 @@ migrations/                        ← git submodule
 
 - One directory per `(database, app)` bucket. Cross-database FKs are rejected at projection time. Cross-app FKs **within the same database** are fully supported — when a compose produces multiple buckets at the same version and one references another via foreign key, Djogi automatically derives the dependency graph and orders the apply so referenced tables are created first.
 - Sharing a `DjogiEnum` across apps works without special configuration: compose deduplicates shared enum types automatically, emitting exactly one `CREATE TYPE` in the first bucket (by alphabetical order when no FK edges exist). The other buckets that reference the same enum get a dependency edge pointing to the owning bucket, so they apply after the type exists. You just derive `DjogiEnum` once and use it from models in any app — compose and apply handle the rest.
-- **Upgrading from global to per-bucket enum snapshots.** If your `schema_snapshot.json` files were recorded by an older Djogi version that stored enum entries globally (before per-bucket scoping was introduced), running `djogi migrations compose` once will silently advance each stale snapshot to the current scoped state and print a `snapshot converged: <database>/<app>` line per affected bucket. No migration file is generated; this is a one-time convergence step that brings the on-disk snapshots in sync with the current layout so subsequent builds no longer emit a spurious "run compose" warning.
+- **Upgrading from global to per-bucket enum snapshots.** If your `schema_snapshot.json` files were recorded by an older Djogi version that stored enum entries globally (before per-bucket scoping was introduced), running `djogi migrations compose` once will silently advance each stale snapshot to the current scoped state and print a `snapshot converged: <database>/<app>` line per affected bucket. No migration file is generated; this is a one-time convergence step that brings the on-disk snapshots in sync with the current layout so later composes no longer report them as stale.
 - Filename grammar: `V<14-digit timestamp>__<slug>.sdjql` (up) plus `.down.sdjql` (reverse).
 - `_global_` is the synthetic bucket for models without an explicit `#[model(app = ...)]`.
 - `schema_snapshot.json` is the per-bucket applied-state side-car. The runner persists it atomically after every transactional segment commits and the ledger row reaches `applied`.
@@ -77,12 +76,20 @@ Every applied migration writes a row to `djogi_schema_migrations` (one ledger pe
 |---|---|
 | `version` | The `V<ts>__<slug>` identifier from the filename |
 | `app_label` | Bucket scoping — empty string for `_global_` |
-| `applied_at_rank` | Monotonic ordinal — historical apply order |
+| `id` | Identity primary key; follows insertion order |
+| `execution_mode` | `transactional` or `non_transactional` |
 | `checksum_up` / `checksum_down` | `V1:<sha256-hex>` hash of canonical operation SQL fragments |
 | `description` | Human-readable summary |
-| `success` | `bool` — `false` means partial apply (see Repair) |
-| `partial_apply_note` | Operator note when `success = false` or attune `--record` |
+| `status` | `pending`, `applied`, `baseline`, `faked`, `rolled_back` or `failed` |
+| `applied_steps_count` / `total_steps` | Progress of a partial apply (see Repair) |
+| `partial_apply_note` | Operator note |
 | `applied_at` | Wall-clock timestamp |
+| `applied_by` | Database role that ran the apply |
+| `execution_time_ms` | How long the apply took |
+| `out_of_order_flag` | Set when applied out of version order |
+| `run_id` | Identifier of the apply run |
+| `snapshot_version` | Schema snapshot version |
+| `leaf_identity` | Migration leaf identity, when recorded |
 
 The `V1:<sha256-hex>` checksum prefix is intentional: future hash algorithms can coexist (`V2:...`) without ambiguity. For Djogi-composed migrations, headers and label comments are outside the checksum domain; `checksum_down = NULL` means there is no real rollback SQL beyond comment placeholders. Operation SQL drift between disk and the ledger is detected at apply/reset time and refuses without `repair` or an explicit reset drift override.
 
@@ -94,6 +101,7 @@ When a migration is applied, the "already applied" check is scoped per `(version
 
 ```
 djogi migrations compose [--name <slug>] [--allow-destructive] [--force-overwrite]
+                         [--adopt-codec-identities] [--workspace <path>]
 ```
 
 Composes a new migration from descriptor diff against the last committed snapshot.
@@ -136,12 +144,11 @@ Applies pending migrations discovered from `target/djogi_pending/`.
 djogi migrations status
 ```
 
-Read-only. Prints the current state of the ledger grouped by app, including:
-
-- versions present in the ledger but absent from disk (and vice-versa)
-- checksum-drift detection
-- INVALID indexes (Postgres `pg_index.indisvalid = false` — typically from a failed `CONCURRENTLY` build)
-- partial-apply rows
+Read-only. Prints the ledger rows grouped by app: version, status, apply time,
+who applied it, run id, duration, and an `[ooo]` marker for out-of-order rows.
+It warns about ledger apps that are not registered, and exits `1` when any row
+is pending or failed. It does not compare against the files on disk, checksums
+or indexes; use `attune` and `verify` for drift.
 
 Status does NOT acquire the workspace lock, so it is safe to run while another operator is mid-apply.
 
@@ -170,7 +177,7 @@ Exit codes: `0` on success, `1` on runtime error (config / network / SQL / git),
 
 ## Library APIs
 
-The `apply` command ships as `djogi migrations apply` (with `--fake` / `--reason` flags for existing-database adoption). The `verify` command ships as `djogi migrations verify`. The `repair` family ships as `djogi migrations repair <checksum-drift|partial-apply|resume-partial|snapshot-rebuild>` (see **Repair Commands** below). The `baseline` command ships as `djogi migrations baseline` (see **Baseline Command** below). The `rollback` command ships as `djogi migrations rollback` (see **Rollback Command** below). The library entry points remain available for programmatic callers:
+The `apply` command is available as `djogi migrations apply` (with `--fake` / `--reason` flags for existing-database adoption). The `verify` command is available as `djogi migrations verify`. The `repair` family is available as `djogi migrations repair <checksum-drift|partial-apply|resume-partial|snapshot-rebuild>` (see **Repair Commands** below). The `baseline` command is available as `djogi migrations baseline` (see **Baseline Command** below). The `rollback` command is available as `djogi migrations rollback` (see **Rollback Command** below). The library entry points remain available for programmatic callers:
 
 ```rust
 use djogi::migrate::{
@@ -196,7 +203,7 @@ All apply paths require a `WorkspaceGuard` — a typed witness that the caller h
 
 **Out-of-order policy enforcement:** `fake_apply_plan` enforces the same out-of-order policy gate as `apply_plan`. A faked row with a suppressed `out_of_order_flag` would misrepresent the version-ordering state. If the policy is `Reject`, fake-apply on an out-of-order version is rejected.
 
-**Snapshot failure recovery:** If `fake_apply_plan` reports a snapshot persistence error, the migration was successfully recorded in the ledger as `faked`. Run `djogi migrations compose` to regenerate the snapshot from the descriptor inventory.
+**Snapshot failure recovery:** If `fake_apply_plan` reports a snapshot persistence error, the migration was successfully recorded in the ledger as `faked`. Run `djogi migrations repair snapshot-rebuild --app <label>` to rebuild the snapshot from the ledger and the live database.
 
 ## Node Identity for Migration Commands
 
@@ -357,7 +364,7 @@ Exit codes: `0` success, `1` runtime error (config / pool / SQL failure), `2`
 refusal — empty `--reason`, an unresolvable database URL, a duplicate version
 that already carries a ledger row, a snapshot persist failure after the ledger
 row was applied, a session-pinning correctness failure (`pg_advisory_unlock`
-returned false), or a Postgres server below version 18.
+returned false), or a Postgres server below version 19.
 
 > **One baseline per bucket.** A bucket should carry at most one `baseline` row.
 > Re-running `baseline` with a version that already exists in the ledger refuses
@@ -373,11 +380,11 @@ Every `SchemaDelta` carries a `Classification` that determines runner behaviour:
 | `Additive` | Only `AddTable` / `AddColumn` (nullable or default-having) / `AddIndex` / `AddEnum` / `AddEnumVariant` / `AddForeignKey` | Applied without gating |
 | `Reversible` | At least one rename, no drops | Applied without gating; clean inverse |
 | `Destructive` | Contains drops (`DropTable`, `DropColumn`, `DropIndex`, `DropForeignKey`, `DropEnum`) | Refused unless `--allow-destructive` |
-| `Lossy` | Drops a non-nullable, non-default column (data loss with no fallback) | Stricter than `Destructive` — runner refuses regardless of flag; rollback paths route through `LossyRollbackPolicy::Allow { reason }` to opt in |
+| `Lossy` | Drops a non-nullable, non-default column (data loss with no fallback) | Composing it needs `--allow-destructive`, as for `Destructive`; rollback paths route through `LossyRollbackPolicy::Allow { reason }` to opt in |
 | `Unsupported { reason }` | Differ cannot lower the change safely | Operator must hand-edit the migration |
 | `PkTypeFlip { co_destructive, co_lossy }` | A primary key kind change | Applied through the primary key change plan (shadow column, backfill, concurrent index, cutover). A primary key change composes alone, so a composed migration records `false` for both flags |
 
-Phase 7.5 layered a second classification dimension (`OnlineSafe` / `FastLockDestructiveGuarded` / `ExpandContract` / `OfflineOnly`) that captures lock-time and live-row impact orthogonally. The two dimensions compose: a change can be `Reversible` on the structural axis and `ExpandContract` on the online-safety axis (typical of FK additions), and the runner gates on both.
+Phase 7.5 layered a second classification dimension (`OnlineSafe` / `FastLockDestructiveGuarded` / `ExpandContract` / `OfflineOnly`) that captures lock-time and live-row impact orthogonally. The two dimensions compose: a change can be `Reversible` on the structural axis and `ExpandContract` on the online-safety axis (typical of FK additions). The runner does not act on the online-safety classification.
 
 ## PK-type flip migrations
 
@@ -456,7 +463,7 @@ Operators sometimes apply migrations in a different order than they were compose
 |---|---|
 | `Reject` | Refuse with a structural error. Default on `production` profile and CI. |
 | `AllowWithDiagnostic` | Apply but log a diagnostic. Default on `dev` profile. |
-| `Allow` | Silent. Manual override only. |
+| `AllowExplicit { override_reason }` | Apply, log, and record the reason in the ledger row. Manual override only. |
 
 The policy lives in `RunnerCtx::out_of_order_policy` and defaults from `Djogi.toml::profile`.
 
@@ -536,7 +543,7 @@ async fn user_can_create_post(mut ctx: DjogiContext) {
 }
 ```
 
-`sync_models` reuses Phase 7's `project_from_iters → diff_bucket_maps → plan_delta` pipeline (the same code paths the production runner uses), then executes the additive plan directly without ledger writes, advisory locks, or classification gating. The Phase 7 test suite includes a parity test (`tests/integration/phase7_t10_sync_models_parity.rs`) that runs both `sync_models` and `apply_plan` against fresh databases and asserts byte-identical `pg_catalog` shape — drift between the two execution wrappers is caught before merge.
+`sync_models` reuses Phase 7's `project_from_iters → diff_bucket_maps → plan_delta` pipeline (the same code paths the production runner uses), then executes the additive plan directly without ledger writes, advisory locks, or classification gating. The Phase 7 test suite includes a parity test (`tests/internal/sync_models_parity.rs`) that runs both `sync_models` and `apply_plan` against fresh databases and asserts byte-identical `pg_catalog` shape — drift between the two execution wrappers is caught before merge.
 
 `sync_models` first installs the extensions that the indexes and exclusion constraints of the set depend on, for example `btree_gist` for a GiST exclusion constraint that compares with `=`. An extension that provides a column type, such as `postgis`, or one that only your queries use, still has to be listed in `extensions = [...]`.
 
@@ -548,7 +555,7 @@ For multi-database tests, `setup_test_db()` / `teardown_test_db()` are also expo
 
 Three intentional escape hatches sit alongside the descriptor-driven flow:
 
-1. **Author-edited `.sdjql`.** The compose flow generates SQL files; nothing prevents an operator from editing them before commit. The byte-equality check at compose time catches accidental edits when re-composing the same delta. For deliberate edits (e.g. backfill UPDATE inside an additive migration), pass `--force-overwrite` on the next compose. The deterministic emitter still re-emits the structural baseline, so an author-supplied `UPDATE` is preserved only if it lives in a separate file or in the migration body alongside the descriptor-generated DDL.
+1. **Author-edited `.sdjql`.** The compose flow generates SQL files; nothing prevents an operator from editing them before commit. The byte-equality check at compose time catches accidental edits when re-composing the same delta. Re-composing refuses to overwrite a hand-edited file; `--force-overwrite` discards the edits and writes the generated SQL again.
 
 2. **`fake_apply_plan` / `attune --record-ledger`.** Insert ledger rows for migrations applied out-of-band. Used after a manual `psql` recovery: the SQL has already run, the ledger needs to catch up.
 

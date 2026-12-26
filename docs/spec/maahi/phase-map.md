@@ -4,7 +4,7 @@
 
 ## Phase 10 — Maahi v1
 
-Phase 10 ships a real, production-grade admin. Acknowledged v1 expressiveness limit: visage grants resolve against the four canonical visages only (`Public`, `SelfView`, `Admin`, `Export`). Intermediate admin-only field bundles ("support tier sees status + notes but not finance fields", "auditor sees a few non-public columns on one model") are not cleanly expressible in v1 — adopters either overload an existing canonical scope (which broadens that scope across all consumers, not just Maahi) or grant `view_full_struct` / `write_full_struct` (which are global escape hatches, not fine-grained tiers). The first-class fix is the custom-visage feature deferred below; v1 documents the gap so adopters can plan around it. See [RBAC](./rbac.md) for the full discussion.
+Phase 10 delivers a real, production-grade admin. Acknowledged v1 expressiveness limit: visage grants resolve against the four canonical visages only (`Public`, `SelfView`, `Admin`, `Export`). Intermediate admin-only field bundles ("support tier sees status + notes but not finance fields", "auditor sees a few non-public columns on one model") are not cleanly expressible in v1 — adopters either overload an existing canonical scope (which broadens that scope across all consumers, not just Maahi) or grant `view_full_struct` / `write_full_struct` (which are global escape hatches, not fine-grained tiers). The first-class fix is the custom-visage feature deferred below; v1 documents the gap so adopters can plan around it. See [RBAC](./rbac.md) for the full discussion.
 
 
 
@@ -43,7 +43,7 @@ Phase 10.5 layers compliance polish atop Phase 10 without breaking changes:
 | Django parity — `raw_id_fields` equivalent (third FK widget tier above typeahead — no-widget-just-ID with popup search) | For huge target tables where even typeahead query cost is wasteful |
 | Django parity — `fields` / `fieldsets` (explicit form-field ordering and grouped sections) | Usability for complex models; v1 renders fields in declaration order with no visual grouping |
 | Django parity — `AdminAction` extension trait for custom bulk actions    | Beyond `BulkUpdate` / `BulkDelete`; adopter-defined named actions ("Mark as published", "Send welcome email") |
-| Django parity — per-row history view (audit-log drill-down for a single record) | Natural fit given v1's visibility-filtered audit log substrate; ships as a UI affordance + drill query |
+| Django parity — per-row history view (audit-log drill-down for a single record) | Natural fit given v1's visibility-filtered audit log substrate; surfaces as a UI affordance + drill query |
 | Django parity — `list_editable` (inline-edit columns from list view)     | Power-user editing surface; complements full-form editing |
 | Django parity — `prepopulated_fields` (auto-populate fields from other fields) | Common admin pattern (slug from title); requires lightweight client-side coordination |
 | Django parity — `date_hierarchy` (date drill-down on list views)         | Operator UX for date-heavy models; adds a navigation surface above the filter widgets |
@@ -60,11 +60,11 @@ A separate phase, position in the roadmap dependent on adoption demand. The slot
 | Email-driven forgot-password flow                                       | Consumer of `EmailSender`                                      |
 | Email-driven approval notifications                                     | Consumer of `EmailSender`; replaces in-admin-only queue        |
 
-Maahi v1 ships with operator-side CLI fallbacks where notification flows would otherwise live (e.g., `planned `djogi admin` reset-password <email>` instead of an email-driven self-service flow).
+Maahi v1 comes with operator-side CLI fallbacks where notification flows would otherwise live (e.g., `planned `djogi admin` reset-password <email>` instead of an email-driven self-service flow).
 
 ## Open Questions
 
-- **Bundle delivery in production.** `planned `djogi admin` build` produces a WASM bundle; whether Djogi releases ship a pre-bundled artifact for adopters who don't run a build pipeline is open. Pre-bundling tightens release coupling but reduces adoption friction.
+- **Bundle delivery in production.** `planned `djogi admin` build` produces a WASM bundle; whether Djogi releases include a pre-bundled artifact for adopters who don't run a build pipeline is open. Pre-bundling tightens release coupling but reduces adoption friction.
 - **Component re-use across `dioxus-desktop`.** The renderer choice keeps the desktop path open. Whether Phase 10 publishes a desktop-shell crate, leaves it to adopters, or formally defers to a follow-up phase is open.
 - **List-view streaming for large result sets.** Pagination is fine for thousands of rows; tens of millions argues for cursor-based streaming with virtualized rendering. v1 defaults to offset pagination; cursor mode is an open question.
 - **Inline diff display on edits.** Showing "what changed" alongside a save confirmation is a quality-of-life feature with non-trivial implementation cost (capturing the pre-image, rendering the diff). Deferred unless there's demand.

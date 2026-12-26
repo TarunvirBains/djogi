@@ -1,8 +1,8 @@
-> [Back to roadmap index](./index.md) | [Shipped guides](../guide/index.md)
+> [Back to roadmap index](./index.md) | [User guides](../guide/index.md)
 
 # Querying
 
-> **Status: SHIPPED.** This document was the design target for the
+> **Status: IMPLEMENTED.** This document was the design target for the
 > query layer; the API is now live across Phase 2 (`QuerySet<T>` + filters
 > + bulk update/delete), Phase 4 (expression IR, annotations, aggregates),
 > and Phase 6.5 (grouped aggregation type-state). The authoritative
@@ -10,13 +10,13 @@
 > [`docs/guide/expressions.md`](../guide/expressions.md), and
 > [`docs/guide/query-aggregation.md`](../guide/query-aggregation.md).
 > This roadmap document is preserved as design history — the snippets
-> here may not match the shipped surface byte-for-byte.
+> here may not match the current surface byte-for-byte.
 
 Djogi's query layer is built around `QuerySet<T>` — a lazy, composable builder that accumulates filters, orderings, and options without touching the database. Nothing executes until you call a terminal method.
 
-Under the hood, `QuerySet<T>` compiles its `Condition` tree into SQL via Djogi's own `ConditionBuilder`, a thin wrapper over `sqlx::QueryBuilder<Postgres>`. No third-party query builder is involved — this layer is owned entirely by Djogi, keeping the dependency surface lean.
+Under the hood, `QuerySet<T>` compiles its `Condition` tree into SQL via Djogi's own SQL accumulator, executed through `tokio-postgres`. No third-party query builder is involved — this layer is owned entirely by Djogi, keeping the dependency surface lean.
 
-For queries that exceed the `QuerySet` surface, raw `sqlx::QueryBuilder` is always available as an explicit escape hatch.
+For queries that exceed the `QuerySet` surface, raw SQL is available as an explicit, gated escape hatch.
 
 ---
 
@@ -432,93 +432,26 @@ VALUES ($1, $2, $3, $4, $5, $6, $7), ($8, $9, $10, ...), ...
 RETURNING id, title, slug, ...
 ```
 
-### Bulk insert with pre-allocated IDs
-
-When you need to cross-reference records in a bulk insert (link tables, for example), pre-allocate IDs before any INSERT fires:
-
-```rust
-// Allocate 3 IDs in a single heer_node_state update
-let ids = HeerId::generate_many(&pool, 3).await?;
-
-let memberships = vec![
-    PersonGroup { id: ids[0], person_id: alice.id, group_id: group.id, role: "admin".into(), ..Default::default() },
-    PersonGroup { id: ids[1], person_id: bob.id,   group_id: group.id, role: "member".into(), ..Default::default() },
-    PersonGroup { id: ids[2], person_id: carol.id, group_id: group.id, role: "member".into(), ..Default::default() },
-];
-
-PersonGroup::bulk_create(&mut ctx, memberships).await?;
-```
+`bulk_create` allocates the IDs for the batch itself and overwrites any ID you set
+(see [Primary keys](../spec/primary-keys.md)). Use the rows it returns to build
+references between records.
 
 ---
 
 ## The `_insecurely()` Variants
 
-Every terminal method has an `_insecurely()` variant that bypasses safety guards (RLS enforcement checks, tenant scoping verification). These are documented in detail in the [Security guide](./security.md).
-
-```rust
-// Standard — enforces tenant scoping
-Post::objects()
-    .filter(|f| f.org_id.eq(tenant_id))
-    .fetch_all(&mut ctx).await?;
-
-// Bypasses tenant scoping checks — requires rationale
-Post::objects()
-    .fetch_all_insecurely(&mut ctx).await?;
-```
-
-All `_insecurely()` calls are logged to the event log database with a full stack trace.
+Tenant-keyed models get `_insecurely()` helpers. They do not bypass row-level
+security; see the [Security page](./security.md). Each helper emits a
+`tracing::warn!`; nothing is written to an event-log database.
 
 ---
 
 ## Raw SQL Escape Hatch
 
-When the `QuerySet` API cannot express the query you need — complex joins, CTEs, window functions, `LATERAL` subqueries — drop down to `sqlx::QueryBuilder` directly.
-
-```rust
-use sqlx::QueryBuilder;
-
-let mut qb: QueryBuilder<sqlx::Postgres> = QueryBuilder::new(
-    "SELECT p.id, p.title, COUNT(c.id) AS comment_count
-     FROM posts p
-     LEFT JOIN comments c ON c.post_id = p.id
-     WHERE p.published = "
-);
-qb.push_bind(true);
-qb.push(" GROUP BY p.id, p.title ORDER BY comment_count DESC LIMIT ");
-qb.push_bind(10i32);
-
-// You control the deserialization target
-#[derive(sqlx::FromRow)]
-struct PostWithCount {
-    id: HeerId,
-    title: String,
-    comment_count: i64,
-}
-
-let results: Vec<PostWithCount> = qb.build_query_as().fetch_all(&pool).await?;
-```
-
-Raw SQL queries are always typed — you declare the row struct via `#[derive(sqlx::FromRow)]`. Untyped dynamic rows are supported via `sqlx::Row` but are discouraged in production code.
-
-### `djogi::raw::query(ctx, sql, binds)`
-
-A convenience wrapper for one-off parameterized queries:
-
-```rust
-let results: Vec<PostWithCount> = djogi::raw::query(
-    &mut ctx,
-    "SELECT id, title, COUNT(c.id) AS comment_count \
-     FROM posts p LEFT JOIN comments c ON c.post_id = p.id \
-     WHERE p.published = $1 GROUP BY p.id LIMIT $2",
-    (true, 10i32),
-).await?;
-```
-
-### `query_insecurely()`
-
-Like `djogi::raw::query()` but bypasses Djogi's safety checks (no tenant isolation enforcement, no RLS validation). Intended for admin tooling, migrations, and development utilities.
-
-> **Warning:** `query_insecurely()` should never appear in request-handling code paths. Every call is logged. If you find yourself reaching for it in a handler, re-examine the data access pattern — the correct approach is almost always to restructure the query rather than bypass safety guards.
+Djogi does not use `sqlx`. Raw SQL goes through the gated methods on
+`djogi::__bypass::RawAccessExt`, reachable only under
+`#[djogi::deliberately_bypass_convention_with_raw_sql]`. See
+[Raw SQL escape hatches](../spec/raw-sql-escape-hatches.md).
 
 ---
 

@@ -22,7 +22,7 @@
 //!    `reverse_relation.rs`.
 //! 3. An `inventory::submit!` block registering a
 //!    [`djogi::relation::registry::ReverseRelationMarker`] with
-//!    `RelationKind::M2M` so 's projection generator can walk
+//!    `RelationKind::M2M` so the visage projection generator can walk
 //!    every declared M2M direction in the same pass it walks
 //!    reverse-FK / reverse-O2O accessors.
 //! # Why one direction per invocation
@@ -667,7 +667,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
     // validated by `identifier_guard` above because it is not persisted
     // in the marker record.
     // `via` carries the `this_fk` column (not `that_fk`) because
-    // 's projection generator walks the registry to discover
+    // the projection generator walks the registry to discover
     // "how do I reach this accessor from the source?", and the answer
     // is "filter the through table on `this_fk == source.pk`". The
     // `that_fk` column is discoverable by inspecting the through

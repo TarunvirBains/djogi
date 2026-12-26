@@ -23,7 +23,7 @@
 //! against a hostile FROM alias the emitter cannot validate.
 //! # Why a separate module
 //! The terminal handles are gated on `feature = "spatial"` (both PostGIS
-//! row aggregates Djogi ships at v0.1.0 require the feature). Putting
+//! row aggregates Djogi has at v0.1.0 require the feature). Putting
 //! them next to the other spatial query surface keeps the cfg-gating
 //! crisp and avoids polluting [`crate::query::annotate`] with spatial
 //! references.
@@ -149,7 +149,7 @@ where
 /// Validate a row-shape export against columns encrypted at rest: the
 /// queryset's filter and ordering, every annotation operand, and the
 /// exported row itself. The export encodes every projected model column
-/// into the payload, so a model projecting an encrypted column would ship
+/// into the payload, so a model projecting an encrypted column would contain
 /// its ciphertext; such an export is refused. Both terminals run this
 /// before their `none()` short-circuit and any tenant statement.
 fn check_row_export<T, A>(

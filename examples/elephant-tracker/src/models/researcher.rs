@@ -20,7 +20,7 @@
 //!   the macro surface.
 //!
 //! `org_id` is a plain `i64` rather than a foreign key — the example
-//! does not ship an `Organization` model. Real apps would point at one.
+//! does not include an `Organization` model. Real apps would point at one.
 
 use djogi::prelude::*;
 

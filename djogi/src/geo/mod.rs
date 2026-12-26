@@ -12,6 +12,8 @@
 //!   `GEOGRAPHY(Polygon, 4326)`.
 //! - [`MultiPoint`] — an unordered collection of one or more points, stored as
 //!   `GEOGRAPHY(MultiPoint, 4326)`.
+//! - [`MultiLineString`] — a collection of one or more line strings, stored as
+//!   `GEOGRAPHY(MultiLineString, 4326)`.
 //! - [`MultiPolygon`] — a collection of one or more polygons, stored as
 //!   `GEOGRAPHY(MultiPolygon, 4326)`.
 //! - [`GeographyValue`] — sealed trait implemented by all geometry types above.
@@ -206,7 +208,7 @@ mod sealed_value {
 /// Query APIs that accept "any geography value" are generic over this trait
 /// rather than enumerating concrete types. The seal prevents downstream crates
 /// from inventing geometries that the query layer does not know how to emit or
-/// decode. New geometry types ship via Djogi phases, not user code.
+/// decode. New geometry types come from Djogi releases, not user code.
 /// ## Wire format contract
 /// Each implementor must round-trip through `GEOGRAPHY(<SUBTYPE>, 4326)` via
 /// EWKB encoding. The `GEO_TYPE_WORD` constant embeds both the SRID flag

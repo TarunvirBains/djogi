@@ -22,6 +22,7 @@ max_connections = 10
 dev_mode = false
 # HEER_NODE_ID and HEER_RANJ_NODE_ID are set as environment variables, not in Djogi.toml — they are infrastructure config
 
+# Planned: the logging keys below are not read yet (no logging sink exists).
 [logging]
 profile = "balanced"      # one of: light, balanced, strict_audit
 
@@ -41,10 +42,12 @@ port = 8000
 package = "my-app-bin"
 bin = "djogi"
 
-[migrations]
-submodule = "migrations"
-allow_destructive = false
-lock_timeout_secs = 30
+[migrate]
+concurrent_warn_relpages = 128
+strict_concurrent_warnings = false
+
+[policy]
+strict_out_of_order = false
 
 # Planned: settings for the interactive shell, which is not available in this
 # release. These keys are not read yet.
@@ -55,9 +58,12 @@ scripts_dir = "scripts"                        # committed, shareable shell scri
 error_log_dir = ".djogi_shell_errors"          # gitignored — full tracebacks on disk
 error_log_retention = "1y"                    # auto-purge logs older than this on shell startup
 
+# Planned: not read yet.
 [features]
 dirty_tracking = false
 ```
+The deployment profile that the CLI gates on is the top-level `profile` key
+(`"development"` by default), which goes above the first table header.
 `DATABASE_URL` env var always overrides `[database].url`. `CRUD_LOG_URL` and `EVENT_LOG_URL` likewise override their matching `[database]` entries when set. Secrets live in env vars, never in `Djogi.toml`.
 
 Logging should be easy to adopt. The intended maintainer workflow is to choose a `logging.profile` and use the defaults:
@@ -78,7 +84,7 @@ The explicit `crud_delivery` and `event_delivery` keys are escape hatches, not t
 - `cargo djogi` loads this file from the workspace root, builds the configured package/bin with Cargo, then executes the resulting binary with your CLI args.
 
 The `cargo djogi` invocation is provided by the `cargo-djogi` executable,
-which ships from the **`djogi-cli`** package — not a separate `cargo-djogi`
+which comes from the **`djogi-cli`** package — not a separate `cargo-djogi`
 crate. Installing `djogi-cli` installs both the `djogi` and `cargo-djogi`
 executables. `cargo djogi` is a local-development wrapper: production and CI
 must run the prebuilt adopter-linked `djogi` binary directly, because the
@@ -103,10 +109,10 @@ djogi migrations attune --record-ledger --apply            # insert ledger rows 
 djogi migrations attune --squash --from V<ts> --apply      # dev-only local squash of migration history
 djogi migrations attune --squash --from V<ts> --apply --publish   # squash and push the rewritten submodule
 
-# Migrations — shipped CLI (library APIs available for all)
+# Migrations — apply and recovery
 # The library entry points (`apply_plan`, `rollback_plan`, `repair_*`,
 # `baseline_plan`) are public and exercised by the integration test suite.
-# `apply`, `verify`, `repair`, `baseline`, and `rollback` ship as CLI commands.
+# `apply`, `verify`, `repair`, `baseline`, and `rollback` are CLI commands.
 djogi migrations apply                 # apply pending migrations, update snapshot
 djogi migrations apply --fake --reason "existing schema"  # mark applied without running SQL
 djogi migrations verify                # compare snapshot expectations to the live DB
@@ -132,9 +138,7 @@ djogi docs                             # render Markdown reference pages from de
 # Shell — planned, not available in this release
 # djogi shell  # the subcommand is hidden and refuses with exit code 2
 
-# Project scaffolding — Phase 7+ follow-up
-djogi new my-project                   # scaffold project + init migrations submodule
-djogi init                             # add Djogi to existing project
+# Project scaffolding (`djogi new`, `djogi init`) is planned, not available
 ```
 
 ### CLI Exit-Code Matrix
@@ -167,7 +171,7 @@ For `djogi migrations apply`, drift refusals follow the same matrix:
 
 `db reset` hard-errors unless all three guards pass: `DATABASE_URL` resolves to localhost (per the byte-level libpq + URL parser shared with `attune --squash`), `Djogi.toml::profile != "production"`, and the operator supplies explicit confirmation (either `--yes` on the command line or types `yes` at the interactive prompt). After those guards, reset still runs a non-destructive checksum-parity preflight against the live ledger before `DROP DATABASE`: edited migration files, missing historical files, or baseline rows whose checksums cannot be compared to file bytes refuse with exit code `2` unless `--allow-checksum-drift-reset` is passed. Logging databases (`crud_log`, `event_log`) are NEVER touched by `db reset`.
 
-`db seed` uses `--database <name>` to select BOTH the seed directory (`seeds/<name>/`) and the connection target. The CLI splices `<name>` into `database.url`'s path component (via `djogi::migrate::derive_per_database_url`) so seeds always run against the matching DB; a malformed application URL refuses with exit code 1 rather than falling back to the application database. Per-database routing is the linchpin of the three-database architecture (`url` / `crud_log_url` / `event_log_url`) — until config exposes per-DB URL fields directly, the splice gives operators a deterministic route to every cluster database from a single application URL.
+`db seed` uses `--database <name>` to select BOTH the seed directory (`seeds/<name>/`) and the connection target. The CLI splices `<name>` into `database.url`'s path component (via `djogi::migrate::derive_per_database_url`) so seeds always run against the matching DB; a malformed application URL refuses with exit code 1 rather than falling back to the application database. Per-database routing is the linchpin of the three-database architecture (`url` / `crud_log_url` / `event_log_url`) — `db seed` does not read `crud_log_url` or `event_log_url`. `--database` defaults to `main`, which replaces the database named in `database.url`, so pass it explicitly when your database has another name.
 
 `migrations attune` manages local migration-history Git state. It may fetch remote refs when needed to resolve a target, and `--apply` commits ledger/disk reconciliation changes, but it does not execute migration SQL or apply schema DDL. Parent-repo submodule-pointer changes are explicit via `--record` or options that clearly imply recording, such as `--squash`.
 
@@ -184,7 +188,7 @@ For `djogi migrations apply`, drift refusals follow the same matrix:
 
 ## 16. Web Framework Integration
 
-Djogi is framework-agnostic at the core. HTTP routing, middleware, and extraction belong to whichever Rust web framework the adopter chooses. Djogi ships no per-framework Cargo features today; first-party adapters (Axum first) are planned but not available yet.
+Djogi is framework-agnostic at the core. HTTP routing, middleware, and extraction belong to whichever Rust web framework the adopter chooses. Djogi has no per-framework Cargo features today; first-party adapters (Axum first) are planned but not available yet.
 
 Node identity does not depend on the web framework either. `HEER_NODE_ID` and `HEER_RANJ_NODE_ID` are selected via environment and must be provisioned in `heer_nodes` before service startup. The pool does not read them: wire the selected values into the pool's `post_connect` hook (see the [pool guide](../guide/pool.md)).
 

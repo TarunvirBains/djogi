@@ -211,7 +211,7 @@ is wrong; there is no error to catch.
 
 A stricter heuristic (require matching name prefix, matching position, matching type, and
 matching nullable) reduces but does not eliminate false positives. No surveyed system found the
-false-positive rate low enough to ship without a human in the loop.
+false-positive rate low enough to run without a human in the loop.
 
 ### Approach C: Interactive prompt
 
@@ -306,7 +306,7 @@ surveyed tools where a rename is auto-detected and emitted without a human confi
 
 **Systems: Liquibase (change types), Djogi (planned, via `#[field(renamed_from)]`)**
 
-Liquibase ships first-class `<renameColumn>` and `<renameTable>` change types. The change types
+Liquibase has first-class `<renameColumn>` and `<renameTable>` change types. The change types
 emit `ALTER TABLE ... RENAME COLUMN` and `ALTER TABLE ... RENAME TO` via `RenameColumnGenerator`
 and `RenameTableGenerator`. The user must write these by hand; the diff tool never emits them.
 
@@ -574,7 +574,7 @@ The narrowest possible heuristic: "detect rename only if there is EXACTLY one dr
 EXACTLY one added column in the same table AND their SQL types are identical AND their nullability
 is identical." This minimizes false positives but does not eliminate them. The `email_override`
 → `display_name` scenario above still fires it. The false-positive rate is unquantifiable without
-production deployment data. No surveyed tool found this rate low enough to ship without a human
+production deployment data. No surveyed tool found this rate low enough to run without a human
 gate.
 
 **Q2: Should Djogi warn on DROP COLUMN in generated SQL?**

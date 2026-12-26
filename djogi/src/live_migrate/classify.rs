@@ -1,7 +1,6 @@
 //! Online-safety classification engine.
 //! Walks a [`SchemaOperation`] (or a delta-worth of them) and assigns
-//! each one an [`OnlineSafetyClassification`] verdict per the
-//! classification table in `docs/spec/live-migrations.md`.
+//! each one an [`OnlineSafetyClassification`] verdict.
 //! # Boundary contract (§6.5)
 //! - **PK-flip routing is exclusive.** When a delta carries
 //!   [`SchemaOperation::PkTypeFlipGroup`] or

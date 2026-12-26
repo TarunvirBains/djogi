@@ -1,6 +1,6 @@
 //! E_DJG_VDF_017 (#312): `Option<Tracked<Jsonb<T>>>` storage passthrough.
 //! A storage field declared `Option<Tracked<Jsonb<ProfileMetaAdmin>>>` with
-//! `sql = "metadata"` is a simple-column passthrough: it ships the full
+//! `sql = "metadata"` is a simple-column passthrough: it sends the full
 //! admin JSON to the wire and leaks admin-only keys via the projected
 //! `Jsonb<ProfileMetaPublic>::extra` on re-serialize. Neither the nullable
 //! `Option<_>` wrapper nor the dirty-tracking `Tracked<_>` wrapper changes

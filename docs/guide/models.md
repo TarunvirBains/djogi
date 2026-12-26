@@ -133,7 +133,10 @@ Use `RanjId` when:
 - You need more than 512 distinct node IDs, or
 - You want UUID-compatible storage for interoperability with existing tooling.
 
-HeerId is losslessly upgradeable to RanjId — you can migrate a table from HeerId to RanjId without data loss when you need more headroom.
+Choose the ID family when you create the table. The migration engine converts
+only between the ascending and descending variants of one family (`HeerId` and
+`HeerIdRecencyBiased`, or `RanjId` and `RanjIdRecencyBiased`); it does not
+convert a `HeerId` table to `RanjId`.
 
 **`RanjIdRecencyBiased`:** Reverse-chronological RanjId variant. Lowers internally to `RanjIdDesc`; both identifiers are accepted.
 
@@ -154,7 +157,7 @@ Do not use `Serial` for application data tables. Its sequential, predictable nat
 
 ### `no_default`
 
-Suppresses the auto-generated `impl Default for T`. Use this when at least one user field has a type that does not implement `Default` (e.g. `time::Date`).
+Suppresses the auto-generated `impl Default for T`. Use this when at least one user field has a type that does not implement `Default` (e.g. `time::Date`, or a required `ForeignKey<T>`).
 
 ```rust
 #[model(table = "products", no_default)]
@@ -299,8 +302,7 @@ unbounded.
 
 ### Postgres typed surface
 
-The following Postgres column types ship as first-class Rust shapes (Phase 8.5
-Cluster 4 — djogi#170 umbrella). The Rust-side codecs are hand-rolled against
+The following Postgres column types are first-class Rust shapes (djogi#170). The Rust-side codecs are hand-rolled against
 the Postgres binary wire format; djogi pulls in no additional crate dependency
 for any of them.
 
@@ -335,7 +337,7 @@ and pulls in no third-party crate.
 
 #### `djogi::Range<T>` — Postgres typed range columns
 
-Djogi ships typed support for six Postgres range columns:
+Djogi provides typed support for six Postgres range columns:
 `Range<i32>` (`int4range`), `Range<i64>` (`int8range`),
 `Range<rust_decimal::Decimal>` (`numrange`),
 `Range<time::PrimitiveDateTime>` (`tsrange`), `Range<DateTime>`
@@ -384,7 +386,7 @@ maximum on a discrete range column. The continuous subtypes
 
 A `Vec<u8>` field lowers to a Postgres `BYTEA` column (raw binary, NOT a
 `SMALLINT[]` array — the array arms recognise `Vec<u8>` ahead of the generic
-`Vec<T>` lowering). `tokio-postgres` ships the native `ToSql`/`FromSql` codec
+`Vec<T>` lowering). `tokio-postgres` provides the native `ToSql`/`FromSql` codec
 for `Vec<u8>` ↔ `BYTEA`, so reads and writes round-trip with no widening shim.
 
 **Non-nullable `Vec<u8>`** exposes equality and membership predicates via the
@@ -442,7 +444,7 @@ impl for `IpAddr`, which writes the netmask as `/32` (IPv4) or `/128`
 use djogi::prelude::*;
 use std::net::IpAddr;
 
-#[model(table = "sessions")]
+#[model(table = "sessions", no_default)] // `IpAddr` has no `Default`
 pub struct Session {
     pub remote_host: IpAddr,
     pub last_known_ip: Option<IpAddr>,
@@ -505,7 +507,7 @@ paired with a manual `postgres_types::ToSql` / `FromSql` implementation.
 |---|---|---|---|
 | `MONEY` | Presently uses `NUMERIC` | Use `rust_decimal::Decimal` with a `NUMERIC` column; `Custom("MONEY")` for legacy columns | djogi#214 |
 | Postgres multirange types | Presently covers single-range columns only | `Custom("int4multirange")` / sibling SQL type plus adopter newtype | — |
-| `DOMAIN` declarations — Piece B (`CREATE DOMAIN` emission via `#[model(domains = [...])]`) | Piece A shipped; Piece B deferred | Declare the domain in raw SQL (adopter-owned bootstrap migration) and reference it via `#[field(domain = "<name>")]` (Piece A) | djogi#216 |
+| `DOMAIN` declarations — Piece B (`CREATE DOMAIN` emission via `#[model(domains = [...])]`) | Piece A implemented; Piece B deferred | Declare the domain in raw SQL (adopter-owned bootstrap migration) and reference it via `#[field(domain = "<name>")]` (Piece A) | djogi#216 |
 
 ### `#[field(domain = "<name>")]`
 
@@ -562,7 +564,7 @@ have two options:
 2. Reach for raw SQL via the bypass attribute under
    `#[djogi::deliberately_bypass_convention_with_raw_sql]`
    for INSERTs / UPDATEs against the column, until a future
-   wire-codec relaxation or Piece B ships.
+   wire-codec relaxation or Piece B is implemented.
 
 The domain CHECK still fires server-side under both options — the
 integrity guarantee is independent of the bind path.
@@ -603,7 +605,7 @@ use djogi::prelude::*;
         elements = ["room_id WITH =", "period WITH &&"],
     ),
 )]
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Booking {
     pub room_id: i64,
     pub period: Range<DateTime>,
@@ -653,7 +655,9 @@ the install.
 table classifies as `OfflineOnly` — PostgreSQL has no `NOT VALID` for
 EXCLUDE constraints, so two-phase online staging is structurally
 impossible. The empty-table case (CREATE TABLE inline, or an existing
-table with zero rows) flows through the regular `OnlineSafe` path.
+table with zero rows) flows through the regular `OnlineSafe` path. The
+classification is informational: live migration is not available, so
+apply schema changes with `djogi migrations compose` and `apply`.
 
 **Range columns.** `Range<T>` typed range fields cover
 `Range<i32>` → `int4range`, `Range<i64>` → `int8range`,
@@ -753,15 +757,10 @@ because the framework never emits the bare-USING form. The migration
 still emits — the warning is a soft hint that surfaces before
 Postgres' apply-time error.
 
-**Live-plan path.** Setting `#[field(type_change_using = "...")]`
-forces the migration to the offline-apply path. The live-plan
-shadow-column / codec-rotation patterns can only emit a default SQL
-cast in their chunked backfill and cannot replicate an
-adopter-supplied USING expression — so the classifier routes any
-`ChangeType` with `using = Some(...)` to `OfflineOnly`. Apply via
-`djogi migrations apply` (offline path); the live-plan compose engine
-will refuse the operation with a `CannotEmit` if it ever sees one
-(defense-in-depth — the classifier should have routed it first).
+**Classification.** A type change with
+`#[field(type_change_using = "...")]` classifies as `OfflineOnly`. Apply it
+with `djogi migrations apply`. Live migration is not available in this
+release.
 
 The attribute is rejected at macro-parse time when empty or
 whitespace-only (`#[field(type_change_using = "")]` or
@@ -833,7 +832,11 @@ hand-edits if a real rollback is required.
 pub trait Model: Sized + Send + Sync + 'static {
     type Pk: Clone + Send + Sync
         + postgres_types::ToSql
+        + for<'a> postgres_types::FromSql<'a>
         + 'static;
+
+    // The methods below are the CRUD surface; the trait also carries the
+    // field-accessor type, `objects()` and the other query entry points.
 
     fn table_name() -> &'static str;
     fn pk_value(&self) -> &Self::Pk;
@@ -1096,7 +1099,7 @@ In tests (with the `hmac-codec` and `testing` features enabled), use the helper:
 
 ```rust
 #[tokio::test]
-async fn test_with_hmac() {
+async fn test_with_hmac() -> Result<(), djogi::DjogiError> {
     // SAFETY: the surrounding test harness must keep process-wide env access
     // quiescent while the helper mutates DJOGI_PRESENTATION_HMAC_KEY.
     unsafe {
@@ -1106,6 +1109,7 @@ async fn test_with_hmac() {
     }
     let pool = DjogiPool::connect(url).await?;
     // ...
+    Ok(())
 }
 ```
 
@@ -1178,13 +1182,18 @@ Two constraints are enforced at macro expansion time:
 When a `try_presentation_codec` codec fails — during a visage queryset fetch or the in-memory `TryFrom<&Model>` conversion — the error surfaces as:
 
 ```rust
-DjogiError::Visage(VisageError::PresentationCodec {
-    model: &str,                  // Rust type name of the model
-    field: &str,                  // field name
-    scope: &str,                  // scope key (e.g. "public")
-    codec: &str,                  // codec type path string
-    failure: PresentationFailure, // what the codec reported, value-free
-})
+use djogi::prelude::*;
+
+match err {
+    DjogiError::Visage(VisageError::PresentationCodec {
+        model,   // &'static str: Rust type name of the model
+        field,   // &'static str: field name
+        scope,   // &'static str: scope key (e.g. "public")
+        codec,   // &'static str: codec type path string
+        failure, // PresentationFailure: what the codec reported, value-free
+    }) => eprintln!("{model}.{field} ({scope}, {codec}): {failure}"),
+    _ => {}
+}
 ```
 
 The codec ran on the protected value, so its own error can quote that value. Generated code therefore keeps only a `PresentationFailure`: `BuiltIn(error)` for a built-in keyed codec's configuration error (which names the key's environment variable, never a value), or `Codec { error_type }` — the codec error's Rust type name — for any other codec. The codec's error message and source chain are discarded.

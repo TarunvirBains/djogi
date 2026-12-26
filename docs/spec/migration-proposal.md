@@ -212,7 +212,7 @@ operators hand-editing the ledger table (T03, C-08 in doc 15).
 ### 2.1 The CLI Surface — `djogi migrations *`
 
 The existing Phase 7 v2 plan uses Django-inspired command names: `makemigrations`, `migrate`.
-This proposal replaces them with noun-grouped verbs throughout. The shipped CLI surface is narrower than the full target design:
+This proposal replaces them with noun-grouped verbs throughout. The current CLI surface is narrower than the full target design:
 
 | Command | What it does |
 |---|---|
@@ -220,9 +220,9 @@ This proposal replaces them with noun-grouped verbs throughout. The shipped CLI 
 | `djogi migrations compose --allow-destructive` | Allow `unexecutableSteps` operations |
 | `djogi migrations compose --name <slug>` | Override auto-generated migration description |
 | `djogi migrations status` | Show pending and applied migration state |
-| `djogi migrations attune` | Reconcile migration history state through the shipped attune workflow |
-| Shipped target verb | `apply` ships as `djogi migrations apply` |
-| Target verbs | `apply` ships as `djogi migrations apply`; `verify` as `djogi migrations verify`; `repair` as `djogi migrations repair`; `baseline` as `djogi migrations baseline`; and `rollback` as `djogi migrations rollback` |
+| `djogi migrations attune` | Reconcile migration history state through the existing attune workflow |
+| Implemented target verb | `apply` is available as `djogi migrations apply` |
+| Target verbs | `apply` is available as `djogi migrations apply`; `verify` as `djogi migrations verify`; `repair` as `djogi migrations repair`; `baseline` as `djogi migrations baseline`; and `rollback` as `djogi migrations rollback` |
 | `djogi migrations help [<subcommand>]` | Print help for the group or a specific subcommand |
 | `djogi migrations` (no subcommand) | Equivalent to `help` — prints subcommand list + common workflows |
 
@@ -239,7 +239,7 @@ migrate show`, `djogi migrate repair`, `djogi migrate baseline`, `djogi plan`
 its output is absorbed into `migrations status` with structured `HistoryDiagnostic` taxonomy
 (R-25).
 
-**Binary and invocation forms.** The shipped `djogi-cli` package declares the standalone
+**Binary and invocation forms.** The published `djogi-cli` package declares the standalone
 `djogi` binary. Canonical form throughout this proposal is `djogi migrations ...`; any
 cargo-subcommand wrapper is a future packaging decision, not a current install surface.
 
@@ -397,7 +397,7 @@ Three files, three roles:
 
 **Lifecycle:** `migrations compose` writes `target/djogi_pending/<app>.json` and generates the
 SQL pair. The library apply path consumes the pending file (atomic `tmp → fsync → rename` into the
-submodule snapshot, then deletes the pending file) on successful completion; this ships as
+submodule snapshot, then deletes the pending file) on successful completion; this is available as
 `djogi migrations apply`. (OI-04)
 
 **Crash recovery:** If the process is killed between ledger COMMIT and snapshot rename, the DB
@@ -1136,7 +1136,7 @@ largest operational gap in the Rust ecosystem (T05).
 
 **Name-based column matching (all autogenerate systems):** Matching columns by name rather than
 position means struct field reordering produces no migration. No system in 40+ years of SQL
-tooling has shipped positional matching (doc 15, C-04).
+tooling has used positional matching (doc 15, C-04).
 
 **Advisory lock + session scope (Flyway, Prisma):** Session-scoped `pg_try_advisory_lock` is
 the Postgres-native concurrency primitive. It auto-releases on TCP teardown, requires no cleanup
@@ -1151,7 +1151,7 @@ since approximately 2010. The V1: prefix is a straightforward adaptation to SHA-
 
 **Explicit repair + baseline + verify:** Flyway (`repair`), Prisma (`migrate resolve`), Django
 (`--fake`) all demonstrate that these flows are needed by real teams. No production system
-that shipped repair tooling has regretted it (doc 15, C-08).
+that released repair tooling has regretted it (doc 15, C-08).
 
 ### 5.2 Novel-to-Djogi patterns (higher scrutiny warranted)
 

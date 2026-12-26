@@ -50,8 +50,7 @@ use djogi::pg::pool::DjogiPool;
 ///   parents (sourced via `pg_partitioned_table` join, with a
 ///   `pg_partman` fallback when the extension is installed).
 ///   `last_analyze` is intentionally `time::OffsetDateTime`, not
-///   `chrono::DateTime` — djogi forbids `chrono` workspace-wide
-///   (CLAUDE.md "Dependencies excluded").
+///   `chrono::DateTime` — djogi forbids `chrono` workspace-wide.
 #[derive(Debug, Clone, Serialize)]
 pub struct TableHealth {
     pub table_name: String,
@@ -80,7 +79,7 @@ pub struct TableHealth {
 /// produces internally-tagged JSON like
 /// `{"kind":"vacuum_needed","dead_tup_ratio":0.42}`. The
 /// `--format json` path serialises a sorted vector of
-/// `{table, recommendation}` pairs; the snake_case tag keeps the
+/// per-table rows (see `render_json`); the snake_case tag keeps the
 /// machine-readable output ergonomic for shell scripts and dashboards.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -235,7 +234,7 @@ pub enum AnalyzeError {
 }
 
 impl std::fmt::Display for AnalyzeError {
-    /// Every variant ships an operator-actionable remediation hint after
+    /// Every variant carries an operator-actionable remediation hint after
     /// the cause — `eprintln!("djogi analyze: {e}")` should be enough to
     /// either fix the problem or know what to file. The shape is
     /// "<cause>. <remediation verb>...". The
@@ -555,7 +554,7 @@ fn djogi_err_to_analyze(e: DjogiError) -> AnalyzeError {
     AnalyzeError::Db(e.to_string())
 }
 
-/// `djogi analyze` entry point — consumed by `main.rs::TopCommand::Analyze`.
+/// `djogi analyze` entry point — consumed by the top-level command dispatch.
 /// Orchestrates the live-DB pull, the pure recommendation pass, and
 /// the rendering. Splitting fetch / recommend / render this way means
 /// every test (unit, integration, regression) targets exactly the

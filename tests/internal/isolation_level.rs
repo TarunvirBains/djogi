@@ -23,7 +23,7 @@
 //    `#[djogi::deliberately_bypass_convention_with_raw_sql]` because
 //    djogi has no typed `SHOW` / `current_setting` surface today
 //    (tracking: djogi#168). JUSTIFICATION comments attach to the
-//    decorated test items per CLAUDE.md raw-SQL convention.
+//    decorated test items.
 //
 // 3. **Pool-path commit and rollback semantics mirror `atomic`** —
 //    writes persist on Ok, vanish on Err.
@@ -52,7 +52,7 @@
 //
 // - djogi#168 issue body (closing-condition checklist).
 // - `docs/guide/transactions.md` §"Isolation levels — `atomic_with`".
-// - `feedback_djogi_local_postgres.md` — `#[djogi_test]` provisions a
+// - `#[djogi_test]` provisions a
 //   fresh DB per test.
 
 use djogi::prelude::*;

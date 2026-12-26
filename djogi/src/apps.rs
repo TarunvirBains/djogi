@@ -96,7 +96,7 @@ pub trait App {
     /// Database-target name — see [`AppDescriptor::database`].
     const DATABASE: &'static str;
     /// `true` when this app has been tombstoned via
-    /// `#[app(tombstone, …)]`. `#[derive(Model)]` emits a
+    /// `#[app(tombstone, …)]`. `#[model]` emits a
     /// compile-time assertion against this const whenever
     /// `#[model(app = X)]` references a tombstoned app — active
     /// models must either stay on a live app or use

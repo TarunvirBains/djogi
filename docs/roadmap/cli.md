@@ -1,16 +1,20 @@
-> [Back to roadmap index](./index.md) | [Shipped guides](../guide/index.md)
+> [Back to roadmap index](./index.md) | [User guides](../guide/index.md)
 
 # CLI Roadmap — current binary is `djogi`
 
-> **Status: MOSTLY SHIPPED.** The shipped CLI provides
+> **Status: MOSTLY AVAILABLE.** The available CLI provides
 > `djogi migrations apply` (with `--fake` / `--reason`), `compose`, `status`,
 > `attune`, `verify`, `repair`, `baseline`, and `rollback`, plus
 > `djogi db reset / seed` and `djogi docs`. The
 > authoritative current CLI surface lives in
 > [`docs/guide/migrations.md`](../guide/migrations.md). This roadmap
-> document is preserved as design history.
+> document is preserved as design history. Commands and flags that the binary does
+> not have include `djogi plan`, `repartition`, `rls`, `check-docs`, `new`,
+> `init`, `live status`, the `docs` flags `--output-dir` and `--format`, the
+> `analyze` flags `--table` and `--threshold-bloat`, and the `db reset` flags
+> `--wipe-crud-logs` and `--wipe-all-logs`. `docs` writes to `target/djogi-docs/`.
 
-`djogi` is the shipped Djogi command-line interface. This roadmap also preserves historical and planned command sketches; use the shipped guides for authoritative current syntax. Install it once:
+`djogi` is the current Djogi command-line interface. This roadmap also preserves historical and planned command sketches; use the user guides for authoritative current syntax. Install it once:
 
 ```bash
 cargo install djogi-cli
@@ -122,7 +126,7 @@ No pending migrations. Schema is at version 0003.
 
 ### `djogi migrations compose`
 
-Manually triggers migration generation from current schema drift. Under normal development, `build.rs` generates migration files automatically on every `cargo build`. Use `makemigrations` when you need dry-run output, a custom name, or to explicitly permit destructive operations.
+Manually triggers migration generation from current schema drift. `build.rs` never generates migration files. Use `djogi migrations compose` when you need dry-run output, a custom name, or to explicitly permit destructive operations.
 
 ```bash
 djogi migrations compose
@@ -141,7 +145,7 @@ djogi migrations compose --name "backfill_nulls"  # custom migration name
 
 ### `djogi verify`
 
-Verifies repository/package state through the shipped top-level `djogi verify` command. For migration-specific live-DB verification, use `djogi migrations verify` (shipped) which compares `schema_snapshot.json` against the live DB and reports diagnostics. The `--strict` flag promotes out-of-order diagnostics from Warning to Error.
+Verifies repository/package state through the existing top-level `djogi verify` command. For migration-specific live-DB verification, use `djogi migrations verify` (available) which compares `schema_snapshot.json` against the live DB and reports diagnostics. The `--strict` flag promotes out-of-order diagnostics from Warning to Error.
 
 ```bash
 djogi verify
@@ -173,7 +177,7 @@ Do not run migrations until this is resolved.
 
 ### `djogi shell`
 
-> **Current status:** planned (Phase 9), deferred in v0.1.0 shipped CLI. This section documents the target behavior.
+> **Current status:** planned (Phase 9), deferred in v0.1.0 current CLI. This section documents the target behavior.
 
 Starts an interactive Rhai REPL with all registered models pre-loaded, a live database connection, and persistent command history.
 

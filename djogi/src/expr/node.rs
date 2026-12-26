@@ -76,7 +76,7 @@ pub(crate) enum ExprNode {
     /// for a supported surface.
     RawSql(&'static str),
 
-    /// Scalar literal. Every SQL-bindable type Djogi ships with already
+    /// Scalar literal. Every SQL-bindable type Djogi supports already
     /// lives in [`FilterValue`]; reusing that enum avoids parallel
     /// variant lists and keeps the emitter's bind path in one place
     /// (it delegates to `push_filter_value`).
@@ -399,7 +399,7 @@ pub(crate) enum ExprNode {
     /// against the enclosing query scope when there is no matching
     /// column in the subquery's own `FROM` list. When both inner and
     /// outer tables expose a same-named column, the unqualified
-    /// emission is ambiguous and Postgres raises `42702`. Djogi ships
+    /// emission is ambiguous and Postgres raises `42702`. Djogi has
     /// the unqualified form; a qualified variant (carrying the outer
     /// table alias) is deferred alongside the broader `parent_table`
     /// threading needed for `select_related + filter_expr` composition.
@@ -465,8 +465,7 @@ pub(crate) enum ExprNode {
     /// GENERATED ALWAYS AS tsvector column (typically `"search"`). The
     /// dictionary name is embedded into the SQL as a literal token (e.g.
     /// `to_tsquery('english', $1)`) because it is a Postgres configuration
-    /// name, not a user value — it came from `#[model(fts = { dictionary = "..."
-    /// })]` and was validated at macro parse time. The query text is bound
+    /// name, not a user value — it came from `#[model(fts(dictionary = "..."))]` and was validated at macro parse time. The query text is bound
     /// as a parameter.
     /// The emitter renders: `<column> @@ to_tsquery('<dictionary>', $n)`
     TsMatch {
@@ -565,7 +564,7 @@ pub(crate) enum ExprNode {
     },
 
     /// A Postgres `INTERVAL` value derived from a `time::Duration`.
-    /// `tokio-postgres` / `postgres-types` ship no `ToSql` impl for
+    /// `tokio-postgres` / `postgres-types` have no `ToSql` impl for
     /// `time::Duration`, so the emitter binds the microsecond count as a
     /// [`crate::Interval`] (`months = 0`, `days = 0`) parameter cast to
     /// `interval` — `$n::interval`, the same value the literal
@@ -1028,7 +1027,7 @@ pub(crate) enum AggOp {
     /// [`super::aggregate::FieldRef`] pins `Out = Vec<V>` so the
     /// annotate decode path calls `row.try_get::<_, Vec<V>>(alias)`.
     /// postgres-types decodes Postgres arrays into `Vec<V>` when `V`
-    /// implements `FromSql` — all scalar column types Djogi ships already
+    /// implements `FromSql` — all scalar column types Djogi provides already
     /// satisfy that bound.
     ArrayAgg,
     /// `JSONB_AGG(col)` — aggregates rows into a JSON array, returned as
@@ -1153,7 +1152,7 @@ pub(crate) enum AggOp {
     /// a subtotal row from `ROLLUP` / `CUBE` / `GROUPING SETS`), `0`
     /// otherwise. Returns `INTEGER` at the Postgres level; the typed
     /// surface decodes into `i32`.
-    /// Single-column form. The variadic `GROUPING(c1, …, cN)` ships
+    /// Single-column form. The variadic `GROUPING(c1, …, cN)` is
     /// through the dedicated [`ExprNode::GroupingVariadic`] variant
     /// rather than reshaping this op's arg slot.
     Grouping,

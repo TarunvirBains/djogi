@@ -1,6 +1,6 @@
 //! The descriptor-provider boundary (#370).
 //! Descriptor-dependent CLI commands (`compose`/`verify`/`schema`/`docs`)
-//! need the `#[derive(Model)]` descriptors compiled into the *running*
+//! need the `#[model]` descriptors compiled into the *running*
 //! binary. The published standalone `djogi` binary links no adopter
 //! model crates, so reading the global `inventory` registry directly
 //! yields zero adopter models. Injecting a [`DescriptorProvider`] lets an
@@ -11,7 +11,7 @@
 use crate::apps::{AppDescriptor, AppRegistry};
 use crate::descriptor::{DeferrabilitySpec, EnumDescriptor, ModelDescriptor};
 
-/// Source of the `#[derive(Model)]` descriptors a descriptor-dependent
+/// Source of the `#[model]` descriptors a descriptor-dependent
 /// command operates on.
 /// # What
 /// Supplies the four descriptor streams the migration projection +
@@ -24,7 +24,7 @@ use crate::descriptor::{DeferrabilitySpec, EnumDescriptor, ModelDescriptor};
 /// boundary between "djogi works in its own test suite" and "djogi
 /// works for someone who `cargo add djogi`s it".
 /// # How
-/// The only shipped implementation is [`InventoryDescriptorProvider`],
+/// The only built-in implementation is [`InventoryDescriptorProvider`],
 /// which reads the link-time `inventory` registry — exactly the
 /// descriptors compiled into the calling binary. Pass it to
 /// [`super::project_from_provider`] /
@@ -74,9 +74,9 @@ pub trait DescriptorProvider {
 }
 
 /// The link-time inventory-backed [`DescriptorProvider`] — the only
-/// shipped implementation.
+/// built-in implementation.
 /// # What
-/// Reads the `inventory` registry: exactly the `#[derive(Model)]` /
+/// Reads the `inventory` registry: exactly the `#[model]` /
 /// `#[derive(DjogiEnum)]` / `djogi::apps!` items compiled into the
 /// calling binary.
 /// # Why
@@ -88,7 +88,7 @@ pub trait DescriptorProvider {
 /// ```no_run
 /// use djogi::migrate::{DescriptorProvider, InventoryDescriptorProvider};
 /// let provider = InventoryDescriptorProvider::new();
-/// let models = provider.models(); // every #[derive(Model)] in this binary
+/// let models = provider.models(); // every #[model] in this binary
 /// ```
 #[derive(Debug, Default, Clone, Copy)]
 pub struct InventoryDescriptorProvider;

@@ -1,5 +1,5 @@
 //! Documentation-only marker — `generated_column_replacement` does
-//! not ship as a pattern.
+//! not exist as a pattern.
 //! # Why this module exists
 //! A reader scanning the [`patterns`](super) directory might
 //! reasonably expect a `generated_column_replacement.rs` next to
@@ -36,7 +36,7 @@
 
 #[cfg(test)]
 mod tests {
-    /// The module ships with no public API — this test pins the
+    /// The module has no public API — this test pins the
     /// invariant that the file remains a documentation breadcrumb,
     /// not a hidden code surface. If a contributor adds a `Pattern`
     /// impl here later, this test will not catch it (Rust has no

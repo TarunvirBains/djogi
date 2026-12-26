@@ -28,7 +28,7 @@
 //! - Concrete (non-generic) impls only — `impl<T> Trait for Vec<T>`
 //!   rejected. Generic impls would require parameter substitution
 //!   for the `TypeId::of` lookup at registration time, which is
-//!   deferred to a future phase per `feedback_anchored_deferrals`.
+//!   deferred to a future phase.
 //! - Single-segment `Self` types — `impl Trait for Vehicle` works,
 //!   `impl Trait for crate::module::Vehicle` works (path resolved
 //!   verbatim), `impl Trait for some_fn()::Vehicle` rejected (not a
@@ -70,8 +70,7 @@ fn try_expand(item: TokenStream) -> syn::Result<TokenStream> {
     // Reject generic impls (`impl<T> Trait for Vec<T>`). Only
     // non-generic concrete impls are handled in v0.1.0; generic impls
     // would require runtime parameter substitution for the
-    // `TypeId::of` lookup which is deferred to a future phase per
-    // `feedback_anchored_deferrals`.
+    // `TypeId::of` lookup which is deferred to a future phase.
     if !item_impl.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &item_impl.generics,

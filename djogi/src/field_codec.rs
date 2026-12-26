@@ -6,10 +6,10 @@
 //! compile time. Runtime registration is *not* exposed: a codec that
 //! could be added at adopter-runtime would also be unavailable when the
 //! descriptor differ runs at macro-expansion time, and a missing codec
-//! at differ-time means a protected field could ship referencing an
+//! at differ-time means a protected field could be deployed referencing an
 //! identifier that simply does not exist. That outcome is silent
 //! at-rest data corruption, so the framework treats codecs as code,
-//! not data — the only way to add a codec is to ship a new release of
+//! not data — the only way to add a codec is a new release of
 //! Djogi with that codec wired into the static registry below. The
 //! macro (`#[field(protected(codec = "<id>"))]`) calls
 //! [`is_registered`] during expansion; an unknown identifier is a
@@ -22,16 +22,16 @@
 //! particular value. Returning [`OnlineSafetyClassification::OnlineSafe`]
 //! for the identity transition (a codec to itself) is the conventional
 //! no-op signal; returning [`OnlineSafetyClassification::OfflineOnly`]
-//! refuses the change; returning
+//! says there is no online route; returning
 //! [`OnlineSafetyClassification::ExpandContract`] hands the migration
-//! over to 's live-plan layer per the boundary contract
+//! over to the live-plan layer per the boundary contract
 //! frozen in [`crate::migrate::OnlineSafetyClassification`].
 //! # AES-256-GCM codec (feature `aes-codec`)
 //! When the `aes-codec` feature is enabled, the [`aes`] submodule provides
 //! [`aes::Aes256GcmV1`], an AEAD codec that encrypts `String` fields into
 //! `Vec<u8>` ciphertext using AES-256-GCM. The codec ID
 //! `"aes256_gcm_v1"` is registered in the runtime [`REGISTRY`] and the
-//! macro-side [`crate::__private::protected::KNOWN_CODEC_IDS`] slice.
+//! macro crate keeps a matching list of identifiers.
 
 use crate::migrate::OnlineSafetyClassification;
 
@@ -278,12 +278,13 @@ pub trait FieldCodec: Send + Sync + 'static {
     /// - [`OnlineSafetyClassification::OnlineSafe`] is the convention
     ///   for the identity transition (`Self == Other`).
     /// - [`OnlineSafetyClassification::ExpandContract`] hands the
-    ///   migration over to 's live-plan layer.
-    /// - [`OnlineSafetyClassification::OfflineOnly`] refuses the
-    ///   migration outright; the operator must acknowledge downtime
-    ///   or rewrite the change by hand.
-    /// - [`OnlineSafetyClassification::FastLockDestructiveGuarded`] is
-    ///   gated by `--allow-destructive` in the runner.
+    ///   migration over to the live-plan layer.
+    /// - [`OnlineSafetyClassification::OfflineOnly`] means there is no
+    ///   online route; the operator must plan the downtime or rewrite
+    ///   the change by hand.
+    /// - [`OnlineSafetyClassification::FastLockDestructiveGuarded`]
+    ///   marks a short-lock change that destroys data or invalidates
+    ///   dependents.
     ///   Reads as an associated function because the answer is a
     ///   property of the two codec types, not of any value.
     fn classify_transition<Other: FieldCodec>() -> OnlineSafetyClassification;
@@ -399,7 +400,7 @@ pub(crate) static REGISTRY: phf::Set<&'static str> = phf::phf_set! {
 pub(crate) static REGISTRY: phf::Set<&'static str> = phf::phf_set! {};
 
 /// Returns `true` iff `id` is the compile-time identifier of a codec
-/// shipped with this build of Djogi.
+/// included in this build of Djogi.
 /// The macro consumes this during expansion of
 /// `#[field(protected(codec = "<id>"))]` — an unknown identifier is a
 /// compile error, never a runtime failure. Adopter code rarely needs

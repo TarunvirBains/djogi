@@ -2,7 +2,7 @@
 
 # Djogi Guides
 
-Documents describing the shipped framework surface (Phases 1 through 8.5).
+Documents describing the current framework surface (Phases 1 through 8.5).
 For design history and items still on the horizon, see
 [the roadmap](../roadmap/index.md).
 
@@ -11,7 +11,7 @@ For design history and items still on the horizon, see
 | [Getting Started](./getting-started.md) | Installation, first model, first CRUD, first test |
 | [Connection Pool](./pool.md) | `DjogiPool` builder, `post_connect` hook, `raw_with_client` raw-driver bypass (via `RawPoolAccessExt`), env > TOML > default sizing |
 | [Models](./models.md) | `#[model(...)]` attributes, `#[field(...)]` attributes, Phase 1 field types |
-| [Queries](./queries.md) | `QuerySet<T>`, filter closures, programmatic filters, bulk update/delete, set operations (`union`/`intersect`/`except`), INSERT SELECT bulk copy, recursive/tree queries, pair-tuple closure self-joins, `.cache(&pool)?` |
+| [Queries](./queries.md) | `QuerySet<T>`, filter closures, programmatic filters, bulk update/delete, set operations (`union`/`intersect`/`except`), INSERT SELECT bulk copy, recursive/tree queries, pair-tuple closure self-joins, `.cache(&pool)` |
 | [Cross-Model Set Operations](./cross-model-set-ops.md) | `union_as`/`intersect_as`/`except_as` across different Model types, decode target `R`, visage arms, arm restrictions, outer modifiers, tenant reconciliation |
 | [Bulk Upsert: INSERT...SELECT ON CONFLICT](./insert-select-on-conflict.md) | `insert_into(...).on_conflict_do_nothing(...)`, `on_conflict_do_update(...)`, conflict targets, `EXCLUDED`, conditional upserts |
 | [Query Aggregation](./query-aggregation.md) | `group_by` / `rollup` / `cube` / `group_by_sets`, `annotate`, `having`, window frames, DISTINCT aggregates, spatial grouping |
@@ -26,10 +26,10 @@ For design history and items still on the horizon, see
 | [Enums](./enums.md) | `#[derive(DjogiEnum)]`, Postgres codec, `rename_all`, per-variant overrides |
 | [JSONB Fields](./jsonb.md) | `Jsonb<T>`, unknown-field preservation, flat path querying, `#[derive(JsonbSchema)]` typed paths |
 | [Array Fields](./arrays.md) | `Vec<V>` columns, `contains` / `contained_by` / `overlap` / `len`, GIN index intent |
-| [Full-Text Search](./fts.md) | `#[model(fts = "...")]`, generated `tsvector`, `QuerySet::search` terminals |
+| [Full-Text Search](./fts.md) | `#[model(fts(source = "...", dictionary = "..."))]`, generated `tsvector`, `QuerySet::search` terminals |
 | [Trigram Similarity](./trgm.md) | `trgm_similar_to`, `trgm_similarity`, GIN/GiST index setup (requires `trgm` feature + `pg_trgm` extension) |
 | [Spatial](./spatial.md) | `GeoPoint`, `within_km`, `order_by_distance`, PostGIS integration (requires `spatial` feature) |
-| [Tenancy](./tenancy.md) | `#[model(tenant_key)]`, RLS policy emission, `set_tenant`, `_insecurely()` bypass |
+| [Tenancy](./tenancy.md) | `#[model(tenant_key)]`, `set_tenant`, `_insecurely()` methods (you apply the RLS policy yourself) |
 | [Protected Fields](./protected-fields.md) | `#[field(protected(...))]`, Data governance, PII labeling, redaction policies, retention levels |
 | [Apps](./apps.md) | `djogi::apps!` subsystem, `#[model(app = ...)]`, retirement flow with tombstones, migration grouping |
 | [Migrations](./migrations.md) | Compose / apply / status / attune / verify / repair / baseline / rollback / db reset / db seed / docs commands; ledger; library APIs; classifications; out-of-order policy; PK-type flips |

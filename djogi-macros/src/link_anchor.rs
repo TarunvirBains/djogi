@@ -7,7 +7,7 @@
 //! `lib.rs`; the adopter glue references `<crate>::__djogi_link_anchor()`
 //! once per crate. Referencing that one symbol pulls the crate's rlib
 //! member into the binary, and `inventory`'s registration statics (already
-//! emitted by `#[derive(Model)]`) are collected for the whole linked crate.
+//! emitted by `#[model]`) are collected for the whole linked crate.
 //! Takes NO arguments — it is a per-crate marker, not per-model. A non-empty
 //! invocation is a compile error.
 //! The expansion contains zero `unsafe` tokens — compatible with

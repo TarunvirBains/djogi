@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 description = "Interactive Rhai shell for the Djogi framework — model bindings, transaction control, REPL"
@@ -13,7 +12,7 @@ readme = "../README.md"
 keywords = ["djogi", "rhai", "shell", "repl", "orm"]
 categories = ["command-line-utilities", "database"]
 # The Rhai shell is deferred in v0.1.0-alpha.0; not part of the alpha
-# shipped surface. Remove this once the shell ships.
+# published surface. Remove this once the shell is available.
 publish = false
 
 [dependencies]

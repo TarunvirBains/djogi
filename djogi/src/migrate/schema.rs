@@ -132,7 +132,7 @@ pub struct TableSchema {
     pub exclusion_constraints: Vec<ExclusionConstraintSchema>,
 
     /// Full-text search configuration when the model carries
-    /// `#[model(fts = { source = "...", dictionary = "..." })]`.
+    /// `#[model(fts(source = "...", dictionary = "..."))]`.
     /// Snapshot is the single place the differ reads to detect
     /// dictionary changes (which require a generated-column rebuild
     /// see [`crate::fts::FtsDescriptor`] notes).
@@ -1053,15 +1053,11 @@ pub struct EnumSchema {
 /// # Consumption boundary
 /// The `live_migrate` module consumes **only**
 /// `OnlineSafetyClassification::ExpandContract` — the variant whose
-/// handoff marker is the spec term `RequiresLivePlan`. The other
-/// three variants stay with the ordinary migration runner:
-/// - `OnlineSafe` is applied directly by the runner.
-/// - `FastLockDestructiveGuarded` is gated on `--allow-destructive`
-///   and applied directly; no live plan is generated.
-/// - `OfflineOnly` is refused outright; the operator must
-///   acknowledge downtime or perform manual handling.
-///   `OfflineOnly` and `FastLockDestructiveGuarded` are
-///   operator-acknowledgement branches, **not** live-plan branches.
+/// handoff marker is the spec term `RequiresLivePlan`. No live plan is
+/// generated for the other three variants (`OnlineSafe`,
+/// `FastLockDestructiveGuarded` and `OfflineOnly`). The migration
+/// runner does not read this verdict: it does not refuse an
+/// `OfflineOnly` operation, so the operator has to plan the downtime.
 /// # Naming
 /// This enum answers a different question than
 /// [`crate::migrate::diff::Classification`]:

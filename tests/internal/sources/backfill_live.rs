@@ -29,7 +29,7 @@
 //
 // v3 § lists four separate buckets — interrupted-backfill resume,
 // cutover/finalize gating, chunk-boundary tests, resume idempotency.
-// In the public API today (ships only `execute_backfill`
+// In the public API today (only `execute_backfill`
 // and `resume_backfill`; full-pipeline orchestration is CLI-internal),
 // the testable surface for live integration tests is the chunk loop
 // itself. Splitting that one surface across multiple files would

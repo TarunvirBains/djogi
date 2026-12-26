@@ -26,25 +26,25 @@ If you came here from the README's design-north-star section, the short version 
 | Pool | `deadpool-postgres`; typed `DjogiPool::builder()` | sqlx::Pool | sqlx::Pool | r2d2 (sync) |
 | Macro style | `#[model(...)]` + `#[field(...)]` attributes | `#[model]` + `#[migration_op]` attributes | `#[derive(DeriveEntityModel)]` derives | `table!` declarative |
 | Query type-safety | Typed `QuerySet<T>` + public `Q<T>` algebra + `FieldRef<M, V>` | Builder API; const struct migrations | SeaQuery builder | `table!`-driven `QueryDsl` |
-| Migration generation | Descriptor-driven differ; `build.rs` drift warning; CLI `djogi migrations compose` | CLI `cot migration make` (AST diff) | `sea-orm-cli generate entity`; migrations hand-written | Manual SQL; `diesel print-schema` |
+| Migration generation | Descriptor-driven differ; CLI `djogi migrations compose` | CLI `cot migration make` (AST diff) | `sea-orm-cli generate entity`; migrations hand-written | Manual SQL; `diesel print-schema` |
 | Migration file format | SQL up/down (descriptor-generated); author-edited `.sql` for data-only / out-of-band ops (re-compose preserves edits by default — refuses to overwrite hand-edited files; `--force-overwrite` discards edits and restores canonical SQL) | Rust code (generated) | Rust trait impl OR raw SQL | Paired SQL files |
 | Online-safety classification | 4-tier: OnlineSafe / FastLockDestructiveGuarded / ExpandContract / OfflineOnly | Not surfaced | Not surfaced | Not surfaced |
-| Live/staged migration | Phase 7.5 library substrate: expand-contract, protected-field metadata + codec-transition classification (codec registry empty in v0.1.0; built-in codecs land in a later phase), and low-level chunked backfill pieces. Adopter-facing CLI executor wiring for `live run` / `live resume` / `live finalize` / `live daemon` is documented/stubbed in v0.1.0-alpha; no adopter-facing live executor or daemon runner ships until a follow-up task lands the compose/chunk-loop/cleanup execution path | Not surfaced | Not surfaced | Not surfaced |
+| Live/staged migration | Not available: `djogi live` cannot produce a plan and no live migration can run. Library building blocks only (classification, plan file and state types, chunked backfill); apply changes with `djogi migrations compose` and `apply` | Not surfaced | Not surfaced | Not surfaced |
 | Multi-DB | Postgres-only (permanent design choice) | PG / MySQL / SQLite | PG / MySQL / SQLite | PG / MySQL / SQLite |
-| Multi-tenancy / RLS | First-class via `#[model(tenant_key = "<col>")]` + auto `set_config()` | Not surfaced | Not surfaced | Not surfaced |
+| Multi-tenancy / RLS | `#[model(tenant_key = "<col>")]` + auto `set_config()`; the RLS policy is not applied by migrations (djogi#610) | Not surfaced | Not surfaced | Not surfaced |
 | JSONB typed schemas | `Jsonb<T>` + `#[derive(JsonbSchema)]` deep-path accessors | Untyped | `serde_json::Value` only | Untyped |
 | Spatial | PostGIS behind `spatial` feature; `GeoPoint` / `LineString` / `Polygon` / `MultiPoint` / `MultiPolygon` field lowering with EWKB codecs (`MultiLineString` codec exists but field lowering is not yet wired); `convex_hull` aggregate plus `area_of` / `area_of_intersection` scalar expressions | Not surfaced | sqlx types only | Not surfaced |
 | Full-text search | `#[model(fts(source = "<cols>", dictionary = "<config>"))]` → `TsVector`/`TsQuery` + GIN index | Not surfaced | Not surfaced | Not surfaced |
 | Audit / outbox | `#[model(events)]` transactional outbox + Publisher trait + pg_notify listener | Not surfaced | Not surfaced | Not surfaced |
-| Field-level protection | `#[field(protected(sensitivity = "...", rationale = "...", redaction = "...", retention = "..."))]` metadata substrate with span-precise validation (sensitivity vocabulary, rationale-when-above-`none`, retention vocabulary, etc.). The `codec = "<id>"` key is recognised in the grammar but the codec registry is empty in v0.1.0 — built-in codecs ship with the framework in a later phase, not as adopter code | Not surfaced | Not surfaced | Not surfaced |
+| Field-level protection | `#[field(protected(sensitivity = "...", rationale = "...", redaction = "...", retention = "..."))]` metadata substrate with span-precise validation (sensitivity vocabulary, rationale-when-above-`none`, retention vocabulary, etc.). `codec = "aes256_gcm_v1"` (feature `aes-codec`) encrypts a column at rest; the codec registry is closed to adopter code | Not surfaced | Not surfaced | Not surfaced |
 | Aggregates | count / sum / avg / min / max + array_agg / json_agg / string_agg / bool_and / bool_or with `FILTER (WHERE)` | SeaQuery-mediated | SeaQuery-mediated | Typed DSL (`sum`/`avg`/`min`/`max`); no `FILTER (WHERE)` |
 | Window functions | `Expr<T>::over(Window)`, RowNumber / Rank / DenseRank + `.qualify()` | Limited via SeaQuery | Limited via SeaQuery | Typed DSL (`rank`/`row_number`); no `.qualify()` |
 | Recursive CTEs / tree queries | `RecursiveQuerySet<T>::tree_descendants` / `tree_ancestors` with cycle detection, BREADTH / DEPTH FIRST, path output | Hand-written SQL | Hand-written SQL | Hand-written SQL |
-| GROUPING SETS / ROLLUP / CUBE | First-class via three-stage grouped state; `GROUPING SETS` typed fetch fully shipped, `ROLLUP` / `CUBE` SQL emission shipped with typed subtotal/grand-total NULL-key decoding deferred (pinned by `tests/integration/phase6_5_aggregates.rs`) | Not surfaced | Not surfaced | Not surfaced |
+| GROUPING SETS / ROLLUP / CUBE | First-class via three-stage grouped state; `GROUPING SETS` typed fetch fully implemented, `ROLLUP` / `CUBE` SQL emission implemented with typed subtotal/grand-total NULL-key decoding deferred (pinned by `tests/integration/phase6_5_aggregates.rs`) | Not surfaced | Not surfaced | Not surfaced |
 | Relations | `ForeignKey<T>` / `OneToOneField<T>` / `ManyToMany<Target>` with cascade policies; reverse-accessor macros; `select_related` / `prefetch` | FK only; limited reverse | FK only; limited reverse | FK only; no reverse macros |
 | ENUM | `#[derive(DjogiEnum)]` Postgres-native codec | SeaQuery builder | SeaORM derive | Hand-mapped |
 | Raw SQL escape hatches | `raw_query` / `raw_fetch_one` / `raw_scalar` / `raw_execute` / `raw_stream` on `DjogiContext`, gated by an explicit bypass attribute | Not typed | Standard practice | Standard practice |
-| Admin / shell / CLI | `djogi docs`, `djogi db seed` (shipped CLI binary); Rhai shell deferred Phase 9 | Built-in `cot::admin` module + `cot-cli` | SeaORM Pro (official add-on) | Not surfaced |
+| Admin / shell / CLI | `djogi docs`, `djogi db seed` (current CLI binary); Rhai shell deferred Phase 9 | Built-in `cot::admin` module + `cot-cli` | SeaORM Pro (official add-on) | Not surfaced |
 | Model hooks | `#[model(..., hooks)]` opt-in flag + adopter-written `impl djogi::hooks::ModelHooks for T`; zero-overhead via marker trait | Not surfaced | Event listeners | Not surfaced |
 | Computed fields | `#[computed(sql = "...")]` + `#[djogi::trait_impl]` cross-type registry | Not surfaced | Not surfaced | Not surfaced |
 | Proxy models | `#[model(proxy_for = Parent)]` (bare-ident parent) w/ optional `default_filter = \|f\| ...` | Not surfaced | Not surfaced | Not surfaced |
@@ -53,7 +53,7 @@ If you came here from the README's design-north-star section, the short version 
 | Typed projections / partial-model views | Full: per-projection `{Proj}::filter()` + Fields/Filter accessors, SELECT narrowing, FK/M2M traversal via `expose(...)`, sealed `DjogiVisageOf<M>` boundary (Djogi calls these *visages*) | Minimal — no typed projection surface | Partial: `#[derive(FromQueryResult)]` + custom select gives a typed result shape; no per-projection filter API or relation traversal | Partial: tuple select (`select((id, name))`) is typed but unnamed — no field methods on the projection, no relation surface |
 | PK extensibility | `PrimaryKey` / `PrimaryKeyDbGen` / `PrimaryKeyClientGen` traits + `djogi::primary_key!` macro | Macro-based | Hand-written | Hand-written |
 | Apps subsystem (schema-domain partitioning) | `djogi::apps!` + `AppRegistry` with `renamed_from` / `tombstone` lifecycle | Apps concept supported | Not surfaced | Not surfaced |
-| Bulk ops | `bulk_create` (pre-allocated PKs), `bulk_update`, `bulk_upsert` with dirty-tracking | Limited | Limited | Hand-written multi-row INSERT |
+| Bulk ops | `bulk_create`, `bulk_update`, `bulk_upsert` with dirty-tracking | Limited | Limited | Hand-written multi-row INSERT |
 | Transactions | `atomic()` w/ savepoints + FIFO `on_commit` callbacks + RLS / tenant scope snapshot/restore | Explicit txn API | Explicit txn API | Explicit txn API |
 | MSRV | 1.95+ (2024 edition) | Pre-publish | Pre-publish re-verify | Pre-publish re-verify |
 
@@ -75,15 +75,15 @@ This section reads each project on its own design intent first, then names the a
 
 **Cot's design intent:** Cot positions itself as a full Rust web stack — model, migrations, admin, and view layer in one. Its app concept maps domain partitions across the whole framework.
 
-**Where Djogi extends the surface:** staged-rollout machinery (Phase 7.5 live-migration substrate); tenancy / RLS first-class; JSONB typed schemas; spatial; FTS; advisory locking with checksums and replica-safety; typed projection surface with compile-time boundary; recursive CTEs with path output; public `Q<T>` algebra with XOR; Punnu cache integration; protected-field metadata substrate (v0.1.0 codec registry empty; built-in codecs land in a later phase); computed fields plus a cross-type trait registry; proxy models.
+**Where Djogi extends the surface:** online-safety classification (live migration itself is not available); tenant keys and `set_tenant` (the adopter applies the RLS policy); JSONB typed schemas; spatial; FTS; advisory locking with checksums and replica-safety; typed projection surface with compile-time boundary; recursive CTEs with path output; public `Q<T>` algebra with XOR; Punnu cache integration; protected fields with AES-256-GCM encryption at rest; computed fields plus a cross-type trait registry; proxy models.
 
-**Where Cot extends the surface:** AST-driven autogeneration handles more heuristic edge cases at the migration boundary; an admin pattern ships with the framework (Djogi's admin is the planned [Maahi console](./maahi/index.md), sequenced for Phase 10 — the `admin` feature flag and `djogi-maahi` crate ship with that phase).
+**Where Cot extends the surface:** AST-driven autogeneration handles more heuristic edge cases at the migration boundary; an admin pattern comes with the framework (Djogi's admin is the planned [Maahi console](./maahi/index.md), sequenced for Phase 10 — the `admin` feature flag and `djogi-maahi` crate arrive with that phase).
 
 ### Relative to SeaORM
 
 **SeaORM's design intent:** SeaORM optimises for multi-database portability and an ergonomic builder API on top of SeaQuery, with the official SeaORM Pro add-on providing an admin-style surface.
 
-**Where Djogi extends the surface:** CTEs / recursive / window first-class; `GROUPING SETS` first-class with `ROLLUP` / `CUBE` SQL emission shipped (typed subtotal/grand-total NULL-key decoding deferred); online-safety classification; live-migration library substrate (CLI executor wiring still partial — see §1 row); spatial / FTS; protected-field metadata substrate; tenancy / RLS; model hooks; computed fields; proxy models; named typed projection surface (Djogi's *visages* go beyond a result-only `FromQueryResult` derive); apps subsystem.
+**Where Djogi extends the surface:** CTEs / recursive / window first-class; `GROUPING SETS` first-class with `ROLLUP` / `CUBE` SQL emission implemented (typed subtotal/grand-total NULL-key decoding deferred); online-safety classification; live-migration library substrate (CLI executor wiring still partial — see §1 row); spatial / FTS; protected-field metadata substrate; tenancy / RLS; model hooks; computed fields; proxy models; named typed projection surface (Djogi's *visages* go beyond a result-only `FromQueryResult` derive); apps subsystem.
 
 **Where SeaORM extends the surface:** multi-DB at runtime (PG / MySQL / SQLite); larger community and more third-party integrations; the `FromQueryResult` partial-model derive is simpler to reach for than Djogi's full visage system when an adopter only needs a one-off result shape.
 
@@ -91,7 +91,7 @@ This section reads each project on its own design intent first, then names the a
 
 **Diesel's design intent:** Diesel is the longest-standing Rust ORM, prioritising minimal abstraction overhead and a strongly-typed `schema.rs` codegen path that gives compile-time guarantees down to the column.
 
-**Where Djogi extends the surface:** async-first; descriptor-driven migrations with classification plus live-migration staging; every advanced query (CTEs / tree / window / aggregate / FTS / spatial); tenancy / RLS; typed `Q<T>`; JSONB and arrays first-class with native operators; named typed projections (Djogi's *visages* go beyond Diesel's tuple select); model hooks; typed `DjogiPool` builder; protected-field metadata substrate (v0.1.0 codec registry empty; built-in codecs land in a later phase); bulk ops with pre-allocation and dirty-tracking.
+**Where Djogi extends the surface:** async-first; descriptor-driven migrations with online-safety classification; every advanced query (CTEs / tree / window / aggregate / FTS / spatial); tenancy / RLS; typed `Q<T>`; JSONB and arrays first-class with native operators; named typed projections (Djogi's *visages* go beyond Diesel's tuple select); model hooks; typed `DjogiPool` builder; protected fields with AES-256-GCM encryption at rest; bulk ops with pre-allocation and dirty-tracking.
 
 **Where Diesel extends the surface:** longest-standing Rust ORM with a long battle-test record at scale; the `schema.rs` codegen offers a different and arguably crisper compile-time guarantee than descriptor JSON; minimal abstraction overhead with direct SQL emission.
 
@@ -121,7 +121,7 @@ Djogi's design intent is explicit: **Rust-first** (idiomatic Rust where user cod
 | Source of truth is a Rust struct | Yes — `#[model]` attribute injects fields into the struct | Yes — `#[model]` attribute | Mixed — `entity` crate codegen-from-SQL, schema-first rather than model-first | Yes — `table!` declarative macro |
 | Type-state in query layer | Strong — `QuerySet<T>` → `GroupedQuerySet<T,K>` → `GroupedAnnotatedQuerySet<T,K,A>`; sealed `DjogiVisageOf<M>`; `HasHooks` marker; `Tracked<T>` | Less type-state-driven | SeaQuery is SQL-shaped, less Rust-shaped | Strongest compile-time guarantees in the ecosystem |
 | Zero-overhead abstractions | Yes — marker-trait monomorphisation; `#[derive]`-driven codegen; no runtime reflection | Comparable | Mixed — async-trait and dyn dispatch in places | Yes — no runtime cost |
-| Async-Rust idiom alignment | Yes — Tokio-native | Yes — Tokio-native | Mixed — Tokio is the active runtime path; the async-std runtime flag persists but is deprecated upstream | Sync-only core; an async addon ships separately |
+| Async-Rust idiom alignment | Yes — Tokio-native | Yes — Tokio-native | Mixed — Tokio is the active runtime path; the async-std runtime flag persists but is deprecated upstream | Sync-only core; an async addon is published separately |
 | Public algebra in Rust types (not strings) | Yes — `Q<T>` enum w/ `&` `\|` `^` `!` overloads; bare-ident PK syntax (no string PK names) | Internal condition tree | Builder-style API | No public algebra |
 | Typed JSONB / arrays / spatial | Yes — `Jsonb<T>` + `#[derive(JsonbSchema)]`; `Vec<V>` w/ native operators; EWKB-typed | Untyped | `serde_json::Value` only | Untyped |
 | Cross-type trait registry | Yes — `#[djogi::trait_impl]` + `djogi::trait_registry::iter_for_trait::<dyn T>()` (Punnu-integrated siblings: `#[sassi::trait_impl]` + `Sassi::all_impl::<dyn T>()` for cross-type, `Punnu::scope().filter_impl::<dyn T>()` for single-type) | Not surfaced | Not surfaced | Not surfaced |
@@ -141,12 +141,12 @@ Djogi's design intent is explicit: **Rust-first** (idiomatic Rust where user cod
 | Single-DB target | Yes — Postgres-only, permanent | Multi-DB | Multi-DB | Multi-DB |
 | Postgres-native recursive (`CYCLE … USING path`, `SEARCH BREADTH/DEPTH FIRST BY`) | Yes | LCD-bound | LCD-bound | LCD-bound |
 | Advisory locks | Yes — per-`(database, app)` SHA-256 lock keys (independent buckets in one target do not contend) | Not surfaced | Not surfaced | Not surfaced |
-| RLS / `set_config()` / tenant_key | Yes — first-class | Not surfaced | Not surfaced | Not surfaced |
+| RLS / `set_config()` / tenant_key | `tenant_key` + `set_config()`; policy applied by the adopter | Not surfaced | Not surfaced | Not surfaced |
 | JSONB native operators | Yes — deep-path | Not surfaced | Via `serde_json::Value` | Not surfaced |
 | FTS (`tsvector` + GIN) | Yes — `#[model(fts(source = "<cols>", dictionary = "<config>"))]` | Not surfaced | Not surfaced | Not surfaced |
 | PostGIS / EWKB | Yes — `spatial` feature plus `convex_hull` aggregate and `area_of` / `area_of_intersection` scalar expressions | Not surfaced | sqlx types | Not surfaced |
 | `NULLS NOT DISTINCT`, partial / covering / functional indexes, `CREATE INDEX CONCURRENTLY` | Yes — all first-class | Not surfaced | Not surfaced | Not surfaced |
-| `GROUPING SETS` / `ROLLUP` / `CUBE` | `GROUPING SETS` first-class; `ROLLUP` / `CUBE` SQL emission shipped, with typed subtotal/grand-total NULL-key decoding deferred | Not surfaced | Not surfaced | Not surfaced |
+| `GROUPING SETS` / `ROLLUP` / `CUBE` | `GROUPING SETS` first-class; `ROLLUP` / `CUBE` SQL emission implemented, with typed subtotal/grand-total NULL-key decoding deferred | Not surfaced | Not surfaced | Not surfaced |
 | Transactional outbox + `pg_notify` | Yes — `#[model(events)]` + Publisher trait | Not surfaced | Not surfaced | Not surfaced |
 | Window fns + `.qualify()` | Yes — typed surface | Via SeaQuery | Via SeaQuery | Typed window helpers; no `.qualify()` |
 
@@ -174,7 +174,7 @@ Routed to post-v0.1.0 with issue numbers where available:
 
 - **#138** — field accessor property-style API (`.field_name` syntax deferred).
 - Stored computed columns — `#[computed(sql = "...", stored)]` deferred (Postgres irreversibility).
-- Adopter-defined field-group composition — built-in `#[model(auditable)]` / `#[model(soft_deletable)]` ship today (Phase 8 §T2.4 / §T2.6 attribute surface; the prior `#[derive(Auditable)]` / `#[derive(SoftDeletable)]` derives were retired in the same task). A public extension trait letting adopters compose new field-groups (e.g., `Versioned`, `Approved`) is deferred 8.5+.
+- Adopter-defined field-group composition — built-in `#[model(auditable)]` / `#[model(soft_deletable)]` are available today (Phase 8 §T2.4 / §T2.6 attribute surface; the prior `#[derive(Auditable)]` / `#[derive(SoftDeletable)]` derives were retired in the same task). A public extension trait letting adopters compose new field-groups (e.g., `Versioned`, `Approved`) is deferred 8.5+.
 - Constraint / index name interpolation — pattern-substitution ownership ambiguous; deferred 8.5.
 - Distributed placement / residency — no node affinity, shard routing, or topology semantics in v0.1.0 (Phase 11+).
 - Cross-target FK moves — no first-class pattern; classified `OfflineOnly`.
@@ -184,10 +184,10 @@ Routed to post-v0.1.0 with issue numbers where available:
 
 **Performance smoke-benchmarked, not yet perf-guaranteed (publish-gate analysis pending in Phase 8.5 pre-publish housekeeping):**
 
-- materialized-closure scalability at 5000+ nodes (smoke bench: `tests/integration/phase8_zero_tree_query_bench.rs`);
-- `array_append` cost for path accumulation (smoke bench: `tests/integration/phase8_zero_tree_query_bench.rs`);
-- window-function performance with 1000+ rows (smoke bench: `tests/internal/sources/phase8_zero_cluster_c_bench.rs`);
-- pool builder overhead at 64+ concurrent acquirers (smoke bench: `tests/internal/sources/phase8_zero_pool_bench.rs`).
+- materialized-closure scalability at 5000+ nodes (smoke bench: `tests/integration/tree_query_bench.rs`);
+- `array_append` cost for path accumulation (smoke bench: `tests/integration/tree_query_bench.rs`);
+- window-function performance with 1000+ rows (smoke bench: `tests/internal/sources/bench.rs`);
+- pool builder overhead at 64+ concurrent acquirers (smoke bench: `tests/internal/sources/pool_bench.rs`).
 
 ---
 
@@ -195,7 +195,7 @@ Routed to post-v0.1.0 with issue numbers where available:
 
 This section exists so any reviewer can re-run the verification before publish.
 
-**What was verified directly (very high confidence):** all Phase 7–8 shipped features, against the in-repo CHANGELOG, plan files, and source. Migration system architecture, online-safety classification, live-migration machinery, tree queries, spatial, window functions, hooks, composition, `Q`-algebra.
+**What was verified directly (very high confidence):** all Phase 7–8 implemented features, against the in-repo CHANGELOG, plan files, and source. Migration system architecture, online-safety classification, live-migration machinery, tree queries, spatial, window functions, hooks, composition, `Q`-algebra.
 
 **What was synthesised (high confidence):** feature deltas across phases, phase sequencing, phase plan synthesis. Sources: `docs/spec/implementation-plan.md` and `docs/spec/decisions.md`.
 
@@ -204,7 +204,7 @@ This section exists so any reviewer can re-run the verification before publish.
 - Punnu integration exact API surface — sassi v0.1.0-alpha.2 is published; final v0.1.0 pending.
 - Zero-quarantine guard implementation — spec is locked, the guard has not yet run end-to-end.
 - Cot's exact projection-surface state — verified absent in inspection but Cot is pre-1.0 and moves; spot-check upstream main before publish.
-- SeaORM and Diesel feature matrices — each cell that claims uniqueness (RLS, FTS, spatial, tree queries, window + qualify, computed fields, proxy models, typed projections) should be spot-checked against current upstream main of each project before publish. A row that flips from "not surfaced" to "shipped" between this date stamp and the publish gate should be reflected in this doc, not silently left stale.
+- SeaORM and Diesel feature matrices — each cell that claims uniqueness (RLS, FTS, spatial, tree queries, window + qualify, computed fields, proxy models, typed projections) should be spot-checked against current upstream main of each project before publish. A row that flips from "not surfaced" to "available" between this date stamp and the publish gate should be reflected in this doc, not silently left stale.
 
 **What is not verified (low confidence — flagged):**
 
@@ -215,7 +215,7 @@ This section exists so any reviewer can re-run the verification before publish.
 **Re-verification protocol near publish:**
 
 1. Re-read each project's most recent CHANGELOG / release notes.
-2. For each "not surfaced" cell where Djogi claims uniqueness, search the project's repository for the relevant feature surface and confirm absence; if a feature shipped, update the cell.
+2. For each "not surfaced" cell where Djogi claims uniqueness, search the project's repository for the relevant feature surface and confirm absence; if a feature was added, update the cell.
 3. Bump the **Last verified** date stamp at the top.
 4. Spot-check Djogi's own claims by name (`#[model(fts(...))]`, `#[model(..., hooks)]` + `ModelHooks`, `tree_descendants`, etc.) against the in-repo source — claims that no longer compile against current `main` get updated, not retained.
 

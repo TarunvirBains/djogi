@@ -179,7 +179,7 @@ impl From<MirJzSON> for serde_json::Value {
     /// a `serde_json::Value` (numeric carriers all round-trip into
     /// `serde_json::Number`; the finite-`f64` invariant guarantees
     /// `Number::from_f64` returns `Some` for the `F64` arm).
-    /// Useful for adopter code that needs to ship `MirJzSON` through a
+    /// Useful for adopter code that needs to send `MirJzSON` through a
     /// `serde_json`-native serialization path (HTTP responses, log
     /// payloads, etc.) without round-tripping through the Postgres codec.
     fn from(value: MirJzSON) -> Self {
@@ -189,7 +189,7 @@ impl From<MirJzSON> for serde_json::Value {
 
 // ── Postgres JSONB codec ───────────────────────────────────────────────────
 // `ToSql` / `FromSql` route through `serde_json::Value` because:
-// 1. `tokio-postgres` already ships a vetted `serde_json::Value` codec
+// 1. `tokio-postgres` already has a vetted `serde_json::Value` codec
 // behind its `with-serde_json-1` feature (already enabled in djogi's
 // workspace `Cargo.toml`). Wiring `MirJzSON` through that codec
 // inherits its battle-tested binary-JSONB framing (the leading

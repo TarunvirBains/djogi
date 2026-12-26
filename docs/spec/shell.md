@@ -4,15 +4,15 @@
 
 ### 13.0 Role of the Shell
 
-> **Current status:** Phase 9 target; `djogi shell` is deferred in v0.1.0 shipped CLI.
+> **Current status:** Phase 9 target; `djogi shell` is deferred in v0.1.0 current CLI.
 
 The Rhai shell is the **primary surface through which application developers iterate on queries**. It is not an admin REPL or an occasional inspection tool — it is the iteration loop where query patterns are discovered, refined, timed, and rewritten before they are committed back to `.rs` files as `QuerySet` chains. Adopters writing non-trivial query code will spend more time in the shell than in their editor for the duration of that work.
 
 This positioning has consequences:
 
 - **Startup latency is a product feature**, not just a developer convenience. A shell that takes seconds to launch fragments the iteration loop; a shell that launches in well under a second supports the rapid try-revise-retry rhythm queries require. Phase 9 treats startup speed as a hard constraint with measurable budgets, not a "nice to have."
-- **Shell ergonomics are first-class.** Persistent history, syntax highlighting, autocomplete on registered model methods, transparent SQL inspection (`EXPLAIN`, last-query echo), and per-call timing all belong in the shell target surface, and the current shipped surface is still closed to this capability.
-- **The shell is where other harnesses defer "workshop" affordances.** `lihaaf`'s v0.1 spec (see `lihaaf-v0.1.md`, TBD) explicitly defers interactive workshop mode to Phase 9 on the basis that the Rhai shell is already that workshop for query authors. Building a second interactive surface elsewhere would fragment the iteration story without serving a use case the shell does not already cover.
+- **Shell ergonomics are first-class.** Persistent history, syntax highlighting, autocomplete on registered model methods, transparent SQL inspection (`EXPLAIN`, last-query echo), and per-call timing all belong in the shell target surface, and the current current surface is still closed to this capability.
+- **The shell is where other harnesses defer "workshop" affordances.** `lihaaf`'s v0.1 spec (in the lihaaf repository) explicitly defers interactive workshop mode to Phase 9 on the basis that the Rhai shell is already that workshop for query authors. Building a second interactive surface elsewhere would fragment the iteration story without serving a use case the shell does not already cover.
 
 The closest external analog is Django's `manage.py shell`, but the comparison undersells what Phase 9 targets: Django's shell loads the ORM and stops. Djogi's shell additionally owns the `djqry` authoring loop (§13.9), splits parse from eval for instant syntax-error feedback (§13.10), and is the binary that the dynamic library architecture (§13.11) is sized for.
 
@@ -267,13 +267,13 @@ The split is cheap to add (Rhai's `Engine::compile` is built for this use case) 
 
 Phase 9 requires `djogi` to be buildable as a Rust dynamic library. The shell binary dynamically loads `libdjogi.so` at startup and dispatches all model, query, descriptor, and runtime calls through the loaded library; queries call into the dylib via Rhai's function-binding layer.
 
-This is a load-bearing architectural choice for Phase 9, and it is shared with `lihaaf` (a separate test harness with its own spec — see `lihaaf-v0.1.md`, TBD). Both surfaces depend on the same property: when djogi is built as a dynamic library, runtime registrations made via `inventory::submit!` inside djogi must be visible to consumers (the shell binary, fixture binaries) that link the dylib. The inventory-on-dylib spike (see [`docs/research/2026-05-10-inventory-on-dylib-spike.md`](../research/2026-05-10-inventory-on-dylib-spike.md), TBD) is currently validating this property; §13.13 describes the contingencies for each spike outcome.
+This is a load-bearing architectural choice for Phase 9, and it is shared with `lihaaf` (a separate test harness with its own spec — in the lihaaf repository). Both surfaces depend on the same property: when djogi is built as a dynamic library, runtime registrations made via `inventory::submit!` inside djogi must be visible to consumers (the shell binary, fixture binaries) that link the dylib. The inventory-on-dylib spike (see [`docs/research/2026-05-10-inventory-on-dylib-spike.md`](../research/2026-05-10-inventory-on-dylib-spike.md), verdict GO) validated this property; §13.13 describes the contingencies for each spike outcome.
 
 **What the dylib coupling buys.** Be precise about this — easy claims about "faster" do not survive scrutiny:
 
 - **Build iteration speed for shell-side code.** When iterating on shell-crate code (Rhai bindings, REPL UX, autocomplete data) the developer rebuilds the shell crate alone — the canonical `libdjogi.so` is reused. Without the dylib, every shell-crate touch re-links djogi statically into the shell binary and pays djogi's full link cost on every iteration.
-- **Plugin architecture via `rhai-dylib`.** Precompiled Rhai modules can ship as `.so` files and link against the canonical `libdjogi.so` rather than each statically baking djogi in (§13.12). As an ecosystem of helper modules grows, this is the difference between linear memory growth (each plugin carries its own copy of djogi) and constant memory growth (every plugin shares the loaded djogi).
-- **Smaller shell binary for distribution.** A statically-linked shell carrying the full djogi surface is in the ~100 MB range; a ~5 MB shell binary plus a separately-loaded ~30 MB `libdjogi.so` is materially friendlier to package, ship, and version.
+- **Plugin architecture via `rhai-dylib`.** Precompiled Rhai modules can be distributed as `.so` files and link against the canonical `libdjogi.so` rather than each statically baking djogi in (§13.12). As an ecosystem of helper modules grows, this is the difference between linear memory growth (each plugin carries its own copy of djogi) and constant memory growth (every plugin shares the loaded djogi).
+- **Smaller shell binary for distribution.** A statically-linked shell carrying the full djogi surface is in the ~100 MB range; a ~5 MB shell binary plus a separately-loaded ~30 MB `libdjogi.so` is materially friendlier to package, distribute, and version.
 - **Hot-reload potential.** Rebuilding the dylib and dlopen-ing the new version into a running shell session is technically possible. Speculative — not a v0 commitment, but the architecture leaves the door open if adopter pressure surfaces.
 
 **What the dylib coupling does NOT buy.** Critically:
@@ -282,14 +282,14 @@ This is a load-bearing architectural choice for Phase 9, and it is shared with `
 
 **Indirect system-level effects (acknowledge but do not credit as direct gains).** Sharing `libdjogi.so` across the shell binary, precompiled Rhai plugins, and any future co-resident processes can reduce process RSS and improve OS-level page-cache behavior in some topologies — multiple processes sharing one read-only mapped library page instead of each carrying its own statically-linked copy. This may translate to better tail latency under memory pressure, but it does NOT change the underlying query planner or execution path the way query-level optimization or DB-side tuning would. Frame any observed improvement as a system-level RSS/cache effect, never as "the dylib made the query faster."
 
-The honest framing: dylib serves the iteration loop (faster shell rebuilds, smaller binary), the plugin ecosystem (constant-memory module growth), and the distribution story (ship a small binary plus a swappable library). It may indirectly improve memory-pressure behavior at the process level. It does not serve the hot path of "query execution latency."
+The honest framing: dylib serves the iteration loop (faster shell rebuilds, smaller binary), the plugin ecosystem (constant-memory module growth), and the distribution story (distribute a small binary plus a swappable library). It may indirectly improve memory-pressure behavior at the process level. It does not serve the hot path of "query execution latency."
 
 ### 13.12 Plugin Loading via `rhai-dylib`
 
 Phase 9 evaluates `rhai-dylib` (https://crates.io/crates/rhai-dylib) as the plugin-loading mechanism. `rhai-dylib` lets Rhai scripts be precompiled to dynamic libraries and dlopen-ed at runtime — Phase 9 considers it for:
 
-- Shipping precompiled Rhai modules (helper libraries, common query patterns, user-defined macros) as `.so` files alongside the shell binary, avoiding per-startup parse costs for large Rhai script libraries
-- Letting the user's project ship "Rhai sidecar" modules that get loaded into the shell session — adopters package query helpers as compiled artifacts that other engineers on the team load with one command
+- Distributing precompiled Rhai modules (helper libraries, common query patterns, user-defined macros) as `.so` files alongside the shell binary, avoiding per-startup parse costs for large Rhai script libraries
+- Letting the user's project provide "Rhai sidecar" modules that get loaded into the shell session — adopters package query helpers as compiled artifacts that other engineers on the team load with one command
 
 **Audit gate.** Before locking djogi's `[lib]` configuration to satisfy `rhai-dylib`'s requirements, Phase 9 includes a 30-minute audit item with explicit pass/fail thresholds:
 
@@ -302,11 +302,11 @@ Phase 9 evaluates `rhai-dylib` (https://crates.io/crates/rhai-dylib) as the plug
 
 **Owner and revalidation cadence.** The audit owner is named in the spike artifact alongside contingency selection. Revalidation runs at every Phase-9-affecting Rhai version bump, every `rhai-dylib` release, and every 6 months absent other triggers. A `DEFER` outcome carries a date-bound revisit by the owner; a `FAIL` outcome closes the precompiled-`.so` plugin path until the failure dimension is resolved.
 
-`rhai-dylib` is the **planned** plugin mechanism, evaluation pending. It is not committed as a hard Phase 9 dependency until the audit passes (all dimensions PASS, or DEFER outcomes documented with explicit revisit dates). If the audit yields any FAIL, the fallback is to ship Phase 9 without precompiled-Rhai-module support and revisit when an alternative crate or upstream fix lands. Source-form Rhai modules loaded at startup time work without `rhai-dylib`; the audit only gates the precompiled-`.so` path.
+`rhai-dylib` is the **planned** plugin mechanism, evaluation pending. It is not committed as a hard Phase 9 dependency until the audit passes (all dimensions PASS, or DEFER outcomes documented with explicit revisit dates). If the audit yields any FAIL, the fallback is to release Phase 9 without precompiled-Rhai-module support and revisit when an alternative crate or upstream fix lands. Source-form Rhai modules loaded at startup time work without `rhai-dylib`; the audit only gates the precompiled-`.so` path.
 
 ### 13.13 Spike Contingency
 
-The inventory-on-dylib spike (see [`docs/research/2026-05-10-inventory-on-dylib-spike.md`](../research/2026-05-10-inventory-on-dylib-spike.md), TBD) is validating whether `cargo rustc --crate-type=dylib` works for djogi AND whether `inventory::submit!` registrations made inside djogi remain visible to consumers that link the resulting dylib. Phase 9 is specced assuming the spike's best outcome; this section names the contingencies for the other three.
+The inventory-on-dylib spike (see [`docs/research/2026-05-10-inventory-on-dylib-spike.md`](../research/2026-05-10-inventory-on-dylib-spike.md), verdict GO) validated whether `cargo rustc --crate-type=dylib` works for djogi AND whether `inventory::submit!` registrations made inside djogi remain visible to consumers that link the resulting dylib. Phase 9 is specced assuming the spike's best outcome; this section names the contingencies for the other three.
 
 **Best case — `GO_NATIVE`.** `cargo rustc --crate-type=dylib` produces a working `libdjogi.so` and inventory registrations propagate natively across the dylib boundary. Phase 9 targets the architecture above: shell binary dlopens the dylib, all model/descriptor/runtime calls dispatch through it, no special build configuration beyond a per-target `cargo rustc` invocation. **No changes to djogi's `Cargo.toml` required.**
 

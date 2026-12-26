@@ -1,7 +1,7 @@
 //! Migration snapshot integrity primitives.
 //! `migrations/schema_snapshot.json` records the schema-of-record after every
 //! successful `djogi migrations apply`. The runner persists it atomically
-//! the descriptor differ then reads it back on the next `cargo build` to
+//! the descriptor differ reads it back on the next `djogi migrations compose` to
 //! decide whether to emit a new pending migration. If a snapshot file is
 //! tampered with (e.g. someone hand-edits it to suppress a drift warning,
 //! or a corrupted CI cache resurfaces a stale copy), the differ will silently

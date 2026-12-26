@@ -5,6 +5,9 @@
 //! instances against the persisted [`schema_snapshot.json`], classifies
 //! each delta, and emits one or more plan files under
 //! `migrations/<target_database>/live/`.
+//!
+//! Live migration is not available yet (djogi#676): nothing calls this pipeline
+//! from a command, and `djogi live plan` always refuses.
 
 use crate::DjogiError;
 use crate::context::DjogiContext;

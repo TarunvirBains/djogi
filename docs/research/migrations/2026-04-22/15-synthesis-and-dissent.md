@@ -89,7 +89,7 @@ Python model produces no migration — which is correct behavior. (T11)
 
 The alternative — positional matching — would make struct field order semantically load-bearing
 and break every existing migration corpus whenever a developer added a field in the middle of
-a struct. No system has ever shipped positional matching.
+a struct. No system has ever provided positional matching.
 
 ### C-05: No system automates online-safe migrations by default
 
@@ -272,7 +272,7 @@ without a `cargo djogi verify` command) is explicit and documented. (T11, G-19)
   generated SQL.
 
 Why irreducible: interactive detection does not work in CI. Heuristic detection has a nonzero
-false-positive rate and no system has been willing to ship it. Explicit annotation requires
+false-positive rate and no system has been willing to adopt it. Explicit annotation requires
 developer discipline. None is safe but puts the burden entirely on the operator.
 
 Djogi chose explicit annotation (`#[field(renamed_from)]`, `#[model(renamed_from)]`), validated
@@ -323,7 +323,7 @@ But this is still imperfect if the pool manager survives.
 
 The operator escape hatch — query `pg_stat_activity` for idle backends holding the Djogi advisory
 lock key, then `pg_terminate_backend(pid)` — is documented in T04 but not yet in any Djogi spec
-document. It should be in the operator guide before v0.1.0 ships. (T04, G-04)
+document. It should be in the operator guide before v0.1.0 is released. (T04, G-04)
 
 ### Q-02: How should migrations interact with Postgres logical replication?
 
@@ -456,7 +456,7 @@ Liquibase is the only system among eleven that embeds a version prefix in its st
 (`V9:2cdf9876e74347162401315d34b83746`). Every other checksumming system stores a raw hex string
 or a raw integer. This means that when Flyway, Prisma, or refinery need to change their checksum
 algorithm, they have two options: (1) break every existing ledger row, or (2) maintain forever
-the exact algorithm they shipped in v1.
+the exact algorithm they used in v1.
 
 Prisma actually encountered this problem: issue #1887 is a backward-compatibility wrinkle around
 zero-padding in the hex output format. The fix was a length-detection hack (`checksum.len() != CHECKSUM_STR_LEN`)
@@ -514,7 +514,7 @@ refusal semantics that prevent accidental history rewriting, and dry-run support
 most systems are built in environments where "we do not make mistakes in production" is the de
 facto policy rather than "mistakes happen and the tooling should help you recover."
 
-Djogi inherits the design intention to ship first-class repair. The research gives it the two
+Djogi inherits the design intention to provide first-class repair. The research gives it the two
 best blueprints: Flyway's three-operation model and Prisma's state-machine refusal semantics.
 (T03)
 

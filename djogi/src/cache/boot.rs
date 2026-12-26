@@ -32,8 +32,7 @@
 /// [`__djogi_from_model_macro`](Self::__djogi_from_model_macro)
 /// constructor is `#[doc(hidden) pub]` solely so macro-emitted code in
 /// downstream crates can call it through the
-/// `::djogi::SassiBootHook::__djogi_from_model_macro` path (per
-/// `feedback_macro_path_routing.md`). Narrowing the surface keeps the
+/// `::djogi::SassiBootHook::__djogi_from_model_macro` path. Narrowing the surface keeps the
 /// framework free to evolve the inventory wiring (richer registration
 /// shape, batched hooks per app, swap `inventory` for a different
 /// link-time mechanism, etc.) without breaking the v0.1.0 adopter API.
@@ -74,8 +73,7 @@ impl SassiBootHook {
     /// `#[doc(hidden) pub]` — adopter code never calls this directly.
     /// `#[model]`-emitted code in adopter crates reaches the
     /// constructor through
-    /// `::djogi::SassiBootHook::__djogi_from_model_macro(...)` (per
-    /// `feedback_macro_path_routing.md`); marking the field
+    /// `::djogi::SassiBootHook::__djogi_from_model_macro(...)`; marking the field
     /// `pub(crate)` makes the implicit tuple-struct constructor
     /// unavailable to downstream macro expansion sites, which is why
     /// this named constructor exists.

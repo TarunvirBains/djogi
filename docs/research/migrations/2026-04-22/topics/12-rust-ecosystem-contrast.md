@@ -429,7 +429,7 @@ cot's `CustomOperationFn` requires `Send` (`for<'a> fn(MigrationContext<'a>) -> 
 
 ### Autogeneration quality is pre-production
 
-cot's autogeneration hits `todo!()` for field-type-change migrations at `cot-cli/src/migration_generator.rs:835`. This is a panic in production code, shipped in version 0.6.0. A field type change (e.g., `i32` to `i64`) will crash the CLI with a Rust panic stack trace.
+cot's autogeneration hits `todo!()` for field-type-change migrations at `cot-cli/src/migration_generator.rs:835`. This is a panic in production code, released in version 0.6.0. A field type change (e.g., `i32` to `i64`) will crash the CLI with a Rust panic stack trace.
 
 Diesel's `--diff-schema` autogen is explicitly labeled "not expected to be perfect" in comments (`diesel_cli/src/migrations/mod.rs:127-131`). The `diff_schema.rs` module generates `DROP COLUMN` and `DROP TABLE` unconditionally without any warning or gate, and a `// TODO: handle schema?` comment at the `generate_drop_table` call site (`diesel_cli/src/migrations/diff_schema.rs:857`) signals that even the Diesel team considers it incomplete.
 

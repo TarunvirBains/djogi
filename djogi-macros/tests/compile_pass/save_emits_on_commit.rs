@@ -8,7 +8,7 @@
 // re-export), this fixture fails to compile — catching the error before
 // the integration suite runs.
 //
-// Path-routing contract (per `feedback_macro_path_routing.md`):
+// Path-routing contract:
 //   - `::djogi::cache::InvalidationReason::OnSave`  — save path
 //   - `::djogi::cache::InvalidationReason::OnDelete` — delete path
 //   - `ctx.punnu::<Self>()` — guarded by `if let Some(...)`

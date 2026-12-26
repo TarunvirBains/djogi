@@ -431,7 +431,7 @@ where
     // input by downcasting out of the box, so reusing a single `Vec`
     // across loaders would break on the first downcast. The per-loader
     // clone pays `T::Pk::clone` per parent row per prefetch, which is
-    // negligible for the HeerId / RanjId PK types Djogi ships.
+    // negligible for the HeerId / RanjId PK types Djogi provides.
     for prefetch in prefetches {
         let parent_pks_for_loader: Vec<Box<dyn Any + Send + Sync>> = joined
             .iter()

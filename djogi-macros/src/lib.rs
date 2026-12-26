@@ -51,14 +51,21 @@ use proc_macro::TokenStream;
 /// | Key | Shape | Meaning |
 /// |-----|-------|---------|
 /// | `table` | `= "snake_case"` | Physical table name. Required. |
-/// | `pk` | `= "heerid" \| "ranjid" \| "heerid_desc" \| "ranjid_desc" \| "serial" \| "none"` | Primary-key strategy. Default: `heerid`. The `_desc` variants (v3) store the XOR-flipped bit layout so BTree scans run newest-first without a secondary descending index — see the [indexing spec] §4.1 for the one-question decision rule. |
+/// | `pk` | `= HeerId`, `HeerIdRecencyBiased`, `HeerIdDesc`, `RanjId`, `RanjIdRecencyBiased`, `RanjIdDesc`, `Serial`, `None`, or a `djogi::primary_key!` type | Primary-key strategy, written as a bare identifier. Default: `HeerIdRecencyBiased` (`HeerIdDesc` names the same strategy). The descending variants store the XOR-flipped bit layout so BTree scans run newest-first without a secondary descending index; the indexing spec (`docs/spec/indexing.md` in the repository) gives the decision rule. |
 /// | `no_default` | flag | Suppress the `impl Default` emitted for the model. Use when a user field lacks `Default`. |
 /// | `through` | flag | Marks a through-table (M2M join) — relaxes the "M2M needs explicit through model" check. |
 /// | `events` | flag | Opt into outbox `ModelEvent` emission for create/update/delete. |
 /// | `idempotency_key` | `= "field"` | Name of a field whose value is the upsert idempotency key. |
-/// | `tenant_key` | `= "field"` | Name of a field that carries the tenant id; enables `auto-set_tenant` and RLS sealing. |
-/// | `fts(config = "english", fields = [...])` | list | Register a full-text-search vector over the listed fields. |
+/// | `tenant_key` | `= "field"` | Name of a field that carries the tenant id; enables automatic `set_tenant`. Djogi applies no row-level security policy; write and apply it yourself. |
+/// | `fts(source = "title, body", dictionary = "english")` | list | Register a full-text-search vector over the listed columns. Both keys are required. |
 /// | `indexes(...)` | list | Declare model-level indexes — see below. |
+///
+/// Other keys accepted by `#[model]`: `app` and `moved_from_app` (an app type
+/// path), `renamed_from`, `table_comment`, `storage_params`, `tablespace`,
+/// `exclusion(...)`, `tree_edge`, `watermark_field`, `strict_ids`, `hooks`,
+/// `auditable`, `soft_deletable`, `serialize`, `serialize_insecurely`,
+/// `proxy_for`, `default_order`, `default_filter`, `visage_scopes(...)` and
+/// `visage_names(...)`.
 /// # `indexes(...)` sub-grammar
 /// Each entry is either `index(...)` or `unique(...)`. The body keys are:
 /// | Key | Shape | Meaning |
@@ -99,7 +106,7 @@ use proc_macro::TokenStream;
 /// ))]
 /// pub struct Order { /* ... */ }
 /// ```
-/// [indexing spec]: ../docs/spec/indexing.md
+/// [indexing spec]: https://github.com/TarunvirBains/djogi/blob/main/docs/spec/indexing.md
 #[proc_macro_attribute]
 pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
     model::expand(attr.into(), item.into()).into()
@@ -111,8 +118,7 @@ pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// derived struct.
 /// NOTE: Only `field` and `derived` are listed as helper attributes
 /// here, not `model`. Listing `model` as a helper would shadow the
-/// `#[model]` proc_macro_attribute and cause ambiguous resolution
-/// (Post-Review Fix #4).
+/// `#[model]` proc_macro_attribute and cause ambiguous resolution.
 /// # `derived` helper — #231
 /// Adopters may decorate a model struct with one or more
 /// `#[derived(name, ty, scopes, sql, rust, doc)]` attributes to declare
@@ -151,14 +157,15 @@ pub fn deliberately_bypass_convention_with_raw_sql(
 /// djogi::reverse_one_to_many!(Owner, cars -> Vehicle by owner_id);
 /// // expands to (roughly):
 /// //
-/// // impl Owner {
-/// //     pub fn cars<'ctx>(&'ctx self, ctx: &'ctx mut DjogiContext)
+/// // pub trait OwnerCarsReverseRelation { fn cars(..); }
+/// // impl OwnerCarsReverseRelation for Owner {
+/// //     fn cars<'ctx>(&'ctx self, ctx: &'ctx mut DjogiContext)
 /// //         -> impl Future<Output = Result<Vec<Vehicle>, DjogiError>> + Send + 'ctx
 /// //     { ... filters Vehicle by owner_id ... }
 /// // }
 /// ```
 /// The macro also emits an `inventory::submit!` registration carrying a
-/// `ReverseRelationMarker` record — 's projection generator
+/// `ReverseRelationMarker` record — the visage projection generator
 /// walks those markers to discover every registered reverse accessor.
 /// See [`djogi_macros::reverse_relation`] module docs for the full
 /// expansion shape, the terminology note on "source" vs "target", and
@@ -178,8 +185,9 @@ pub fn reverse_one_to_many(input: TokenStream) -> TokenStream {
 /// djogi::reverse_one_to_one!(User, profile -> Profile by user_id);
 /// // expands to (roughly):
 /// //
-/// // impl User {
-/// //     pub fn profile<'ctx>(&'ctx self, ctx: &'ctx mut DjogiContext)
+/// // pub trait UserProfileReverseRelation { fn profile(..); }
+/// // impl UserProfileReverseRelation for User {
+/// //     fn profile<'ctx>(&'ctx self, ctx: &'ctx mut DjogiContext)
 /// //         -> impl Future<Output = Result<Option<Profile>, DjogiError>> + Send + 'ctx
 /// //     { ... returns .first() match on Profile.user_id ... }
 /// // }
@@ -225,8 +233,9 @@ pub fn reverse_one_to_one(input: TokenStream) -> TokenStream {
 /// //     async fn remove_related(...) { ... }
 /// // }
 /// //
-/// // impl Person {
-/// //     pub fn groups<'ctx>(&'ctx self, ctx: &'ctx mut DjogiContext)
+/// // pub trait PersonGroupsManyToManyRelation { fn groups(..); }
+/// // impl PersonGroupsManyToManyRelation for Person {
+/// //     fn groups<'ctx>(&'ctx self, ctx: &'ctx mut DjogiContext)
 /// //         -> impl Future<Output = Result<Vec<Group>, DjogiError>> + Send + 'ctx
 /// //     { <Self as ManyToMany<Group>>::related(self, ctx) }
 /// // }
@@ -268,9 +277,10 @@ pub fn derive_djogi_enum(input: TokenStream) -> TokenStream {
 /// Derive the typed JSONB deep-path API for a schema struct.
 /// Applying this derive to a named struct causes the macro to emit a
 /// `{T}Path<M>` struct with one method per field. Scalar fields (from the
-/// cast-matrix allowlist: `i16`, `i32`, `i64`, `f32`, `f64`, `bool`,
-/// `String`, `time::OffsetDateTime`, `time::Date`, `uuid::Uuid`,
-/// `rust_decimal::Decimal`, `serde_json::Value`, `HeerId`, `RanjId`) return
+/// cast-matrix allowlist: the signed and unsigned integers up to 64 bits,
+/// `f32`, `f64`, `bool`, `str`, `String`, `OffsetDateTime`, `DateTime`,
+/// `Date`, `Uuid`, `Decimal`, `serde_json::Value`, `HeerId`, `RanjId`, each
+/// optionally wrapped in `Option`) and fields marked `#[jsonb(scalar)]` return
 /// a [`JsonbPathRef<M, FieldType>`](djogi::jsonb::JsonbPathRef) ready for
 /// comparison. All other field types are assumed to implement `JsonbSchema`
 /// and their method returns the nested type's `Path<M>` with the path
@@ -323,8 +333,7 @@ pub fn derive_jsonb_schema(input: TokenStream) -> TokenStream {
 ///    the HeeRanjID + extension install through Djogi's canonical
 ///    `djogi::migrate::bootstrap::run_phase_zero` surface — the same code path
 ///    `migrations compose` writes to disk and `db reset` replays.
-///    (strategic lockdown) eliminated every parallel install path; there is
-///    exactly ONE bootstrap surface across the whole codebase.
+///    There is exactly one bootstrap path.
 /// # Usage
 /// ```rust,ignore
 /// use djogi::DjogiContext;
@@ -398,13 +407,12 @@ pub fn djogi_test(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   the Postgres identifier grammar: non-empty, first byte an ASCII
 ///   letter or `_`, remaining bytes ASCII alphanumerics or `_`, total
 ///   length ≤ 63 bytes. No regex engine — validation uses byte-level
-///   primitives per `CLAUDE.md` + `feedback_no_regex_in_djogi.md`.
+///   primitives.
 /// - Structs must be unit form (`pub struct Foo;`). Tuple or named
 ///   structs are rejected with a span-precise diagnostic.
-///   This lands the core infrastructure; future work extends the
-///   `#[app(...)]` grammar with the lifecycle markers (`renamed_from`,
-///   `tombstone`) and wires `#[model(app = …)]` into
-///   `ModelDescriptor`.
+///
+/// The lifecycle markers `renamed_from = "old_label"` and `tombstone` are also
+/// accepted, and `#[model(app = …)]` records the app in `ModelDescriptor`.
 #[proc_macro]
 pub fn apps(input: TokenStream) -> TokenStream {
     apps::expand(input.into()).into()
@@ -414,9 +422,9 @@ pub fn apps(input: TokenStream) -> TokenStream {
 /// Emits a `pub struct <Name>(<Inner>);` newtype plus the trait impls the
 /// `#[model(pk = <Name>)]` attribute relies on — `PrimaryKey` (with its
 /// `KIND` / `SQL_TYPE` / `DEFAULT_SQL` associated consts), `ToSql` /
-/// `FromSql` delegation to the inner type, and optionally
-/// `PrimaryKeyDbGen` (when `bulk_sql = "..."` is set) or
-/// `PrimaryKeyClientGen` (when `generate = |...| expr` is set).
+/// `FromSql` delegation to the inner type, `PrimaryKeyDbGen`
+/// (using `bulk_sql` when set), and `PrimaryKeyClientGen` when
+/// `generate = |...| expr` is set.
 /// ```ignore
 /// djogi::primary_key! {
 ///     pub struct MyAppId(i64);
@@ -437,7 +445,7 @@ pub fn primary_key(input: TokenStream) -> TokenStream {
 
 /// `#[djogi::trait_impl]` — trait-registry attribute.
 /// Wraps a trait `impl` block so cross-cutting consumers
-/// (`Sassi::all_impl::<dyn T>`) can iterate every
+/// (`djogi::trait_registry::iter_for_trait::<dyn T>()`) can iterate every
 /// model that implements the trait at runtime without enumerating
 /// each `impl` site by hand.
 /// ```ignore
@@ -467,8 +475,7 @@ pub fn primary_key(input: TokenStream) -> TokenStream {
 /// - Trait impls only — `impl Trait for Type`. Inherent
 ///   `impl Type { ... }` rejected.
 /// - Concrete (non-generic) impls only — `impl<T> Trait for Vec<T>`
-///   rejected. Generic impls deferred to a future phase per
-///   `feedback_anchored_deferrals`.
+///   rejected. Generic impls are not supported.
 /// - The self type must be a named type (`Type` or
 ///   `crate::module::Type`); tuples, references, and function
 ///   pointers are not supported.
@@ -493,7 +500,7 @@ pub fn djogi_main(input: TokenStream) -> TokenStream {
 }
 
 /// Emit a once-per-crate linkage anchor so an adopter binary can force
-/// link-time retention of THIS crate's `#[derive(Model)]` registrations
+/// link-time retention of THIS crate's `#[model]` registrations
 /// without listing every model type (#370, branch b).
 /// # What
 /// Invoke `djogi::link_anchor!();` exactly once in a model crate's

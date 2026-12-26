@@ -112,7 +112,7 @@ djogi::apps! {
 pub struct Invoice { /* ... */ }
 ```
 
-Compose + apply this with `--allow-destructive`. The differ generates the final retirement SQL (drops any leftover tables under `OldBilling` — there shouldn't be any after Cycle 1 — and marks the `main/oldbilling/` directory as tombstoned in the ledger). `moved_from_app = OldBilling` on `Invoice` is still legal — tombstoned apps are valid `moved_from_app` targets by design. That's the whole point of the attribute: historical metadata persists across retirement.
+Compose + apply this with `--allow-destructive`. The differ generates the final retirement SQL (drops any leftover tables under `OldBilling` — there shouldn't be any after Cycle 1 —). `moved_from_app = OldBilling` on `Invoice` is still legal — tombstoned apps are valid `moved_from_app` targets by design. That's the whole point of the attribute: historical metadata persists across retirement.
 
 **Cycle 3 (or any later commit) — remove the source:**
 
@@ -166,7 +166,7 @@ migrations/
 
 Each database target has its own ledger; Djogi does not pretend a single migration apply session across multiple targets is a distributed transaction. The differ applies one target at a time.
 
-The synthetic global bucket (`""` label) files under `<default-database>/` without a nested app directory.
+The synthetic global bucket (`""` label) files under `<default-database>/_global_/`.
 
 ---
 

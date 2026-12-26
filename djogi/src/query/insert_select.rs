@@ -24,7 +24,7 @@
 //! table (archival "copy-then-delete" patterns, bulk migrations between
 //! tables, data-pipeline stages) had to drop to `ctx.raw_execute(...)`
 //! before this module — the same shape that motivates the
-//! "raw SQL is djogi's `unsafe`" cultural framing in `CLAUDE.md`. Closing
+//! "raw SQL is djogi's `unsafe`" cultural framing. Closing
 //! the gap moves the pattern out of the bypass attribute and into the
 //! typed surface.
 //! # How
@@ -102,7 +102,7 @@
 //!   `... FOR SHARE` inside an INSERT...SELECT is a legitimate
 //!   Postgres pattern (acquire the source rows' locks for the
 //!   duration of the archival), but the minimum coherent surface for
-//!   ships without lock composition. The FOR SHARE family
+//!   has no lock composition. The FOR SHARE family
 //!   added under is rejected by the same validator. A future
 //!   issue can lift this restriction with a deliberate
 //!   `.with_source_lock()` opt-in.
@@ -1110,7 +1110,7 @@ impl<T: Model, V> ExcludedRef<T, Option<V>> {
 /// receiver. Wrong-side mappings (e.g. returning
 /// `Vec<InsertSelectColumn<T, S>>` where `S != T`) do not implement
 /// `IntoInsertColumns<S, T>` and fail to compile.
-/// Sealed-by-convention: only the two shipped impls
+/// Sealed-by-convention: only the two provided impls
 /// (`InsertSelectColumn<S, T>` and `Vec<InsertSelectColumn<S, T>>`)
 /// exist, and there is no public trait method that a downstream impl
 /// would add value beyond. Users do not implement this trait by hand.

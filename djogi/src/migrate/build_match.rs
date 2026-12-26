@@ -5,10 +5,10 @@
 //! filesystem — purely computing the diagnostic strings from typed
 //! inputs.
 //! # The three sources
-//! Per the v3 plan §6 amendment:
+//! The inputs:
 //! 1. **`models`** — the descriptor inventory at compile time.
-//!    Source: `target/djogi_models.json` written by `#[derive(Model)]`
-//!    on every `cargo build`. In the build.rs caller this is parsed
+//!    Source: `target/djogi_models.json`, which nothing writes yet, so
+//!    the model legs of the match do not run today. In the build.rs caller this is parsed
 //!    fresh every build; here we accept it as an `Option<&AppliedSchema>`
 //!    keyed per-bucket.
 //! 2. **`pending`** — a composed (but not yet applied) delta selected

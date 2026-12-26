@@ -158,17 +158,13 @@ the column's element type at compile time.
 
 ### Combining array conditions
 
-Array conditions compose with all other `QuerySet` filter operations using the
-standard `and_with` / `or_with` combinators:
+Array conditions compose with other `QuerySet` filter operations. Chain
+`.filter(...)` calls to combine them with AND:
 
 ```rust
 Article::objects()
-    .filter(|f| {
-        f.tags()
-            .explicit_pg_predicate()
-            .contains(&["rust".to_string()])
-            .and_with(f.tags().len().gte(2_i32))
-    })
+    .filter(|f| f.tags().explicit_pg_predicate().contains(&["rust".to_string()]))
+    .filter(|f| f.tags().len().gte(2_i32))
     .fetch_all(&mut ctx).await?;
 // WHERE (tags @> ARRAY[$1]) AND (array_length(tags, 1) >= $2)
 ```
@@ -230,5 +226,5 @@ async fn articles_tagged_with(
 
 `ANY($1)` is a Postgres scalar-vs-array comparison, not the same as
 `col @> ARRAY[$1]` — they test the opposite direction. Use the typed
-`.explicit_pg_predicate().contains(vec![v])` form when you mean "column array
+`.explicit_pg_predicate().contains(&[v])` form when you mean "column array
 contains this value", which emits `col @> ARRAY[$1]`.

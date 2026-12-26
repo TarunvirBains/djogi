@@ -562,7 +562,7 @@ async fn count_distinct_users_per_org(mut ctx: djogi::DjogiContext) {
 /// (`.having(|k, a| a.gt(Expr::literal(1000i64)))`) is not currently
 /// expressible: `AggregateExpr<V>` has no public `Into<Expr<V>>` bridge, so
 /// the HAVING closure cannot name the aggregate as an operand. Until that
-/// bridge ships, the HAVING code path is exercised by filtering on the
+/// bridge exists, the HAVING code path is exercised by filtering on the
 /// GROUP BY key — the SQL emitter still lowers the closure's `Expr<bool>`
 /// into a `HAVING <predicate>` clause, which is what this test is pinning.
 ///
@@ -581,7 +581,7 @@ async fn having_clause_filters_groups(mut ctx: djogi::DjogiContext) {
 
     // `k.as_expr().gte(Expr::literal(2i64))` produces the `Expr<bool>` the
     // HAVING emitter lowers to `HAVING org_id >= $n`. The aggregate `a` is
-    // unused until the aggregate bridge ships.
+    // unused until the aggregate bridge exists.
     let rows: Vec<(i64, i64)> = Order::objects()
         .group_by(|f| f.org_id())
         .annotate(|f| f.amount().sum())
@@ -610,7 +610,7 @@ async fn having_clause_filters_groups(mut ctx: djogi::DjogiContext) {
 /// currently expressible because `AggregateExpr<V>` has no `asc()` / `desc()`
 /// methods — those live on `FieldRef` and `Expr<V>` but there is no public
 /// bridge from `AggregateExpr` into either. Until the aggregate → order bridge
-/// ships, the ORDER BY + LIMIT code path is exercised by ordering on the
+/// exists, the ORDER BY + LIMIT code path is exercised by ordering on the
 /// GROUP BY key.
 ///
 /// Aggregate-based ORDER BY is a small future surface addition; when it

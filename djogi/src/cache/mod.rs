@@ -12,14 +12,14 @@
 //! crate name.
 //! # What this module does NOT export
 //! The `sassi-macros::Cacheable` derive is intentionally NOT re-exported.
-//! Djogi has its own `#[derive(Model)]` (via `#[model]`) which auto-emits
+//! Djogi has its own `#[model]` which auto-emits
 //! the `Cacheable` impl through `sassi-codegen`. Re-exporting
 //! `sassi::Cacheable` (the derive) would create
 //! two ways to reach the same trait impl and tempt adopters into mixing
 //! the two surfaces. The trait alone is re-exported here; the derive
 //! flows through `#[model]` only.
 //! # Macro routing
-//! Per `feedback_macro_path_routing.md`, macro-emitted code never spells
+//! Macro-emitted code never spells
 //! `::sassi::*` paths directly — `crate::types` re-exports `Cacheable`,
 //! `DeltaSyncCacheable`, `MonotonicWatermark`, and `BasicPredicate` so
 //! The emitted impls write `::djogi::types::Cacheable for …` instead.
@@ -54,13 +54,12 @@ pub use sassi::{
 };
 
 // 4 — boot-time `Sassi` registration via inventory.
-// `SassiBootHook` is the newtype `#[derive(Model)]`-emitted
+// `SassiBootHook` is the newtype `#[model]`-emitted
 // `inventory::submit!` blocks deposit. `DjogiContext::from_pool` (and
 // `from_connection`) walk `inventory::iter::<SassiBootHook>()` once and
 // freeze the result into `Arc<Sassi>`.
 // Re-exported at the crate root (`djogi::SassiBootHook`) so macro-emitted
-// code can spell `::djogi::SassiBootHook` per
-// `feedback_macro_path_routing.md`.
+// code can spell `::djogi::SassiBootHook`.
 // GH #125 — `SassiBootHook` is link-time machinery, not adopter-facing
 // API. Hide both the module path and the re-export so `cargo doc` does
 // not surface the inventory wiring through `djogi::cache::*`.
@@ -190,7 +189,7 @@ mod sealed {
 /// SQL column name that carries the delta-sync watermark for a
 /// `#[model]`-annotated struct.
 /// # What
-/// `DjogiDeltaSyncMeta` is auto-emitted by `#[derive(Model)]` alongside
+/// `DjogiDeltaSyncMeta` is auto-emitted by `#[model]` alongside
 /// `Cacheable` and `DeltaSyncCacheable`. It surfaces the column name
 /// corresponding to `DeltaSyncCacheable::watermark()` so the
 /// `DjogiDeltaFetcher` (5) can emit
@@ -203,7 +202,7 @@ mod sealed {
 /// emits both from the same `watermark_field` attribute (or its
 /// `updated_at` default).
 /// # Macro routing
-/// Per `feedback_macro_path_routing.md`, macro-emitted `impl` blocks route
+/// Macro-emitted `impl` blocks route
 /// through `::djogi::cache::DjogiDeltaSyncMeta`, never `::sassi::*`.
 pub trait DjogiDeltaSyncMeta {
     /// The Postgres column name used as the delta-sync watermark.

@@ -658,6 +658,44 @@ jobs:
       - name: Test
         run: cargo test -p djogi-cli --test adopter_linked_cli -- elephant_tracker apply_with_pending_artifacts container_apply_from_prebuilt_binary verify_degrade_snapshot_only_against_valid_db nocargo_compose_without_cargo_or_source t_forbid_unsafe_build_succeeds t_neg_standalone_compose_refuses_with_exit_2_and_no_artifacts t_nologic_fixture_has_no_custom_migration_code
 
+  # Advisory only: a README that names another djogi version is annotated on the
+  # run and never fails it. Run `cargo xtask check-versions` before publishing,
+  # where a mismatch exits non-zero; `--write` rewrites the READMEs.
+  version-statements:
+    name: Version Statements
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # stable
+        with:
+          toolchain: stable
+
+      - name: Install lld
+        run: sudo apt-get install -y lld
+
+      - name: Cache cargo registry/git (shared)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Cache cargo target (version-statements)
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: target
+          key: ${{ runner.os }}-cargo-target-version-statements-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-target-version-statements-
+
+      - name: README versions follow the workspace version
+        run: cargo xtask check-versions --warn
+
 
   # MSRV gate — verifies the code still compiles on the toolchain
   # declared in `workspace.package.rust-version`. The main `check`

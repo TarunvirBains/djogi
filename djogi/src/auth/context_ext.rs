@@ -26,7 +26,8 @@ impl DjogiContext {
     /// When `auth.tenant_id.is_some()` AND the next CRUD/QuerySet operation
     /// targets a tenant-keyed model (per `ModelDescriptor::tenant_key`), the
     /// auto-`set_tenant` integration calls [`Self::ensure_tenant_set`]
-    /// transparently.
+    /// transparently. That sets `app.tenant_id`; rows are restricted only by a
+    /// row-level security policy that you apply yourself (djogi#610).
     pub fn with_auth(mut self, auth: AuthContext) -> Self {
         self.set_auth(auth);
         self

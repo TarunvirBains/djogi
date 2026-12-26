@@ -207,7 +207,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
         // regardless of `expose` so E_DJG_VDF_017 can detect simple-column
         // passthrough even from hidden (`expose(none)`) Jsonb storage
         // columns. The type is cloned as a `syn::Type` (not stringified)
-        // so the guard's JSONB matcher mirrors the shipped descriptor.rs
+        // so the guard's JSONB matcher mirrors descriptor.rs
         // is_jsonb_type matcher.
         let mut storage_field_types: Vec<(String, syn::Type)> = Vec::new();
         for field in struct_item.fields.iter() {

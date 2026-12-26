@@ -10,6 +10,7 @@
 //! # How
 //! ```ignore
 //! use djogi::prelude::*;
+//! use djogi::query::MergeWhenCondition;
 //!
 //! source_qs.merge_into::<Target, _, _>(|target, source| {
 //!     target.external_id().merge_on_eq(source.external_id())
@@ -19,7 +20,7 @@
 //! ), vec![
 //!     Target::fields().payload().merge_copy_from(Source::fields().payload()),
 //! ])
-//! .when_not_matched_then_insert(None, vec![
+//! .when_not_matched_then_insert(None::<MergeWhenCondition<Source, Target>>, vec![
 //!     Target::fields().external_id().merge_insert_from(Source::fields().external_id()),
 //!     Target::fields().payload().merge_insert_from(Source::fields().payload()),
 //! ])

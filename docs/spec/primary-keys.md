@@ -137,35 +137,20 @@ let car = Vehicle::create(&mut ctx, Vehicle {
     model_name: "Camry".into(),
     gas_fill: 50,
     active: true,
+    ..Default::default()
 }).await?;
 
 println!("{}", car.id);   // populated by RETURNING id
 ```
-**Pattern 2 — Bulk pre-allocation (link tables and bulk relational inserts):**
+**Pattern 2 — Bulk inserts:**
 
-Call `generate_many(&mut ctx, n)` to allocate a batch of IDs before any
-INSERT fires. All IDs are known upfront — cross-referencing related
-records in a bulk insert becomes straightforward. Exactly one update to
-`heer_node_state` for the entire batch, making it efficient and
-concurrency-safe.
-```rust
-// Allocate IDs before any write touches the DB
-let ids = HeerId::generate_many(&mut ctx, 3).await?;
-
-let memberships = vec![
-    PersonGroup { id: ids[0], person_id: alice.id, group_id: group.id, role: "admin".into() },
-    PersonGroup { id: ids[1], person_id: bob.id,   group_id: group.id, role: "member".into() },
-    PersonGroup { id: ids[2], person_id: carol.id, group_id: group.id, role: "member".into() },
-];
-
-PersonGroup::bulk_create(&mut ctx, memberships).await?;
-```
-In the shell:
-```rhai
-let ids = HeerId::generate_many(3);
-// build and inspect records before any write
-```
+`bulk_create` allocates the IDs for the whole batch in one round trip and
+writes them onto the rows, **overwriting any ID the caller set**. Do not build
+references from IDs you allocated yourself and pass them through
+`bulk_create`; use the rows it returns.
 **Pattern 3 — Form pre-generation (admin and create forms):**
+
+`create_with_id` exists only on models declared with `pk = HeerId`.
 
 Generate the ID at form render time — before the user submits anything.
 This solves a common pain point in frameworks where the ID isn't

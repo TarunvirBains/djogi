@@ -814,9 +814,8 @@ pub fn validate(spec: &ProtectedSpec, field: &syn::Field) -> syn::Result<()> {
         && !is_known_codec(id)
     {
         let valid = if KNOWN_CODEC_IDS.is_empty() {
-            "(none). The registry will be populated in future \
-             phases — codecs ship with the framework, not adopter \
-             code."
+            "(none). Codecs are provided by the framework, not by \
+             adopter code."
                 .to_string()
         } else {
             KNOWN_CODEC_IDS.join(", ")
@@ -835,7 +834,7 @@ pub fn validate(spec: &ProtectedSpec, field: &syn::Field) -> syn::Result<()> {
     // custom-PK-compatible field type. The check is conservative
     // any unrecognised type rejects, even when the underlying SQL
     // shape could in principle support hashing, because a wrong
-    // accept here ships an unsafe redaction policy at runtime.
+    // accept here lets through an unsafe redaction policy at runtime.
     if spec.redaction == RedactionLit::HashId && !is_heerid_compatible_type(&field.ty) {
         let field_name = field
             .ident
@@ -861,7 +860,7 @@ pub fn validate(spec: &ProtectedSpec, field: &syn::Field) -> syn::Result<()> {
                  declared via `djogi::primary_key!` are not yet \
                  accepted by this rule — the macro cannot prove a \
                  user-named ident implements `PrimaryKey` at parse \
-                 time, and a wrong accept ships an unsafe redaction \
+                 time, and a wrong accept allows an unsafe redaction \
                  policy at runtime.",
             ),
         ));
@@ -947,7 +946,7 @@ fn model_attr_key(model_attr_tokens: &proc_macro2::TokenStream, key: &str) -> Op
 /// Reject every role that needs Postgres to read, compare, order, search, or
 /// compute the stored value of an encrypted-at-rest field.
 ///
-/// Every shipped at-rest codec (`aes256_gcm_v1`) draws a fresh random nonce
+/// Every built-in at-rest codec (`aes256_gcm_v1`) draws a fresh random nonce
 /// per encryption: two encryptions of the same plaintext never produce equal
 /// ciphertext, and the database never sees the plaintext at all. Any feature
 /// that relies on the database matching, ordering, searching, constraining,
@@ -1336,7 +1335,7 @@ fn exclusion_operand(expr: &str) -> ExclusionOperand<'_> {
 /// recognises the heeranjid-derived names only and leaves any further
 /// "looks like a custom PK" inference to a later phase that has access
 /// to the full descriptor pass. A conservative recognise-set keeps the
-/// rejection actionable — a wrong accept ships an unsafe redaction
+/// rejection actionable — a wrong accept allows an unsafe redaction
 /// policy at runtime.
 fn is_heerid_compatible_type(ty: &syn::Type) -> bool {
     let inner = match ty {

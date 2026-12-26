@@ -14,7 +14,7 @@
 //! child from the **same** row as the parent, under aliased column names.
 //! # Why a new wrapper (not reuse `PrefetchedRow`)
 //! The two terminals produce structurally identical maps from
-//! `source_column -> Box<dyn Any>`, but they ship on opt-in terminals
+//! `source_column -> Box<dyn Any>`, but they come from opt-in terminals
 //! (`fetch_all_prefetched` / `fetch_all_joined`) with distinct generic
 //! bounds — prefetch needs `T::Pk: Encode + Type + ...` for the
 //! follow-up `IN (...)` bind, whereas select_related needs `T:

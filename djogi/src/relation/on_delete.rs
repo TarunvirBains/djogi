@@ -7,7 +7,7 @@
 //! in place, and driving it from runtime would duplicate the contract
 //! badly.
 //! # Why the default is `Restrict`
-//! `CLAUDE.md` pins the framework default to `RESTRICT`: cascades are
+//! The framework default is pinned to `RESTRICT`: cascades are
 //! dangerous-by-default and have to be opted into per field. Users
 //! who want `CASCADE` write `#[field(on_delete = "cascade")]` at the
 //! field; otherwise the migration layer emits `ON DELETE RESTRICT`.
@@ -18,8 +18,7 @@
 /// Foreign-key `ON DELETE` behavior.
 /// `#[non_exhaustive]` so we can grow this (e.g. a future
 /// `RestrictIfReferenced` that differs in error messaging) without
-/// breaking downstream matches. See `CLAUDE.md` for the project
-/// stance on `#[non_exhaustive]` on all public enums.
+/// breaking downstream matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnDelete {

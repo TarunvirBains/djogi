@@ -16,7 +16,7 @@ The gem's overall philosophy: **detect → refuse → suggest → provide a help
 
 Legend:
 
-- ✅ **Shipped** — already in Djogi as of the cited phase.
+- ✅ **Done** — already in Djogi as of the cited phase.
 - 🟡 **Planned (Phase 7.5)** — within scope of the next phase per the README roadmap.
 - 🔵 **Deferred** — anchored to a later phase whose theme covers it.
 - ⚪ **Not yet anchored** — surfaced by this comparison; phase placement to be decided.
@@ -59,8 +59,8 @@ The gem's "Checks" section enumerates additional dangerous operations. Each is m
 | `add_index ..., algorithm: :concurrently` / `remove_index ..., algorithm: :concurrently` | ✅ Phase 7 — `IndexSpec.requires_out_of_transaction: bool` + non-transactional segment dispatch |
 | `add_column_with_default(...)` 3-step (add NULL column → set default → backfill) | 🟡 Phase 7.5 |
 | `update_column_in_batches(..., pause_ms: ...)` chunked + throttled UPDATE | 🟡 Phase 7.5 (backfill orchestration) |
-| `initialize_column_type_change` / `backfill_column_for_type_change` / `finalize_column_type_change` / `cleanup_column_type_change` (general column type change) | 🟡 Phase 7.5 (T9 already ships the PK-type variant) |
-| `initialize_column_rename` / `finalize_column_rename` via VIEW + alias (zero-downtime rename) | 🟡 Phase 7.5 (Phase 7 ships the direct `RENAME COLUMN` path; the staged path is the 7.5 add) |
+| `initialize_column_type_change` / `backfill_column_for_type_change` / `finalize_column_type_change` / `cleanup_column_type_change` (general column type change) | 🟡 Phase 7.5 (T9 already provides the PK-type variant) |
+| `initialize_column_rename` / `finalize_column_rename` via VIEW + alias (zero-downtime rename) | 🟡 Phase 7.5 (Phase 7 provides the direct `RENAME COLUMN` path; the staged path is the 7.5 add) |
 | `initialize_table_rename` / `finalize_table_rename` via VIEW | ⚪ Not yet anchored (table rename is rarer than column rename) |
 | `add_check_constraint ..., validate: false` then `validate_check_constraint` | 🟡 Phase 7.5 |
 | `add_not_null_constraint ..., validate: false` → `validate_not_null_constraint` → `SET NOT NULL` (PG 12+) | 🟡 Phase 7.5 |
@@ -110,7 +110,7 @@ None of the existing roadmap phases own a background-job substrate for long-runn
 
 | Gem feature | Djogi state |
 |---|---|
-| Rails generators (`bin/rails generate online_migrations:install`) | ⚪ Djogi shipping `cargo djogi migrations compose` already covers the equivalent need; no parity action |
+| Rails generators (`bin/rails generate online_migrations:install`) | ⚪ Djogi providing `cargo djogi migrations compose` already covers the equivalent need; no parity action |
 | Rake tasks for status / queue management | ✅ Phase 7 — `cargo djogi migrations status` + `attune` cover this |
 | Replica-lag awareness on cutover | 🔵 Phase 11 (Distributed Topology) |
 
@@ -119,7 +119,7 @@ None of the existing roadmap phases own a background-job substrate for long-runn
 Some gem features intentionally do not have a Djogi parity goal:
 
 - **Ruby/Rails idioms** — `safety_assured do ... end` block syntax, ActiveRecord-style migration class inheritance. Djogi uses descriptor-driven migrations (the source of truth is the model definition, not a hand-written migration class), so the gem's class-level pattern doesn't translate.
-- **Sidekiq lock-in** — the gem ships a default Sidekiq job class; Djogi's eventual background-job framework will be runner-agnostic from day one.
+- **Sidekiq lock-in** — the gem includes a default Sidekiq job class; Djogi's eventual background-job framework will be runner-agnostic from day one.
 - **`force: true` table refusal** — gem-specific Rails idiom; not relevant to Djogi's compose flow.
 
 ## What this comparison did not decide

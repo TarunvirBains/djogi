@@ -433,7 +433,7 @@ mod tests {
     use crate::types::HeerId;
 
     /// Stub `Model` impl so the tests can name a concrete `ForeignKey<Dummy>`
-    /// type without pulling in `#[derive(Model)]`.
+    /// type without pulling in `#[model]`.
     #[derive(Debug, Clone)]
     struct Dummy;
     impl crate::model::__sealed::Sealed for Dummy {}

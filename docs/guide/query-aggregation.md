@@ -169,9 +169,17 @@ Each of the three extended GROUP BY shapes is its own entry point —
 `.rollup(...)`, `.cube(...)`, `.group_by_sets(...)` — and each wraps the
 key column list in the matching SQL syntax.
 
+The key tuple decodes with the key columns' own Rust types. PostgreSQL returns
+`NULL` in a key column on every "totals" row, so **the typed `fetch_all` of
+`rollup` / `cube` over non-`Option` key columns returns a decode error**; there
+is no automatic `Option<K>` wrapping. The totals rows decode only when the key
+columns are themselves declared `Option<T>`, and then a totals row cannot be
+told apart from a stored `NULL` by the key alone.
+
 ```rust
 // Hierarchical subtotals: (org), (org, region), grand total row.
-let rollup: Vec<((Option<i64>, Option<String>), i64)> = Order::objects()
+// On this model `org_id: Option<i64>` and `region_code: Option<String>`.
+let rollup: Vec<((Option<i64>, Option<String>), i64)> = RegionalOrder::objects()
     .rollup(|f| (f.org_id(), f.region_code()))
     .annotate(|f| f.amount().sum())
     .fetch_all(&mut ctx)
@@ -183,18 +191,16 @@ let rollup: Vec<((Option<i64>, Option<String>), i64)> = Order::objects()
 > GROUP BY ROLLUP (org_id, region_code)
 > ```
 
-Extended grouping returns `NULL` for the "totals" rows; Djogi decodes those
-columns as `Option<K>` automatically. `Option<i64>::None` in the key tuple
-signals a grand total (for ROLLUP) or a null axis (for CUBE / GROUPING
-SETS).
+`None` in the key tuple marks a subtotal or grand-total axis (or a stored
+`NULL`).
 
 ```rust
 // Explicit set list: (org), (region), (org, region).
 Order::objects()
-    .group_by_sets(|f| [
-        (Some(f.org_id()), None),
-        (None, Some(f.region_code())),
-        (Some(f.org_id()), Some(f.region_code())),
+    .grouping_sets(|_| vec![
+        vec!["org_id"],
+        vec!["region_code"],
+        vec!["org_id", "region_code"],
     ])
     .annotate(|f| f.amount().sum());
 ```
@@ -204,14 +210,8 @@ Order::objects()
 > GROUP BY GROUPING SETS ((org_id), (region_code), (org_id, region_code))
 > ```
 
-**Deferred in Phase 6.5:** typed `.fetch_all` on a unit-key (arity-0)
-`group_by_sets` — the SELECT list emits a stray leading comma when the
-key-tuple emission produces zero columns (`SELECT , SUM(amount) AS
-__djogi_agg_0 FROM ...`). Until the empty-key SELECT path is fixed, use
-either (a) a non-empty typed key tuple that positionally matches every
-declared grouping set, or (b) a justified raw-SQL bypass for the composite
-`GROUPING SETS` output. See the integration test file
-`tests/integration/phase6_5_aggregates.rs` for the issue's full repro.
+`grouping_sets` and `group_by_sets` (one column per set) have a unit group
+key: each row decodes as `((), value)`, without the grouping columns.
 
 ---
 
@@ -221,12 +221,12 @@ Return a tuple from the `annotate` closure to compute multiple aggregates
 in one pass. The output tuple type matches positionally:
 
 ```rust
-let stats: Vec<(i64, (i64, i64, Option<i64>))> = Order::objects()
+let stats: Vec<(i64, (i64, i64, i64))> = Order::objects()
     .group_by(|f| f.org_id())
     .annotate(|f| (
         f.id().count_star(),     // i64
         f.amount().sum(),         // i64
-        f.amount().max(),         // Option<i64> — MAX over empty group is NULL
+        f.amount().max(),         // i64 — the column's own type
     ))
     .fetch_all(&mut ctx)
     .await?;
@@ -307,25 +307,21 @@ API including frame bounds and `EXCLUDE` variants.
 
 ```rust
 let distinct_customers: i64 = Order::objects()
-    .annotate(|f| f.customer_id().count().distinct())
-    .fetch_all(&mut ctx)
-    .await?
-    .first()
-    .map(|(_, c)| *c)
-    .unwrap_or(0);
+    .aggregate(|f| f.customer_id().count().distinct())
+    .fetch_one(&mut ctx)
+    .await?;
 ```
 
-Combining `DISTINCT` with a window frame is rejected at build time —
-Postgres does not support `DISTINCT` inside windowed aggregates — and
-raises `DjogiError::UnsupportedAggregate` with an explanation of the
-combination.
+Postgres does not support `DISTINCT` inside windowed aggregates, including
+the `OVER ()` that an ungrouped `annotate` adds. Djogi does not check this:
+the query fails at fetch time with a database error.
 
 ---
 
-## Aggregate coverage (Cluster E — Phase 8-Zero)
+## Aggregate coverage
 
-Cluster E ([#88](https://github.com/TarunvirBains/djogi/issues/88))
-extended Djogi's aggregate surface to match the full Postgres + PostGIS
+Djogi's aggregate surface
+([#88](https://github.com/TarunvirBains/djogi/issues/88)) aims to match the full Postgres + PostGIS
 catalog. These methods are available anywhere a model field closure exposes
 typed fields, including scalar `.aggregate(...)`, grouped `.annotate(...)`,
 and windowed `.annotate(...)` paths.
@@ -436,7 +432,7 @@ current row, `0` otherwise. Used inside `SELECT` / `HAVING` under
 
 `QuerySet::grouping_sets(closure -> Vec<Vec<&'static str>>)` —
 multi-column-per-set GROUPING SETS queries. Existing
-`group_by_sets([&'static str; N])` covers the simpler arity-1-per-set
+`group_by_sets(closure -> [&'static str; N])` covers the simpler arity-1-per-set
 case.
 
 ### Modifier composition
@@ -469,11 +465,11 @@ surface (`convex_hull`, `centroid`, `collect`, `union`, `extent`,
 ### Window-only functions (T18-T19)
 
 The window-only family (functions that require `OVER (...)` and don't
-collapse rows) lives in `djogi::expr::*`. Cluster E shipped:
+collapse rows) lives in `djogi::expr::*`. It provides:
 
-- Zero-arg: `RowNumber`, `Rank`, `DenseRank` (Cluster C),
-  `PercentRankWindow`, `CumeDistWindow` (Cluster E T19)
-- Single-int-arg: `NtileWindow::new(n)` (T19)
+- Zero-arg: `RowNumber`, `Rank`, `DenseRank`,
+  `PercentRankWindow`, `CumeDistWindow`
+- Single-int-arg: `NtileWindow::new(n)`
 - Column-arg: `LeadWindow<V>::new(col).offset(n)`,
   `LagWindow<V>::new(col).offset(n)`, `FirstValueWindow<V>::new(col)`,
   `LastValueWindow<V>::new(col)`, `NthValueWindow<V>::new(col, n)` (T18)
@@ -516,7 +512,7 @@ let counts: Vec<(RegionKey<Neighborhood>, i64)> = Store::objects()
 > GROUP BY r.id
 > ```
 
-`RegionKey<Neighborhood>::region_pk` is `Option<HeerId>`; the `None`
+`RegionKey<Neighborhood>::region_pk` is `Option<HeerIdRecencyBiased>` for a model with the default primary key; the `None`
 bucket captures stores whose `location` does not fall inside any
 `neighborhoods` polygon. The `LEFT JOIN` preserves those rows instead of
 silently dropping them.
@@ -623,13 +619,19 @@ Every grouped terminal follows the same contract:
   was given.
 - **Empty groups** simply do not appear in the output — Postgres GROUP BY
   semantics.
-- **`Option<V>` return types** — aggregates whose argument can be NULL over
-  an empty group (e.g. `MAX`, `MIN`, `AVG`) are typed as
-  `AggregateExpr<Option<V>>`. `COUNT(*)` / `COUNT(col)` are always typed
-  as `AggregateExpr<i64>`.
-- **Legality checks** — DISTINCT-with-window combinations and similar
-  illegal combinations are caught before SQL emission and return
-  `DjogiError::UnsupportedAggregate`.
+- **Return types** — `sum`, `min` and `max` decode as the column's own Rust
+  type (`Option<T>` for an `Option<T>` column) and `avg` as `f64`; none of them
+  adds an `Option`. When PostgreSQL returns `NULL` (an ungrouped aggregate over
+  no rows, or only `NULL` inputs) a non-`Option` result fails to decode.
+  `COUNT(*)` / `COUNT(col)` are always typed as `AggregateExpr<i64>`.
+- **Legality checks** — `COUNT(DISTINCT *)`, `STRING_AGG(DISTINCT …)`
+  without a per-aggregate `ORDER BY`, and `COUNT(*)` with a per-aggregate
+  `ORDER BY` are caught before SQL emission and return
+  `DjogiError::UnsupportedAggregate`. Other combinations PostgreSQL rejects
+  are not caught and fail at fetch time with a database error: `DISTINCT`
+  or a per-aggregate `ORDER BY` on a windowed aggregate (including the
+  `OVER ()` that an ungrouped `annotate` adds), and `DISTINCT` with an
+  `ORDER BY` key that is not one of the aggregate's arguments.
 
 ---
 

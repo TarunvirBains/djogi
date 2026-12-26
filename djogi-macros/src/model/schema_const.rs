@@ -1,5 +1,5 @@
 //! Emit a `pub const {MODEL}_SCHEMA: &str` per model.
-//! For every `#[derive(Model)]` input, emit one compile-time string
+//! For every `#[model]` input, emit one compile-time string
 //! constant that pretty-prints the model's shape:
 //! ```text
 //! pub const VEHICLE_SCHEMA: &str = "table: vehicles

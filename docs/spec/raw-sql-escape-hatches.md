@@ -237,7 +237,7 @@ reserved for framework-internal modules.
 
 ## 8. Migration philosophy
 
-Raw SQL is not banned. It is deliberately loud. Djogi will not ship a fluent
+Raw SQL is not banned. It is deliberately loud. Djogi will not provide a fluent
 `ctx.raw().execute(...)` shortcut or a `RawSqlBuilder`. Ordinary tests exercise
 `Model::create`, `Model::save`, `Model::delete`, `Model::objects()`,
 `djogi::transaction::atomic`, and `#[djogi::djogi_test(sync_models = [...])]`.

@@ -18,7 +18,7 @@ pub struct X {
     #[field(expose(public))]
     pub name: String,
     // Non-exposed column — must NOT appear in `XPublic`'s narrowed
-    // surface. This is the structural enforcement T10 ships.
+    // surface. This is the structural enforcement T10 provides.
     pub secret: String,
 }
 

@@ -81,8 +81,8 @@ pub enum Condition {
     /// so the fragment that reaches this variant cannot smuggle SQL
     /// from runtime input — the only construction path is the macro.
     /// # Why an escape-hatch variant rather than a full IR lowering
-    /// Per the lens (`feedback_decision_priorities.md`, plan §7 #5
-    /// resolved 2026-05-03): macro-only constructor + a sealed inner
+    ///
+    /// A macro-only constructor and a sealed inner
     /// payload for the initial landing. Migration to the typed
     /// `Q<T>` IR is a semver-minor change at the
     /// enum-variant level. Constructing one outside the crate goes
@@ -419,7 +419,7 @@ impl Leaf {
 /// stay djogi-side as `Q::Regex(field, pattern, case_sensitive)` in
 /// the public algebra. Lifting them to `BasicPredicate` would require
 /// a Rust regex engine, which the framework forbids per `decisions.md`
-/// rows 107 + 108 and `feedback_no_regex_in_djogi.md`.
+/// rows 107 + 108.
 /// The partition is locked by:
 /// - The lihaaf compile-fail fixture
 ///   `djogi-macros/tests/compile_fail/lookup_op_regex_lifted_to_basic_predicate.rs`
@@ -481,7 +481,7 @@ pub enum LookupOp {
 }
 
 /// Source-side classification of [`LookupOp`] per the §660 split.
-/// Every shipped variant is tagged either `RustEvaluable` (lifts to
+/// Every variant is tagged either `RustEvaluable` (lifts to
 /// `sassi::BasicPredicate::Field` via `Q::Portable`) or `SqlOnly` (stays
 /// djogi-side via `Q::Regex` etc.).
 /// Adopters do not name this enum — it is the type-level partition
@@ -503,7 +503,7 @@ pub enum LookupOpSourceClass {
 
 impl LookupOp {
     /// Source-side class per the §660 split.
-    /// Exhaustive over the **shipped** variants. The match has no
+    /// Exhaustive over the **current** variants. The match has no
     /// `_ => …` catch-all so adding a new `LookupOp` variant fails
     /// to compile this method until the arm is added — that is the
     /// load-bearing protection: a future variant cannot silently fall
@@ -519,8 +519,8 @@ impl LookupOp {
     // partition test in the `tests` module and by future cluster
     // integrations that need the source-side tag (e.g. Punnu
     // cache eligibility checks). Keeping the API loaded but
-    // dormant per `feedback_atomic_commits.md` — the §660 split
-    // documentation ships in a later commit; the consumers land later.
+    // dormant — the §660 split
+    // documentation comes later; the consumers land later.
     #[allow(dead_code)]
     pub(crate) fn source_class(self) -> LookupOpSourceClass {
         // Exhaustive — no `_` arm. New variants land in the right
@@ -889,10 +889,10 @@ mod tests {
 
     // ── §660 partition test ────────────────────────────────────────
     // Locks the Rust-evaluable vs SQL-only split documented on
-    // [`LookupOp`]. Every shipped variant is tagged via
+    // [`LookupOp`]. Every variant is tagged via
     // `source_class()` and the test verifies the exact 15-vs-2 partition.
-    // The partition is load-bearing per `decisions.md` rows 107 + 108
-    // and `feedback_no_regex_in_djogi.md`: lifting `Regex` / `IRegex`
+    // The partition is load-bearing per `decisions.md` rows 107 + 108:
+    // lifting `Regex` / `IRegex`
     // to sassi would require a Rust regex engine, which the framework
     // forbids. The lihaaf compile-fail fixture
     // `djogi-macros/tests/compile_fail/lookup_op_regex_lifted_to_basic_predicate.rs`
@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn lookup_op_partitions_cleanly_into_15_lift_2_sql_only() {
-        // Exhaustive walk: every shipped variant maps to a known class.
+        // Exhaustive walk: every variant maps to a known class.
         // Hard-coded counts catch silent partition drift if a new
         // variant is added without updating this test.
         let rust_evaluable = [
@@ -960,7 +960,7 @@ mod tests {
     /// arm of the partition. If a future refactor accidentally
     /// re-classifies these as `RustEvaluable`, the no-regex
     /// invariant breaks silently; this test catches it before
-    /// anything ships.
+    /// anything is released.
     #[test]
     fn regex_variants_are_sql_only() {
         assert_eq!(LookupOp::Regex.source_class(), LookupOpSourceClass::SqlOnly);

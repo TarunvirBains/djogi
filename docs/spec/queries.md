@@ -12,7 +12,7 @@ For common production workloads, the efficient Postgres form should be expressib
 
 In application code, `.await` is required and explicit — standard Rust async, no surprises.
 
-In the shell, all terminal methods block transparently via an internal `block_on`. No `.await`, no async ceremony. The developer writes the same API in both contexts; the shell just removes the noise.
+In the planned shell (not available in this release), all terminal methods block transparently via an internal `block_on`. No `.await`, no async ceremony. The developer writes the same API in both contexts; the shell just removes the noise.
 
 ### 5.2 Instance Operations
 ```rust
@@ -40,17 +40,17 @@ let car = Vehicle::create(&mut ctx, Vehicle {
 `QuerySet<T>` accumulates filters and options. Nothing hits the database until a terminal method is called.
 ```rust
 let results = Vehicle::objects()
-    .filter(|f| f.gas_fill.gte(69))
-    .order_by(|f| f.gas_fill.desc())
+    .filter(|f| f.gas_fill().gte(69))
+    .order_by(|f| f.gas_fill().desc())
     .limit(10)
     .fetch_all(&mut ctx).await?;
 ```
 QuerySets are cheap to clone and compose:
 ```rust
-let active = Vehicle::objects().filter(|f| f.active.eq(true));
+let active = Vehicle::objects().filter(|f| f.active().eq(true));
 
-let cheap = active.clone().filter(|f| f.price.lte(20_000)).fetch_all(&mut ctx).await?;
-let fast  = active.clone().filter(|f| f.horsepower.gte(300)).fetch_all(&mut ctx).await?;
+let cheap = active.clone().filter(|f| f.price().lte(20_000)).fetch_all(&mut ctx).await?;
+let fast  = active.clone().filter(|f| f.horsepower().gte(300)).fetch_all(&mut ctx).await?;
 ```
 
 The query builder must make query count and SQL shape predictable. Djogi does not hide lazy loading behind field access; relation loading is always explicit (`fetch`, `prefetch`, `select_related`). If a query performs extra round trips, those round trips must be visible in the API surface.
@@ -72,8 +72,8 @@ The query builder must make query count and SQL shape predictable. Djogi does no
 
 Conditions are combinable inline:
 ```rust
-.filter(|f| f.gas_fill.gte(50).and(f.active.eq(true)))
-.filter(|f| f.make.eq("Toyota").or(f.make.eq("Honda")))
+.filter(|f| f.gas_fill().gte(50) & f.active().eq(true))
+.filter(|f| f.make().eq("Toyota".to_string()) | f.make().eq("Honda".to_string()))
 ```
 ### 5.5 Programmatic Filter API
 
@@ -312,7 +312,7 @@ The query API is expected to support efficient Postgres forms for the workload s
 
 This contract is why Djogi owns its `ConditionBuilder` and later expression IR directly instead of treating advanced query power as an optional wrapper around raw SQL.
 
-### 5.9 Pair-Tuple Window Functions — Expr Support and V1 Restrictions
+### 5.10 Pair-Tuple Window Functions — Expr Support and V1 Restrictions
 
 The pair-tuple annotation surface (`JoinedQuerySet::annotate`) supports
 window functions (`RowNumber`, `Rank`, `DenseRank`) with both

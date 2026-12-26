@@ -18,7 +18,7 @@
 //! # Postgres codec
 //! [`Jsonb<T>`] implements [`postgres_types::ToSql`] and
 //! [`postgres_types::FromSql`]. Both implementations delegate via
-//! [`serde_json::Value`] — the postgres-types crate ships a `serde_json::Value`
+//! [`serde_json::Value`] — the postgres-types crate has a `serde_json::Value`
 //! codec behind the `with-serde_json-1` feature, which is already enabled in
 //! Djogi's workspace `Cargo.toml`.
 //! # Serde contract
@@ -90,8 +90,8 @@ use serde::{Deserialize, Serialize};
 /// type alias, wire-key mismatch) are caught at runtime by
 /// `djogi::testing::assert_derived_parity` or by decode failure.
 ///
-/// See the [per-audience JSONB schema guide](https://docs.rs/djogi)
-/// (`docs/guide/jsonb.md`, "Per-audience JSONB schema") for the canonical
+/// See the [per-audience JSONB schema guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/jsonb.md)
+/// ("Per-audience JSONB schema") for the canonical
 /// pattern, the recursive-narrowing rule, and the full set of unsafe
 /// counterexamples.
 #[derive(Debug, Clone)]
@@ -428,7 +428,7 @@ mod tests {
 
     // ── Cache-boundary projection: Jsonb<T>::to_jsahibon ──────────────────
     // Per the MirJzSON spec, `Jsonb<T>::to_jsahibon()` is the explicit
-    // cache-boundary helper: callers that need to ship `Jsonb<T>` through
+    // cache-boundary helper: callers that need to send `Jsonb<T>` through
     // a Sassi/Punnu cache (where the wire-side downcast goes through
     // `sassi::JSahibON`, not `serde_json::Value`) reach for this method
     // rather than letting the conversion happen implicitly. The tests
@@ -494,7 +494,7 @@ mod tests {
     fn to_jsahibon_round_trips_through_mirjzson() {
         // Build `Jsonb<KnownSpec>` -> JSahibON -> MirJzSON -> serde_json
         // round-trip — the cache-boundary pipeline an adopter exercises
-        // when shipping a Djogi DB read into a Sassi Punnu wire payload.
+        // when sending a Djogi DB read into a Sassi Punnu wire payload.
         let j = Jsonb {
             data: KnownSpec {
                 name: "x".to_string(),

@@ -47,7 +47,7 @@ This document maps every functional capability in Django's ORM, identifies what 
 | **`only()` / `defer()`** | Partial field loading | Add — select only needed columns. Rust can enforce at type level (phantom types or builder return types) |
 | **`none()`** | Empty QuerySet that never queries | Add — useful for conditional composition |
 | **`reverse()`** | Reverse current ordering | Add |
-| **`union()` / `intersection()` / `difference()`** | Set operations (UNION / INTERSECT / EXCEPT) | Shipped — Phase 8.5 Cluster 4B (#101). `QuerySet::union` / `union_all` / `intersect` / `except` return a typed `SetOpQuerySet<T>` with `fetch_all` / `first` / `count` terminals and outer `ORDER BY` / `LIMIT` / `OFFSET`. |
+| **`union()` / `intersection()` / `difference()`** | Set operations (UNION / INTERSECT / EXCEPT) | Available — Phase 8.5 Cluster 4B (#101). `QuerySet::union` / `union_all` / `intersect` / `except` return a typed `SetOpQuerySet<T>` with `fetch_all` / `first` / `count` terminals and outer `ORDER BY` / `LIMIT` / `OFFSET`. |
 | **`explain()`** | Return EXPLAIN output | Add — invaluable for debugging |
 | **`iterator()` / chunked evaluation** | Memory-efficient streaming without caching | Add — use Postgres cursors via `tokio-postgres` `query_raw()` stream |
 | **`earliest()` / `latest()`** | Get by ordering field | Add — convenience over `.order_by(...).first()` |
@@ -203,7 +203,7 @@ This is the single biggest functional gap in the current Djogi spec. Real applic
 |---|---|---|
 | `DecimalField` | `rust_decimal::Decimal` | Yes — financial data needs exact decimals |
 | `UUIDField` | `uuid::Uuid` (for non-PK use) | Yes — already have RanjId for PKs, but plain UUID fields are common |
-| `BinaryField` | `Vec<u8>` | Yes — shipped (djogi#369). `Vec<u8>` / `Option<Vec<u8>>` lower to `BYTEA` / nullable `BYTEA` via tokio-postgres' native codec. `&[u8]` is not a model field type (owned storage only). |
+| `BinaryField` | `Vec<u8>` | Yes — available (djogi#369). `Vec<u8>` / `Option<Vec<u8>>` lower to `BYTEA` / nullable `BYTEA` via tokio-postgres' native codec. `&[u8]` is not a model field type (owned storage only). |
 | `DurationField` | `time::Duration` | Maybe — Postgres INTERVAL |
 | `TextField` vs `CharField` | Often both carry `String`, but they are different schema primitives | Yes — Djogi should preserve `TEXT` vs `VARCHAR(n)` intent in descriptors and migrations |
 | `SlugField`, `EmailField`, `URLField` | Validation wrappers over String | No — use validators, not distinct types. Unnecessary in a typed language. |
@@ -267,9 +267,9 @@ This is the single biggest functional gap in the current Djogi spec. Real applic
 
 ## 9. Admin Renderer — Planned Maahi Phase 10 Resolution
 
-This section previously argued for replacing Dioxus with HTMX + Askama for the admin renderer. The planned Phase 10 decision is Maahi (Djogi's admin console) as a Dioxus full-stack application. Pure-Rust component tree, type-safe server functions, desktop-renderer reach (`dioxus-desktop`), and richer interactivity ergonomics outweighed the bundle-size advantages of HTMX + Askama for djogi's adopter profile. The intended carve-out is a future `djogi-maahi` workspace crate behind an `admin` feature flag; that crate and feature are not shipped in v0.1.0-alpha.
+This section previously argued for replacing Dioxus with HTMX + Askama for the admin renderer. The planned Phase 10 decision is Maahi (Djogi's admin console) as a Dioxus full-stack application. Pure-Rust component tree, type-safe server functions, desktop-renderer reach (`dioxus-desktop`), and richer interactivity ergonomics outweighed the bundle-size advantages of HTMX + Askama for djogi's adopter profile. The intended carve-out is a future `djogi-maahi` workspace crate behind an `admin` feature flag; that crate and feature are not available in v0.1.0-alpha.
 
-See [`docs/spec/maahi/`](./maahi/index.md) for the authoritative Maahi spec. A `djogi-light-admin` (HTMX + Askama only, no WASM toolchain) is parked in [`docs/roadmap/future-work.md`](../roadmap/future-work.md) if real demand surfaces.
+See [`docs/spec/maahi/`](./maahi/index.md) for the authoritative Maahi spec. A `djogi-light-admin` (HTMX + Askama only, no WASM toolchain) is an unscheduled idea if real demand surfaces.
 
 ---
 
@@ -350,7 +350,7 @@ Benefits:
 
 - [ ] Window functions (Rank, RowNumber, Lag, Lead, etc.)
 - [ ] Database functions (Coalesce, Greatest, Least, NullIf, Lower, Upper, Concat, Now)
-- [x] `union()` / `intersection()` / `difference()` — set operations (Phase 8.5 Cluster 4B / #101 — shipped as `QuerySet::union` / `union_all` / `intersect` / `except` returning `SetOpQuerySet<T>`)
+- [x] `union()` / `intersection()` / `difference()` — set operations (Phase 8.5 Cluster 4B / #101 — available as `QuerySet::union` / `union_all` / `intersect` / `except` returning `SetOpQuerySet<T>`)
 - [ ] `explain()` — query plan output
 - [ ] `in_bulk()` — batch PK lookup
 - [ ] `only()` / `defer()` — partial field loading (compile-time safe)
@@ -382,7 +382,7 @@ Benefits:
 
 ### What Djogi's Current Spec Covers
 
-- Build-time drift detection via `build.rs`
+- Drift detection via `djogi migrations compose` and `verify`
 - Auto-generation of up/down SQL pairs
 - Schema snapshot (`schema_snapshot.json`) as source of truth
 - `djogi migrations apply` CLI dispatcher (also available as library `djogi::migrate::apply_plan`)
@@ -463,7 +463,7 @@ for car in vehicles {
 
 ## 13. Admin Renderer — Same Planned Resolution as §9
 
-Earlier draft analysis recommended HTMX + Askama over Dioxus for the admin renderer. The planned Phase 10 direction is Dioxus full-stack — see §9 above and the Maahi spec at [`docs/spec/maahi/`](./maahi/index.md). The intended carve-out is a future `djogi-maahi` crate; the optional `admin` dependency surface is not shipped in v0.1.0-alpha.
+Earlier draft analysis recommended HTMX + Askama over Dioxus for the admin renderer. The planned Phase 10 direction is Dioxus full-stack — see §9 above and the Maahi spec at [`docs/spec/maahi/`](./maahi/index.md). The intended carve-out is a future `djogi-maahi` crate; the optional `admin` dependency surface is not available in v0.1.0-alpha.
 
 ---
 
@@ -500,7 +500,7 @@ Earlier draft analysis recommended HTMX + Askama over Dioxus for the admin rende
 
 - [ ] Window functions (Rank, RowNumber, Lag, Lead, etc.)
 - [ ] Database functions (Coalesce, Greatest, Least, NullIf, Lower, Upper, Concat, Now)
-- [x] `union()` / `intersection()` / `difference()` — set operations (Phase 8.5 Cluster 4B / #101 — shipped as `QuerySet::union` / `union_all` / `intersect` / `except` returning `SetOpQuerySet<T>`)
+- [x] `union()` / `intersection()` / `difference()` — set operations (Phase 8.5 Cluster 4B / #101 — available as `QuerySet::union` / `union_all` / `intersect` / `except` returning `SetOpQuerySet<T>`)
 - [ ] `explain()` — query plan output
 - [ ] `in_bulk()` — batch PK lookup
 - [ ] `only()` / `defer()` — partial field loading (compile-time safe)
@@ -653,6 +653,5 @@ pub struct RecentVehicle;
 - Multi-database routing (`using()`) — single Postgres target
 - Multi-table inheritance — too much implicit magic
 - File/Image fields — Djogi is an ORM, not file storage
-- GIS fields — separate concern (PostGIS extension could be a future add-on)
 - CompositePrimaryKey — even Django 6.0 doesn't support FK to composite PK
 - Dynamic signal registry — use trait-based hooks instead

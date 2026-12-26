@@ -22,7 +22,7 @@
 // reach `Cacheable`, `SassiBootHook`, and `Punnu` through `::djogi::*`
 // names.
 //
-// The `feedback_macro_path_routing.md` invariant ("macro paths route
+// The path-routing invariant ("macro paths route
 // through `::djogi::*` only — no direct `::sassi::*` / `::heeranjid::*` /
 // `::time::*` etc.") is enforced by the sibling integration test
 // `djogi-macros/tests/adopter_crate_isolation.rs`, which shells out

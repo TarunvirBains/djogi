@@ -183,7 +183,7 @@ Both are valid; the descriptor-side type is what determines which mapping is che
 Plus recursive wrappers: `_` prefix OIDs (1007 = `_INT4`, etc.) → `Vec<T>`; composite OIDs → registered descriptor structs; enum OIDs → registered descriptor enums.
 
 **Not yet decided** (defer to v2):
-- Spatial types (`GeoPoint` → which OID? `geometry`/`geography` from PostGIS, custom OID per install). Phase 6 ships, but its OID story needs a v2 audit.
+- Spatial types (`GeoPoint` → which OID? `geometry`/`geography` from PostGIS, custom OID per install). Phase 6 is complete, but its OID story needs a v2 audit.
 - Auth-substrate types (Phase 5.5 — password hash representation). Likely just `Vec<u8>` or `String`, no special handling.
 - HSTORE, range types, custom domain types over base types — defer until adopters request them.
 

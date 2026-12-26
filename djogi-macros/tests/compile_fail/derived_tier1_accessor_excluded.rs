@@ -8,7 +8,7 @@
 //!
 //! Calling `f.<derived>()` on a visage's fields ZST must therefore
 //! produce a rustc "no method named ..." diagnostic. That precise
-//! diagnostic is the Tier-1 contract: when Tier 2 ships, the
+//! diagnostic is the Tier-1 contract: when Tier 2 exists, the
 //! accessor surface widens to include derived fields, and that
 //! widening is a deliberate spec amendment — not an accidental
 //! regression. This fixture pins the current contract so the
@@ -47,7 +47,7 @@ fn main() {
     // The `f.facility_site()` accessor MUST NOT exist on
     // `ConsignmentPublicFields`. Storage-column accessors
     // (`f.inbound_site()`, `f.direction()`) work; the derived
-    // `facility_site` does not. When Tier 2 ships, this fixture
+    // `facility_site` does not. When Tier 2 exists, this fixture
     // must be deleted (or converted to a compile_pass).
     let _qs = ConsignmentPublic::filter(|f| {
         f.facility_site().eq(String::from("FAC-1"))

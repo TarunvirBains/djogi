@@ -17,7 +17,7 @@
 //
 // # Design anchor
 //
-// Per `feedback_decision_priorities.md`:
+// The priority order is:
 // **scalability > production stability > idiomatic Rust > simple to use**.
 // The cfg-fork maps each build target to the dominant axis:
 // - Debug → panic (idiomatic Rust + scalability: surface misuse loudly).

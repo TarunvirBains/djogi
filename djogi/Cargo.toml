@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 description = "Model-first, Postgres-native data engine for Rust — typed models, queries, relations, and migrations derived from your struct definitions; web-framework-agnostic"
@@ -29,7 +28,7 @@ outbox = []
 # (Redis, Kafka, NATS). They are NOT part of the public feature set: they are
 # undocumented, unsupported, may be renamed or removed at any time, and
 # enabling one compiles a publisher whose `publish` panics. Only
-# `NotifyPublisher` (under `outbox`) ships. Do not enable these.
+# `NotifyPublisher` (under `outbox`) is available. Do not enable these.
 __unstable-outbox-redis = ["outbox"]
 __unstable-outbox-kafka = ["outbox"]
 __unstable-outbox-nats = ["outbox"]
@@ -65,7 +64,7 @@ spatial = []
 # - `djogi::MacAddr([u8; 6])` → `MACADDR` (typed newtype with a
 #   hand-rolled wire codec — no `eui48` / `mac_address` dep).
 #
-# All three column types ship behind this single feature flag. The
+# All three column types are behind this single feature flag. The
 # descriptor variants (`FieldSqlType::Inet` / `Cidr` / `Macaddr`) are
 # always present so the migration differ / docs / `Display` surface
 # stays stable across feature states; only the Rust newtypes, ToSql /
@@ -1343,7 +1342,7 @@ required-features = ["trgm", "testing"]
 #   proc-macro → inventory → `project_from_inventory()` → assertion
 #
 # Assertions are via `project_from_inventory()` (typed projection
-# surface) per the CLAUDE.md no-raw-escape-hatches rule.
+# surface).
 [[test]]
 name = "pk_index_coverage"
 path = "../tests/integration/pk_index_coverage.rs"

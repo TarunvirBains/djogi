@@ -19,7 +19,7 @@
 //!    `u8::is_ascii_alphanumeric` — no regex engine, no dependency.)
 //! 4. Not a reserved Postgres keyword (case-insensitive; catcode `R`
 //!    in `pg_get_keywords()` as of Postgres 19).
-//!    Callers that emit literals from `#[derive(Model)]` are the intended
+//!    Callers that emit literals from `#[model]` are the intended
 //!    audience; the panic messages read as framework bugs or bypass attempts.
 
 /// Postgres's usable identifier length — `NAMEDATALEN - 1` on a default
@@ -42,7 +42,7 @@ pub(crate) const MAX_IDENT_LEN: usize = 63;
 /// closure-model column accessors, outbox table names, runtime enum
 /// types — must not enter this namespace, since the framework can
 /// repurpose any name in it without considering it a breaking change.
-/// Macro-emitted identifiers from `#[derive(Model)]` and friends *do*
+/// Macro-emitted identifiers from `#[model]` and friends *do*
 /// legitimately start with `__djogi_`, so the runtime
 /// [`assert_plain_ident`] / [`check_plain_ident`] validators do not
 /// enforce the rule by themselves; the user-facing pair

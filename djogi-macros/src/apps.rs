@@ -29,8 +29,7 @@
 //! derivation calls `str::to_ascii_lowercase`; explicit overrides go
 //! through `validate_label_shape` before any token emission.
 //! # Path routing
-//! Every macro-emitted path starts with `::djogi::` per
-//! `feedback_macro_path_routing.md`. The macro never references
+//! Every macro-emitted path starts with `::djogi::`. The macro never references
 //! `::heeranjid::*` / `::time::*` / `::inventory::*` directly.
 
 use crate::syn_util::require_string_lit;

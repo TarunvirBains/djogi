@@ -5,7 +5,7 @@
 //!    *out-of-order* when its `version` string lexically precedes some
 //!    already-applied migration's version inside the same
 //!    `(database, app)` bucket — practically, an operator picked up a
-//!    feature-branch migration after main shipped a later one. The
+//!    feature-branch migration after main gained a later one. The
 //!    runner detects the conflict at apply time, sets the ledger row's
 //!    `out_of_order_flag = TRUE`, and then either:
 //! - **Allows with diagnostic** (local/dev default): proceeds, emits

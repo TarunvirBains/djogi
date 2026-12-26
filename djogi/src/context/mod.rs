@@ -152,7 +152,7 @@ pub struct DjogiContext {
     /// one transaction.
     pub(crate) applied_tenant_id: Option<String>,
 
-    /// 4 — typed `Punnu<T>` pool registry for this context.
+    /// Typed `Punnu<T>` pool registry for this context.
     /// Built once at construction time by walking `inventory::iter::<SassiBootHook>()`.
     /// Top-level contexts (`from_pool`, `from_connection`) each own a fresh
     /// `Arc<Sassi>`. `begin()` and `atomic(&mut pool_ctx, ...)` SHARE the
@@ -482,7 +482,7 @@ impl DjogiContext {
     /// one registered in `self.sassi`. If they point at the same allocation,
     /// the handle belongs to this context; otherwise it was acquired from a
     /// different `DjogiContext`.
-    /// # Mismatch behaviour (cfg-fork per `feedback_decision_priorities.md`)
+    /// # Mismatch behaviour
     /// The decision matrix maps build target to the dominant priority axis:
     /// | Build | Axis | Behaviour |
     /// |---|---|---|
@@ -490,7 +490,7 @@ impl DjogiContext {
     /// | Release | production stability | `tracing::error!` + empty `Punnu<T>` fallback |
     /// **Debug builds panic** because surfacing the misuse loudly during
     /// development lets the developer fix it before it reaches production.
-    /// A silent fail-closed in debug mode would let cross-context bugs ship
+    /// A silent fail-closed in debug mode would let cross-context bugs reach production
     /// to prod undetected.
     /// **Release builds fail closed** because crashing a multi-tenant server
     /// on a single cross-context bug in cold-path code violates production
@@ -928,7 +928,7 @@ impl DjogiContext {
     /// Begin a transaction and wrap it in a new `DjogiContext`.
     /// Only valid on pool-backed contexts — returns an error if called on an
     /// already-transaction-backed context (nested transactions will be
-    /// modelled via savepoints in 's `atomic` wrapper).
+    /// modelled via savepoints in the `atomic` wrapper).
     /// This is a low-level helper used by tests and by the `atomic()`
     /// implementation; production code should reach for `atomic()`.
     pub async fn begin(&self) -> Result<DjogiContext, DjogiError> {
@@ -1217,8 +1217,9 @@ impl DjogiContext {
 
     /// Set the active tenant ID for this context by issuing
     /// `set_config('app.tenant_id', $1, true)`.
-    /// This activates Row Level Security policies that use
-    /// `current_setting('app.tenant_id')` as the tenant discriminator. After
+    /// Row-level security policies that read `current_setting('app.tenant_id')`
+    /// see this value. Djogi creates no such policy (djogi#610): write and apply
+    /// it yourself, or this call does not restrict any rows. After
     /// this call returns `Ok`, `self.tenant_set` is `true` so caller code can
     /// assert the precondition before performing tenant-scoped queries.
     /// # Important: use inside `atomic()`
@@ -1783,7 +1784,7 @@ impl DjogiContext {
     ///   share the cache state, so a write through one clone is
     ///   visible to a subsequent read through the other (provided the
     ///   write committed).
-    /// - **Auth context** — cloned (so RLS still applies). Mutating
+    /// - **Auth context** — cloned, so automatic `set_tenant` behaves the same. Mutating
     ///   `set_auth` on one clone does NOT propagate to the other
     ///   each clone owns its own auth state.
     /// - **Tenant-scope-suppression flag** — copied.
@@ -1977,7 +1978,7 @@ mod tests {
     fn savepoint_depth_starts_at_zero_and_increments() {
         // NOTE: Can't create a DjogiContext without a real pool in a blocking context.
         // The pool tests will be covered in integration tests with #[tokio::test].
-        // For now, we document the constraint in CLAUDE.md notes and verify
+        // For now, we verify
         // compilation + clippy + fmt at the unit test level.
     }
 

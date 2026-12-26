@@ -90,6 +90,10 @@ pub const DEFAULT_MAX_SIZE: usize = 5;
 /// the resolution chain (env > Djogi.toml > builder default).
 /// Empty / unparseable / `0` values fall through to the next layer rather
 /// than zeroing the pool — a typo must not silently disable the database.
+///
+/// Only [`DjogiPool::from_database_config`] and [`resolve_max_connections`]
+/// read it. [`DjogiPool::connect`] ignores both this variable and
+/// `[database].max_connections` (djogi#685).
 pub const ENV_DATABASE_MAX_CONNECTIONS: &str = "DJOGI_DATABASE_MAX_CONNECTIONS";
 
 /// Boxed future returned by closures handed to the raw-driver bypass
@@ -216,6 +220,11 @@ impl DjogiPool {
     /// - no `post_connect` hook
     ///   Use [`DjogiPool::builder`] to change them. No connection is opened
     ///   and the server version is not checked: see [`DjogiPoolBuilder::build`].
+    ///
+    /// `connect` ignores `DJOGI_DATABASE_MAX_CONNECTIONS` and
+    /// `[database].max_connections`, so the pool keeps [`DEFAULT_MAX_SIZE`].
+    /// `djogi-outbox-relay` connects this way and ignores them too
+    /// (djogi#685). Use [`DjogiPool::from_database_config`] to apply them.
     /// ```ignore
     /// let pool = djogi::pg::pool::DjogiPool::connect(&database_url).await?;
     /// let mut ctx = djogi::DjogiContext::from_pool(pool);
@@ -259,7 +268,7 @@ impl DjogiPool {
     ///    directly.
     /// # Example
     /// ```ignore
-    /// let cfg = djogi::DjogiConfig::load()?;
+    /// let cfg = djogi::config::DjogiConfig::load()?;
     /// let pool = djogi::pg::pool::DjogiPool::from_database_config(&cfg.database).await?;
     /// ```
     /// # No `post_connect` hook is attached
@@ -269,7 +278,7 @@ impl DjogiPool {
     /// merge the env / config resolution into their own builder
     /// invocation, e.g.:
     /// ```ignore
-    /// let cfg = djogi::DjogiConfig::load()?;
+    /// let cfg = djogi::config::DjogiConfig::load()?;
     /// let mut b = djogi::pg::pool::DjogiPool::builder(&cfg.database.url);
     /// if let Some(n) = djogi::pg::pool::resolve_max_connections(&cfg.database) {
     ///     b = b.max_size(n);

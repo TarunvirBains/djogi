@@ -1,6 +1,6 @@
 //! Sealed macro-support surface for `DjogiContext`.
 //!
-//! `#[derive(Model)]` emits CRUD bodies that expand inside the *adopter's*
+//! `#[model]` emits CRUD bodies that expand inside the *adopter's*
 //! crate. Those bodies must call `DjogiContext`'s internal execution, tenant,
 //! and auth helpers, but adopter code lives outside `djogi` and cannot reach
 //! `pub(crate)` members. The helpers therefore live on this trait, which is
@@ -28,7 +28,7 @@ mod sealed {
     impl Sealed for crate::context::DjogiContext {}
 }
 
-/// Macro-support helpers for `#[derive(Model)]`-emitted CRUD bodies.
+/// Macro-support helpers for `#[model]`-emitted CRUD bodies.
 ///
 /// Sealed via [`sealed::Sealed`]: no downstream crate can implement this
 /// trait, and the methods are reachable only by naming this `#[doc(hidden)]`

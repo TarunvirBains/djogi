@@ -6,9 +6,8 @@
 //!   returns `Vec<Source>`.
 //! - [`reverse_one_to_one`] — reverse of a forward `OneToOneField<Target>`
 //!   (or a `ForeignKey<Target>` + `UNIQUE` pair), returns `Option<Source>`.
-//!   The third Task 7 macro — `many_to_many!` — is **not** implemented
-//!   here; it ships in a later commit once the `ManyToMany<Target>` trait
-//!   (Task 6) is finalized.
+//!
+//! `many_to_many!` lives in the `many_to_many` module.
 //! # Why function-like and not derive
 //! A reverse accessor lives on the **opposite** side of the relation
 //! from where the FK column is declared. A `#[model(...)]` on
@@ -92,7 +91,7 @@
 //!   the arrow's right-hand side and to the `target` field in the
 //!   `ReverseRelationMarker`.
 //!   The `source` / `target` field names in `ReverseRelationMarker`
-//!   match 's projection-generator vocabulary, not the
+//!   match the visage projection generator's vocabulary, not the
 //!   forward-FK vocabulary where "source" means the FK-carrying row.
 //!   Keep the two terminologies distinct when reading.
 //! # Path routing
@@ -440,7 +439,7 @@ fn expand_parsed(parsed: ReverseRelationInput, kind: AccessorKind) -> TokenStrea
             }
         }
 
-        // Inventory marker — 's projection generator and the
+        // Inventory marker — the visage projection generator and the
         // `validate_relation_accessor_collisions` cross-kind collision
         // gate (closed by GH #158) walk these records to discover every
         // registered reverse accessor. The marker's `source` field is

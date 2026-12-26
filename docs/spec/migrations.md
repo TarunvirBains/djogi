@@ -1,5 +1,10 @@
 > [Back to README](../../README.md) | [All Specs](./index.md)
 
+> **Live migration is not available.** `djogi live plan` cannot produce a
+> plan and no live migration can run. Apply schema changes with
+> `djogi migrations compose` and `djogi migrations apply`. Passages below
+> about live plans describe the intended design, not working behaviour.
+
 ## 10. Migrations
 
 ### 10.1 Philosophy
@@ -17,7 +22,7 @@ The core contract is:
 - SQL files are the primary human review artifact
 - `schema_snapshot.json` is the applied-schema side-car, not a live-catalog dump
 - the migration runner is Djogi-owned, not `sqlx::migrate`
-- `build.rs` detects drift but does not write migration files
+- `build.rs` never writes migration files
 - up and down files are always generated as a pair
 - the `migrations/` folder is a git submodule managed as migration history
 - composite unique constraints and composite indexes are part of the migration surface
@@ -33,7 +38,13 @@ These truths must remain separate.
 
 ### 10.2 Drift Detection and Generation
 
-`build.rs` runs on every `cargo build` and is **diagnostic-only**.
+`build.rs` is **diagnostic-only**.
+
+> **Not available yet:** nothing writes `target/djogi_models.json`, so no
+> model-drift warning is produced at build time. The build script also looks
+> for the workspace beside the `djogi` crate unless `DJOGI_WORKSPACE_ROOT` is
+> set, so a project that depends on the published crate gets none of the
+> warnings below. The list is the intended design.
 
 It may:
 
@@ -232,7 +243,7 @@ If the apps/database-domains subsystem is enabled, migrations may be grouped by 
 
 Although cross-**database** foreign keys are rejected, cross-**app** foreign keys within the **same** database target are fully supported. When a `compose` produces multiple buckets at the same version and one bucket's tables reference another bucket's tables via foreign keys, Djogi automatically derives the dependency graph from the foreign-key targets and emits it into each pending plan.
 
-**Pending format "2".** The pending JSON format was bumped from `"1"` to `"2"` with the addition of a `depends_on` field on [`PendingPlan`](https://docs.rs/djogi/latest/djogi/migrate/struct.PendingPlan.html). Each bucket's pending plan lists the app labels (within the same database) whose migrations must apply before this bucket. The list is sorted, deduplicated, and the empty string (`""`) names the global bucket. Example:
+**Pending format "2".** The pending JSON format was bumped from `"1"` to `"2"` with the addition of a `depends_on` field on [`PendingPlan`](../../djogi/src/migrate/compose.rs). Each bucket's pending plan lists the app labels (within the same database) whose migrations must apply before this bucket. The list is sorted, deduplicated, and the empty string (`""`) names the global bucket. Example:
 
 ```json
 {
@@ -264,7 +275,8 @@ The migration differ works from descriptors and snapshots, not by replaying the 
 The public differ surface is:
 
 ```rust
-enum SchemaDelta {
+// Outline of the operation set, not the exact declaration.
+enum SchemaOperation {
     CreateTable { table: TableDef },
     DropTable { name: String },
     RenameTable { old_name: String, new_name: String },
@@ -302,7 +314,7 @@ No heuristic rename guessing is part of the core differ.
 ### 10.6.1 Type-Derived CHECK Projection (djogi#186 / #187 / #188 / #190)
 
 **Status — temporal, integer, and Decimal arms all live.** The contract layer
-ships under djogi#186: the `field_type_check` helper, the differ AMEND
+is implemented under djogi#186: the `field_type_check` helper, the differ AMEND
 DROP+ADD lifecycle, the `FieldSqlType::NumericPrecision { precision, scale }`
 variant, and the `IntoFilterValue for u64` shim. djogi#187 wires the temporal
 family (`time::Date` / `time::OffsetDateTime`) end-to-end through
@@ -334,7 +346,7 @@ at macro-parse time. When a column carries both a type-derived CHECK and
 an adopter CHECK, the projection layer combines them with logical `AND`
 into a single constraint slot (`<table>_<column>_check`).
 
-See "Currently shipped vs deferred" below for the full piece-by-piece state.
+See "Currently implemented vs deferred" below for the full piece-by-piece state.
 
 Under the contract, the differ projects a table-level `CHECK` constraint for
 every column whose Rust source type widens to a Postgres column type. The
@@ -377,8 +389,8 @@ to close.
 **Constraint naming.** Each projected CHECK becomes a table-level constraint
 named `<table>_<column>_check`, deterministic from `(table, column)`. The
 naming function lives at `djogi/src/migrate/sql.rs::check_constraint_name` and
-truncates to Postgres' 63-byte identifier limit by appending an 8-char hex
-digest to a 54-byte stem.
+truncates to Postgres' 63-byte identifier limit by appending an underscore and
+a 16-character hex digest to a 46-byte stem.
 
 **IR shape — `SetCheck { from, to }`.** Each `ColumnChange::SetCheck` entry
 carries both the prior CHECK expression (`from`) and the target CHECK
@@ -454,12 +466,8 @@ single-statement `ALTER TABLE … ADD CONSTRAINT … CHECK (…)`, which acquire
 constraint validation default (per the `Two-phase constraint validation
 default (Phase 7.5)` decision row) — `ADD CONSTRAINT … NOT VALID` followed
 by a separate `VALIDATE CONSTRAINT` step under `ShareUpdateExclusiveLock` —
-is the planned Phase 7.5 live-plan rollout shape. The pattern catalogue at
-`live_migrate::patterns::TwoPhaseValidate` covers the foreign-key arm today;
-the CHECK / NOT NULL arms are queued behind the live-plan runner surface
-(`djogi live run` / `djogi live finalize`), which remains stubbed / deferred
-in v0.1.0 per the `Live-plan dashboard deferral (Phase 10 / Maahi)` decision
-row. DROP is always catalog-only.
+is the intended live-plan rollout shape. It is not available: live migration
+cannot run in this release. DROP is always catalog-only.
 
 **Inline CHECK on CREATE TABLE.** The SQL emitter renders the projected
 CHECK inline on the column definition using the
@@ -475,7 +483,7 @@ and the differ's drop / amend lifecycle works against both.
 **Family extensibility.** The same `field_type_check` projection helper is
 designed to grow with future type families. djogi#188 (Decimal precision) is
 now live alongside djogi#187 (temporal) and djogi#190 (integer). HeerId /
-RanjId structural validation (djogi#189) ships as a parallel
+RanjId structural validation (djogi#189) is implemented as a parallel
 **opt-in** projection (`strict_id_check_expr`) rather than a new arm
 inside `field_type_check` because the CHECK depends on the column's
 HeerRanjID **semantic family** — the parent `PkType` for the framework
@@ -488,7 +496,7 @@ surface. See `decisions.md` "Type-derived CHECK projection (Phase 8.5
 v3 Cluster 2)" for the type-derived contract and "HeerId / RanjId
 structural CHECK (djogi#189)" for the opt-in surface.
 
-**Currently shipped.** The full projection contract is now live:
+**Currently implemented.** The full projection contract is now live:
 
   * djogi#186 — contract scaffolding: `field_type_check` helper,
     AMEND DROP+ADD lifecycle, `FieldSqlType::NumericPrecision`,
@@ -514,14 +522,14 @@ The temporal arms are covered by `field_type_check_for_date_emits_year_upper_bou
 and `field_type_check_for_timestamptz_emits_year_upper_bound` (unit tests),
 `project_column_emits_year_check_for_non_fk_date_column` /
 `..._timestamptz_column` (projection wiring tests), and the
-`tests/internal/phase8_5_c2_187_temporal_year_check.rs` integration test.
+`tests/internal/sources/temporal_year_check.rs` integration test.
 The integer widening end-to-end coverage lives in
-`tests/internal/phase8_5_c2_190_integer_widening.rs`. The Decimal arm and
+`tests/internal/sources/integer_widening.rs`. The Decimal arm and
 the adopter `#[field(check)]` AND-merge contract are covered by
 `field_type_check_for_decimal_numeric_emits_structural_bounds`,
 `project_column_emits_decimal_structural_check_for_non_fk_numeric_column`,
 the `combine_check_expressions_*` projection unit tests, and
-`tests/internal/phase8_5_c2_105_188_check_decimal.rs`.
+`tests/internal/sources/check_decimal.rs`.
 
 ### 10.6.2 Adopter `#[field(check = "<sql>")]` (djogi#105)
 
@@ -658,7 +666,7 @@ invariant (`bit 63 = 0`, i.e. non-negative i64). The 41 timestamp + 9
 node + 13 sequence bits saturate the remaining 63 bits without a
 reserved-bit slot to enforce. Verified against
 `~/projects/HeeRanjID/heeranjid/src/heer.rs` at the time this attribute
-shipped.
+implemented.
 
 The RanjId family CHECK enforces UUIDv8 + RFC 4122 variant — the two
 structural invariants `RanjId::from_uuid` rejects. The check extracts
@@ -751,7 +759,7 @@ new sides of the transition.
 
 **Migration to Route B (centralized HeeRanjID validator).** The CHECK
 expressions projected here live inside djogi and track HeeRanjID's bit
-layout. A future HeeRanjID release will ship `IMMUTABLE PARALLEL SAFE`
+layout. A future HeeRanjID release may provide `IMMUTABLE PARALLEL SAFE`
 Postgres validator functions:
 
 ```sql
@@ -785,11 +793,11 @@ module. Catalog assertions, round-trip behaviour, OOB rejection of
 structurally-malformed IDs (negative BIGINT for HeerId; UUIDv4 / UUIDv7
 / non-RFC4122-variant UUIDs for RanjId), and Custom-PK skip behaviour
 for FK targets live in
-`tests/internal/phase8_5_c2_189_strict_id_check.rs`. Macro-time type
+`tests/internal/sources/strict_id_check.rs`. Macro-time type
 validation is exercised by
-`djogi-macros/tests/compile_fail/c2_189_strict_id_check_wrong_type.rs`
+`djogi-macros/tests/compile_fail/strict_id_check_wrong_type.rs`
 and
-`djogi-macros/tests/compile_pass/c2_189_strict_id_check.rs`.
+`djogi-macros/tests/compile_pass/strict_id_check.rs`.
 
 ### 10.7 Ledger and Locking
 
@@ -844,7 +852,7 @@ Advisory lock contract:
 - key derivation: `SHA-256("djogi:advisory_lock:" || database || "\0" || app)`, with the first 8 digest bytes interpreted as a big-endian signed 64-bit integer (Postgres `bigint`)
 - prefix: the `djogi:advisory_lock:` byte prefix scopes the keyspace so adopter-side advisory locks that hash arbitrary identifiers cannot collide with Djogi's keys
 - acquired before reading the pending set for the bucket
-- session-scoped — the design intent is that the holder pins a single session (e.g. a dedicated non-pooled `tokio_postgres::Client`) for the full `apply` / `rollback` / `repair` window so pool reuse cannot silently swap the holder; the repair commands pin via `ctx.pin_for_migration()` (one physical session for the full lock + mutation window); the `apply` and `rollback` runners acquire the lock through a pool-backed `DjogiContext` and per-operation checkouts are not yet pinned — pinning for those paths is a release-gate hardening item (track ahead of v0.1.0 publish)
+- session-scoped — the holder pins a single session (e.g. a dedicated non-pooled `tokio_postgres::Client`) for the full `apply` / `rollback` / `repair` window so pool reuse cannot silently swap the holder; the `apply`, `rollback`, `fake`, `baseline`, seed and repair paths pin via `ctx.pin_for_migration()` (one physical session for the full lock and mutation window)
 - released in a finally-equivalent cleanup path
 
 ### 10.8 Apply, Rollback, Repair, and Adoption
@@ -852,7 +860,7 @@ Advisory lock contract:
 Canonical CLI surface:
 
 ```bash
-# Shipped djogi-cli surface
+# Current djogi-cli surface
 djogi migrations compose
 djogi migrations status
 djogi migrations attune
@@ -982,7 +990,7 @@ Out-of-order policy:
 
 - local/dev: allowed by default, but always recorded and warned
 - CI/prod: rejected by default
-- override: explicit `--allow-out-of-order`
+- override: none on the command line (library callers can pass `OutOfOrderPolicy::AllowExplicit`)
 - ledger always records `out_of_order_flag = true` when applicable
 
 Out-of-order state is never silent.
@@ -1021,7 +1029,7 @@ For supported composite unique/index cases, Djogi must preserve declared column 
 ### 10.10a Primary-Key Flip Support Matrix
 
 The `pk_flip` family that lives under `djogi::migrate::pk_flip`
-ships migration playbooks for the four built-in asc↔desc primary-key
+has migration playbooks for the four built-in asc↔desc primary-key
 pairs only:
 
 | Before                  | After                   | Supported? | Mechanism                  |
@@ -1281,8 +1289,8 @@ Postgres' intended in-place change form is the single statement.
   Postgres has no `ALTER COLUMN ADD GENERATED` for stored expressions.
   The emitter keeps a SQL-comment placeholder documenting the required
   `DROP COLUMN + ADD COLUMN` sequence; the classifier routes the
-  operation to `OfflineOnly` and the live-migration runner refuses the
-  path entirely.
+  operation to `OfflineOnly`, so no live plan covers it; write the
+  statements by hand in place of the placeholder.
 - `(Some(_), None)` — DROP generation: `ALTER COLUMN <c> DROP EXPRESSION;`
   (PG 13+). The column becomes a regular column with the
   previously-computed values frozen as data. Rollback is structurally

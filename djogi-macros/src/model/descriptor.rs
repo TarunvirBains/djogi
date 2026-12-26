@@ -427,7 +427,7 @@ fn try_expand(
                 // BYTEA — the codec's Encoded type is `Vec<u8>` regardless of
                 // the decoded Rust type (e.g. an encrypted `String` column is
                 // BYTEA, not VARCHAR/TEXT). The codec ID is validated against
-                // KNOWN_CODEC_IDS at parse time; every shipped codec uses
+                // KNOWN_CODEC_IDS at parse time; every built-in codec uses
                 // BYTEA storage. Ordered AFTER the FK arm so a codec on an FK
                 // field cannot override the FK's target-PK type — FK + codec
                 // is not a supported combination and the FK arm wins safely.
@@ -1006,8 +1006,7 @@ fn try_expand(
 
     // Alphabetise by generated name — deterministic emission means minor
     // reorderings in the user's source do not produce spurious migration
-    // diffs. Matches the `visage_map` alphabetisation per
-    // `feedback_verify_api_shape_conventions.md`.
+    // diffs. Matches the `visage_map` alphabetisation.
     named_index_specs.sort_by(|a, b| a.0.cmp(&b.0));
     let index_spec_tokens: Vec<TokenStream> =
         named_index_specs.into_iter().map(|(_, ts)| ts).collect();
@@ -1271,9 +1270,8 @@ fn try_expand(
 /// - `Uuid` → `::uuid`
 /// - `Text` → no cast
 /// - Any other type → compile error (via `proc_macro_error` note, non-fatal).
-///   The migration differ will consume this file. Until then, the file
-///   serves as documentation and as an integration-test fixture the test can
-///   verify was created.
+///   Nothing reads this file: no migration applies it (djogi#610). It
+///   serves as documentation and as a test fixture.
 ///   The function is intentionally non-fatal on I/O errors (uses `eprintln!` not
 ///   `panic!`) so a proc macro failure due to a missing `target/` directory does
 ///   not break builds in unusual environments.
@@ -1531,7 +1529,7 @@ fn sql_str_to_tokens(s: &str) -> TokenStream {
         // lower to the typed `FieldSqlType::Range { subtype }` variant.
         // The mapping tracks `rust_type_to_sql`'s explicit outer-wrapper
         // namespace policy for runtime-backed `djogi::Range<T>`; one arm
-        // per Postgres built-in range type the public surface ships.
+        // per Postgres built-in range type the public surface has.
         "INT4RANGE" | "int4range" => quote! {
             ::djogi::FieldSqlType::Range {
                 subtype: ::djogi::descriptor::RangeSubtypeKind::Int4,

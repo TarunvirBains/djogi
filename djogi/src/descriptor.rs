@@ -1,12 +1,12 @@
 //! Runtime model descriptors — emitted by `#[model]` via `inventory`,
 //! consumed by the migration system, `djogi docs`,
-//! RLS generation, and the partitioning analyzer.
+//! and the partitioning analyzer.
 //! # Why `ModelDescriptor` is the single source of truth
 //! The framework has several consumers that need to reason about a model's
 //! schema at runtime or build time: the migration differ compares the live
 //! set of `ModelDescriptor`s against `schema_snapshot.json`; `djogi docs`
-//! turns them into markdown; the RLS generator produces `CREATE POLICY`
-//! statements from `tenant_key`. A planned admin console is meant to render
+//! turns them into markdown. `tenant_key` is recorded here, but no consumer
+//! applies a row-level security policy from it. A planned admin console is meant to render
 //! columns from the same descriptors.
 //! Rather than each subsystem re-parsing `#[model]` attributes, the proc
 //! macro emits one `inventory::submit!(ModelDescriptor { ... })` per model
@@ -114,7 +114,7 @@ pub enum FieldSqlType {
     /// `NUMERIC(precision, scale)` — bounded numeric. Not currently emitted
     /// by the framework for any built-in Rust source type: `u64` historically
     /// used `NUMERIC(20, 0)` but is now `Numeric` + CHECK, and
-    /// `rust_decimal::Decimal` ships as `Numeric` + structural
+    /// `rust_decimal::Decimal` maps to `Numeric` + structural
     /// CHECK rather than a bounded `NUMERIC(P, S)` shape (see the
     /// `Decimal precision and scale projection` decision row
     /// for why every fixed `(P, S)` default either rejects realistic adopter
@@ -132,7 +132,7 @@ pub enum FieldSqlType {
     Jsonb,
     /// Postgres `BYTEA` — raw variable-length binary data.
     /// Rust source type is `Vec<u8>` (nullable form `Option<Vec<u8>>`).
-    /// `tokio-postgres` ships the native `ToSql`/`FromSql` wire codec for
+    /// `tokio-postgres` provides the native `ToSql`/`FromSql` wire codec for
     /// `Vec<u8>` ↔ BYTEA, so no third-party crate is pulled in and the
     /// `FromPgRow` codegen uses the same `row.try_get::<_, Vec<u8>>(...)`
     /// path as every other built-in scalar.
@@ -168,7 +168,7 @@ pub enum FieldSqlType {
     /// is a typed `GeographySubtype` so the migration differ can
     /// compare subtypes by discriminant — subtype renames or new variants
     /// do not surface as spurious migration diffs.
-    /// Shipped with `Point` hardcoded in `Display`; the descriptor
+    /// Has `Point` hardcoded in `Display`; the descriptor
     /// shape is frozen for the consumer.
     Geography {
         subtype: GeographySubtype,
@@ -453,10 +453,9 @@ impl std::fmt::Display for FieldSqlType {
 }
 
 /// Partition strategy for a model table.
-/// Set via `#[model(partition_by = "range:created_at")]` or
-/// `#[model(partition_by = "hash:id:8")]`. declares the enum so
-/// `ModelDescriptor::partition_by` has a stable type; attribute parsing and
-/// partition-aware `QuerySet` land in (partitioning plan).
+/// `#[model]` does not parse a `partition_by` attribute, so
+/// `ModelDescriptor::partition_by` is always `None` for derived models.
+/// Partition-aware `QuerySet` support is not available.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartitionSpec {
     /// `PARTITION BY RANGE (column)` — typically used for time-series data.
@@ -471,7 +470,7 @@ pub enum PartitionSpec {
 
 /// Index method Postgres uses for a column or composite index.
 /// Declares; the migration differ emits `USING btree|gin|gist|...`
-/// based on this field. The enum covers every method Postgres ships — `BRIN`
+/// based on this field. The enum covers every method Postgres offers — `BRIN`
 /// is included for the partitioning plan's time-series optimization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexType {
@@ -1817,7 +1816,7 @@ mod tests {
     }
 
     /// `default_filter_sql` defaults to `None` for every non-proxy descriptor.
-    /// Mirror of `proxy_for_field_defaults_to_none` — the two fields ship
+    /// Mirror of `proxy_for_field_defaults_to_none` — the two fields are
     /// together and share the no-op default convention.
     #[test]
     fn default_filter_sql_field_defaults_to_none() {
@@ -2391,7 +2390,7 @@ pub struct FieldDescriptor {
     ///   CHECK projected here lives inside djogi and tracks HeeRanjID's
     ///   bit layout (verified against `~/projects/HeeRanjID/heeranjid/src`
     ///   at the time this attribute landed). A future HeeRanjID release
-    ///   will ship `IMMUTABLE PARALLEL SAFE` Postgres validator functions
+    ///   may provide `IMMUTABLE PARALLEL SAFE` Postgres validator functions
     ///   (`heeranjid.is_valid_heerid(BIGINT)` /
     ///   `heeranjid.is_valid_ranjid(UUID)`); when those land, djogi will
     ///   migrate to projecting `CHECK (heeranjid.is_valid_heerid(<col>))`
@@ -2530,7 +2529,7 @@ pub const fn field_descriptor(
         // BIGINT / UUID never inherit a HeerRanjID CHECK; the family
         // dispatch correctly maps them to `None`.
         strict_id_check: false,
-        // Djogi#220) — adopter
+        // Adopter
         // `#[field(type_change_using = "<expr>")]` USING clause for
         // non-default-cast column type changes. `None` for every field
         // that does not opt in. The macro stores the verbatim
@@ -2572,10 +2571,10 @@ impl Default for DefaultVolatility {
 }
 
 /// Sensitivity classification for protected fields.
-/// Drives downstream policy: redaction (logs / the planned admin UI), codec
-/// selection (at-rest encryption), retention (purge cadence). Ordered
+/// Metadata only today: nothing redacts, selects a codec or purges data from
+/// this value. Ordered
 /// from least to most sensitive — `None` is the explicit "ordinary
-/// field" marker. Logging consumers compare ordinals to gate field
+/// field" marker. Consumers may compare ordinals to gate field
 /// exposure, so the variant order is part of the contract.
 /// `#[non_exhaustive]` so future regulatory classes (e.g. PHI / payment
 /// data) can be added without breaking downstream matches.
@@ -2606,6 +2605,8 @@ impl Default for Sensitivity {
 /// Redaction policy applied when a protected field is rendered into
 /// logs, a planned admin UI, or any downstream surface that the adopter has not
 /// explicitly opted into.
+/// The policy is recorded as metadata only: reads and visages do not apply it
+/// (djogi#679).
 /// `#[non_exhaustive]` so future strategies (tokenisation, format-
 /// preserving redaction, etc.) can be added without breaking matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2821,7 +2822,7 @@ pub struct ModelDescriptor {
 
     // ── Partitioning (items 18–23, partitioning-write-contention plan) ──────
     /// Partition strategy. `None` = no partitioning (most models).
-    /// Set via `#[model(partition_by = "hash:id:8")]` or `"range:created_at"`.
+    /// Always `None` for derived models: the attribute is not parsed.
     pub partition_by: Option<PartitionSpec>,
 
     // ── Outbox / Events (items 26–30, realtime-tenancy-outbox plan) ─────────
@@ -2871,8 +2872,8 @@ pub struct ModelDescriptor {
     pub is_through: bool,
 
     // ── Full-Text Search ──────────────────────────────────
-    /// Full-text search configuration when `#[model(fts = { source = "...",
-    /// dictionary = "..." })]` is set.
+    /// Full-text search configuration when `#[model(fts(source = "...",
+    /// dictionary = "..."))]` is set.
     /// `None` for every model that does not declare an FTS column (the
     /// default). `Some(spec)` means a `GENERATED ALWAYS AS` tsvector column
     /// is expected in the schema and a GIN index should accompany it.

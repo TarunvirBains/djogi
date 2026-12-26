@@ -218,8 +218,7 @@ tokio::task_local! {
 
 impl djogi::hooks::ModelHooks for SaveRehydrate {
     async fn after_save(&self, _ctx: &mut djogi::DjogiContext) -> Result<(), djogi::DjogiError> {
-        // `updated_at` is `OffsetDateTime` (the `time` crate's type per
-        // CLAUDE.md "use time crate not chrono"). `unix_timestamp_nanos`
+        // `updated_at` is `OffsetDateTime` (the `time` crate's type). `unix_timestamp_nanos`
         // returns i128 — wide enough for any plausible TIMESTAMPTZ value.
         SH_AFTER_OBSERVED_NS.with(|c| c.set(self.updated_at.unix_timestamp_nanos()));
         Ok(())

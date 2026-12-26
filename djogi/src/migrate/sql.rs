@@ -48,7 +48,7 @@
 //! There is no longer a lossy / hand-edit fallback for FK ops; the
 //! migration round-trips cleanly.
 //! # No regex
-//! Per project rule (`feedback_no_regex_in_djogi.md`), this module
+//! Per project rule, this module
 //! uses byte-level checks for every identifier / SQL-string scan.
 //! There is no `regex` crate dependency anywhere in the migration
 //! engine.
@@ -503,8 +503,8 @@ fn try_emit_add_table(t: &TableSchema) -> Result<OperationSql, SqlEmitError> {
     // emission order matches the projection's name-sorted slice for
     // deterministic SQL. The standalone
     // `AddExclusionConstraint` variant is reserved for "add EXCLUDE
-    // to an already-existing table" which never reaches the live
-    // runner (OfflineOnly verdict from the classifier).
+    // to an already-existing table", which the classifier rates
+    // OfflineOnly.
     for exclusion in &t.exclusion_constraints {
         up.push_str(",\n    CONSTRAINT ");
         up.push_str(&quote_ident(&exclusion.name));
@@ -955,7 +955,7 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
         // (see `docs/spec/decisions.md`), so the in-place
         // `DROP EXPRESSION` form is always available.
         // 3. `(Some(prev), Some(next))` with different expressions
-        // CHANGE the expression in place. Postgres 17+ ships
+        // CHANGE the expression in place. Postgres 17+ has
         // `ALTER COLUMN <c> SET EXPRESSION AS (<new_expr>)` which
         // replaces the expression and rewrites the table under
         // `AccessExclusiveLock`. djogi targets PG 19+ so the
@@ -2045,7 +2045,7 @@ fn render_set_tablespace(table: &str, tablespace: Option<&str>) -> String {
 /// Emit `COMMENT ON COLUMN <qt>.<qc> IS E'<escaped>'` (or `IS NULL`).
 /// Shared between [`emit_alter_column`]'s `SetComment` arm and the
 /// inline emission that follows `CREATE TABLE` / `ADD COLUMN` for
-/// fields that ship with `#[field(comment = "…")]` set on initial
+/// fields that have `#[field(comment = "…")]` set on initial
 /// creation.
 fn render_comment_on_column(table: &str, column: &str, value: Option<&str>) -> String {
     let qt = quote_ident(table);
@@ -2154,8 +2154,7 @@ pub(crate) fn quote_string_literal(value: &str) -> String {
 ///   like `(N)` length suffixes — `VARCHAR(64) → UUID` and
 ///   `VARCHAR → UUID` both match because the text-family check tests
 ///   for the `varchar` / `character` / `text` / `citext` / `char` prefix.
-///   No regex per djogi project rule
-///   (`feedback_no_regex_in_djogi.md`) — all checks use ASCII byte
+///   No regex per djogi project rule — all checks use ASCII byte
 ///   matching against lowercased type strings.
 fn type_change_likely_requires_using(from: &str, to: &str) -> bool {
     fn lower_ascii(s: &str) -> String {

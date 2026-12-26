@@ -2,7 +2,7 @@
 
 # Full-Text Search
 
-Djogi ships typed full-text search (FTS) as a first-class feature, built on
+Djogi provides typed full-text search (FTS) as a first-class feature, built on
 Postgres's native `tsvector` / `tsquery` engine. A single model attribute
 wires the generated column, GIN index, and query API — no raw SQL required
 for the common path.
@@ -96,31 +96,12 @@ not a compile error.
 
 ## Ranking — `.rank()` and `.rank_cd()`
 
-`.rank(query)` builds an `Expr<f32>` that emits `ts_rank(search, to_tsquery(...))`.
-Use it in `.order_by()` to surface the most relevant results first:
+`.rank(query)` builds an `Expr<f32>` that emits `ts_rank(search, to_tsquery(...))`,
+and `.rank_cd(query)` uses `ts_rank_cd` (cover-density ranking), which weighs
+term proximity more heavily.
 
-```rust
-let hits = Book::objects()
-    .filter(|b| b.search().matches(TsQuery::new("planet & earth")))
-    .order_by(|b| {
-        b.search().rank(TsQuery::new("planet & earth")).desc()
-    })
-    .fetch_all(&mut ctx)
-    .await?;
-```
-
-Generated SQL:
-
-```sql
-SELECT ...
-FROM book
-WHERE search @@ to_tsquery('english', $1)
-ORDER BY ts_rank(search, to_tsquery('english', $1)) DESC
-```
-
-`.rank_cd(query)` uses `ts_rank_cd` (cover-density ranking), which weighs
-term proximity more heavily. Use it when positional clustering of terms is
-a stronger relevance signal than raw term frequency.
+**Ordering results by rank is not available:** `order_by` does not accept an
+expression, and `Expr<f32>` has no `.desc()`.
 
 ---
 
@@ -182,10 +163,9 @@ search TSVECTOR GENERATED ALWAYS AS (
 ) STORED
 ```
 
-Altering it requires dropping and re-creating the generated column — a
-full re-index operation. Phase 6's migration differ detects this case via
-`FtsDescriptor` inequality and emits the appropriate `DROP COLUMN` /
-`ADD COLUMN` DDL.
+The migration differ detects the change and emits
+`ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION AS (...)`, which rewrites
+every row under an exclusive lock.
 
 ---
 
@@ -217,7 +197,7 @@ async fn ranked_book_search(mut ctx: DjogiContext) -> Result<Vec<BookSearchRow>,
          FROM book b, to_tsquery('english', $1) q \
          WHERE b.search @@ q \
          ORDER BY score DESC",
-        &[&"planet & earth" as &(dyn ToSql + Sync)],
+        &[&"planet & earth"],
     )
     .await
 }
@@ -229,13 +209,12 @@ The `search` column is a real Postgres column — it works in any SQL context.
 
 ## Scope guardrails
 
-The following capabilities are **not yet implemented** and are deferred to
-later phases:
+The following capabilities are not available:
 
 - **Per-column weights** — `setweight(to_tsvector(...), 'A')` for title vs.
-  body. Planned for Phase 8.
+  body.
 - **Custom generated column name** — always `"search"` today. A
-  `column = "..."` override in `fts(...)` lands in Phase 8.
+  `column = "..."` override in `fts(...)` does not exist.
 - **`plainto_tsquery` / `phraseto_tsquery` builders** — only `to_tsquery`
   is surfaced today. Use the deliberate raw SQL bypass for the other
   query-construction functions.

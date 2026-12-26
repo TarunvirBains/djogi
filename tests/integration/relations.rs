@@ -6,7 +6,7 @@
 //
 // 1. The macro-generated `FromRow` decodes `ForeignKey<T>` and
 //    `Option<ForeignKey<T>>` columns transparently via the
-//    `Decode`/`Type` impls the framework shipped — no special-case handling
+//    `Decode`/`Type` impls the framework provides — no special-case handling
 //    required in the macro's emission.
 // 2. `Vehicle::create` encodes a `ForeignKey<T>` field as the target
 //    model's PK type (BIGINT here), matching the `Encode` impl.
@@ -832,7 +832,7 @@ async fn select_related_compose_with_order_by_created_at(mut ctx: djogi::DjogiCo
 // transaction scope.
 // ---------------------------------------------------------------------------
 //
-// Originally shipped context-limited support for the multi-query
+// The first version had context-limited support for the multi-query
 // fan-out terminals (`fetch_all_prefetched`, `fetch_all_joined`): the
 // loader signature carried `&PgPool`, so both terminals guarded at the
 // entry point and returned a configuration-style database error on a

@@ -80,9 +80,9 @@ pub enum TopCommand {
         #[command(subcommand)]
         command: MigrateCommand,
     },
-    /// Live-migration operator surface — drives expand →
-    /// backfill → flip → contract sequences for `ExpandContract`-
-    /// classified deltas.
+    /// Live migration: not available in this release. No subcommand can
+    /// produce a plan, so no live migration can run; use
+    /// `djogi migrations compose` and `djogi migrations apply`.
     /// The database-backed subcommands (`show`, `run`, `resume`,
     /// `finalize`, `abandon`, `daemon`) require PostgreSQL 19 or later;
     /// `plan` never connects to a database.
@@ -104,7 +104,7 @@ pub enum TopCommand {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// 6 — read-only HMAC cross-check of every
+    /// Read-only HMAC cross-check of every
     /// `migrations/<target>/<app>/schema_snapshot.json` against the
     /// audit DB's `djogi_ddl_audit` ledger.
     /// Requires PostgreSQL 19 or later.
@@ -120,7 +120,7 @@ pub enum TopCommand {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// 2 — JSON descriptor dump.
+    /// JSON descriptor dump.
     /// Emits a deterministic JSON document covering every model
     /// registered via `inventory::submit!`. Use for agent
     /// integration, CI assertions on schema drift, and
@@ -128,7 +128,7 @@ pub enum TopCommand {
     /// **Read-only.** Schema never opens a Postgres connection;
     /// the inventory walk is fully in-process.
     Schema {
-        /// Output format. `json` is the only value in v0.1.0;
+        /// Output format. `json` is the only value in 0.1.0-alpha.24;
         /// `openapi` and `markdown` are reserved.
         #[arg(long, value_enum, default_value_t = SchemaFormat::Json)]
         format: SchemaFormat,
@@ -146,7 +146,8 @@ pub enum TopCommand {
     Analyze {
         /// Output format. `human` (default) prints one line per table;
         /// `json` emits a deterministic, sorted array of
-        /// `{table, recommendation}` objects suitable for CI
+        /// `{table_name, n_live_tup, n_dead_tup, last_analyze, partition_count,
+        /// recommendation}` objects suitable for CI
         /// dashboards.
         #[arg(long, value_enum, default_value_t = AnalyzeFormat::Human)]
         format: AnalyzeFormat,
@@ -271,7 +272,7 @@ pub enum DbCommand {
         /// then `CREATE DATABASE` round-trip. Defaults to `postgres`,
         /// the conventional administrative DB present on every
         /// cluster. Override only if the cluster has a different
-        /// administrative DB (e.g. AWS RDS uses `rdsadmin`).
+        /// administrative DB.
         #[arg(long, default_value = "postgres")]
         maintenance_database: String,
         /// Workspace root override.
@@ -319,10 +320,10 @@ pub enum DbCommand {
     },
     /// Drop orphaned `djogi_test_<uuid>` databases left over from
     /// crashed `#[djogi_test]` runs (SIGKILL / OOM / panic-after-spawn
-    /// before teardown could fire). Triple-gated identical to
-    /// `db reset` — localhost (override via `--allow-non-localhost`),
-    /// non-production profile, explicit `--yes` (waived under
-    /// `--dry-run`).
+    /// before teardown could fire). Gated on a localhost database URL (override
+    /// with `--allow-non-localhost`), a non-production `profile` in
+    /// `Djogi.toml`, and `--yes` (waived under `--dry-run`). Unlike `db reset`,
+    /// it does not check `DJOGI_ENV` or the server version.
     /// Exit codes: 0 on success, 1 on error (config / connect / SQL),
     /// 2 on gate refusal (non-localhost, production profile, missing
     /// `--yes` without `--dry-run`).
@@ -338,8 +339,7 @@ pub enum DbCommand {
         yes: bool,
         /// Maintenance database to connect to. Defaults to `postgres`,
         /// the conventional administrative DB on every cluster.
-        /// Override only when the cluster uses a different admin DB
-        /// (e.g. AWS RDS uses `rdsadmin`).
+        /// Override only when the cluster uses a different admin DB.
         #[arg(long, default_value = "postgres")]
         maintenance_database: String,
         /// Allow cleanup against a non-localhost cluster. Off by
@@ -358,8 +358,8 @@ pub enum DbCommand {
 pub enum MigrateCommand {
     /// Alias for `djogi migrations apply`. See
     /// `djogi migrations apply --help` for full documentation.
-    /// Record pending migrations as applied in the ledger, optionally
-    /// without executing their SQL (`--fake`).
+    /// Apply pending migrations, or with `--fake` record them as applied
+    /// without executing their SQL.
     /// See `djogi migrations apply --help` for crash-recovery behavior,
     /// including already-faked reruns and snapshot rebuilds.
     /// Requires PostgreSQL 19 or later — exits with code 2 if the
@@ -480,11 +480,9 @@ pub enum MigrationsCommand {
         /// database unless `--apply` is explicitly passed").
         #[arg(long, default_value_t = false)]
         apply: bool,
-        /// In Record mode (`--record-ledger`), insert ledger rows for
-        /// SQL files present on disk but absent from the ledger. With
-        /// a resolved `<target>` argument AND `--apply`, also update
-        /// the parent repo's recorded submodule pointer to the target
-        /// SHA.
+        /// Update the parent repo's recorded submodule pointer to the
+        /// resolved `<target>` SHA. Needs a `<target>` and `--apply`.
+        /// Does not insert ledger rows; that is `--record-ledger`.
         #[arg(long, default_value_t = false)]
         record: bool,
         /// Activate Record mode — insert ledger rows for SQL files
@@ -556,15 +554,16 @@ pub enum MigrationsCommand {
     /// `--single-node-dev` (dev mode, binds node 1). Mutually exclusive.
     /// Falls back to `HEER_NODE_ID` env var when neither flag is set.
     /// Refuses without identity for non-dev operations (exit 2).
-    /// For previewing pending work without executing it, use
-    /// `djogi migrations status`.
-    /// If the command is interrupted after recording a ledger row with
-    /// a terminal status (`applied`, `faked`, `baseline`), re-running
-    /// reports `VersionAlreadyApplied` (exit 2). For non-terminal
+    /// `djogi migrations status` shows the recorded ledger rows; it does not
+    /// compare them with the migration files on disk.
+    ///
+    /// Re-running skips a version whose ledger status is terminal (`applied`,
+    /// `faked`, `baseline`) and reports it as already applied. For non-terminal
     /// statuses (`failed`, `rolled_back`), the stale row is removed and
-    /// re-apply proceeds automatically. If the snapshot is missing or
-    /// stale, reconcile it with `djogi migrations attune` or
+    /// re-apply proceeds automatically. If the snapshot is missing or stale,
+    /// reconcile it with `djogi migrations attune` or
     /// `repair snapshot-rebuild`.
+    ///
     /// Requires PostgreSQL 19 or later — exits with code 2 if the
     /// server is below the minimum.
     Apply {
@@ -1146,7 +1145,7 @@ fn dispatch_command(
 ///    application models (build an adopter-linked `djogi` and run from it;
 ///    the standalone binary can still `migrations apply`); or
 /// 2. this *is* their adopter-linked `djogi` but the linker dropped an
-///    unreferenced model crate (ensure every `#[derive(Model)]` crate is
+///    unreferenced model crate (ensure every `#[model]` crate is
 ///    referenced via `link_models` / `djogi_main!`).
 ///    The first line is kept verbatim in sync with the troubleshooting
 ///    anchor in `docs/guide/adopter-cli.md` ("no djogi models are registered
@@ -1169,7 +1168,7 @@ pub(crate) fn print_zero_descriptor_diagnostic(command: &str) {
     eprintln!("    already-composed pending artifacts.");
     eprintln!();
     eprintln!("  • If this IS your adopter-linked `djogi`: ensure your bin references");
-    eprintln!("    every crate that defines `#[derive(Model)]` (link_models / djogi_main!),");
+    eprintln!("    every crate that defines `#[model]` (link_models / djogi_main!),");
     eprintln!("    or the linker may have dropped an unreferenced model crate.");
 }
 

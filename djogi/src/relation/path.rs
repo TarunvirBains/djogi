@@ -19,7 +19,7 @@
 //! downstream crates. Proc-macro-emitted `{Source}Related` methods reach it via
 //! the `#[doc(hidden)] pub` helper [`__private::__make_relation_path`] in
 //! `djogi::relation`, which validates the identifier strings before
-//! instantiating the path. That helper exists only so `#[derive(Model)]` in
+//! instantiating the path. That helper exists only so `#[model]` in
 //! `djogi-macros` can emit user-crate code that calls it; it is not part of
 //! the stable public API and its name carries the framework-internal
 //! double-underscore convention.
@@ -49,7 +49,7 @@ use std::marker::PhantomData;
 /// lets the emitter elide a `DISTINCT` that `ForeignKey` may need.
 /// Future `ManyToMany` variants take a completely different path
 /// (`JOIN` through the through-model).
-/// `#[non_exhaustive]` so 's `ManyToMany` variant lands
+/// `#[non_exhaustive]` so a future `ManyToMany` variant lands
 /// without breaking any consumer that already matches on the enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn relation_path_one_to_one_kind_round_trips() {
-        // OneToOne paths are the other variant ships
+        // OneToOne paths are the other variant;
         // pin the discriminant so Task 7's `ManyToMany` addition
         // doesn't accidentally renumber the existing variants.
         let p: RelationPath<Src, Dst> = RelationPath::new("dst_id", "dsts", RelationKind::OneToOne);

@@ -588,8 +588,8 @@ pub enum PlanValidationError {
 }
 
 /// Validate that every byte of `slug` is an ASCII letter, ASCII digit,
-/// or underscore. Per the no-regex policy the rule is byte-level; per
-/// CLAUDE.md the rule is spelled out in plain English in the doc
+/// or underscore. Per the no-regex policy the rule is byte-level; so
+/// the rule is spelled out in plain English in the doc
 /// comment rather than as a bracket-class shorthand.
 fn validate_slug_bytes(slug: &str) -> Result<(), PlanValidationError> {
     if slug.is_empty() {

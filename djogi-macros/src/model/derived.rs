@@ -17,7 +17,7 @@
 //! payload through this module, validates the captured state, and
 //! strips the attribute before re-emitting the struct.
 //! # No regex
-//! Per `feedback_no_regex_in_djogi`: every byte-level check below uses
+//! Every byte-level check below uses
 //! stdlib primitives (`u8::is_ascii_lowercase`, sorted-const-slice
 //! `binary_search`). No `regex` / `regex-lite` / `fancy-regex` /
 //! `regex-automata` dependency is added.
@@ -1197,7 +1197,7 @@ pub fn cross_check(
     // same-host storage column whose Rust type is `Jsonb<...>` — after
     // stripping transparent `Option<_>` and `Tracked<_>` wrappers, so
     // `Tracked<Jsonb<...>>`, `Option<Jsonb<...>>`, and their nestings are
-    // all in scope — would ship the full storage JSON to the wire; the
+    // all in scope — would send the full storage JSON to the wire; the
     // projected Jsonb<NarrowSchema> deserializes admin-only keys into
     // `extra` and re-emits them on serialize, leaking them to the narrow
     // audience. The derived `name` and `ty` are NOT escape hatches —
@@ -1378,7 +1378,7 @@ impl ExprSpan for syn::Expr {
 /// subqueries, doubly-quoted or embedded-quote forms) is NOT a simple
 /// reference and returns `false` — those are adopter-owned compound
 /// territory caught at runtime by the parity gate, not at parse time.
-/// No regex, no SQL parser (`feedback_no_regex_in_djogi.md`).
+/// No regex, no SQL parser.
 ///
 /// [E_DJG_VDF_017]: ../docs/spec/jsonb-per-audience-schema.md#error-taxonomy-extension
 fn sql_is_simple_reference_to(sql: &str, ident: &str) -> bool {
@@ -1421,7 +1421,7 @@ fn sql_is_simple_reference_to(sql: &str, ident: &str) -> bool {
 /// wrapper combination an adopter can declare.
 ///
 /// This is a structural `syn::Type` match, NOT a token-string match — it
-/// mirrors the shipped `descriptor.rs::is_jsonb_type` (which strips the same
+/// mirrors `descriptor.rs::is_jsonb_type` (which strips the same
 /// wrappers via `unwrap_schema_type`) and the structural `Jsonb<…>` arm of
 /// `attrs::rust_type_to_sql` (`attrs.rs:3563-3582`), so the guard's JSONB
 /// detection is exactly as strong as the descriptor / migration emitter's.

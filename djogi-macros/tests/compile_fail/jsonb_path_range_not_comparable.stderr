@@ -12,9 +12,9 @@ error[E0599]: the method `eq` exists for struct `JsonbPathRef<Doc, djogi::Range<
  79 | pub struct JsonbPathRef<M, V> {
     | ----------------------------- doesn't satisfy `JsonbPathRef<Doc, djogi::Range<i32>>: Iterator`
     |
-   ::: djogi/src/pg_types.rs:342:1
+   ::: djogi/src/pg_types.rs:338:1
     |
-342 | pub struct Range<T> {
+338 | pub struct Range<T> {
     | ------------------- doesn't satisfy `djogi::Range<i32>: JsonbPathComparable`
     |
     = note: the following trait bounds were not satisfied:

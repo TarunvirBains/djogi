@@ -2,7 +2,7 @@
 
 # Djogi Roadmap — Future Work
 
-Items surfaced during planning that do NOT fit the existing phase sequence. Not scheduled for any specific phase; not blockers for shipping. Captured here so the design intent survives session boundaries.
+Items surfaced during planning that do NOT fit the existing phase sequence. Not scheduled for any specific phase; not blockers for release. Captured here so the design intent survives session boundaries.
 
 Added 2026-04-20 during Phase 5-Zero planning.
 
@@ -32,7 +32,7 @@ Added 2026-04-20 during Phase 5-Zero planning.
 
 **What it is.** A proc-macro `djogi::query!(ctx, "SELECT ... FROM <table> WHERE ...")` that:
 
-- Reads `target/djogi_models.json` (already written by `#[model]` via the existing `build.rs` pipeline)
+- Reads `target/djogi_models.json` (not yet written by anything)
 - Validates the SQL string against known tables, columns, and their Postgres types at compile time — without needing a live database connection
 - Emits a `ctx.raw_query::<T>(sql, &[binds])` call with the inferred return type
 
@@ -45,7 +45,7 @@ The result is sqlx-style compile-time safety for hand-written SQL that Djogi's Q
 - Users who want sqlx-style validation for their hand-written SQL today can add `sqlx` to their own Cargo.toml alongside Djogi — two pools against the same DB, independent of framework boundaries. A Djogi-bundled feature flag isn't needed for users to get this capability.
 - Building the macro is non-trivial (SQL parser that understands Postgres-flavor SQL well enough to resolve column references + type-check expression trees against `FieldDescriptor` metadata).
 
-**When it'd ship.** After Phase 9 (CLI + admin + migration system) ships, as a standalone ergonomics improvement. No external dependency forces its scheduling; it waits until there's demonstrated demand from users hitting the limits of `raw_query`'s type-inference.
+**When it would arrive.** After Phase 9 (CLI + admin + migration system) is done, as a standalone ergonomics improvement. No external dependency forces its scheduling; it waits until there's demonstrated demand from users hitting the limits of `raw_query`'s type-inference.
 
 ---
 
@@ -71,20 +71,20 @@ Added to Phase 5 scope: `QuerySet::stream()` returning an `impl Stream<Item = Re
 
 ### 3.5 Full-text search → Phase 5 (§5i)
 
-Added to Phase 5 scope: `TsVector` / `TsQuery` types, `#[model(fts = { ... })]` generating `GENERATED ALWAYS AS` columns + GIN indexes, `@@` match predicates on QuerySet filter closures, `ts_rank` ordering helpers. A Postgres-first framework without first-class FTS is incomplete.
+Added to Phase 5 scope: `TsVector` / `TsQuery` types, `#[model(fts(source = "...", dictionary = "..."))]` generating `GENERATED ALWAYS AS` columns + GIN indexes, `@@` match predicates on QuerySet filter closures, `ts_rank` ordering helpers. A Postgres-first framework without first-class FTS is incomplete.
 
 ### 3.6 Query debugging + analysis → Phase 9 (§9c) and Phase 10 (§10e)
 
 The inefficient-query debugging story is split across two phases because the two halves solve genuinely different problems:
 
-- **Static analysis — Phase 9 §9c.** `djogi analyze query` walks the workspace AST (via `syn`) for call-site discovery and consumes `target/djogi_models.json` (already emitted by `#[model]` + `build.rs`) for FK topology. It ships in two tiers. **Tier 1 (mainline, CI-gating-ready):** loop-shape N+1 detection, `.fetch()` vs `.prefetch()` misuse, and over-fetching detection. Conservative, silent when it cannot resolve the receiver cleanly. **Tier 2 (experimental, warn-only):** graph-aware repeat-node detection — within a scope, track `(model, filter_fingerprint)` pairs reached by terminals and flag redundant re-fetches across unrelated call sites or overlapping prefetch chains. Tier 2 is honest about its ceiling: `syn` alone cannot fully resolve receiver types through generic wrappers, re-exports, or helper indirection; coverage is "high-signal when receiver is unambiguous; silent otherwise". A future upgrade path to rustc/HIR or `rust-analyzer`-as-a-library is named as a follow-up, not a Phase 9c deliverable. Both tiers are pure static — no database connection required — and ship with `--format json` / `--format clippy` for editor and CI integration.
+- **Static analysis — Phase 9 §9c.** `djogi analyze query` walks the workspace AST (via `syn`) for call-site discovery and consumes `target/djogi_models.json` (not yet written by anything) for FK topology. It comes in two tiers. **Tier 1 (mainline, CI-gating-ready):** loop-shape N+1 detection, `.fetch()` vs `.prefetch()` misuse, and over-fetching detection. Conservative, silent when it cannot resolve the receiver cleanly. **Tier 2 (experimental, warn-only):** graph-aware repeat-node detection — within a scope, track `(model, filter_fingerprint)` pairs reached by terminals and flag redundant re-fetches across unrelated call sites or overlapping prefetch chains. Tier 2 is honest about its ceiling: `syn` alone cannot fully resolve receiver types through generic wrappers, re-exports, or helper indirection; coverage is "high-signal when receiver is unambiguous; silent otherwise". A future upgrade path to rustc/HIR or `rust-analyzer`-as-a-library is named as a follow-up, not a Phase 9c deliverable. Both tiers are pure static — no database connection required — and offer `--format json` / `--format clippy` for editor and CI integration.
 - **Runtime debug drawer — Phase 10 §10e.** Bottom-drawer panel on `/_admin/` pages (and optionally every HTML response in dev mode, via a per-framework adapter) showing queries issued per request, durations, originating `tracing` spans, and SQL text with inlined binds. Click-to-EXPLAIN defaults to plain `EXPLAIN` (no `ANALYZE`) for zero-side-effect inspection; `EXPLAIN ANALYZE` is an explicit opt-in available for SELECTs only and disabled for mutating statements with a visible note about non-transactional side effects (`nextval` advancement, `LISTEN/NOTIFY`, deferred triggers) not being reclaimed by savepoint rollback. Semantic N+1 annotation driven by declared FK structure rather than pattern matching. API-only apps get per-request correlation via a stable server-generated request ID carried in an `X-Djogi-Queries` header (`id=<token>; count=...; slow=...; total_ms=...`), with full per-query detail retrievable from a dev-mode `GET /_djogi/debug/request/<id>` endpoint backed by a bounded in-memory ring buffer. This avoids the connection-state trap — keep-alive, HTTP/2 multiplexing, client pooling, and multi-instance deployments all make "most recent on this connection" ambiguous, so correlation is explicit. The drawer is dev-only — feature-flagged out of release builds with no staging/canary mode.
 
 Layer 3 (production observability — distributed traces, slow-query callbacks, `metrics` histograms) lives in Phase 10 §10b/10c/10d. Together the three layers form the complete debug story: Phase 9c catches problems before request time in CI, Phase 10e catches them in the local dev loop, Phase 10b/10c/10d surface them in staging + production. There is no hybrid "drawer in staging" surface — non-dev environments use §10b/10c/10d only.
 
 ### 3.7 Visage query surface + FK / M2M boundary enforcement → Phase 5 (§5j)
 
-Added 2026-04-21 during a brainstorming session. Phase 4.5 shipped visages as output-shape types only; Phase 5 §5j makes them first-class query entities: `PublicRegisteredOwner::filter(...)` returns `Vec<PublicRegisteredOwner>` with SELECT narrowed to the visage's exposed columns. Compile-time enforcement via generated per-visage `{Visage}Fields` accessor types — out-of-scope field access (`o.address.street` when `AddressPublic` exposes only `.city`) does not compile. Forward-FK, reverse-FK, and M2M (including through-model visage attribution) all participate in the same boundary. Fills the Phase 4.5 explicit deferral "M2M visages — visages nest only through `ForeignKey<T>` / `OneToOneField<T>`; M2M stitching is manual."
+Added 2026-04-21 during a brainstorming session. Phase 4.5 added visages as output-shape types only; Phase 5 §5j makes them first-class query entities: `PublicRegisteredOwner::filter(...)` returns `Vec<PublicRegisteredOwner>` with SELECT narrowed to the visage's exposed columns. Compile-time enforcement via generated per-visage `{Visage}Fields` accessor types — out-of-scope field access (`o.address.street` when `AddressPublic` exposes only `.city`) does not compile. Forward-FK, reverse-FK, and M2M (including through-model visage attribution) all participate in the same boundary. Fills the Phase 4.5 explicit deferral "M2M visages — visages nest only through `ForeignKey<T>` / `OneToOneField<T>`; M2M stitching is manual."
 
 ### 3.8 `djqry` SQL override registry → Phase 9 (§9d), authoring in shell (§9a)
 
@@ -136,7 +136,7 @@ Related to 4.3 but narrower: how much overhead does `#[model]`-generated code ad
 
 Added 2026-04-21. Every Djogi primary key shape (HeerId, RanjId, Serial) is time-ordered and exposes creation sequence by design — great for indexing and sort-by-creation, but leaks information when used directly as the public identifier in URLs, API responses, or admin surfaces. Enumeration is trivial, creation-order is visible, and sequential IDs invite scraping. Cyphered display IDs give apps a short opaque token (`veh_7kJ9mQ3xN2p`) that reverses to the underlying PK at zero functional cost.
 
-**Surface.** Strictly per-model opt-in. The default is no cypher — models without the attribute display raw PKs everywhere (URLs, API responses, admin, audit). This matters because raw IDs are sometimes a feature, not a bug: blog posts, public documentation pages, lookup tables, and any surface where SEO or short human-readable URLs matter are better served by `/posts/12345` than `/posts/pst_xyz`. The attribute is the trigger, not a default-on — same pattern as `#[model(audit = true)]`, `#[model(fts = { ... })]`, `#[field(expose(public))]`.
+**Surface.** Strictly per-model opt-in. The default is no cypher — models without the attribute display raw PKs everywhere (URLs, API responses, admin, audit). This matters because raw IDs are sometimes a feature, not a bug: blog posts, public documentation pages, lookup tables, and any surface where SEO or short human-readable URLs matter are better served by `/posts/12345` than `/posts/pst_xyz`. The attribute is the trigger, not a default-on — same pattern as `#[model(audit = true)]`, `#[model(fts(source = "...", dictionary = "..."))]`, `#[field(expose(public))]`.
 
 ```rust
 #[model(display_cypher = "veh")]  // opt in — raw HeerId is the default otherwise
@@ -161,7 +161,7 @@ All three PK types normalize to `u128` at the encode/decode boundary (HeerId zer
 | Speed | ~500 ns / op | ~2–5 μs / op |
 | Use case | Hide creation order, prevent enumeration, routing hints | High-value IDs where an attacker collecting many samples must still learn nothing |
 
-No AES-GCM variant ships in the default menu — its non-deterministic ciphertext (IV per message) makes it unsuitable for display IDs used as stable routing keys. Users with a bespoke requirement can implement the `DisplayCypher` trait themselves and plug in any algorithm:
+No AES-GCM variant is included in the default menu — its non-deterministic ciphertext (IV per message) makes it unsuitable for display IDs used as stable routing keys. Users with a bespoke requirement can implement the `DisplayCypher` trait themselves and plug in any algorithm:
 
 ```rust
 pub trait DisplayCypher: Send + Sync {
@@ -174,7 +174,7 @@ Model-level override: `#[model(display_cypher = "veh", algorithm = "fpe")]` or `
 
 **Documentation contract.** The guide MUST state explicitly: "Sqids is obfuscation, not encryption. It prevents casual enumeration and hides creation order. It is NOT a security boundary against a determined attacker collecting many samples. For threat models that require cryptographic strength, opt in to FPE." Djogi does not pretend fast obfuscation is crypto. Users who need crypto strength know where to find it.
 
-**Key management.** `DJOGI_DISPLAY_CYPHER_KEY` env var = per-deployment key (default), consistent with the secrets-in-env-only rule. Per-model key rotation via `#[model(display_cypher = "veh", key_env = "PAYMENTS_DISPLAY_KEY")]`. Key rotation itself is an app-layer orchestration concern — Djogi ships the primitive, not the rotation workflow.
+**Key management.** `DJOGI_DISPLAY_CYPHER_KEY` env var = per-deployment key (default), consistent with the secrets-in-env-only rule. Per-model key rotation via `#[model(display_cypher = "veh", key_env = "PAYMENTS_DISPLAY_KEY")]`. Key rotation itself is an app-layer orchestration concern — Djogi provides the primitive, not the rotation workflow.
 
 **Integration points.**
 
@@ -191,7 +191,7 @@ Model-level override: `#[model(display_cypher = "veh", algorithm = "fpe")]` or `
 
 Added 2026-04-22 during Phase 6.5 scope-narrowing. Phase 6 locked `GeoPoint` at SRID 4326 (WGS84) for deliberate reasons — spherical math via `GEOGRAPHY(Point, 4326)` is the only correct choice for real-world proximity queries against unprojected coordinates. Phase 6.5's first-cut v1 draft generalized to `GeoPoint<const SRID: u32 = 4326>` to serve projected-coordinate applications (state plane, UTM, national grids like Lambert-93 for France, British National Grid, etc.). The self-critique pass rejected inclusion in 6.5: const-generic SRIDs technically work but ergonomically noisy — `GeoPoint<4326>` vs `GeoPoint<3857>` in every signature, a `type GeoPoint = GeoPoint<4326>` alias that creates "alias-or-struct?" confusion, and a multiplied test matrix (every predicate × every SRID). 95% of users will only ever see SRID 4326; making the other 5% pay in code clarity and the framework in maintenance is the wrong trade for v0.1.0.
 
-**When to schedule.** When a concrete user application surfaces a non-WGS84 requirement. Candidates: an app shipping surveying data in a national projected grid, a cartography tool manipulating projected shapes for rendering, a legacy-data ingestion use case where source data is already in a specific SRID and re-projection loses precision.
+**When to schedule.** When a concrete user application surfaces a non-WGS84 requirement. Candidates: an app holding surveying data in a national projected grid, a cartography tool manipulating projected shapes for rendering, a legacy-data ingestion use case where source data is already in a specific SRID and re-projection loses precision.
 
 **Design intent (preserved from v1 pre-critique).**
 
@@ -217,15 +217,15 @@ EWKB codec reads the SRID from the wire and errors if it doesn't match the const
 4. **Cross-SRID operation errors:** what happens if a user tries `point_4326.distance_to(point_3857)`? Should this be a compile error (strict typing, best) or a runtime error? Compile-error via differing type parameters is the obvious answer.
 5. **Migration path for existing data:** adopters already on Phase 6's bare `GeoPoint` transition to `GeoPoint<4326>` via the type alias — no code changes required. Migrations differ must not flag the type change as drift (the SQL type `GEOGRAPHY(Point, 4326)` is identical).
 
-**Paired feature (also deferred): `ST_Transform` CRS transformations.** Once arbitrary SRIDs ship, the natural next question is "can I reproject a Lambert-93 point to WGS84 in a query?" `ST_Transform` is the PostGIS answer. Design work happens in the same future slice — arbitrary SRIDs without transformation is incomplete. If 4.6 is ever scheduled, it includes `.transform_to::<NEW_SRID>()` on geometry fields.
+**Paired feature (also deferred): `ST_Transform` CRS transformations.** Once arbitrary SRIDs are supported, the natural next question is "can I reproject a Lambert-93 point to WGS84 in a query?" `ST_Transform` is the PostGIS answer. Design work happens in the same future slice — arbitrary SRIDs without transformation is incomplete. If 4.6 is ever scheduled, it includes `.transform_to::<NEW_SRID>()` on geometry fields.
 
-**Feature flag.** Would ship within the existing `spatial` feature flag — same one-crate discipline as Phase 6 and 6.5.
+**Feature flag.** Would live within the existing `spatial` feature flag — same one-crate discipline as Phase 6 and 6.5.
 
 **Out of scope even when scheduled.** GEOMETRY (planar) columns alongside GEOGRAPHY (geodetic) — the `GEOGRAPHY` lock is separate from the SRID lock and stays. Custom/user-defined SRIDs registered via `spatial_ref_sys` manipulation — outside framework scope; users can still use any SRID PostGIS supports, they just go through raw SQL.
 
 ### 4.7 VisageQuerySet subquery embedding — Phase 8+ generalization
 
-Phase 7-Zero-2 T13 ships `VisageQuerySet<V>` as a first-class queryset return for direct visage entry, reverse-FK, and M2M traversal. The narrowing applies to the queryset's own SELECT and to predicates the caller composes onto it. What it does **not** yet support is using a `VisageQuerySet<V>` as a sub-expression inside another query — e.g. `WHERE x IN <peer queryset>`, or as the right-hand side of an `EXISTS (...)` predicate authored at the call site rather than emitted by the macro.
+Phase 7-Zero-2 T13 provides `VisageQuerySet<V>` as a first-class queryset return for direct visage entry, reverse-FK, and M2M traversal. The narrowing applies to the queryset's own SELECT and to predicates the caller composes onto it. What it does **not** yet support is using a `VisageQuerySet<V>` as a sub-expression inside another query — e.g. `WHERE x IN <peer queryset>`, or as the right-hand side of an `EXISTS (...)` predicate authored at the call site rather than emitted by the macro.
 
 `QuerySet<T>` already supports this through Phase 4's `Exists::new(qs)` and `Subquery<T, V>::new(qs)` typed surfaces (see `djogi/src/expr/subquery.rs`). Lifting those surfaces to accept `VisageQuerySet<V>` as well requires:
 
@@ -235,6 +235,6 @@ Phase 7-Zero-2 T13 ships `VisageQuerySet<V>` as a first-class queryset return fo
 
 Out of scope for Phase 7-Zero-2: the macro-emitted reverse-FK / M2M paths build their own predicates and never consult adopter code. Lifting subquery embedding becomes interesting once adopters write predicates like `User::filter(|u| u.id().in_subquery(PublicVerifiedAccount::filter(...).select_id()))` — a Phase 8+ surface.
 
-**Why deferred.** Phase 7-Zero-2's job was to make visages first-class for the queryset entry, traversal, and SELECT-narrowing axes. Subquery embedding is an additional axis that primarily benefits advanced query composition (the kind that already reaches for `ctx.raw_query` today); shipping it would have grown the phase scope past its v0.1.0-blocker remit. Captured here so the design doesn't get lost in the Phase 7-Zero-2 commit history.
+**Why deferred.** Phase 7-Zero-2's job was to make visages first-class for the queryset entry, traversal, and SELECT-narrowing axes. Subquery embedding is an additional axis that primarily benefits advanced query composition (the kind that already reaches for `ctx.raw_query` today); adding it would have grown the phase scope past its v0.1.0-blocker remit. Captured here so the design doesn't get lost in the Phase 7-Zero-2 commit history.
 
 ---

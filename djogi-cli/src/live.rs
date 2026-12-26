@@ -1,43 +1,23 @@
 //! `djogi live` — operator surface for live migrations.
-//! Six subcommands materialise the operator-facing contract for the
-//! expand → backfill → flip → contract sequence the live-plan layer
-//! drives:
-//! - `live plan` — generate plan files for pending schema deltas
-//!   classified [`OnlineSafetyClassification::ExpandContract`](djogi::live_migrate::OnlineSafetyClassification::ExpandContract).
-//! - `live show` — render plan-file metadata + persisted runtime state
-//!   side by side, plus the active hook snapshot at the current step.
-//! - `live run` — drive the plan forward until the next operator gate,
-//!   refusing destructive work without `--allow-destructive`
-//!   `--justify "<reason>"`.
-//! - `live resume` — pick up after an interruption; reads
-//!   `backfill_rows_done` from the row and continues at the same step.
-//! - `live finalize` — execute remaining
-//!   [`StepKind::FinalizeConstraints`](djogi::live_migrate::StepKind::FinalizeConstraints)
-//!   /
-//!   [`StepKind::CleanupLegacyState`](djogi::live_migrate::StepKind::CleanupLegacyState)
-//!   steps, drop compatibility hooks, and promote the row to
-//!   [`PlanStatus::Complete`](djogi::live_migrate::PlanStatus::Complete).
-//! - `live abandon` — terminal opt-out; gated on confirmation OR
-//!   `--force` plus a non-production `DJOGI_ENV`.
+//!
+//! **Live migration is not available in this release.** `live plan` always
+//! refuses, so no command can create a plan and no live migration can run.
+//! Use `djogi migrations compose` and `djogi migrations apply` instead.
+//!
+//! This module holds the argument parsing, gates and exit-code mapping for the
+//! intended expand → backfill → flip → contract flow. The other subcommands
+//! (`show`, `run`, `resume`, `finalize`, `abandon`, `daemon`) act on rows in
+//! `djogi_live_plans`, which nothing in Djogi creates yet.
+//!
 //! # Exit codes
-//! Per of the plan:
+//!
 //! | Code | Meaning |
 //! |------|---------|
-//! | 0 | Success — operator may invoke the next subcommand. |
-//! | 1 | Step failed — generic runtime error (config / network / SQL / I/O). |
-//! | 2 | Classification refused to plan — the delta is `OfflineOnly`. |
-//! | 3 | Validation checkpoint failed — gate query disagreed. |
-//! | 4 | Plan-file checksum drift — the file was edited after start. |
-//! | 5 | Plan state conflicts with request (e.g. `run` on `complete`). |
-//! # Out of scope
-//! - **Live-DB integration tests.** This module ships clap parsing,
-//!   helpers, and exit-code mapping; end-to-end coverage lives in the
-//!   integration suite.
-//! - **`djogi_codec_recode(...)`** — still a placeholder.
-//! - **`djogi_schema_migrations.justification` persistence.** Adding
-//!   the column requires a separate ALTER TABLE migration; this module
-//!   accepts `--justify` and routes the value through to the runner,
-//!   but the actual column write lands in a follow-up phase.
+//! | 0 | Success. |
+//! | 1 | Runtime error (config / network / SQL / I/O) or a refused argument. |
+//! | 2 | Refusal by classification; also `live plan` given a version. |
+//! | 4 | Plan-file checksum drift. |
+//! | 5 | Plan state conflicts with the request (e.g. `run` on `complete`). |
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -61,11 +41,8 @@ use djogi::types::HeerId;
 /// resolves to an [`ExitCode`] via [`dispatch`].
 #[derive(Debug, Clone, Subcommand)]
 pub enum LiveCmd {
-    /// Generate plan file(s) for pending schema deltas classified
-    /// `ExpandContract`. Refuses (exit 2) when the delta is
-    /// `OfflineOnly`; reports "no live plan needed" (exit 0) when the
-    /// delta is fully `OnlineSafe` and the regular runner can
-    /// handle it directly.
+    /// Not available in this release: always refuses and writes no plan.
+    /// Use `djogi migrations compose` and `djogi migrations apply`.
     Plan {
         /// Optional explicit migration version to materialize.
         version: Option<String>,
@@ -74,8 +51,8 @@ pub enum LiveCmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Show plan-file metadata, runtime state, and active hooks at the
-    /// current step.
+    /// Not available in this release (nothing creates a plan). Would show
+    /// plan-file metadata, runtime state, and active hooks.
     Show {
         /// HeerId rendered as decimal — same shape the plan file's
         /// filename embeds.
@@ -84,9 +61,8 @@ pub enum LiveCmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Drive the plan forward until the next operator checkpoint
-    /// (validate / cutover / finalize). Returns 0 at every checkpoint
-    /// so the operator script can branch cleanly.
+    /// Not available in this release (nothing creates a plan). Would drive
+    /// a plan forward to the next operator checkpoint.
     Run {
         plan_id: String,
         /// Allow destructive steps to execute. Without this flag the
@@ -101,7 +77,7 @@ pub enum LiveCmd {
         #[arg(long)]
         justify: Option<String>,
         /// Opt-in to running plans whose source migration was
-        /// hand-edited (per amendment). Always paired with
+        /// hand-edited. Always paired with
         /// `--justify`.
         #[arg(long, default_value_t = false)]
         allow_raw_dangerous: bool,
@@ -109,8 +85,8 @@ pub enum LiveCmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Continue after an interruption. Reads `backfill_rows_done`
-    /// from the row and resumes at the same step.
+    /// Not available in this release (nothing creates a plan). Would
+    /// continue an interrupted plan at the same step.
     Resume {
         plan_id: String,
         /// Allow destructive steps to execute on resume. Required when
@@ -126,8 +102,8 @@ pub enum LiveCmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Complete cleanup + drop compatibility hooks. Gated on the row
-    /// being in [`PlanStatus::Finalizing`].
+    /// Not available in this release (nothing creates a plan). Would run
+    /// the cleanup steps of a plan in the `finalizing` state.
     Finalize {
         plan_id: String,
         /// Operator justification recorded if any executed step is
@@ -138,10 +114,8 @@ pub enum LiveCmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Mark a plan abandoned. Schema state stays at the last completed
-    /// step; resuming an abandoned plan is refused. Confirmation
-    /// required; `--force` requires `DJOGI_ENV` to be unset or set to
-    /// any value other than `production`.
+    /// Not available in this release (nothing creates a plan). Would mark a
+    /// plan abandoned; `--force` is refused when `DJOGI_ENV=production`.
     Abandon {
         plan_id: String,
         /// Skip the interactive confirmation prompt. Requires
@@ -152,15 +126,10 @@ pub enum LiveCmd {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Long-running daemon that resumes stale `BackfillChunked` /
-    /// `ValidateBackfill` steps. Triple-gated — refuses on
-    /// `DJOGI_ENV=production`, refuses on a non-localhost
-    /// `DATABASE_URL` unless `--allow-non-localhost` is set, and never
-    /// auto-advances past an operator gate (`CutoverReads` /
-    /// `CutoverWrites` / `FinalizeConstraints` stay manual via
-    /// `live run` / `live finalize`).
-    /// Exits cleanly on SIGTERM / SIGINT; per-plan failures inside the
-    /// loop are logged and the daemon continues.
+    /// Not available in this release (nothing creates a plan, so there is
+    /// nothing to resume). Would resume stale backfill steps in a loop. It
+    /// refuses `DJOGI_ENV=production`, and a non-localhost `DATABASE_URL`
+    /// unless `--allow-non-localhost` is set.
     Daemon {
         /// Interval between candidate-row scans. Accepts humantime
         /// single-unit durations: `30s`, `5m`, `2h`, `1d`. Default 30s.
@@ -256,7 +225,7 @@ impl From<PlanFileError> for LiveCmdError {
 
 // ── Top-level dispatch ────────────────────────────────────────────────
 
-/// Top-level entry point invoked by [`crate::main`]. Builds a runtime,
+/// Top-level entry point of the `live` subcommand. Builds a runtime,
 /// drives the async dispatch, and folds the resulting [`LiveCmdError`]
 /// to an [`ExitCode`] via [`LiveCmdError::exit_code`].
 pub fn dispatch(cmd: LiveCmd) -> ExitCode {
@@ -355,8 +324,7 @@ fn resolve_workspace(workspace: Option<PathBuf>) -> PathBuf {
 }
 
 /// Reject a `live run --allow-raw-dangerous` invocation that lacks a
-/// `--justify "<reason>"` value. The pairing rule comes from
-/// (the amendment that introduced `--allow-raw-dangerous`).
+/// `--justify "<reason>"` value.
 fn require_justify_for_dangerous(
     allow_raw_dangerous: bool,
     justify: Option<&str>,
@@ -393,7 +361,7 @@ fn justify_is_empty(justify: Option<&str>) -> bool {
 }
 
 /// Pre-flight scan over a loaded plan. Refuses with
-/// [`LivePlanGate::DestructiveWithoutJustify`] when the plan contains
+/// [`LiveCmdError::ArgRefused`] when the plan contains
 /// at least one step whose execution would emit destructive SQL but
 /// the operator did not pass BOTH `--allow-destructive` and a
 /// non-empty `--justify "<reason>"`.
@@ -449,8 +417,7 @@ fn force_allowed_in_env() -> bool {
 /// `min` is also accepted as an alias for `m` so operators familiar
 /// with `humantime`-style strings can write `10min`. The numeric prefix
 /// must be one or more ASCII digits; the unit is one of the suffixes
-/// above. Trailing whitespace is rejected — the input is the entire
-/// flag value.
+/// above. Leading and trailing whitespace is trimmed before parsing.
 /// Implementation note: no regex engine, no third-party humantime
 /// crate. Byte-level walk per project policy.
 /// Returns the input echoed back inside the error string so operators
@@ -573,50 +540,26 @@ async fn fetch_row(ctx: &mut DjogiContext, plan_id: HeerId) -> Result<LivePlanRo
 
 // ── live plan ─────────────────────────────────────────────────────────
 
-/// `djogi live plan` body.
-/// Builds the descriptor projection, diffs against the persisted
-/// snapshots, and routes every `ExpandContract`-classified operation
-/// through [`djogi::live_migrate::dispatch_pattern`]. Emits a plan
-/// file plus a `djogi_live_plans` row per bucket that needed one.
-/// Refuses with exit code 2 when the delta carries any `OfflineOnly`
-/// classification — the operator must hand-edit those rather than
-/// route through `live`. Reports "no live plan needed" with exit code
-/// 0 when every classification is `OnlineSafe` (the regular
-/// runner handles them directly).
+/// `djogi live plan` body. Live migration is not available, so this only
+/// loads the config and refuses: exit code 2 when a version is given,
+/// exit code 1 otherwise. No database connection, no files written.
 async fn plan_cmd(version: Option<&str>, workspace: Option<PathBuf>) -> Result<i32, LiveCmdError> {
     let workspace = resolve_workspace(workspace);
     let _config = load_config(&workspace)?;
 
-    // Plan file generation requires the descriptor projection +
-    // snapshot diff + classifier + dispatch — a full pipeline whose
-    // public entry point (`djogi::live_migrate::compose_live_plans`)
-    // lands in a later task. This dispatch ships the operator-facing
-    // CLI shape; until the compose-side glue lands, the body refuses
-    // with an actionable message instead of half-running and leaving
-    // plan files behind.
-    // When the engine lands, the body becomes:
-    // 1. project_from_inventory + load_snapshot per bucket
-    // 2. diff_bucket_maps → Vec<SchemaDelta>
-    // 3. classify_delta per bucket; route OfflineOnly through
-    // [`refuse_offline_only`] (exit 2)
-    // 4. for each ExpandContract op: dispatch_pattern → Vec<Step>
-    // 5. write_plan + insert_row per bucket
-    // 6. print summary
-    // The `--version` filter narrows the bucket walk to a single
-    // committed migration version, surfacing here once the engine
-    // lands.
+    // No compose pipeline exists yet: refuse rather than leave a partial
+    // plan behind.
     if let Some(v) = version
         && !v.is_empty()
     {
         return Err(refuse_offline_only(format!(
-            "live plan: explicit version filter `{v}` requires the live-plan compose engine; \
-             this CLI build ships the dispatch + parsing surface only"
+            "live migration is not available, so `live plan {v}` cannot run. Use \
+             `djogi migrations compose` and `djogi migrations apply`"
         )));
     }
     Err(LiveCmdError::Runtime(
-        "live plan: descriptor → snapshot → classify → dispatch pipeline lands in a follow-up task; \
-         this CLI build shipped the dispatch + parsing surface only. Use `djogi migrations compose` \
-         today; the live-plan emitter wraps that in a forthcoming task"
+        "live migration is not available: `live plan` cannot produce a plan. Use \
+         `djogi migrations compose` and `djogi migrations apply`"
             .to_string(),
     ))
 }
@@ -628,7 +571,7 @@ async fn plan_cmd(version: Option<&str>, workspace: Option<PathBuf>) -> Result<i
 /// the variant in the public API for the `LiveCmdError::exit_code()`
 /// contract (exit 2).
 /// Returns [`LiveCmdError::ClassificationRefused`] which maps to exit
-/// code 2 per of the plan.
+/// code 2.
 pub fn refuse_offline_only(reason: impl Into<String>) -> LiveCmdError {
     LiveCmdError::ClassificationRefused(reason.into())
 }
@@ -757,15 +700,8 @@ async fn run_cmd(
     // pair.
     require_destructive_gate_for_plan(&plan, allow_destructive, justify)?;
 
-    // The actual step-walking executor lives behind the live-plan
-    // engine entry point that ships alongside the `live plan` compose
-    // body. This dispatch wires the CLI surface, checksum verify, and
-    // state-conflict gates; the per-step execution loop (DDL emission,
-    // gate pause / promote, transactional progress writes) is the
-    // engine's job and lands in the same follow-up.
-    // Execute the plan via the live-plan engine. The operator-supplied
-    // `allow_destructive` / `justify` flow through to the engine-side
-    // gate as well as the CLI pre-flight above (belt and suspenders).
+    // The operator-supplied `allow_destructive` / `justify` flow through to
+    // the executor's gate as well as the pre-flight above.
     match djogi::live_migrate::executor::run_plan(
         &mut ctx,
         &migrations_root,
@@ -1098,7 +1034,7 @@ async fn abandon_cmd(
 
 /// Reject statuses where `live abandon` would be a no-op or rewrite
 /// terminal state. `Complete`, `Abandoned`, and `Failed` are all
-/// terminal per the v3 plan §3 state machine; the rest (Pending,
+/// terminal; the rest (Pending,
 /// Running, Paused, Validating, Cutover, Finalizing) can be abandoned.
 /// `Failed` is terminal: a failed plan documents the failure for the
 /// audit trail and should not be silently overwritten with `abandoned`

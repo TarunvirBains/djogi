@@ -54,7 +54,7 @@
 // - djogi#169 issue body (closing-condition checklist).
 // - `docs/guide/transactions.md` §"Deferred constraints —
 //   `defer_constraints`".
-// - `feedback_djogi_local_postgres.md` — `#[djogi_test]` provisions a
+// - `#[djogi_test]` provisions a
 //   fresh DB per test.
 
 use djogi::prelude::*;

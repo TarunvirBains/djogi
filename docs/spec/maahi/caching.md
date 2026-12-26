@@ -2,7 +2,7 @@
 
 # Maahi — Caching and Cross-Runtime State
 
-Maahi is a hydrated WASM client backed by Dioxus server functions. Latency between operator action and visible response matters; so does cross-tab coherence in multi-operator deployments. Maahi delegates caching, cross-runtime predicate evaluation, and cross-process invalidation to the [sassi](https://github.com/TarunvirBains/sassi) sibling crate — a typed in-memory pool with composable predicate algebra and pluggable cache backends. Sassi ships ahead of Maahi (sassi v0.1.0 alongside djogi v0.1.0; Maahi is djogi v0.3.0), so by Phase 10 every primitive below is on crates.io.
+Maahi is a hydrated WASM client backed by Dioxus server functions. Latency between operator action and visible response matters; so does cross-tab coherence in multi-operator deployments. Maahi delegates caching, cross-runtime predicate evaluation, and cross-process invalidation to the [sassi](https://github.com/TarunvirBains/sassi) sibling crate — a typed in-memory pool with composable predicate algebra and pluggable cache backends. Sassi is released ahead of Maahi (sassi v0.1.0 alongside djogi v0.1.0; Maahi is djogi v0.3.0), so by Phase 10 every primitive below is on crates.io.
 
 ## Why sassi
 
@@ -177,14 +177,14 @@ Maahi's hydrated WASM client requires sassi's `runtime-wasm` feature; sassi WASM
 
 ## Phase boundary
 
-Cache substrate is a Phase 10 v1 deliverable; the eight integration points above ship together. Phase 10.5 candidates include:
+Cache substrate is a Phase 10 v1 deliverable; the eight integration points above are delivered together. Phase 10.5 candidates include:
 
 - Collection-aggregate caches for batched FK label rendering (the `Punnu<BlockedSet>`-style wrapper pattern from sassi spec §3.1.1 Doctrine B)
 - Per-session metrics dashboards via `sassi::PunnuMetrics` — operator-facing cache hit rate / eviction / fetch latency surfaced in the admin UI
 - Configurable per-Punnu invalidation policies (e.g., shorter TTLs on auth-adjacent models, longer on lookup tables)
 - `Sassi::all_impl::<dyn AdminAction>()` cross-type queries when Maahi grows action plugins beyond the v1 six-action model
 
-None of those are v1; v1 ships the integration above and stops there.
+None of those are v1; v1 includes the integration above and stops there.
 
 ---
 

@@ -126,7 +126,7 @@ security-by-default direction. With the current per-field rule, a
 developer who adds a new sensitive field (`password_hash`, `api_key`,
 internal-only flag, business-secret pricing) must explicitly opt
 **in** to each transport scope. With a struct-level default, the new
-field would inherit the default scope set and ship into transport
+field would inherit the default scope set and pass into transport
 visages unless the developer remembers to opt **out**. The forgetting
 case is the dangerous one; the current design makes forgetting safe
 (field omitted from transport) rather than dangerous (field leaked).
@@ -155,7 +155,7 @@ require a struct-level default and does not relax the invariant.
 
 **Proposed issue title.** None for the core rule. An optional future
 ergonomic helper (the per-field expansion macro) belongs in adopter
-feedback after Djogi has shipped, not in pre-publish lockdown.
+feedback after Djogi has been released, not in pre-publish lockdown.
 
 ---
 
@@ -167,9 +167,9 @@ source model's relation field. Renaming the target's visage
 (e.g., `User::public` → `User::summary`) forces touching every
 source model that embeds it."
 
-**Update (djogi#311 shipped):** The `visage_names(...)` feature shipped
+**Update (djogi#311 implemented):** The `visage_names(...)` feature implemented
 in PR #464. The analysis below was accurate at the time of writing; the
-shipped feature addresses the embedding-site churn via the canonical-alias
+implemented feature addresses the embedding-site churn via the canonical-alias
 mechanism (`pub type {Model}{Scope} = CustomName;`). See
 `docs/spec/visages.md §Custom Visage Names`.
 
@@ -190,7 +190,7 @@ djogi#311 has since taken that feature up, so the declaration churn
 the umbrella worried about no longer occurs.
 
 **Decision — `accepted-design (conditional)` at the time of writing;
-the conditional has since resolved (djogi#311 shipped).** The
+the conditional has since resolved (djogi#311 implemented).** The
 declaration site was sound as long as visage names remained
 mechanically derived. djogi#311 has since taken up the "custom visage
 names" feature, and its design resolved the embedding-churn question
@@ -204,17 +204,17 @@ source-side declaration tracks the rename.
 have tracked a churn risk for a feature that did not exist. The
 umbrella's framing implicitly assumed visage rename was a present-day
 concern; against the code at the time, it was not. The feature has since
-shipped under djogi#311, and the canonical-alias mechanism closes the
+implemented under djogi#311, and the canonical-alias mechanism closes the
 churn concern directly — no separate `TODO` or tracking issue is
 outstanding.
 
-**Anchor.** `docs/spec/visages.md §Custom Visage Names` (the shipped
+**Anchor.** `docs/spec/visages.md §Custom Visage Names` (the implemented
 feature). The "Canonical-name alias (no embedding churn)" subsection
 documents the indirection that resolves the embedding-site
 declaration-churn question raised here.
 
 **Proposed issue title.** None — the deferred custom-visage-names work
-shipped under djogi#311, and the canonical-alias mechanism addresses the
+implemented under djogi#311, and the canonical-alias mechanism addresses the
 relation-embedding declaration-site churn this surface flagged.
 
 ---
@@ -227,7 +227,7 @@ bundles 'I am a proxy of Parent' (model-native) with 'every query
 applies this filter' (queryset-level concern). Similarly for
 `default_order`."
 
-**Code reality.** The proxy surface **shipped in Phase 8β (v0.1.0)**.
+**Code reality.** The proxy surface **is implemented in Phase 8β (v0.1.0)**.
 `docs/guide/proxy.md` documents the full declaration shape and marks
 the feature `Status: v0.1.0`. The parser lives at
 `djogi-macros/src/model/attrs.rs`: `proxy_for` (bare-identifier form,
@@ -235,7 +235,7 @@ keyed at `path.is_ident("proxy_for")`), `default_order` (ordered tuple
 list), and `default_filter` (closure predicate) all parse into
 `ModelAttrs` and emit through the derive pipeline.
 
-The **shipped shape** places identity (`proxy_for = Parent`) and query
+The **implemented shape** places identity (`proxy_for = Parent`) and query
 defaults (`default_filter`, `default_order`) inside the same
 `#[model(...)]` attribute — the arrangement the umbrella flagged as the
 Shape A pattern in miniature. This shape was chosen during Phase 8β
@@ -245,7 +245,7 @@ one declaration site for all proxy configuration.
 **Decision — `post-shipment design question`.** The Shape A concern
 (identity bundled with queryset-level semantics) is no longer
 pre-implementation territory. The `#[model(proxy_for, default_filter,
-default_order)]` surface is the accepted shipped v0.1.0 design. Any
+default_order)]` surface is the accepted current v0.1.0 design. Any
 reshape requires a deliberate migration story and a `docs/guide/proxy.md`
 update. The candidate split paths remain:
 
@@ -266,7 +266,7 @@ A standalone redesign issue may be filed when this reshape is taken up.
 This note authorises the recommendation but does not schedule or promise
 implementation.
 
-**Anchor.** Proxy Models (shipped Phase 8β; `docs/guide/proxy.md`).
+**Anchor.** Proxy Models (implemented Phase 8β; `docs/guide/proxy.md`).
 Any post-shipment declaration-site change must update the parser at
 `djogi-macros/src/model/attrs.rs`, `docs/guide/proxy.md`, and the
 relevant `#[derive(Model)]` emission paths.
@@ -278,7 +278,7 @@ relevant `#[derive(Model)]` emission paths.
 #[model(proxy_for)] identity from default_filter / default_order
 ```
 
-The issue body should document: (a) the shipped v0.1.0 shape, (b) the
+The issue body should document: (a) the current v0.1.0 shape, (b) the
 Shape A concern from the original analysis, (c) candidate split shapes
 2a/2b above, (d) that any reshape requires a migration story before
 landing.
@@ -372,7 +372,7 @@ one visage struct per `(Model, Scope)` pair for every model that
 goes through `#[model]`, including M2M through-models. There is no
 mechanism today to suppress visage emission per-model. Confirmed
 phantom-suppression: for a through-model with no fields carrying
-`#[field(expose(...))]`, the emitted visages still ship as types
+`#[field(expose(...))]`, the emitted visages are still emitted as types
 in the user's crate — they are minimal (framework columns only:
 `id`, `created_at`, `updated_at`) but they are present.
 
@@ -495,8 +495,8 @@ extensions.
 |---|---|---|---|---|
 | 1 | `#[field(generated)]` per-scope projection | `phantom` | No — mechanism exists | n/a |
 | 2 | Per-field `expose` vs struct default | `accepted-design` (decisions.md row added) | No — per-field is security-by-default | n/a |
-| 3 | Relation-form embedding declaration site | `accepted-design` (shipped in djogi#311) | No — shipped in djogi#311; canonical-alias mechanism addresses embedding-site churn | `docs/spec/visages.md` §Custom Visage Names |
-| 4 | `proxy_for + default_filter / default_order` | `post-shipment design question` | **Yes — deferable, migration required** | Phase 8β (shipped; `docs/guide/proxy.md`) |
+| 3 | Relation-form embedding declaration site | `accepted-design` (implemented in djogi#311) | No — implemented in djogi#311; canonical-alias mechanism addresses embedding-site churn | `docs/spec/visages.md` §Custom Visage Names |
+| 4 | `proxy_for + default_filter / default_order` | `post-shipment design question` | **Yes — deferable, migration required** | Phase 8β (implemented; `docs/guide/proxy.md`) |
 | 5 | `{Model}_logs` per-audience access | `re-categorise-and-route` | **Yes — but in access-control domain, not visage** | Phase 5.5 / Phase 10 / Maahi |
 | 6 | M2M through-model visage suppression | `file-standalone-issue` (low priority) | **Yes — deferable** | Post-v0.1.0 adopter feedback |
 | 7 | Tree queries + visage projection | `file-standalone-issue` (low priority) | **Yes — deferable, queryset-general** | Post-v0.1.0 queryset cluster |
@@ -512,7 +512,7 @@ section above.
 
 1. `[design] proxy-model query defaults — post-shipment: split
    #[model(proxy_for)] identity from default_filter / default_order`
-   (shipped Phase 8β; file when reshape is taken up; requires
+   (implemented Phase 8β; file when reshape is taken up; requires
    migration story before landing).
 2. `[access-control] CRUD log mirror table per-audience access —
    #[model(audit_log_read_scopes = [...])] descriptor +
@@ -542,10 +542,10 @@ the same Phase 8.5 design-lockdown cluster as djogi#228:
 
 Surfaces 1, 3, 6, and 7 do not earn decisions.md rows: surface 1 is
 phantom (no decision to record); surface 3 was conditional on
-deferred work at the time of writing and has since shipped under
+deferred work at the time of writing and has since been implemented under
 djogi#311, where the canonical-alias mechanism is the artefact
 addressing the embedding-churn concern (the decisions.md row 158
-Surface 3 entry records the shipped outcome); surfaces 6 and 7
+Surface 3 entry records the implemented outcome); surfaces 6 and 7
 are deferable ergonomic / queryset items where the right
 documentation is the proposed-issue title, not a pre-emptive
 lock.

@@ -65,13 +65,13 @@ struct.
   Adopter custom-PK newtypes from `djogi::primary_key!` are NOT
   recognised by this rule today — the macro cannot prove a user-named
   ident implements `PrimaryKey` at parse time, and a wrong accept
-  ships an unsafe redaction policy at runtime, so the recogniser is
+  allows an unsafe redaction policy at runtime, so the recogniser is
   conservative. Custom-PK support for this rule is a deferred
   capability tied to a later phase that gives the macro full
   descriptor-pass visibility.
 - **(e) `codec = "..."` must name a value in the framework's
   compile-time codec registry.** The registry is populated with built-in codecs;
-  **codecs ship with the framework, not adopter code.**
+  **codecs are part of the framework, not adopter code.**
 
 ### Field annotation vocabulary
 
@@ -148,9 +148,10 @@ For now, every adopter-visible rationale comes from
 
 - CRUD writes apply the codec on persistence.
 - Row loading applies the codec on decode.
-- Generated visages, admin defaults, audit-log diff renderers, and
-  export bundles all read from the same `ProtectedFieldMetadata`
-  source of truth.
+- `ProtectedFieldMetadata` is the intended source of truth for visages,
+  admin defaults, audit-log diff renderers and export bundles. Presently
+  no consumer applies `redaction`: an exposed field is projected in
+  plaintext unless it names a presentation codec.
 
 ---
 
@@ -199,9 +200,9 @@ database representation.
 Examples of supported codec categories:
 
 - encrypted-at-rest columns
-- tokenized fields
-- custom serialized payloads
-- format-preserving wrappers
+- tokenized fields (not available; `aes256_gcm_v1` is the only codec)
+- custom serialized payloads (not available)
+- format-preserving wrappers (not available)
 
 The codec contract belongs in Djogi because:
 
@@ -214,7 +215,7 @@ Field codecs are a data-layer concern, not an HTTP or UI concern.
 The compile-time registry provides the lookup the macro
 uses at expansion time to validate `protected(codec = "<id>")`. The
 registry is keyed by the codec identifier string and resolved through
-the `FieldCodec` trait. **The registry is closed: codecs ship with
+the `FieldCodec` trait. **The registry is closed: codecs are part of
 the framework, not adopter code.**
 
 ---

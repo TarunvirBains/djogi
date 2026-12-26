@@ -1,7 +1,7 @@
 //! Correlated subqueries, EXISTS predicates, and typed outer-scope
 //! column references — the remaining expression-IR surface the plan's
 //! Task 5 brief calls out.
-//! # What this module ships
+//! # What this module provides
 //! Three typed wrappers, one macro seal:
 //! - [`Subquery<T, V>`] — `(SELECT <col> FROM T::table_name() WHERE ...)`
 //!   as a scalar [`Expr<V>`]. Built from a [`QuerySet<T>`] plus a
@@ -46,7 +46,7 @@
 //! column "id" exists on `Account` as `HeerId`, and `.as_expr()` returns
 //! an `Expr<HeerId>` that can only `.eq` another `Expr<HeerId>`.
 //! # Macro integration
-//! `#[derive(Model)]` emits a `{Model}OuterRef` ZST with one accessor per
+//! `#[model]` emits a `{Model}OuterRef` ZST with one accessor per
 //! column, mirroring the `{Model}Fields` pattern. The accessors route
 //! through [`__macro_support::__make_outer_ref`] so the column string
 //! gets the same validation as [`FieldRef::new`].
@@ -273,7 +273,7 @@ impl Exists {
 ///
 /// # Construction
 /// Users do not call [`OuterRef::new`] directly. The
-/// `#[derive(Model)]` macro emits a `{Model}OuterRef` ZST helper with
+/// `#[model]` macro emits a `{Model}OuterRef` ZST helper with
 /// one accessor per column:
 /// ```ignore
 /// // Emitted by the macro for `struct Account { balance: i64 }`:
@@ -446,7 +446,7 @@ fn is_vacuously_true<T: Model>(q: &crate::query::q::Q<T>) -> bool {
 
 /// Macro-only entry points. **Not** part of the stable public API.
 /// `djogi-macros` emits calls into this module from the `{Model}OuterRef`
-/// helper struct that `#[derive(Model)]` expands in the user's crate
+/// helper struct that `#[model]` expands in the user's crate
 /// the items here are `pub` only so cross-crate codegen can reach them.
 /// The double-underscore prefix and `#[doc(hidden)]` marker signal to
 /// tooling and reviewers that downstream code must not call these
@@ -465,7 +465,7 @@ pub mod __macro_support {
 
     /// Construct an [`OuterRef<M, V>`] from a macro-emitted column
     /// name. The only supported caller is the
-    /// `{Model}OuterRef::column()` accessor that `#[derive(Model)]`
+    /// `{Model}OuterRef::column()` accessor that `#[model]`
     /// emits in the user's crate.
     /// Panics if `column` violates any rule in
     /// [`crate::ident::assert_plain_ident`]: empty, over 63 bytes,

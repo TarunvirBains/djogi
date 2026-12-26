@@ -1430,7 +1430,7 @@ pub(crate) fn build_select_in<T: Model + FromPgRow>(
 /// # Why a separate emitter
 /// Keeping `build_select` unchanged means a queryset with no
 /// registered select_related paths still emits the exact SQL
-/// shipped — no regression risk, no surprise `LEFT JOIN` on plain
+/// before — no regression risk, no surprise `LEFT JOIN` on plain
 /// `fetch_all` call sites. The joined variant is reached only via
 /// [`QuerySet::fetch_all_joined`](crate::query::QuerySet::fetch_all_joined),
 /// which explicitly opts into the joined decode path.
@@ -3561,7 +3561,7 @@ mod tests {
         assert_eq!(sql, "SELECT id FROM fakes");
     }
 
-    /// 4 — `Condition::RawSql` emits the carried fragment
+    /// `Condition::RawSql` emits the carried fragment
     /// wrapped in outer parens so further AND-composition with user
     /// `.filter(...)` calls preserves operator precedence. Lock the
     /// shape against accidental drift in the emitter.
@@ -4107,7 +4107,7 @@ mod tests {
         assert!(sql.contains("FROM fakes"), "got: {sql}");
         // The target table name does NOT appear in a FROM position.
         // (Using a defensive substring check rather than a regex per
-        // the no-regex rule in CLAUDE.md.)
+        // the no-regex rule.)
         assert!(
             !sql.contains("FROM fake_targets"),
             "INSERT...SELECT emitted FROM target table — sql: {sql}"
@@ -4232,7 +4232,7 @@ mod tests {
     fn non_joined_select_leaves_column_refs_bare() {
         // Regression guard: the non-joined `build_select` path must not
         // pick up the qualifier. Bare `WHERE id = $1` matches the
-        // shipped SQL byte-for-byte.
+        // existing SQL byte-for-byte.
         let qs: QuerySet<Fake> =
             QuerySet::new().filter(|_| Condition::Leaf(Leaf::eq_raw("id", FilterValue::I64(42))));
         let acc = build_select(&qs);
@@ -4426,7 +4426,7 @@ mod tests {
         // out as a footgun; this test pins the documented behaviour.
         // If a future change makes the contention modifiers
         // family-aware (e.g., preserve the base family), this test
-        // surfaces the surface change loudly before it ships.
+        // surfaces the surface change loudly before release.
         let qs: QuerySet<Fake> = QuerySet::new().select_for_share().nowait();
         let acc = build_select(&qs);
         let sql = acc.sql();

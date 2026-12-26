@@ -1,5 +1,5 @@
 //! Runtime rollout hooks for live-migration compatibility windows.
-//! Hooks ship ONLY when mechanically derivable from the live plan
+//! Hooks are included ONLY when mechanically derivable from the live plan
 //! ([§1 D2 ] — narrow runtime hook surface, locked). Two hook
 //! families today:
 //! 1. **Dual-read** — during the [`StepKind::ExpandSchema`] window,
@@ -173,7 +173,7 @@ enum ParsedHook {
 /// ```
 /// Returns [`HookError::MalformedHookId`] for any other shape. The
 /// parser is a byte-level scan over the `::`-separated tokens — no
-/// regex (per CLAUDE.md) and no allocation beyond the resulting
+/// regex and no allocation beyond the resulting
 /// hook struct.
 fn parse_hook_id(id: &str) -> Result<ParsedHook, HookError> {
     let tokens: Vec<&str> = id.split(FIELD_SEPARATOR).collect();

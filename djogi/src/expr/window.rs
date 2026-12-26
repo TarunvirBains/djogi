@@ -470,7 +470,7 @@ fn emit_bound(acc: &mut SqlAccumulator, bound: FrameBound) {
 // `ExprNode` enum is `#[non_exhaustive]`, so an exhaustive same-crate match is
 // what turns a future variant addition into a COMPILE ERROR that forces a
 // deliberate allow/deny decision, instead of silently defaulting a new variant
-// to DENIED (a `_ => false` wildcard) and shipping a column the gate never
+// to DENIED (a `_ => false` wildcard) and letting through a column the gate never
 // vetted. Structural variants (arithmetic, boolean, coalesce, comparison,
 // case) recurse into EVERY child so a denied node smuggled inside an allowed
 // wrapper — e.g. `Add(Field, Subquery)` — still returns `false`.
