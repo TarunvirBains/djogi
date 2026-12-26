@@ -21,10 +21,9 @@
 //!   inside `PROJECTIONS`. The `pub` visibility is mandated by the
 //!   trait constant's type; the `__private` module path and
 //!   `#[non_exhaustive]` attribute carry the convention seal.
-//! - [`VisageError`] — the fallible-conversion error type, returned
-//!   by the `TryFrom` impls of a visage that nests a relation-form peer
-//!   visage (from a model, a `PrefetchedRow` or a `JoinedRow`) OR has a
-//!   fallible derived entry. `#[non_exhaustive]`.
+//! - [`VisageError`] — the fallible-conversion error type of the `TryFrom`
+//!   impls of a visage that nests a relation (from a model or a fetched
+//!   row) OR has a fallible derived entry. `#[non_exhaustive]`.
 //! - `impl From<Infallible> for VisageError` — glue that lets
 //!   generated code propagate `Infallible` with `?` when mixed-
 //!   fallibility visages embed an infallible derived entry alongside
