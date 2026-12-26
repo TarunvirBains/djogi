@@ -170,10 +170,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the queryset inside `Exists` and `Subquery`, tree queries and
   `group_by_region`. Code that uses `none()` to deny access should be checked
   for these uses (#603, #635).
-- **A model hook can no longer leave another tenant applied.** A `before_*`
-  hook that changed the auth context, ran a query and restored it left
-  `app.tenant_id` at the other tenant, and the method's own statement ran under
-  it. The tenant setup now runs again after every hook (#634).
+- **With an auth context attached, a model hook can no longer leave another
+  tenant applied.** A `before_*` hook that changed the auth context, ran a query
+  and restored it left `app.tenant_id` at the other tenant, and the method's own
+  statement ran under it. The tenant setup now runs again after every hook
+  (#634).
 - **Relations that point at a proxy model apply its `default_filter`.**
   `prefetch` and `select_related` returned rows the filter leaves out; they now
   return `None` for them. The accessors of `many_to_many!` returned such rows

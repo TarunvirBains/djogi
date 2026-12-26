@@ -437,12 +437,17 @@ mod tenant_setup_tests {
         (statements, missing)
     }
 
-    fn sources(directory: &Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(directory).expect("a source directory") {
-            let path = entry.expect("a source file").path();
-            if path.is_dir() {
-                sources(&path, out);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
+    fn sources(root: &Path, directory: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let entries = crate::migrate::common::read_workspace_dir(root, directory)
+            .expect("a source directory");
+        for entry in entries {
+            let entry = entry.expect("a source file");
+            let kind = entry.file_type().expect("a file type");
+            let path = entry.path();
+            if kind.is_dir() {
+                sources(root, &path, out);
+            } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs")
+            {
                 out.push(path);
             }
         }
@@ -454,15 +459,17 @@ mod tenant_setup_tests {
     #[test]
     fn every_statement_follows_tenant_setup() {
         // Cargo runs a package's unit tests in the package directory.
-        let root = Path::new("src");
+        let root = Path::new("src")
+            .canonicalize()
+            .expect("the source directory");
         let mut paths = Vec::new();
-        sources(root, &mut paths);
+        sources(&root, &root, &mut paths);
         let mut statements = 0;
         let mut missing = Vec::new();
         let mut used = std::collections::BTreeSet::new();
         for path in paths {
             let name = path
-                .strip_prefix(root)
+                .strip_prefix(&root)
                 .expect("a path under src")
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -473,7 +480,9 @@ mod tenant_setup_tests {
                 used.insert(*prefix);
                 continue;
             }
-            let (found, unset) = scan(&std::fs::read_to_string(&path).expect("source text"));
+            let source = crate::migrate::common::read_workspace_file_to_string(&root, &path)
+                .expect("source text");
+            let (found, unset) = scan(&source);
             statements += found;
             missing.extend(unset.into_iter().map(|call| format!("{name}: {call}")));
         }
