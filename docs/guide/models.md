@@ -653,7 +653,9 @@ the install.
 table classifies as `OfflineOnly` — PostgreSQL has no `NOT VALID` for
 EXCLUDE constraints, so two-phase online staging is structurally
 impossible. The empty-table case (CREATE TABLE inline, or an existing
-table with zero rows) flows through the regular `OnlineSafe` path.
+table with zero rows) flows through the regular `OnlineSafe` path. The
+classification is informational: live migration is not available, so
+apply schema changes with `djogi migrations compose` and `apply`.
 
 **Range columns.** `Range<T>` typed range fields cover
 `Range<i32>` → `int4range`, `Range<i64>` → `int8range`,
@@ -753,15 +755,10 @@ because the framework never emits the bare-USING form. The migration
 still emits — the warning is a soft hint that surfaces before
 Postgres' apply-time error.
 
-**Live-plan path.** Setting `#[field(type_change_using = "...")]`
-forces the migration to the offline-apply path. The live-plan
-shadow-column / codec-rotation patterns can only emit a default SQL
-cast in their chunked backfill and cannot replicate an
-adopter-supplied USING expression — so the classifier routes any
-`ChangeType` with `using = Some(...)` to `OfflineOnly`. Apply via
-`djogi migrations apply` (offline path); the live-plan compose engine
-will refuse the operation with a `CannotEmit` if it ever sees one
-(defense-in-depth — the classifier should have routed it first).
+**Classification.** A type change with
+`#[field(type_change_using = "...")]` classifies as `OfflineOnly`. Apply it
+with `djogi migrations apply`. Live migration is not available in this
+release.
 
 The attribute is rejected at macro-parse time when empty or
 whitespace-only (`#[field(type_change_using = "")]` or

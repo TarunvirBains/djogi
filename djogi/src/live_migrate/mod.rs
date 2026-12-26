@@ -1,4 +1,13 @@
-//! Live-migration layer — skeleton.
+//! Live-migration layer.
+//!
+//! **Live migration is not available in this release.** No command can
+//! produce a plan, so no live migration can run: `djogi live plan` always
+//! refuses, the plan composer has no caller and writes plans with no steps,
+//! and a plan with a concurrent index step would fail in the executor. Use
+//! `djogi migrations compose` and `djogi migrations apply` instead. The types
+//! here are building blocks for the feature, and the descriptions below state
+//! the intended design.
+//!
 //! `live_migrate` is the home for operator-driven
 //! compatibility-window rollouts (the spec's expand → backfill →
 //! flip → contract sequence). It sits *above* the segment
@@ -94,7 +103,7 @@ pub use state::{INSTALL_SQL, LivePlanRow, PlanStatus, record_failure, update_sta
 /// table — so populated crud-log mirrors classify the same way as
 /// the application database.
 /// Defined here (rather than in [`crate::config`]) because
-/// has not yet shipped the logging profile config plumbing; the classifier
+/// does not yet have the logging profile config plumbing; the classifier
 /// needs this type to drive its `ClassifyContext`. When the logging
 /// substrate lands, this enum becomes the canonical home and config
 /// parsing maps the `[logging] profile = "..."` string into one of

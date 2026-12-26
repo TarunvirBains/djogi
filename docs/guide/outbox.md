@@ -126,9 +126,8 @@ primary-key SQL type.
   `tokio_postgres::Client`, changes rows without writing an outbox row.
   Inside `atomic()` such a statement commits or rolls back with the
   transaction, but publishes nothing.
-- Live-migration backfill chunks (`djogi live run`) rewrite rows with a
-  SQL `UPDATE` and publish no events either: a schema change is not a
-  domain event, and a backfill must not replay every row to subscribers.
+- Backfill statements in a migration rewrite rows with a SQL `UPDATE`
+  and publish no events either.
 
 ### Every write commits with its events
 

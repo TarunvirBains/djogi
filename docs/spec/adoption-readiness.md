@@ -40,7 +40,7 @@ This document maps common app patterns to the earliest Djogi phase at which they
 | Production migrations | 7 | Descriptor differ + `djogi migrations apply`/`compose`/`status`/`attune`/`verify`/`repair`/`baseline`/`rollback`, and target-scoped ledger/snapshot |
 | Protected-data metadata + field codecs | 7.5 | `#[field(sensitive, codec)]` |
 | Live-migration planning/classification substrate | 7.5 | Expand/contract classification and backfill planning substrate; operator execution is deferred |
-| Online-safe staged live migrations | Deferred | Not safe to adopt until `djogi live run/resume/finalize` and daemon-mode resume are implemented, tested, and released |
+| Online-safe staged live migrations | Not available | `djogi live` cannot produce or run a plan; use `djogi migrations compose` and `apply` |
 | Lifecycle hooks + computed properties + composition | 8 | `#[abstract_model]` + `SoftDeletable` / `Auditable` |
 | Partition-aware QuerySet | 8 | `#[model(partition_by)]` |
 | Shell + analyzer + djqry | 9 | Rhai REPL (planned; `djogi shell` is not available in this release) + static query analyzer + `djqry` SQL override registry |

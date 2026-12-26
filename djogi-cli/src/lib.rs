@@ -80,12 +80,9 @@ pub enum TopCommand {
         #[command(subcommand)]
         command: MigrateCommand,
     },
-    /// Live-migration operator surface — drives expand →
-    /// backfill → flip → contract sequences for `ExpandContract`-
-    /// classified deltas.
-    /// The database-backed subcommands (`show`, `run`, `resume`,
-    /// `finalize`, `abandon`, `daemon`) require PostgreSQL 19 or later;
-    /// `plan` never connects to a database.
+    /// Live migration: not available in this release. No subcommand can
+    /// produce a plan, so no live migration can run; use
+    /// `djogi migrations compose` and `djogi migrations apply`.
     Live {
         #[command(subcommand)]
         command: live::LiveCmd,
@@ -104,7 +101,7 @@ pub enum TopCommand {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// 6 — read-only HMAC cross-check of every
+    /// Read-only HMAC cross-check of every
     /// `migrations/<target>/<app>/schema_snapshot.json` against the
     /// audit DB's `djogi_ddl_audit` ledger.
     /// Requires PostgreSQL 19 or later.
@@ -120,7 +117,7 @@ pub enum TopCommand {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// 2 — JSON descriptor dump.
+    /// JSON descriptor dump.
     /// Emits a deterministic JSON document covering every model
     /// registered via `inventory::submit!`. Use for agent
     /// integration, CI assertions on schema drift, and
@@ -480,11 +477,9 @@ pub enum MigrationsCommand {
         /// database unless `--apply` is explicitly passed").
         #[arg(long, default_value_t = false)]
         apply: bool,
-        /// In Record mode (`--record-ledger`), insert ledger rows for
-        /// SQL files present on disk but absent from the ledger. With
-        /// a resolved `<target>` argument AND `--apply`, also update
-        /// the parent repo's recorded submodule pointer to the target
-        /// SHA.
+        /// Update the parent repo's recorded submodule pointer to the
+        /// resolved `<target>` SHA. Needs a `<target>` and `--apply`.
+        /// Does not insert ledger rows; that is `--record-ledger`.
         #[arg(long, default_value_t = false)]
         record: bool,
         /// Activate Record mode — insert ledger rows for SQL files
