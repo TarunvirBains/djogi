@@ -130,6 +130,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: a second `on_conflict_*` call on one statement and a second
   `left_join_closure_pair` call are refused** with `DjogiError::Validation`.
   The last call silently replaced the earlier one (#629).
+- **Breaking: `refresh_into` refuses a queryset with `limit`, `offset`,
+  `distinct`, a row lock, `prefetch` or `select_related`**, which it dropped:
+  a refresh subscription follows every row the filter accepts. It returns the
+  queryset with the new `PortablePredicateError::UnsupportedRefreshModifiers`.
+  `PortableQuerySet::refresh_into` returns the same `Result` as
+  `QuerySet::refresh_into` (#635).
 - When a `before_*` hook fails, the caller always gets the hook's own error. A
   hook on a tenant-keyed model that aborted the transaction was reported as
   `25P02`, the error of putting the previous tenant back.

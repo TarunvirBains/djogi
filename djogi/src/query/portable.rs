@@ -137,6 +137,18 @@ pub enum PortablePredicateError {
     #[error(transparent)]
     ProtectedOperand(#[from] crate::query::protected::ProtectedOperandError),
 
+    /// A refresh subscription was started from a queryset with modifiers it
+    /// cannot apply: it follows every row the filter accepts.
+    #[error(
+        "refresh_into cannot apply {} from the queryset: a refresh subscription follows \
+         every row the filter accepts; remove them, or fetch the rows with a terminal",
+        .modifiers.join(", ")
+    )]
+    UnsupportedRefreshModifiers {
+        /// The modifiers set on the queryset, such as `limit`.
+        modifiers: Vec<&'static str>,
+    },
+
     /// A future Sassi `BasicPredicate<T>` variant reached the portable SQL
     /// walker. Sassi marks the enum `#[non_exhaustive]`, so PR2b's
     /// `emit_portable_predicate` includes a wildcard arm that produces this

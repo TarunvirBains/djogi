@@ -288,3 +288,45 @@ async fn refresh_full_tick_pushes_portable_filter_and_source_watermark(
         "refresh must advance to the unfiltered table high watermark, not just the max matching row",
     );
 }
+
+/// A subscription follows every row the filter accepts, so a queryset that
+/// narrows them further is handed back instead of being followed in full.
+#[djogi::djogi_test(sync_models = [CacheRefreshGateRow])]
+async fn refresh_rejects_modifiers_it_cannot_apply(mut ctx: djogi::DjogiContext) {
+    let pool = ctx
+        .share_pool()
+        .expect("djogi_test context must have a pool");
+    let punnu = ctx
+        .punnu::<CacheRefreshGateRow>()
+        .expect("punnu registered for CacheRefreshGateRow");
+    let auth =
+        djogi::auth::AuthContext::new(djogi::HeerId::from_i64(1).expect("HeerId(1) is valid"));
+
+    let all = CacheRefreshGateRow::objects;
+    for (queryset, modifier) in [
+        (all().limit(1), "limit"),
+        (all().offset(1), "offset"),
+        (all().distinct(), "distinct"),
+        (all().distinct_on(|f| f.label()), "distinct"),
+        (all().select_for_update(), "row locks"),
+    ] {
+        match queryset.refresh_into(&punnu, pool.clone(), auth.clone()) {
+            Err((
+                _queryset,
+                djogi::query::PortablePredicateError::UnsupportedRefreshModifiers { modifiers },
+            )) => assert_eq!(modifiers, vec![modifier]),
+            Err((_queryset, other)) => panic!("{modifier}: unexpected error {other:?}"),
+            Ok(_) => panic!("{modifier}: refresh_into must refuse the queryset"),
+        }
+    }
+
+    let portable = CacheRefreshGateRow::objects()
+        .limit(1)
+        .try_portable()
+        .unwrap_or_else(|(_queryset, err)| panic!("an unfiltered queryset is portable: {err}"));
+    assert!(
+        portable.refresh_into(&punnu, pool, auth).is_err(),
+        "PortableQuerySet::refresh_into must refuse the queryset too"
+    );
+    let _ = &mut ctx;
+}

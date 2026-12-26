@@ -2730,6 +2730,12 @@ where
     /// out of the predicate can still be upserted or tombstoned correctly.
     /// `QuerySet::none()` is preserved as a structural empty subscription:
     /// update ticks return empty deltas without querying the source table.
+    /// # Which rows it follows
+    /// Every row the filter accepts. A queryset that sets `limit`, `offset`,
+    /// `distinct`, a row lock, `prefetch` or `select_related` is returned as
+    /// `Err((self, PortablePredicateError::UnsupportedRefreshModifiers))`,
+    /// before any subscription starts. An ordering has no effect, because the
+    /// Punnu holds rows by key.
     /// # Interval placeholder
     /// The 30 s interval is a placeholder. A future change may add a builder for
     /// caller-supplied interval; see spec §672 review.
@@ -2748,7 +2754,9 @@ where
             // The watermark is compared, ordered and aggregated on every
             // tick; refuse an encrypted one before the subscription starts.
             Ok(portable) => match crate::query::refresh::check_refresh_operands::<T>(None) {
-                Ok(()) => Ok(portable.refresh_into(punnu, pool, auth)),
+                Ok(()) => portable
+                    .refresh_into(punnu, pool, auth)
+                    .map_err(|(portable, err)| (portable.inner, err)),
                 Err(err) => Err((portable.inner, err.into())),
             },
             Err((queryset, err)) => Err((queryset, err)),
@@ -2770,18 +2778,30 @@ where
 {
     /// Construct a sassi delta-refresh subscription from a queryset whose
     /// portable-predicate gate has already passed.
-    /// Infallible sibling of [`QuerySet::refresh_into`] — the public
-    /// `QuerySet::refresh_into` runs `try_portable()` first and either
-    /// delegates here on success or returns `Err((self, err))` without
+    /// The public `QuerySet::refresh_into` runs `try_portable()` first and
+    /// either delegates here on success or returns `Err((self, err))` without
     /// touching the Punnu. Adopters who already hold a [`PortableQuerySet`]
     /// (e.g. from an explicit `try_portable()` inspection) can call this
     /// directly to skip the redundant gate.
+    /// # Errors
+    /// Returns the queryset with
+    /// [`PortablePredicateError::UnsupportedRefreshModifiers`] when it sets
+    /// `limit`, `offset`, `distinct`, a row lock, `prefetch` or
+    /// `select_related`, as [`QuerySet::refresh_into`] does.
+    #[allow(clippy::result_large_err)]
     pub fn refresh_into(
         self,
         punnu: &sassi::Punnu<T>,
         pool: crate::pg::pool::DjogiPool,
         auth: crate::auth::AuthContext,
-    ) -> sassi::DeltaRefreshHandle<T> {
+    ) -> Result<sassi::DeltaRefreshHandle<T>, (Self, PortablePredicateError)> {
+        let modifiers = self.inner.read_modifiers();
+        if !modifiers.is_empty() {
+            return Err((
+                self,
+                PortablePredicateError::UnsupportedRefreshModifiers { modifiers },
+            ));
+        }
         // Trivially-true reductions (`BasicPredicate::True`) carry no
         // pushdown work — emitting `WHERE TRUE` on full-baseline ticks
         // would just bloat the SQL and slow planner work. Strip them
@@ -2827,7 +2847,7 @@ where
         // [CHECK] Default 30s interval is a placeholder; a future change may add a
         // builder for caller-supplied interval. Pin via spec §672 review.
         let interval = std::time::Duration::from_secs(30);
-        punnu.start_delta_refresh(interval, fetcher)
+        Ok(punnu.start_delta_refresh(interval, fetcher))
     }
 }
 

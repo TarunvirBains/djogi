@@ -1343,6 +1343,12 @@ cache-eligible ahead of binding, `QuerySet::try_portable()` returns
 the same `Result<PortableQuerySet<T>, ...>` as `.cache(...)` but
 without consuming the pool handle.
 
+`QuerySet::refresh_into(...)` keeps a Punnu up to date with every row the
+filter accepts. A queryset that also sets `limit`, `offset`, `distinct`, a row
+lock, `prefetch` or `select_related` is handed back with
+`PortablePredicateError::UnsupportedRefreshModifiers` before the subscription
+starts.
+
 ---
 
 ## Raw escape hatch
