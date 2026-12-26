@@ -296,18 +296,17 @@ pub enum DbCommand {
     /// drift. Localhost-gated by default.
     /// Requires PostgreSQL 19 or later — exits with code 2 if the
     /// server is below the minimum.
-    /// `--database <name>` selects BOTH the seed directory and the
-    /// connection target. The CLI splices `<name>` into
-    /// `database.url`'s path component so seeds always land on the
-    /// matching DB; a malformed application URL refuses with exit
-    /// code 1.
+    /// `--database <name>` selects the seed directory and the database.
+    /// `main`, the default, is the database in the configured URL.
+    /// `crud_log` and `event_log` use `crud_log_url` and `event_log_url`
+    /// when set. Any other name replaces the database in the configured URL.
     /// Exit codes: 0 on success, 1 on error (config / network / SQL
     /// / checksum drift / malformed URL), 2 on gate refusal
     /// (non-localhost without `--allow-non-localhost`, below PG 19).
     Seed {
-        /// Database name whose seeds directory should be run. The
-        /// runner walks `seeds/<database>/*.sql` in alphabetical
-        /// order.
+        /// `--database <name>` selects the seed directory and the database.
+        /// `main`, the default, is the database in the configured URL. The
+        /// runner walks `seeds/<database>/*.sql` in alphabetical order.
         #[arg(long, default_value = "main")]
         database: String,
         /// Allow seeds to run against a non-localhost database. The

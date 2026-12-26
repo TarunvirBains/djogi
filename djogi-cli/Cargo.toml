@@ -121,3 +121,8 @@ harness = true
 name = "pool_settings_cli"
 path = "tests/internal/pool_settings_cli.rs"
 harness = true
+
+[[test]]
+name = "db_seed_cli"
+path = "tests/internal/db_seed_cli.rs"
+harness = true

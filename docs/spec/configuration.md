@@ -140,7 +140,7 @@ djogi db reset                         # drop → recreate → replay; refuses w
 djogi db reset --yes                   # non-interactive — typical for CI
 djogi db reset --yes --allow-checksum-drift-reset # explicit override when ledger/file parity drift is known and accepted
 djogi db seed                          # run seeds/<database>/*.sql files; idempotent via djogi_seed_runs ledger
-djogi db seed --database crud_log      # operator-supplied database — splices into URL path for routing
+djogi db seed --database crud_log      # the crud_log database: crud_log_url when set, else replaces the URL's database
 djogi db seed --allow-non-localhost    # opt in to remote DBs (CI integration suites)
 
 # Documentation
@@ -182,7 +182,7 @@ For `djogi migrations apply`, drift refusals follow the same matrix:
 
 `db reset` hard-errors unless all three guards pass: `DATABASE_URL` resolves to localhost (per the byte-level libpq + URL parser shared with `attune --squash`), `Djogi.toml::profile != "production"`, and the operator supplies explicit confirmation (either `--yes` on the command line or types `yes` at the interactive prompt). After those guards, reset still runs a non-destructive checksum-parity preflight against the live ledger before `DROP DATABASE`: edited migration files, missing historical files, or baseline rows whose checksums cannot be compared to file bytes refuse with exit code `2` unless `--allow-checksum-drift-reset` is passed. Logging databases (`crud_log`, `event_log`) are NEVER touched by `db reset`.
 
-`db seed` uses `--database <name>` to select BOTH the seed directory (`seeds/<name>/`) and the connection target. The CLI splices `<name>` into `database.url`'s path component (via `djogi::migrate::derive_per_database_url`) so seeds always run against the matching DB; a malformed application URL refuses with exit code 1 rather than falling back to the application database. Per-database routing is the linchpin of the three-database architecture (`url` / `crud_log_url` / `event_log_url`) — `db seed` does not read `crud_log_url` or `event_log_url`. `--database` defaults to `main`, which replaces the database named in `database.url`, so pass it explicitly when your database has another name.
+`db seed` uses `--database <name>` to select the seed directory (`seeds/<name>/`) and the database. `main`, the default, is the database in the configured URL. `crud_log` and `event_log` use `crud_log_url` and `event_log_url` when set. Any other name replaces the database in the configured URL. This is the rule migrations follow. The URL must name a database; one with no database name, or one that names more than one server or database, is refused with exit code 1.
 
 `migrations attune` manages local migration-history Git state. It may fetch remote refs when needed to resolve a target, and `--apply` commits ledger/disk reconciliation changes, but it does not execute migration SQL or apply schema DDL. Parent-repo submodule-pointer changes are explicit via `--record` or options that clearly imply recording, such as `--squash`.
 

@@ -1071,8 +1071,8 @@ async fn connect_and_check(url: &str, config: &djogi::config::DatabaseConfig) ->
     }
 }
 
-/// Resolve the connection URL for a single migration-bucket database.
-/// Verify routes each bucket to the pool for its `database` component.
+/// Resolve the connection URL for one of Djogi's databases.
+/// Migrations and seeds route each bucket to the pool for its `database` component.
 /// The mapping mirrors Djogi's three-database architecture:
 /// - `"main"` ([`djogi::apps::AppDescriptor::GLOBAL_DATABASE`]) always uses
 ///   the app URL verbatim. We do NOT derive it by splicing `"main"` into
@@ -1090,7 +1090,10 @@ async fn connect_and_check(url: &str, config: &djogi::config::DatabaseConfig) ->
 ///   Returns `None` when derivation fails (the app URL has no recognisable
 ///   path component); the caller surfaces that as a runtime error for the
 ///   affected bucket.
-fn resolve_bucket_url(db_config: &djogi::config::DatabaseConfig, database: &str) -> Option<String> {
+pub(crate) fn resolve_bucket_url(
+    db_config: &djogi::config::DatabaseConfig,
+    database: &str,
+) -> Option<String> {
     // "main" always uses the app URL verbatim — do NOT derive, as the app
     // URL may not have a path component named "main".
     if database == djogi::apps::AppDescriptor::GLOBAL_DATABASE {

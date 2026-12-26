@@ -117,10 +117,8 @@ pub enum SeedError {
     /// the `--allow-non-localhost` opt-in. The gate is lighter than
     /// `db reset`'s (no production-profile check). The connection string is redacted.
     LocalhostGate { database_url: String },
-    /// The operator-supplied application URL has no path component
-    /// the CLI can splice `--database <name>` into. The splice is
-    /// what routes seed SQL to the matching per-database connection;
-    /// refuse rather than fall back to the wrong DB.
+    /// The connection URL has no database name Djogi can replace, or names
+    /// its server or database in more than one place.
     MalformedApplicationUrl { application_url: String },
     /// A concurrent `run_seeds` invocation already holds the
     /// per-database advisory lock for this database.
@@ -194,11 +192,8 @@ impl std::fmt::Display for SeedError {
             ),
             SeedError::MalformedApplicationUrl { .. } => write!(
                 f,
-                "djogi db seed: application URL has no unambiguous \
-                 database-name component the runner can splice `--database \
-                 <name>` into; the URL must be of the form \
-                 `postgres://<authority>/<database>` so per-database routing \
-                 can derive the connection target",
+                "djogi db seed: the database URL must name one server and one \
+                 database",
             ),
             SeedError::RunAlreadyInProgress { database } => write!(
                 f,
@@ -342,18 +337,13 @@ pub enum SeedOutcome {
     SkippedAlreadyApplied,
 }
 
-/// Derive the per-database connection URL for `db seed` from the
-/// application URL and the operator-supplied `--database <name>`.
-/// The CLI accepts `--database <name>` to pick which seed directory
-/// (`seeds/<name>/`) to walk. The same flag must also route SQL
-/// execution to the matching connection — otherwise every seed runs
-/// against `database.url` regardless of `--database`. The pragmatic
-/// fix (config has no per-database URL fields today) is to splice
-/// the operator's `<name>` into the URL's path component, producing
-/// a URL that targets the matching database on the same authority.
+/// Derive a per-database connection URL by replacing the database in
+/// `application_url` with `database`.
+/// `djogi db seed --database <name>` connects through this for a name that has
+/// no configured URL of its own. It does not call it for `main`, which is the
+/// configured URL unchanged, or for a log database whose own URL is set.
 /// Returns `None` when the URL has no recognisable database
-/// component (the same condition `replace_db_in_url` flags). The
-/// caller surfaces this as `db seed: malformed DATABASE_URL`.
+/// component, or names its server or database in more than one place.
 /// **No regex.** Wraps [`super::reset::replace_db_in_url`] which
 /// itself walks the URL bytes once.
 pub fn derive_per_database_url(application_url: &str, database: &str) -> Option<String> {

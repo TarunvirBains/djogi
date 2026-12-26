@@ -1610,6 +1610,17 @@ fn is_valid_pg_identifier(name: &str) -> bool {
     true
 }
 
+/// Whether a connection URL names its server and database in one place each,
+/// so the connection goes where the URL reads. `false` for a second host or
+/// port, a routing option such as `dbname` or `host` after the path, or a
+/// string the driver cannot parse. It does not say the URL names a database.
+/// Exposed for `djogi-cli`, which must refuse such a URL before it judges
+/// whether the host is local.
+#[doc(hidden)]
+pub fn is_unambiguous_database_url(url: &str) -> bool {
+    has_unambiguous_route(url)
+}
+
 /// Reject ambiguous destinations before opening a connection. PostgreSQL
 /// accepts connection options after the path, including routing settings.
 /// Decode option names just as the driver does. Preserve other options

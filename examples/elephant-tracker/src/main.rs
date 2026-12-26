@@ -1,10 +1,10 @@
 //! elephant-tracker — runnable Djogi example.
 //!
 //! See `README.md` for an overview. This binary exposes a `demo` command
-//! group with six feature walkthroughs:
-//! `cluster-sightings`, `cross-border-herds`, `lineage`,
-//! `herd-summaries`, `mating-pairs`, and `values-scores`.
-//! Most demos accept `--format json|mermaid|markdown` plus
+//! group: `load-sample-data` creates the sample rows, and six feature
+//! walkthroughs read them: `cluster-sightings`, `cross-border-herds`,
+//! `lineage`, `herd-summaries`, `mating-pairs`, and `values-scores`.
+//! Most walkthroughs accept `--format json|mermaid|markdown` plus
 //! `--out <path>` (default stdout).
 
 use anyhow::{Context, Result};
@@ -14,6 +14,7 @@ use std::path::PathBuf;
 mod demos;
 mod models;
 mod output;
+mod seed;
 mod visages;
 
 use output::Format;
@@ -40,6 +41,10 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum DemoCmd {
+    /// Create the herds, elephants, researchers and sightings the walkthroughs
+    /// read. Run it once, on a database without them.
+    LoadSampleData,
+
     /// DBSCAN-style spatial clustering over `Sighting.location`.
     ClusterSightings {
         /// Output path; omit to write to stdout.
@@ -184,6 +189,7 @@ async fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Demo { which } => match which {
+            DemoCmd::LoadSampleData => seed::run(&mut ctx).await?,
             DemoCmd::ClusterSightings { out, format } => {
                 demos::cluster_sightings::run(&mut ctx, format, out.as_deref()).await?
             }
