@@ -169,9 +169,17 @@ Each of the three extended GROUP BY shapes is its own entry point —
 `.rollup(...)`, `.cube(...)`, `.group_by_sets(...)` — and each wraps the
 key column list in the matching SQL syntax.
 
+The key tuple decodes with the key columns' own Rust types. PostgreSQL returns
+`NULL` in a key column on every "totals" row, so **the typed `fetch_all` of
+`rollup` / `cube` over non-`Option` key columns returns a decode error**; there
+is no automatic `Option<K>` wrapping. The totals rows decode only when the key
+columns are themselves declared `Option<T>`, and then a totals row cannot be
+told apart from a stored `NULL` by the key alone.
+
 ```rust
 // Hierarchical subtotals: (org), (org, region), grand total row.
-let rollup: Vec<((Option<i64>, Option<String>), i64)> = Order::objects()
+// On this model `org_id: Option<i64>` and `region_code: Option<String>`.
+let rollup: Vec<((Option<i64>, Option<String>), i64)> = RegionalOrder::objects()
     .rollup(|f| (f.org_id(), f.region_code()))
     .annotate(|f| f.amount().sum())
     .fetch_all(&mut ctx)
@@ -183,10 +191,8 @@ let rollup: Vec<((Option<i64>, Option<String>), i64)> = Order::objects()
 > GROUP BY ROLLUP (org_id, region_code)
 > ```
 
-Extended grouping returns `NULL` for the "totals" rows; Djogi decodes those
-columns as `Option<K>` automatically. `Option<i64>::None` in the key tuple
-signals a grand total (for ROLLUP) or a null axis (for CUBE / GROUPING
-SETS).
+`None` in the key tuple marks a subtotal or grand-total axis (or a stored
+`NULL`).
 
 ```rust
 // Explicit set list: (org), (region), (org, region).
@@ -215,12 +221,12 @@ Return a tuple from the `annotate` closure to compute multiple aggregates
 in one pass. The output tuple type matches positionally:
 
 ```rust
-let stats: Vec<(i64, (i64, i64, Option<i64>))> = Order::objects()
+let stats: Vec<(i64, (i64, i64, i64))> = Order::objects()
     .group_by(|f| f.org_id())
     .annotate(|f| (
         f.id().count_star(),     // i64
         f.amount().sum(),         // i64
-        f.amount().max(),         // Option<i64> — MAX over empty group is NULL
+        f.amount().max(),         // i64 — the column's own type
     ))
     .fetch_all(&mut ctx)
     .await?;
@@ -312,10 +318,10 @@ the query fails at fetch time with a database error.
 
 ---
 
-## Aggregate coverage (Cluster E — Phase 8-Zero)
+## Aggregate coverage
 
-Cluster E ([#88](https://github.com/TarunvirBains/djogi/issues/88))
-extended Djogi's aggregate surface to match the full Postgres + PostGIS
+Djogi's aggregate surface
+([#88](https://github.com/TarunvirBains/djogi/issues/88)) aims to match the full Postgres + PostGIS
 catalog. These methods are available anywhere a model field closure exposes
 typed fields, including scalar `.aggregate(...)`, grouped `.annotate(...)`,
 and windowed `.annotate(...)` paths.
@@ -426,7 +432,7 @@ current row, `0` otherwise. Used inside `SELECT` / `HAVING` under
 
 `QuerySet::grouping_sets(closure -> Vec<Vec<&'static str>>)` —
 multi-column-per-set GROUPING SETS queries. Existing
-`group_by_sets([&'static str; N])` covers the simpler arity-1-per-set
+`group_by_sets(closure -> [&'static str; N])` covers the simpler arity-1-per-set
 case.
 
 ### Modifier composition
@@ -459,11 +465,11 @@ surface (`convex_hull`, `centroid`, `collect`, `union`, `extent`,
 ### Window-only functions (T18-T19)
 
 The window-only family (functions that require `OVER (...)` and don't
-collapse rows) lives in `djogi::expr::*`. Cluster E provides::
+collapse rows) lives in `djogi::expr::*`. It provides:
 
-- Zero-arg: `RowNumber`, `Rank`, `DenseRank` (Cluster C),
-  `PercentRankWindow`, `CumeDistWindow` (Cluster E T19)
-- Single-int-arg: `NtileWindow::new(n)` (T19)
+- Zero-arg: `RowNumber`, `Rank`, `DenseRank`,
+  `PercentRankWindow`, `CumeDistWindow`
+- Single-int-arg: `NtileWindow::new(n)`
 - Column-arg: `LeadWindow<V>::new(col).offset(n)`,
   `LagWindow<V>::new(col).offset(n)`, `FirstValueWindow<V>::new(col)`,
   `LastValueWindow<V>::new(col)`, `NthValueWindow<V>::new(col, n)` (T18)
@@ -613,10 +619,11 @@ Every grouped terminal follows the same contract:
   was given.
 - **Empty groups** simply do not appear in the output — Postgres GROUP BY
   semantics.
-- **`Option<V>` return types** — aggregates whose argument can be NULL over
-  an empty group (e.g. `MAX`, `MIN`, `AVG`) are typed as
-  `AggregateExpr<Option<V>>`. `COUNT(*)` / `COUNT(col)` are always typed
-  as `AggregateExpr<i64>`.
+- **Return types** — `sum`, `min` and `max` decode as the column's own Rust
+  type (`Option<T>` for an `Option<T>` column) and `avg` as `f64`; none of them
+  adds an `Option`. When PostgreSQL returns `NULL` (an ungrouped aggregate over
+  no rows, or only `NULL` inputs) a non-`Option` result fails to decode.
+  `COUNT(*)` / `COUNT(col)` are always typed as `AggregateExpr<i64>`.
 - **Legality checks** — `COUNT(DISTINCT *)`, `STRING_AGG(DISTINCT …)`
   without a per-aggregate `ORDER BY`, and `COUNT(*)` with a per-aggregate
   `ORDER BY` are caught before SQL emission and return

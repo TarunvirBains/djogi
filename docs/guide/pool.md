@@ -59,6 +59,11 @@ Defaults if you skip the builder knobs (or call `DjogiPool::connect(url)`):
 - no wait timeout (callers block until a slot is available)
 - no `post_connect` hook
 
+`connect` ignores `DJOGI_DATABASE_MAX_CONNECTIONS` and
+`[database].max_connections`, so the pool keeps the default size of 5. This
+includes `djogi-outbox-relay`, which connects this way (djogi#685). Use
+`DjogiPool::from_database_config` to apply them.
+
 The defaults are dev-friendly. Production deployments size against
 their concurrent-request budget and bound the wait so a saturated
 pool fails fast.
@@ -302,7 +307,7 @@ resolves.
 ### The closure signature
 
 ```rust
-F: for<'a> FnOnce(&'a mut tokio_postgres::Client) -> ClientFuture<'a, R>
+F: for<'a> FnOnce(&'a mut tokio_postgres::Client) -> ClientFuture<'a, R> + Send
 ```
 
 `ClientFuture<'a, R>` is the public alias for
@@ -322,7 +327,12 @@ fn install_extensions<'a>(
     })
 }
 
-pool.raw_with_client(install_extensions).await?;
+// The call, like every `raw_with_client` call, needs the bypass attribute.
+#[djogi::deliberately_bypass_convention_with_raw_sql]
+// JUSTIFICATION (djogi#234): one-time extension bootstrap requires direct driver DDL.
+async fn bootstrap(pool: &djogi::pg::pool::DjogiPool) -> djogi::Result<()> {
+    pool.raw_with_client(install_extensions).await
+}
 ```
 
 ---
@@ -343,7 +353,9 @@ rather than zeroing the pool — a typo in the env var must NOT
 silently disable the database.
 
 ```rust
-let cfg = djogi::DjogiConfig::load()?;
+// `load` returns `figment::Error`, which does not convert into `DjogiError`,
+// so `?` needs a function that returns e.g. `Box<dyn std::error::Error>`.
+let cfg = djogi::config::DjogiConfig::load()?;
 let pool = djogi::pg::pool::DjogiPool::from_database_config(&cfg.database).await?;
 ```
 
@@ -356,7 +368,7 @@ chain AND a hook, use the public `resolve_max_connections` helper:
 ```rust
 use djogi::pg::pool::{DjogiPool, resolve_max_connections};
 
-let cfg = djogi::DjogiConfig::load()?;
+let cfg = djogi::config::DjogiConfig::load()?; // `figment::Error`, as above
 let mut b = DjogiPool::builder(&cfg.database.url);
 if let Some(n) = resolve_max_connections(&cfg.database) {
     b = b.max_size(n);
@@ -375,8 +387,9 @@ let pool = b
 ## Diagnostics — `pool.status()`
 
 `pool.status()` returns `DjogiPoolStatus`, a Djogi-owned snapshot of
-`max_size`, current `size` (physical connections opened), and
-`available` (idle connections ready for checkout).
+`max_size`, current `size` (physical connections opened),
+`available` (idle connections ready for checkout), and `waiting` (tasks waiting
+for a checkout slot).
 
 ```rust
 let s = pool.status();
@@ -431,7 +444,7 @@ When writing services or web handlers (e.g. using Axum), developers often attemp
 `DjogiContext` is a stateful handle that tracks:
 * Active transaction scopes (`atomic()` blocks) and savepoints.
 * The currently applied tenant ID and `SET LOCAL app.tenant_id` state.
-* Authentication context and user-facing redaction rules.
+* Authentication context.
 * Statement/pool state at the database driver boundary.
 
 Cloning a context would lead to race conditions and inconsistent connection state (such as multiple concurrent tasks attempting to mutate transaction properties or GUCs on the same connection).
@@ -453,7 +466,7 @@ impl UserService {
         Self { pool }
     }
 
-    pub async fn fetch_user(&self, id: HeerId) -> Result<User, DjogiError> {
+    pub async fn fetch_user(&self, id: HeerIdRecencyBiased) -> Result<User, DjogiError> {
         // Create a fresh context from the cloned pool handle
         let mut ctx = DjogiContext::from_pool(self.pool.clone());
         

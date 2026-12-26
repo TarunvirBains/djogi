@@ -96,7 +96,7 @@ Then write a hand-written `fn main()` that references each model crate's anchor 
 // src/bin/djogi.rs
 fn main() -> std::process::ExitCode {
     // One reference per model crate. Referencing the anchor pulls the
-    // crate's rlib member into the binary, so its #[derive(Model)]
+    // crate's rlib member into the binary, so its #[model]
     // inventory statics survive --gc-sections / LTO.
     tracker::__djogi_link_anchor();
     billing::__djogi_link_anchor();
@@ -217,7 +217,7 @@ HEER_NODE_ID=7 djogi migrations apply
 
 Selected-node apply (`--node-id` or `HEER_NODE_ID`) binds an already-registered cluster node. On a virgin database, use `--single-node-dev` for local provisioning; production profile refuses that mode.
 
-`apply` reads pre-composed JSON from `target/djogi_pending/<db>/<app>.json` and, for auto-emitted Phase 0, `target/djogi_pending/<db>/.phase_zero/<version>.json`. Ship the entire `target/djogi_pending` tree, including the hidden `.phase_zero` subtree. No descriptor discovery is required at apply time.
+`apply` reads pre-composed JSON from `target/djogi_pending/<db>/<app>.json` and, for auto-emitted Phase 0, `target/djogi_pending/<db>/.phase_zero/<version>.json`. Deploy the entire `target/djogi_pending` tree, including the hidden `.phase_zero` subtree. No descriptor discovery is required at apply time.
 
 ---
 

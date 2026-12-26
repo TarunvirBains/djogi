@@ -1,31 +1,30 @@
-//! Relation field types and (later) relation-aware query extensions.
-//! Lands the runtime wrappers only:
+//! Relation field types and relation-aware query extensions.
+//! The wrappers are:
 //! - [`ForeignKey<T>`] / [`ForeignKeyResolved<T>`] — many-to-one.
 //! - [`OneToOneField<T>`] / [`OneToOneFieldResolved<T>`]
 //!   unique-constrained singular relation.
 //! - [`OnDelete`] — cascade enum emitted into DDL by the
 //!   migration layer.
-//!   Later tasks extend this module with:
+//! The module also contains:
 //! - `path.rs` / `RelationPath<Source, Target>` — typed ZST relation
 //!   handle produced by `{Source}Related::relation_name()` for prefetch
-//!   / select_related (Task 2).
+//!   / select_related.
 //! - `prefetch.rs` / `PrefetchedRow<T>` — post-prefetch wrapper + its
-//!   two-query stitching loader (Task 4).
+//!   two-query stitching loader.
 //! - `joined_row.rs` / `JoinedRow<T>` — post-select_related wrapper
-//!   returned by `fetch_all_joined` (Task 5).
+//!   returned by `fetch_all_joined`.
 //! - `select_related.rs` — single-hop LEFT JOIN SQL emission + joined-
-//!   row stitching glue (Task 5).
+//!   row stitching glue.
 //! - `many_to_many.rs` / `ManyToMany<Target>` trait + through-model
-//!   plumbing (Task 6).
+//!   plumbing.
 //! - `registry.rs` — inventory-based registry of reverse / M2M
 //!   accessors emitted by `reverse_one_to_many!`,
-//!   `reverse_one_to_one!`, and the `many_to_many!` macro
-//!   (Task 7). `registry::RelationKind` is a distinct enum from
+//!   `reverse_one_to_one!`, and the `many_to_many!` macro.
+//!   `registry::RelationKind` is a distinct enum from
 //!   `path::RelationKind` — the former discriminates macro-emitted
 //!   accessor *kinds* (FK / O2O / M2M), the latter discriminates
 //!   field-level relation *shapes* (ForeignKey / OneToOne).
-//!   See `docs/guide/relations.md` for the user-facing
-//!   guide once later tasks land.
+//!   See `docs/guide/relations.md` for the user-facing guide.
 
 pub mod foreign_key;
 pub mod joined_row;

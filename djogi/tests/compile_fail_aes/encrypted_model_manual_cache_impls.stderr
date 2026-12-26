@@ -51,9 +51,9 @@ error[E0599]: the method `cache` exists for struct `QuerySet<Vault>`, but its tr
  53 |     let _ = Vault::objects().cache(&punnu);
     |                              ^^^^^ method cannot be called on `QuerySet<Vault>` due to unsatisfied trait bounds
     |
-   ::: djogi/src/cache/mod.rs:155:5
+   ::: djogi/src/cache/mod.rs:154:5
     |
-155 |     pub enum Ineligible {}
+154 |     pub enum Ineligible {}
     |     ------------------- doesn't satisfy `_: EligibleClassification`
     |
     = note: the following trait bounds were not satisfied:
@@ -69,9 +69,9 @@ error[E0599]: the method `refresh_into` exists for struct `QuerySet<Vault>`, but
  54 |     let _ = Vault::objects().refresh_into(&punnu, pool, auth);
     |                              ^^^^^^^^^^^^
     |
-   ::: djogi/src/cache/mod.rs:155:5
+   ::: djogi/src/cache/mod.rs:154:5
     |
-155 |     pub enum Ineligible {}
+154 |     pub enum Ineligible {}
     |     ------------------- doesn't satisfy `_: EligibleClassification`
     |
     = note: the following trait bounds were not satisfied:

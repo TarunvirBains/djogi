@@ -277,9 +277,10 @@ pub fn derive_djogi_enum(input: TokenStream) -> TokenStream {
 /// Derive the typed JSONB deep-path API for a schema struct.
 /// Applying this derive to a named struct causes the macro to emit a
 /// `{T}Path<M>` struct with one method per field. Scalar fields (from the
-/// cast-matrix allowlist: `i16`, `i32`, `i64`, `f32`, `f64`, `bool`,
-/// `String`, `time::OffsetDateTime`, `time::Date`, `uuid::Uuid`,
-/// `rust_decimal::Decimal`, `serde_json::Value`, `HeerId`, `RanjId`) return
+/// cast-matrix allowlist: the signed and unsigned integers up to 64 bits,
+/// `f32`, `f64`, `bool`, `str`, `String`, `OffsetDateTime`, `DateTime`,
+/// `Date`, `Uuid`, `Decimal`, `serde_json::Value`, `HeerId`, `RanjId`, each
+/// optionally wrapped in `Option`) and fields marked `#[jsonb(scalar)]` return
 /// a [`JsonbPathRef<M, FieldType>`](djogi::jsonb::JsonbPathRef) ready for
 /// comparison. All other field types are assumed to implement `JsonbSchema`
 /// and their method returns the nested type's `Path<M>` with the path

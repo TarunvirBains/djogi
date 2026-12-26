@@ -7,11 +7,10 @@ Djogi's migration system is **descriptor-driven**: your model definitions are th
 pub struct User {
     pub email: String,
     pub display_name: String,
-    pub created_at: OffsetDateTime,
 }
 ```
 
-Add `pub bio: Option<String>` to the struct, run `cargo build`, and the build emits a drift warning. Run `djogi migrations compose --name add_user_bio` to generate `migrations/main/auth/V<timestamp>__add_user_bio.sdjql` (and `.down.sdjql`). Review the SQL in your PR. Apply via the public `djogi::migrate::apply_plan` library API. `attune` records, squashes, and publishes reviewed migration state; it does not execute migration SQL.
+Add `pub bio: Option<String>` to the struct, and run `djogi migrations compose --name add_user_bio` to generate `migrations/main/auth/V<timestamp>__add_user_bio.sdjql` (and `.down.sdjql`). Review the SQL in your PR. Apply it with `djogi migrations apply` or the `djogi::migrate::apply_plan` library API. `attune` records, squashes, and publishes reviewed migration state; it does not execute migration SQL.
 
 The system enforces three separate truths:
 
@@ -30,7 +29,7 @@ edit #[model]   →   cargo build   →   djogi migrations compose
                                                          ↓
                                                    commit + open PR
                                                          ↓
-                                          apply via `djogi::migrate::apply_plan`
+                                          djogi migrations apply
                                                          ↓
                                   schema_snapshot.json updated atomically
 ```
@@ -62,7 +61,7 @@ migrations/                        ← git submodule
 
 - One directory per `(database, app)` bucket. Cross-database FKs are rejected at projection time. Cross-app FKs **within the same database** are fully supported — when a compose produces multiple buckets at the same version and one references another via foreign key, Djogi automatically derives the dependency graph and orders the apply so referenced tables are created first.
 - Sharing a `DjogiEnum` across apps works without special configuration: compose deduplicates shared enum types automatically, emitting exactly one `CREATE TYPE` in the first bucket (by alphabetical order when no FK edges exist). The other buckets that reference the same enum get a dependency edge pointing to the owning bucket, so they apply after the type exists. You just derive `DjogiEnum` once and use it from models in any app — compose and apply handle the rest.
-- **Upgrading from global to per-bucket enum snapshots.** If your `schema_snapshot.json` files were recorded by an older Djogi version that stored enum entries globally (before per-bucket scoping was introduced), running `djogi migrations compose` once will silently advance each stale snapshot to the current scoped state and print a `snapshot converged: <database>/<app>` line per affected bucket. No migration file is generated; this is a one-time convergence step that brings the on-disk snapshots in sync with the current layout so subsequent builds no longer emit a spurious "run compose" warning.
+- **Upgrading from global to per-bucket enum snapshots.** If your `schema_snapshot.json` files were recorded by an older Djogi version that stored enum entries globally (before per-bucket scoping was introduced), running `djogi migrations compose` once will silently advance each stale snapshot to the current scoped state and print a `snapshot converged: <database>/<app>` line per affected bucket. No migration file is generated; this is a one-time convergence step that brings the on-disk snapshots in sync with the current layout so later composes no longer report them as stale.
 - Filename grammar: `V<14-digit timestamp>__<slug>.sdjql` (up) plus `.down.sdjql` (reverse).
 - `_global_` is the synthetic bucket for models without an explicit `#[model(app = ...)]`.
 - `schema_snapshot.json` is the per-bucket applied-state side-car. The runner persists it atomically after every transactional segment commits and the ledger row reaches `applied`.
@@ -77,13 +76,20 @@ Every applied migration writes a row to `djogi_schema_migrations` (one ledger pe
 |---|---|
 | `version` | The `V<ts>__<slug>` identifier from the filename |
 | `app_label` | Bucket scoping — empty string for `_global_` |
-| `applied_at_rank` | Monotonic ordinal — historical apply order |
+| `id` | Identity primary key; follows insertion order |
+| `execution_mode` | `transactional` or `non_transactional` |
 | `checksum_up` / `checksum_down` | `V1:<sha256-hex>` hash of canonical operation SQL fragments |
 | `description` | Human-readable summary |
 | `status` | `pending`, `applied`, `baseline`, `faked`, `rolled_back` or `failed` |
 | `applied_steps_count` / `total_steps` | Progress of a partial apply (see Repair) |
 | `partial_apply_note` | Operator note |
 | `applied_at` | Wall-clock timestamp |
+| `applied_by` | Database role that ran the apply |
+| `execution_time_ms` | How long the apply took |
+| `out_of_order_flag` | Set when applied out of version order |
+| `run_id` | Identifier of the apply run |
+| `snapshot_version` | Schema snapshot version |
+| `leaf_identity` | Migration leaf identity, when recorded |
 
 The `V1:<sha256-hex>` checksum prefix is intentional: future hash algorithms can coexist (`V2:...`) without ambiguity. For Djogi-composed migrations, headers and label comments are outside the checksum domain; `checksum_down = NULL` means there is no real rollback SQL beyond comment placeholders. Operation SQL drift between disk and the ledger is detected at apply/reset time and refuses without `repair` or an explicit reset drift override.
 

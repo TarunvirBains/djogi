@@ -16,8 +16,8 @@ that publishes events (see [Semantics](#semantics)).
 ```rust
 use djogi::prelude::*;
 
-#[derive(Model)]
 #[model(table = "notifications", events)]
+#[derive(Debug, Clone, Serialize)] // the event payload is the serialised row
 pub struct Notification {
     pub kind: String,
     #[field(outbox = "ignore")]

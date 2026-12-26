@@ -669,11 +669,11 @@ fn emit_projection_for_scope(ctx: &VisageEmitContext<'_>) -> TokenStream {
                 let msg = if detect_relation(fty).is_some() {
                     format!(
                         "relation fields require an explicit peer visage name; \
-                         write `expose({scope} = \"PeerProjection\")`"
+                         write `expose({scope} -> PeerProjection)`"
                     )
                 } else {
                     format!(
-                        "the `expose({scope} = \"...\")` form is only valid on \
+                        "the `expose({scope} -> Peer)` form is only valid on \
                          relation fields (`ForeignKey<T>` / `OneToOneField<T>`)"
                     )
                 };

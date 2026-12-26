@@ -60,7 +60,7 @@ djogi-cli = "0.1.0-alpha.24"
 And a tiny binary entry point named `djogi` (`src/bin/djogi.rs`). The `djogi_main!` macro *generates* a `main` that references one model type per linked crate — forcing the linker to retain each crate's model inventory — then runs the CLI:
 
 ```rust
-// List at least one #[derive(Model)] type from every model crate.
+// List at least one #[model] type from every model crate.
 djogi_cli::djogi_main!(my_models::Vehicle, my_models::Person);
 ```
 

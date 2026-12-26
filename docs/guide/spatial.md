@@ -54,7 +54,7 @@ Add `spatial` to your `djogi` dependency in `Cargo.toml`:
 
 ```toml
 [dependencies]
-djogi = { version = "...", features = ["spatial"] }
+djogi = { version = "0.1.0-alpha.24", features = ["spatial"] }
 ```
 
 **Requirements:**
@@ -135,7 +135,7 @@ This matches PostGIS's `ST_AsText` output for `GEOGRAPHY` points.
 ```rust
 use djogi::prelude::*;
 
-#[model(table = "places")]
+#[model(table = "places", no_default)] // `GeoPoint` has no `Default`
 #[derive(Debug, Clone)]
 pub struct Place {
     pub name: String,
@@ -173,7 +173,7 @@ Three things follow from that:
 - **Projects that already have one.** Earlier versions recorded these
   indexes as in-transaction and without the PostGIS dependency. The index in
   the database is the same, so `djogi migrations compose` writes no migration
-  for the difference, the build-time drift check stays quiet, and the
+  for the difference, and the
   applied snapshot file is left untouched. The next migration you apply
   records the current metadata. Until then, and again after a snapshot is
   rebuilt from the live catalog, removing such an index uses the plain
@@ -189,6 +189,11 @@ Three things follow from that:
 
 ## Querying — `within_km`
 
+In a model filter closure (`filter` / `filter_expr`), `within_km`,
+`distance_to`, `bounded_by` and the shape predicates are Postgres-only and are
+reached through `.explicit_pg_predicate()`. `order_by_distance` and the spatial
+aggregates are called on the field directly.
+
 Filter rows within a given radius of a center point:
 
 ```rust
@@ -197,7 +202,7 @@ use djogi::prelude::*;
 let center = GeoPoint::new(37.7749, -122.4194)?;
 
 let nearby = Place::objects()
-    .filter(|p| p.location().within_km(center, 10.0))
+    .filter(|p| p.location().explicit_pg_predicate().within_km(center, 10.0))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -217,13 +222,12 @@ The radius is converted from kilometers to meters before binding so the
 parameter type matches `ST_DWithin`'s `GEOGRAPHY` distance-in-meters signature.
 
 `within_km` returns a `Condition::Expr(Expr<bool>)` — the same IR node type
-the Phase 4 expression substrate uses for all typed predicates. It composes
-with `.and_with` / `.or_with` and with any other `Condition` in a filter
-closure:
+the expression substrate uses for all typed predicates. It composes
+with `&` / `|` and with any other predicate in a filter closure:
 
 ```rust
 let results = Place::objects()
-    .filter(|p| p.location().within_km(center, 10.0))
+    .filter(|p| p.location().explicit_pg_predicate().within_km(center, 10.0))
     .filter(|p| p.name().contains("airport"))
     .fetch_all(&mut ctx)
     .await?;
@@ -350,25 +354,25 @@ let sfo_box   = some_polygon();
 
 // ST_Contains — polygon field contains point / geometry.
 let matches = Neighborhood::objects()
-    .filter(|n| n.boundary().contains(&sfo_point))
+    .filter(|n| n.boundary().explicit_pg_predicate().contains(&sfo_point))
     .fetch_all(&mut ctx)
     .await?;
 
 // ST_Intersects — two geometries share at least one point.
 let crossing = Route::objects()
-    .filter(|r| r.path().intersects(&sfo_box))
+    .filter(|r| r.path().explicit_pg_predicate().intersects(&sfo_box))
     .fetch_all(&mut ctx)
     .await?;
 
 // ST_Touches — share boundary points but no interior points.
 let adjacent = Parcel::objects()
-    .filter(|p| p.shape().touches(&left))
+    .filter(|p| p.shape().explicit_pg_predicate().touches(&left))
     .fetch_all(&mut ctx)
     .await?;
 
 // ST_Within — field geometry is entirely inside the argument.
 let inside = Parcel::objects()
-    .filter(|p| p.shape().within(&region))
+    .filter(|p| p.shape().explicit_pg_predicate().within(&region))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -402,14 +406,14 @@ across geometry types (`contains(&point)`, `intersects(&polygon)`,
 
 ### `bounded_by` — GiST-accelerated bbox prefilter
 
-`.filter_expr(|f| f.col().bounded_by(min_lat, min_lon, max_lat, max_lon))`
+`.filter_expr(|f| f.col().explicit_pg_predicate().bounded_by(min_lat, min_lon, max_lat, max_lon))`
 emits a `ST_MakeEnvelope(...) && <col>` predicate. The `&&` operator is
 GiST-indexable, so this prefilter reaches the index even in front of more
 expensive shape predicates:
 
 ```rust
 let in_box = Store::objects()
-    .filter_expr(|f| f.location().bounded_by(37.0, -123.0, 38.0, -122.0))
+    .filter_expr(|f| f.location().explicit_pg_predicate().bounded_by(37.0, -123.0, 38.0, -122.0))
     .order_by(|f| f.location().order_by_distance(sfo))
     .fetch_all(&mut ctx)
     .await?;
@@ -437,7 +441,7 @@ convention internally.
 let sfo = GeoPoint::new(37.618, -122.375)?;
 
 let near = Store::objects()
-    .filter_expr(|f| f.location().distance_to(&sfo).lt(Expr::literal(50_000.0_f64)))
+    .filter_expr(|f| f.location().explicit_pg_predicate().distance_to(&sfo).lt(Expr::literal(50_000.0_f64)))
     .fetch_all(&mut ctx)
     .await?;
 ```
@@ -553,7 +557,9 @@ per-cluster centroid + count + ID rollup in one typed chain — see
 full retrofit.
 
 ```rust
-let rows: Vec<(ClusterId, (i64, GeoPoint, Vec<HeerId>))> = Sighting::objects()
+use djogi::query::spatial_grouping::{ClusterId, ClusterRadius};
+
+let rows: Vec<(ClusterId, (i64, GeoPoint, Vec<HeerIdRecencyBiased>))> = Sighting::objects()
     .cluster_by_proximity(
         |f| f.location(),
         ClusterRadius::meters(50_000.0).min_points(3),
@@ -1117,7 +1123,7 @@ The following are candidates for a future spatial phase — not committed:
   composer already emits the geography column and the
   `CREATE INDEX CONCURRENTLY` segment from `IndexSpec` metadata
   (`requires_out_of_transaction`, `extension_dependency`); apply, rollback,
-  baseline, verify, and repair all ship on the CLI and drive the same library
+  baseline, verify, and repair are all available on the CLI and drive the same library
   entry points without changing the emitted DDL.
 
 Added in Phase 6.5 (previously deferred):

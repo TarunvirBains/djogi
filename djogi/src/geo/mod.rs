@@ -12,6 +12,8 @@
 //!   `GEOGRAPHY(Polygon, 4326)`.
 //! - [`MultiPoint`] — an unordered collection of one or more points, stored as
 //!   `GEOGRAPHY(MultiPoint, 4326)`.
+//! - [`MultiLineString`] — a collection of one or more line strings, stored as
+//!   `GEOGRAPHY(MultiLineString, 4326)`.
 //! - [`MultiPolygon`] — a collection of one or more polygons, stored as
 //!   `GEOGRAPHY(MultiPolygon, 4326)`.
 //! - [`GeographyValue`] — sealed trait implemented by all geometry types above.

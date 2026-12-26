@@ -15,8 +15,8 @@ attribute on the same item that carries `#[model(...)]`:
 ```rust
 use djogi::prelude::*;
 
-#[derive(Model, Debug, Clone)]
 #[model(table = "consignments")]
+#[derive(Debug, Clone)]
 #[derived(
     name = facility_site,
     ty = Site,
@@ -81,6 +81,10 @@ let from_db: ConsignmentPublic =
 
 in_memory.assert_derived_parity(&from_db)?;
 ```
+
+The two `?` operators return different error types (`DjogiError` and
+`djogi::testing::DerivedParityError`), so the surrounding function returns
+something both convert into, such as `Result<(), Box<dyn std::error::Error>>`.
 
 Parity failures surface from the helper as
 `djogi::testing::DerivedParityError::Drift { visage, field }`. SQL
@@ -179,7 +183,7 @@ non-nullable declarations.
 
 ## Capability tier
 
-Derived projections currently ship as Tier 1 read-time projections:
+Derived projections are currently Tier 1 read-time projections:
 
 - They appear as fields on generated visage structs.
 - They are selected by `VisageQuerySet` fetches.
@@ -225,10 +229,10 @@ For the model-side computed-property surface and its limitations, see
 
 The `sql` expression is opaque SQL, so it may refer to joined data only
 if you write the SQL needed for that value. The `rust` expression sees
-`model: &Model`; if it reads a relation through `.resolved()`, the
-caller must prefetch or select that relation before constructing the
-visage, and the expression should return `VisageError::UnresolvedRelation`
-when the relation is absent.
+`model: &Model`. A fetched model does not carry its related rows:
+`.prefetch()` and `.select_related()` return them beside the model and leave
+`.resolved()` empty (djogi#680). An expression that needs a relation should
+return `VisageError::UnresolvedRelation` when it is absent.
 
 Declaring derived fields inside relation-form exposure grammar is not
 part of this tier. A derived field whose `scopes = [...]` overlaps a

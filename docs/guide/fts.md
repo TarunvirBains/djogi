@@ -197,7 +197,7 @@ async fn ranked_book_search(mut ctx: DjogiContext) -> Result<Vec<BookSearchRow>,
          FROM book b, to_tsquery('english', $1) q \
          WHERE b.search @@ q \
          ORDER BY score DESC",
-        &[&"planet & earth" as &(dyn ToSql + Sync)],
+        &[&"planet & earth"],
     )
     .await
 }
@@ -209,13 +209,12 @@ The `search` column is a real Postgres column — it works in any SQL context.
 
 ## Scope guardrails
 
-The following capabilities are **not yet implemented** and are deferred to
-later phases:
+The following capabilities are not available:
 
 - **Per-column weights** — `setweight(to_tsvector(...), 'A')` for title vs.
-  body. Planned for Phase 8.
+  body.
 - **Custom generated column name** — always `"search"` today. A
-  `column = "..."` override in `fts(...)` lands in Phase 8.
+  `column = "..."` override in `fts(...)` does not exist.
 - **`plainto_tsquery` / `phraseto_tsquery` builders** — only `to_tsquery`
   is surfaced today. Use the deliberate raw SQL bypass for the other
   query-construction functions.

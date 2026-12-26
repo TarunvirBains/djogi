@@ -267,7 +267,8 @@ pub trait DjogiVisage:
     type Model: crate::model::Model;
 
     /// Stable scope key (`"public"` / `"self_view"` / `"admin"` /
-    /// `"export"`). A `&'static str` rather than a typed enum to
+    /// `"export"`, or a name declared with `visage_scopes(...)` on the
+    /// model). A `&'static str` rather than a typed enum to
     /// match the existing `SCOPES` tuple shape inside
     /// `djogi-macros::model::visages::SCOPES` and to avoid
     /// introducing a sibling enum to `VisageError`'s string-typed
@@ -637,7 +638,7 @@ mod tests {
         assert!(msg.contains("Vehicle"));
         assert!(msg.contains("owner"));
         assert!(msg.contains("public"));
-        assert!(msg.contains(".prefetch()"));
+        assert!(msg.contains("djogi#680"));
     }
 
     #[test]

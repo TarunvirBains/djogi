@@ -453,10 +453,9 @@ impl std::fmt::Display for FieldSqlType {
 }
 
 /// Partition strategy for a model table.
-/// Set via `#[model(partition_by = "range:created_at")]` or
-/// `#[model(partition_by = "hash:id:8")]`. declares the enum so
-/// `ModelDescriptor::partition_by` has a stable type; attribute parsing and
-/// partition-aware `QuerySet` land in (partitioning plan).
+/// `#[model]` does not parse a `partition_by` attribute, so
+/// `ModelDescriptor::partition_by` is always `None` for derived models.
+/// Partition-aware `QuerySet` support is not available.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartitionSpec {
     /// `PARTITION BY RANGE (column)` — typically used for time-series data.
@@ -2606,6 +2605,8 @@ impl Default for Sensitivity {
 /// Redaction policy applied when a protected field is rendered into
 /// logs, a planned admin UI, or any downstream surface that the adopter has not
 /// explicitly opted into.
+/// The policy is recorded as metadata only: reads and visages do not apply it
+/// (djogi#679).
 /// `#[non_exhaustive]` so future strategies (tokenisation, format-
 /// preserving redaction, etc.) can be added without breaking matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2821,7 +2822,7 @@ pub struct ModelDescriptor {
 
     // ── Partitioning (items 18–23, partitioning-write-contention plan) ──────
     /// Partition strategy. `None` = no partitioning (most models).
-    /// Set via `#[model(partition_by = "hash:id:8")]` or `"range:created_at"`.
+    /// Always `None` for derived models: the attribute is not parsed.
     pub partition_by: Option<PartitionSpec>,
 
     // ── Outbox / Events (items 26–30, realtime-tenancy-outbox plan) ─────────

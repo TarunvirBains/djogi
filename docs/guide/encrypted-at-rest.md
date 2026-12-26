@@ -11,7 +11,7 @@ The codec lives behind the `aes-codec` Cargo feature (off by default):
 
 ```toml
 [dependencies]
-djogi = { version = "...", features = ["aes-codec"] }
+djogi = { version = "0.1.0-alpha.24", features = ["aes-codec"] }
 ```
 
 What it provides:
@@ -330,8 +330,8 @@ value into a public, serializable field.
         rationale = "API token",
         codec = "aes256_gcm_v1",
         per_scope = {
-            public = { presentation_codec = MaskString };
-            admin = { presentation_codec = Identity }
+            public = { presentation_codec = djogi::presentation::builtins::MaskString };
+            admin = { presentation_codec = djogi::presentation::builtins::Identity }
         }
     )
 )]
@@ -511,7 +511,7 @@ spelling.
 At runtime, an encrypted column in the `conflict_cols` of `bulk_upsert` /
 `bulk_upsert_insecurely` (or `bulk_upsert_by_descriptor`) returns
 `DjogiError::ProtectedOperand` before any SQL runs — even for an empty `rows`
-input, and before the `_insecurely` variant lifts row security — and the
+input — and the
 outbox payload `#[model(events)]` generates never includes encrypted
 fields; see the
 [outbox guide](./outbox.md#the-generated-payload-omits-encrypted-at-rest-fields).

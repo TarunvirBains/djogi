@@ -141,11 +141,12 @@ atomic_with(IsolationLevel::Serializable, &mut ctx, |ctx| Box::pin(async move {
     // Serializable Snapshot Isolation — Postgres aborts a conflicting
     // transaction with SQLSTATE 40001 if the interleaving could not be
     // reproduced by some serial schedule.
+    // `sum()` of an `i64` column is an `i64`, not an `Option`. Over zero rows
+    // PostgreSQL returns NULL and this fetch returns a decode error.
     let total = Account::objects()
         .aggregate(|f| f.balance().sum())
         .fetch_one(ctx)
-        .await?
-        .unwrap_or(0);
+        .await?;
     Account::create(ctx, Account { balance: total / 2, ..Default::default() }).await?;
     Ok::<_, DjogiError>(())
 })).await?;
@@ -278,8 +279,8 @@ The validator checks:
   expected shape is `<table>_<column>_fkey` (Postgres' convention)
   for names that fit inside Postgres' 63-byte identifier limit. When
   the conventional `<table>_<column>_fkey` would exceed 63 bytes, the
-  framework substitutes a deterministic 54-byte prefix plus an 8-char
-  hex digest — Postgres' own tail-truncation rule is **not** used,
+  framework substitutes a deterministic 46-byte prefix, an underscore and
+  a 16-character hex digest — Postgres' own tail-truncation rule is **not** used,
   because two distinct constraints can otherwise collide post-
   truncation. The migration emitter writes the same name explicitly
   (`CONSTRAINT <name> REFERENCES ...`), so the runtime validator and
@@ -345,7 +346,8 @@ without aliasing one transaction's connection.
 - **Pool** — same `DjogiPool` (Arc-cloned). Independent checkouts.
 - **`Sassi` cache registry** — same `Arc<Sassi>`. Cache writes
   through one clone are visible to reads through the other.
-- **Auth context** — cloned. RLS still applies.
+- **Auth context** — cloned, so tenant setup uses the same tenant. A row-level
+  security policy applies only if you created one (djogi#610).
 - **Tenant-scope-suppression flag** — copied.
 
 ### What does NOT carry over

@@ -90,8 +90,8 @@ use serde::{Deserialize, Serialize};
 /// type alias, wire-key mismatch) are caught at runtime by
 /// `djogi::testing::assert_derived_parity` or by decode failure.
 ///
-/// See the [per-audience JSONB schema guide](https://docs.rs/djogi)
-/// (`docs/guide/jsonb.md`, "Per-audience JSONB schema") for the canonical
+/// See the [per-audience JSONB schema guide](https://github.com/TarunvirBains/djogi/blob/main/docs/guide/jsonb.md)
+/// ("Per-audience JSONB schema") for the canonical
 /// pattern, the recursive-narrowing rule, and the full set of unsafe
 /// counterexamples.
 #[derive(Debug, Clone)]

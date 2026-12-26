@@ -10,9 +10,9 @@ verb makes that visible at the call site.
 
 For generated CRUD, model attributes,
 and field types, see the [models guide](./models.md); for the `QuerySet`
-builder consumed below, see the [queries guide](./queries.md); for roadmap
-features (`GenericForeignKey`, typed `IN` on FK PK sets, multi-hop prefetch),
-see the relations roadmap (`docs/roadmap/relations.md`, TBD).
+builder consumed below, see the [queries guide](./queries.md).
+`GenericForeignKey`, typed `IN` on FK primary-key sets and multi-hop prefetch
+are not available.
 
 ---
 
@@ -134,7 +134,7 @@ accessor name matches the target struct, not the column):
 pub struct VehicleRelated;
 
 impl VehicleRelated {
-    pub fn owner() -> RelationPath { /* ... */ }
+    pub fn owner() -> djogi::relation::RelationPath<Vehicle, Owner> { /* ... */ }
 }
 ```
 
@@ -470,6 +470,10 @@ on those paths. If you have a custom bootstrap that bypasses both helpers
 `validate_global_relation_accessor_registry` once during startup or in a
 dedicated CI gate test:
 
+Both functions return `RelationRegistryError`, which does not convert into
+`DjogiError`; call them from a function whose error type accepts it, such as
+`Result<(), Box<dyn std::error::Error>>`.
+
 ```rust
 djogi::relation::registry::validate_global_relation_accessor_registry()?;
 ```
@@ -517,5 +521,4 @@ registry, with a kind of `FK`, `O2O` or `M2M`. `ModelDescriptor` has no
 
 - [Models](./models.md) — model attributes, field attributes, descriptor basics
 - [Queries](./queries.md) — `QuerySet`, filters, `FieldRef` accessors
-- Relations roadmap (`docs/roadmap/relations.md`, TBD) — multi-hop prefetch, generic FKs, typed `IN` on FK sets
 - [Relations spec](../spec/relations.md) — design rationale, invariants, rejected alternatives

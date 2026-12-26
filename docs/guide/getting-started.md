@@ -375,7 +375,7 @@ async fn fetch_article(ctx: &mut DjogiContext, id: HeerIdRecencyBiased) -> djogi
 }
 ```
 
-Returns `Err(DjogiError::NotFound)` when no row matches.
+Returns `Err(DjogiError::NotFound { .. })` when no row matches.
 
 ### Update
 
@@ -460,8 +460,8 @@ async fn published_articles(ctx: &mut DjogiContext) -> djogi::Result<Vec<Article
 
 All three methods take `&mut DjogiContext` — the same call site works
 against a pool-backed context or a transaction-backed one. Parameters
-go in `&[&dyn ToSql]` form using `postgres-types::ToSql` (re-exported as
-`djogi::ToSql`).
+go in `&[&(dyn ToSql + Sync)]` form using `postgres_types::ToSql` (from the
+`postgres-types` crate; Djogi does not re-export it).
 
 The bypass attribute is mandatory: without it, `RawAccessExt` is not in
 scope and `ctx.raw_*` does not resolve. Inside djogi's own integration
@@ -591,7 +591,7 @@ async fn delete_removes_row(mut ctx: DjogiContext) {
 
     assert!(matches!(
         Article::get(&mut ctx, id).await,
-        Err(DjogiError::NotFound)
+        Err(DjogiError::NotFound { .. })
     ));
 }
 ```

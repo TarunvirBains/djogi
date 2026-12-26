@@ -65,12 +65,12 @@ For the full attribute list, see [the models guide](./models.md).
 | Method | Signature | Notes |
 |---|---|---|
 | `Post::create(&mut ctx, value)` | `async -> Result<Post>` | INSERT + RETURNING; framework fields populated |
-| `Post::get(&mut ctx, id)` | `async -> Result<Post>` | Fetch by PK; returns `Err(DjogiError::NotFound)` if missing |
+| `Post::get(&mut ctx, id)` | `async -> Result<Post>` | Fetch by PK; returns `Err(DjogiError::NotFound { .. })` if missing |
 | `post.save(&mut ctx)` | `async -> Result<()>` | Full-row UPDATE; `updated_at` refreshed |
 | `post.delete(&mut ctx)` | `async -> Result<()>` | DELETE; consumes the instance |
 | `post.refresh_from_db(&mut ctx)` | `async -> Result<Post>` | Returns fresh copy from DB |
 | `Post::create_with_id(&mut ctx, id, value)` | `async -> Result<Post>` | Only for explicit `pk = HeerId`; INSERT ... ON CONFLICT DO NOTHING for pre-generated IDs |
-| `Post::descriptor()` | `-> &'static ModelDescriptor` | For inventory registration — do not call manually |
+| `Post::descriptor()` | `-> &'static ModelDescriptor` | The model's schema metadata, used by migrations and tooling |
 
 All methods take `&mut DjogiContext` — construct one with
 `DjogiContext::from_pool(pool)` for pool-backed work, or wrap a call
@@ -99,8 +99,9 @@ for desc in inventory::iter::<ModelDescriptor> {
 }
 ```
 
-`inventory::iter::<T>` is a zero-sized type implementing `IntoIterator` —
-use it WITHOUT parentheses (not `inventory::iter::<T>()`).
+`inventory::iter::<T>` is a value that implements `IntoIterator`. Calling it,
+`inventory::iter::<T>()`, returns an iterator over the same entries, so both
+forms work.
 
 This is how you enumerate the schema at runtime without touching Postgres.
 The descriptor for each model is submitted at link time.
@@ -469,8 +470,9 @@ query code.
   state; the whole struct is a `&'static str` column name plus two
   zero-sized tags.
 
-- **`UpdateAssignment` is constructor-locked.** `FieldRef::set(value)`
-  is the only public path to an `UpdateAssignment`. The struct's fields
+- **`UpdateAssignment` is constructor-locked.** Only the typed
+  field methods (`set`, `set_expr`, `set_field`, `increment`, `decrement`)
+  produce an `UpdateAssignment<M>`. The struct's fields
   are `pub(crate)` so downstream crates cannot hand-craft assignments
   with arbitrary column strings or mismatched value shapes — the SQL
   emitter's `unreachable!()` branches on `List`/`Pair`/`Null` values are
@@ -534,14 +536,16 @@ Djogi uses the `time` crate. `time::OffsetDateTime` for timestamps,
 fail at compile time because `postgres-types` does not implement
 `ToSql` / `FromSql` for `chrono` types under Djogi's feature set.
 
-### Reading `inventory::iter` with parentheses
+### The two forms of `inventory::iter`
 
-`inventory::iter::<ModelDescriptor>` is a ZST that implements
-`IntoIterator`. Do not call it: `inventory::iter::<ModelDescriptor>()` is a
-compile error. Use it as a value:
+`inventory::iter::<ModelDescriptor>` implements `IntoIterator` as a value, and
+it can also be called to get the iterator:
 
 ```rust
 for desc in inventory::iter::<ModelDescriptor> {
+    // ...
+}
+for desc in inventory::iter::<ModelDescriptor>() {
     // ...
 }
 ```

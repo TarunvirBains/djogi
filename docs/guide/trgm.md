@@ -29,7 +29,7 @@ Add `trgm` to your `djogi` dependency in `Cargo.toml`:
 
 ```toml
 [dependencies]
-djogi = { version = "...", features = ["trgm"] }
+djogi = { version = "0.1.0-alpha.24", features = ["trgm"] }
 ```
 
 **Extension requirement:** `pg_trgm` must be installed in the target Postgres
@@ -86,7 +86,7 @@ it via `.explicit_pg_predicate()` — the same pattern as `regex` / `iregex`:
 ```rust
 use djogi::prelude::*;
 
-#[model(app = "profiles", table = "user_profile")]
+#[model(table = "user_profile")]
 pub struct UserProfile {
     pub name: String,
     pub bio: String,
@@ -202,7 +202,6 @@ Declare the index in `#[model(indexes(...))]`:
 use djogi::prelude::*;
 
 #[model(
-    app = "profiles",
     table = "user_profile",
     indexes(
         // GIN index — accelerates the `%` operator emitted by trgm_similar_to.
@@ -239,7 +238,7 @@ before each test database:
 ```rust
 use djogi::prelude::*;
 
-#[model(app = "profiles_test", table = "trgm_test_profiles")]
+#[model(table = "trgm_test_profiles")]
 pub struct Profile {
     pub name: String,
 }

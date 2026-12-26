@@ -213,7 +213,7 @@ URL scheme, is a one-line change in
 `xtask/src/check_secrets.rs`. Keep the const tables sorted in ASCII
 order — the compile-time guard panics if the invariant breaks.
 
-Each new pattern should ship with at least one positive test (the
+Each new pattern should come with at least one positive test (the
 pattern fires) and one negative test (a placeholder form is allowed).
 The scanner tests live under `#[cfg(test)] mod tests` in the same
 file; run them with `cargo test -p xtask check_secrets`.

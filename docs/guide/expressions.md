@@ -104,7 +104,10 @@ column cannot silently change the comparison. These forms require distinct
 tables with the outer table visible under its original name.
 
 Visage querysets reuse the same substrate. `IN` and `NOT IN` project one
-explicit exposed column:
+explicit exposed column. `in_visage` / `not_in_visage` are available on scalar
+columns only, not on `ForeignKey<T>` or `OneToOneField<T>` columns, so in the
+next two samples `Post::author_id` is a plain `HeerIdRecencyBiased` field. For a
+relation column, use a correlated `Exists` subquery as above.
 
 ```rust
 use djogi::prelude::*;

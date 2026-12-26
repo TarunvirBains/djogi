@@ -15,7 +15,7 @@ Explicitly **not** in scope: session stores, JWT / OIDC providers, rate limiting
 ## The `DjogiAuth` trait
 
 ```rust
-use djogi::auth::{AuthContext, AuthError, DjogiAuth};
+use djogi::auth::{AuthContext, AuthError};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -164,6 +164,8 @@ Four fields cover the 95% case. `user_id` is `HeerId` in the built-in auth subst
 Builders:
 
 ```rust
+use djogi::auth::AuthContext;
+
 let auth = AuthContext::new(user_id)
     .with_tenant("org_42")
     .with_scopes(vec!["read".into(), "write".into()]);
@@ -206,6 +208,8 @@ if let Some(auth) = ctx.auth() {
 The big ergonomic win: once you've attached an `AuthContext` whose `tenant_id.is_some()`, **every CRUD and QuerySet operation on a tenant-keyed model automatically issues `set_tenant(auth.tenant_id)` before the query executes.** You never have to remember to call `ctx.set_tenant(...)` manually.
 
 ```rust
+use djogi::auth::AuthContext;
+
 #[model(table = "posts", tenant_key = "org_id")]
 pub struct Post {
     pub org_id: String,
@@ -263,7 +267,7 @@ Behind the `auth-argon2` feature flag:
 
 ```toml
 [dependencies]
-djogi = { version = "...", features = ["auth-argon2"] }
+djogi = { version = "0.1.0-alpha.24", features = ["auth-argon2"] }
 ```
 
 ```rust
@@ -380,7 +384,7 @@ if !user.password_hash.verify(submitted_password) {
 }
 ```
 
-Session management (issuing tokens, storing server-side state, expiring rows) is application-layer — Djogi does not ship a `sessions` table, a cookie format, or a bearer-token scheme. Your `DjogiAuth` implementation decides.
+Session management (issuing tokens, storing server-side state, expiring rows) is application-layer — Djogi does not provide a `sessions` table, a cookie format, or a bearer-token scheme. Your `DjogiAuth` implementation decides.
 
 ## Sequencing
 

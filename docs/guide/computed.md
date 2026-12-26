@@ -139,11 +139,10 @@ impl Vehicle {
 The hand-written method does not collide with anything macro-emitted —
 no auto-derived stub exists to override.
 
-**Why no auto-derived getter?** Per the project's design lens
-(`feedback_decision_priorities.md`, plan §7 #8 resolved 2026-05-03):
-production stability wins over auto-derivation for the narrow CASE/WHEN
+**Why no auto-derived getter?** Production stability wins over
+auto-derivation for the narrow CASE/WHEN
 / function-call tail. A home-grown SQL→Rust arithmetic translator
-would ship bug-for-bug copies of Postgres semantics — rounding
+would carry bug-for-bug copies of Postgres semantics — rounding
 divergence between Rust `f64` and Postgres `numeric`, NULL-coalescing
 edge cases, integer overflow rules. The earlier shape emitted an
 `unimplemented!()` stub on the assumption that Rust's inherent-impl
@@ -173,7 +172,7 @@ generating column DDL from a `stored` computed is out of scope for v0.1.0.
 
 Adopters who need stored computed columns in v0.1.0 can:
 
-- Ship a non-stored computed for now; revisit in a future release.
+- Use a non-stored computed for now; revisit in a future release.
 - Hand-roll a regular column + a `BEFORE INSERT/UPDATE` trigger via raw SQL
   in a migration. The framework does not auto-generate the trigger.
 
@@ -292,8 +291,8 @@ The correct rewrite is a struct-level `#[derived(...)]` attribute on
 the same model:
 
 ```rust
-#[derive(Model, Debug, Clone)]
 #[model(table = "consignments")]
+#[derive(Debug, Clone)]
 #[derived(
     name = facility_site,
     ty = Site,
@@ -314,6 +313,7 @@ expression for query composition via `Vehicle::computed().total_price()`,
 declare the `#[computed(sql = "...")]` field separately:
 
 ```rust
+#[model(table = "vehicles")]
 #[derived(
     name = total_price,
     ty = f64,
@@ -321,8 +321,7 @@ declare the `#[computed(sql = "...")]` field separately:
     sql = "base_price * (1.0 + tax_rate)",
     rust = "model.base_price * (1.0 + model.tax_rate)",
 )]
-#[derive(Model, Debug, Clone)]
-#[model(table = "vehicles")]
+#[derive(Debug, Clone)]
 pub struct Vehicle {
     pub base_price: f64,
     pub tax_rate: f64,

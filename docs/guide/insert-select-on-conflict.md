@@ -15,7 +15,12 @@ another table. Adding `ON CONFLICT` turns that copy into a bulk upsert.
 
 ## DO NOTHING
 
+The conflict target names columns through `Model::fields()`, which comes from
+the `djogi::cache::Cacheable` trait. The prelude does not include it, so import
+it; the later samples assume the same two imports.
+
 ```rust,ignore
+use djogi::cache::Cacheable; // provides `Model::fields()`
 use djogi::prelude::*;
 
 CompletedOrder::objects()
@@ -62,7 +67,7 @@ explicitly in the update closure:
             t.hits().as_conflict_expr() + t.hits().excluded().into_conflict_expr(),
         ),
         // Stamp the update time yourself — nothing else will.
-        t.updated_at().conflict_set_value(OffsetDateTime::now_utc()),
+        t.updated_at().conflict_set_value(DateTime::now_utc()),
     ],
 )
 ```

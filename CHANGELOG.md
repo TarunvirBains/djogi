@@ -26,6 +26,9 @@ These are open in this release. Check your code against them before relying on i
 - A visage that nests a relation cannot be built from a fetched model (#680).
 - `djogi db seed` without `--database` replaces the database in the configured
   URL with `main` (#681).
+- `DjogiPool::connect` ignores `DJOGI_DATABASE_MAX_CONNECTIONS` and
+  `[database].max_connections` and keeps the built-in pool size, including in
+  `djogi-outbox-relay` (#685).
 
 ### Changed
 

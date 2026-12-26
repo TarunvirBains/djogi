@@ -127,7 +127,8 @@ When both arms use tenant-keyed models, terminal execution reconciles the
 1. Both arms report their intended tenant from the `DjogiContext` auth state.
 2. If both carry a concrete tenant and they **differ**, the terminal returns
    `DjogiError::CrossModelSetOpTenantConflict` without modifying the connection's
-   GUC state.
+   GUC state. Both arms currently read the tenant from the same context, so they
+   cannot differ; the check is a guard.
 3. If at most one arm carries a concrete tenant, or both agree, execution
    proceeds with the shared tenant scope.
 

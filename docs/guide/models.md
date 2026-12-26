@@ -133,7 +133,10 @@ Use `RanjId` when:
 - You need more than 512 distinct node IDs, or
 - You want UUID-compatible storage for interoperability with existing tooling.
 
-HeerId is losslessly upgradeable to RanjId — you can migrate a table from HeerId to RanjId without data loss when you need more headroom.
+Choose the ID family when you create the table. The migration engine converts
+only between the ascending and descending variants of one family (`HeerId` and
+`HeerIdRecencyBiased`, or `RanjId` and `RanjIdRecencyBiased`); it does not
+convert a `HeerId` table to `RanjId`.
 
 **`RanjIdRecencyBiased`:** Reverse-chronological RanjId variant. Lowers internally to `RanjIdDesc`; both identifiers are accepted.
 
@@ -299,8 +302,7 @@ unbounded.
 
 ### Postgres typed surface
 
-The following Postgres column types ship as first-class Rust shapes (Phase 8.5
-Cluster 4 — djogi#170 umbrella). The Rust-side codecs are hand-rolled against
+The following Postgres column types are first-class Rust shapes (djogi#170). The Rust-side codecs are hand-rolled against
 the Postgres binary wire format; djogi pulls in no additional crate dependency
 for any of them.
 
@@ -442,7 +444,7 @@ impl for `IpAddr`, which writes the netmask as `/32` (IPv4) or `/128`
 use djogi::prelude::*;
 use std::net::IpAddr;
 
-#[model(table = "sessions")]
+#[model(table = "sessions", no_default)] // `IpAddr` has no `Default`
 pub struct Session {
     pub remote_host: IpAddr,
     pub last_known_ip: Option<IpAddr>,
@@ -603,7 +605,7 @@ use djogi::prelude::*;
         elements = ["room_id WITH =", "period WITH &&"],
     ),
 )]
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Booking {
     pub room_id: i64,
     pub period: Range<DateTime>,
@@ -830,7 +832,11 @@ hand-edits if a real rollback is required.
 pub trait Model: Sized + Send + Sync + 'static {
     type Pk: Clone + Send + Sync
         + postgres_types::ToSql
+        + for<'a> postgres_types::FromSql<'a>
         + 'static;
+
+    // The methods below are the CRUD surface; the trait also carries the
+    // field-accessor type, `objects()` and the other query entry points.
 
     fn table_name() -> &'static str;
     fn pk_value(&self) -> &Self::Pk;
@@ -1093,7 +1099,7 @@ In tests (with the `hmac-codec` and `testing` features enabled), use the helper:
 
 ```rust
 #[tokio::test]
-async fn test_with_hmac() {
+async fn test_with_hmac() -> Result<(), djogi::DjogiError> {
     // SAFETY: the surrounding test harness must keep process-wide env access
     // quiescent while the helper mutates DJOGI_PRESENTATION_HMAC_KEY.
     unsafe {
@@ -1103,6 +1109,7 @@ async fn test_with_hmac() {
     }
     let pool = DjogiPool::connect(url).await?;
     // ...
+    Ok(())
 }
 ```
 
@@ -1175,13 +1182,18 @@ Two constraints are enforced at macro expansion time:
 When a `try_presentation_codec` codec fails — during a visage queryset fetch or the in-memory `TryFrom<&Model>` conversion — the error surfaces as:
 
 ```rust
-DjogiError::Visage(VisageError::PresentationCodec {
-    model: &str,                  // Rust type name of the model
-    field: &str,                  // field name
-    scope: &str,                  // scope key (e.g. "public")
-    codec: &str,                  // codec type path string
-    failure: PresentationFailure, // what the codec reported, value-free
-})
+use djogi::prelude::*;
+
+match err {
+    DjogiError::Visage(VisageError::PresentationCodec {
+        model,   // &'static str: Rust type name of the model
+        field,   // &'static str: field name
+        scope,   // &'static str: scope key (e.g. "public")
+        codec,   // &'static str: codec type path string
+        failure, // PresentationFailure: what the codec reported, value-free
+    }) => eprintln!("{model}.{field} ({scope}, {codec}): {failure}"),
+    _ => {}
+}
 ```
 
 The codec ran on the protected value, so its own error can quote that value. Generated code therefore keeps only a `PresentationFailure`: `BuiltIn(error)` for a built-in keyed codec's configuration error (which names the key's environment variable, never a value), or `Codec { error_type }` — the codec error's Rust type name — for any other codec. The codec's error message and source chain are discarded.

@@ -128,9 +128,9 @@ ALTER TABLE posts FORCE ROW LEVEL SECURITY;
 ```
 
 With `FORCE ROW LEVEL SECURITY`, every connection — including application roles —
-must satisfy the policy. `set_tenant` activates the policy; an unset GUC causes
-Postgres to reject the query (the `current_setting(..., true)` call returns
-`NULL`, and `NULL = col` evaluates to `FALSE`, so no rows pass the policy).
+must satisfy the policy. `set_tenant` supplies the value the policy compares
+against. With the GUC unset, `current_setting(..., true)` returns `NULL`, the
+comparison is not true, and reads return no rows without raising an error.
 
 > **Note on superusers.** `FORCE ROW LEVEL SECURITY` covers the **owner**
 > bypass but does NOT cover Postgres **superusers** — superuser bypass is a
