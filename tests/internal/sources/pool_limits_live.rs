@@ -210,6 +210,9 @@ async fn clamp_uses_the_room_left_and_refuses_below_the_minimum() {
         assert!(warning.contains("using max_size 3"), "{warning}");
         let message = refused(clamp(1)).await;
         assert!(message.contains("needs at least 1"), "{message}");
+        // A minimum of zero must not let clamping build a pool of no connections.
+        let message = refused(clamp(1).require_min_size(0)).await;
+        assert!(message.contains("needs at least 1"), "{message}");
     })
     .await;
 }

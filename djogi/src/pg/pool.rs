@@ -571,7 +571,7 @@ impl DjogiPoolBuilder {
     /// internal semaphore has zero permits, so every `pool.get()` would
     /// time out. The check runs
     /// in [`Self::build`] so the failure surfaces at construction time
-    /// with a clear error rather than as a mysterious hang at first
+    /// with a clear error rather than as a timeout at the first
     /// query.
     /// Sizing guidance: pick `max_size` to match your service's expected
     /// concurrent database-touching tasks, NOT your CPU count. A web
@@ -591,9 +591,11 @@ impl DjogiPoolBuilder {
     /// Refuse to build a pool of fewer than `value` connections.
     ///
     /// Use it for work that asks for a connection while it holds another: with
-    /// too small a pool that work waits for itself. Default: 1.
+    /// too small a pool that work waits for itself. Default: 1, which is also
+    /// the lowest: 0 counts as 1, so that [`OnOversize::Clamp`] never builds a
+    /// pool without connections.
     pub fn require_min_size(mut self, value: usize) -> Self {
-        self.min_size = value;
+        self.min_size = value.max(1);
         self
     }
 
@@ -721,7 +723,7 @@ impl DjogiPoolBuilder {
         if self.max_size == 0 {
             return Err(DjogiError::Validation(
                 "DjogiPoolBuilder::max_size must be >= 1; \
-                 a zero-permit pool would block every checkout indefinitely"
+                 every checkout from a pool of no connections would time out"
                     .to_owned(),
             ));
         }
