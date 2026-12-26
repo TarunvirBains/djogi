@@ -21,10 +21,17 @@ pub fn run() -> ExitCode {
     match run_inner() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{}", one_line(&error));
             ExitCode::FAILURE
         }
     }
+}
+
+/// `message` with every control character replaced. A message can hold a file
+/// name, and a line break in one would start a line of its own in the CI log,
+/// which GitHub Actions can read as a command.
+fn one_line(message: &str) -> String {
+    message.replace(char::is_control, "\u{fffd}")
 }
 
 fn run_inner() -> Result<(), String> {
@@ -96,7 +103,7 @@ fn run_inner() -> Result<(), String> {
         Ok(())
     } else {
         for failure in failures {
-            eprintln!("{failure}");
+            eprintln!("{}", one_line(&failure));
         }
         Err("check-spatial-ci: manifest/workflow contract failed".to_string())
     }
@@ -247,9 +254,17 @@ fn include_paths(path: &Path, source: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CargoTest, active_yaml_lines, finalize_cargo_test, source_requires_spatial_ci,
+        CargoTest, active_yaml_lines, finalize_cargo_test, one_line, source_requires_spatial_ci,
         string_assignment,
     };
+
+    #[test]
+    fn a_line_break_in_a_file_name_does_not_start_a_log_line() {
+        assert_eq!(
+            one_line("a\n::error::b.yml: `x` is missing\r"),
+            "a\u{fffd}::error::b.yml: `x` is missing\u{fffd}"
+        );
+    }
 
     #[test]
     fn string_assignment_reads_quoted_values() {

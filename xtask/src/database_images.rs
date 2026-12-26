@@ -149,7 +149,9 @@ fn workflow_files(root: &Path) -> Result<Vec<String>, String> {
                 "{WORKFLOWS_DIR}: a file name is not UTF-8: {file_name:?}"
             ));
         };
-        if has_workflow_extension(name) && entry.path().is_file() {
+        // Only a directory is passed over. A link is read like a file, so one
+        // that leads nowhere fails the check.
+        if has_workflow_extension(name) && !entry.file_type().map_err(failed)?.is_dir() {
             names.push(name.to_string());
         }
     }
@@ -681,7 +683,7 @@ mod tests {
 
     use super::{
         check_compose, check_workflow_file, competing_compose_files, findings,
-        has_workflow_extension, is_database_image,
+        has_workflow_extension, is_database_image, workflow_files,
     };
 
     // The fixtures write the pinned image and the database job names out in
@@ -1609,7 +1611,7 @@ volumes:
             ),
             (
                 "indentless sequence",
-                "services:\n  postgres:\n    image: postgis/postgis:19-3.7\n    ports:\n    - \"127.0.0.1:5432:5432\"\n",
+                "services:\n  postgres:\n    image: postgis/postgis:19-3.7\n    ports:\n    - \"5432:5432\"\n",
             ),
             (
                 "an API server beside the database",
@@ -1827,7 +1829,7 @@ volumes:
             // Other registries and publishers are recognised only through
             // the service name `postgres`.
             "ghcr.io/acme/postgres:17",
-            "localhost:5000/postgres:17",
+            "registry.example:5000/postgres:17",
             "bitnami/postgresql:17",
         ] {
             assert!(
@@ -1964,12 +1966,21 @@ volumes:
         let error = without_workflows.expect_err("no workflow directory");
         assert!(
             error.starts_with(".github/workflows: failed to read: "),
-            "{error}"
+            "{error:?}"
         );
         let error = without_compose.expect_err("no compose file");
         assert!(
             error.starts_with("docker-compose.yml: failed to read: "),
-            "{error}"
+            "{error:?}"
         );
+    }
+
+    #[test]
+    fn a_directory_named_like_a_workflow_is_not_read() {
+        let (temp, root) = temp_root("directory");
+        write(&root, ".github/workflows/old.yml/notes.txt", "");
+        let names = workflow_files(&root);
+        let _ = djogi::migrate::remove_workspace_dir_all(&temp, &root);
+        assert_eq!(names, Ok(Vec::new()));
     }
 }
