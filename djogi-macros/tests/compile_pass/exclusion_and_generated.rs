@@ -8,7 +8,7 @@
 // 2. A model with multiple `exclusion(...)` entries — the IR is a `Vec`
 //    that accumulates each entry independently.
 // 3. A model with `#[field(generated = "<expr>")]`. `stored: true` is
-//    implicit; the macro hard-codes it at lowering time per Pg18.
+//    implicit; the macro hard-codes it at lowering time.
 // 4. A combined model that mixes both surfaces — proves they compose.
 // 5. A pure-range exclusion (`period WITH &&` only) — proves the
 //    djogi#148 auto-derivation does NOT request `btree_gist` for

@@ -1,5 +1,5 @@
 // Live integration tests for
-// `Model::materialize_closure` against a real Postgres 18.
+// `Model::materialize_closure` against a real Postgres server.
 //
 // Drives the full closure-helper surface end-to-end:
 //

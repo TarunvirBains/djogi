@@ -1,4 +1,4 @@
-//  — joined-row decode through the typed `select_related`
+// Joined-row decode through the typed `select_related`
 // surface on a foreign-key chain.
 
 use djogi::prelude::*;

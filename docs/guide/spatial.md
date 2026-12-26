@@ -59,8 +59,8 @@ djogi = { version = "...", features = ["spatial"] }
 
 **Requirements:**
 
-- PostgreSQL 18 (the Djogi floor) with the `postgis` extension installed.
-  PostGIS 3.x is the tested version.
+- PostgreSQL 19 (the Djogi floor) with the `postgis` extension installed.
+  CI tests PostGIS 3.7.
 - Install the extension once at the cluster or database level before running
   your first migration:
 
@@ -519,12 +519,16 @@ aggregates.
 | `extent()` | any geography → `AggregateExpr<Polygon>` | `ST_Extent(<col>::geometry)::geometry::geography` | every `GeographyValue` field |
 | `extent_3d()` | any geography → `AggregateExpr<Polygon>` | `ST_3DExtent(...)` cast chain | every `GeographyValue` field |
 | `make_line()` | `FieldRef<M, GeoPoint> -> AggregateExpr<LineString>` | `ST_MakeLine(<col>::geometry)::geography` | GeoPoint |
-| `line_agg()` | `FieldRef<M, LineString> -> AggregateExpr<MultiLineString>` | `ST_LineAgg(<col>::geometry)::geography` | LineString |
+| `line_agg()` | `FieldRef<M, LineString> -> AggregateExpr<MultiLineString>` | `ST_LineAgg(<col>::geometry)::geography` (see the note below) | LineString |
 | `polygon_agg()` | `FieldRef<M, Polygon> -> AggregateExpr<MultiPolygon>` | `ST_Collect(<col>::geometry)::geography` (portable fallback) | Polygon |
 | `cluster_intersecting()` | `FieldRef<M, Polygon> -> AggregateExpr<Vec<MultiPolygon>>` | `ST_ClusterIntersecting(<col>::geometry)::geography[]` | Polygon, MultiPolygon |
 | `cluster_within(d)` | `FieldRef<M, Polygon>, distance: f64 -> AggregateExpr<Vec<MultiPolygon>>` | `ST_ClusterWithin(<col>::geometry, $1)::geography[]` | Polygon, MultiPolygon |
 | `mem_union()` | `FieldRef<M, Polygon> -> AggregateExpr<MultiPolygon>` | `ST_MemUnion(<col>::geometry)::geography` | Polygon, MultiPolygon |
 | `polygonize()` | `FieldRef<M, LineString> -> AggregateExpr<MultiPolygon>` | `ST_Polygonize(<col>::geometry)::geography` | LineString |
+
+`line_agg()` works only on a database that provides an `ST_LineAgg`
+aggregate. Stock PostGIS (checked with 3.6 and 3.7) does not declare one, so
+there PostgreSQL rejects the query with an undefined-function error.
 
 #### Per-group centroid + count + IDs
 

@@ -180,7 +180,7 @@ PostgreSQL 18 added `OLD`/`NEW` aliases in `RETURNING` clauses for `UPDATE` and 
 
 `ReturningPair<T>` has `pub old: T` and `pub new: T`. Both are non-null, fully-typed model instances decoded from the database using `FromJoinedPgRow` with the reserved `__djogi_old__` / `__djogi_new__` prefixes.
 
-**PG18 only.** No fallback or polyfill is provided. Djogi already has a hard PG18 floor.
+**Requires PostgreSQL 18 or later.** No fallback or polyfill is provided; Djogi's floor (PostgreSQL 19) always provides it.
 
 **Bulk memory warning.** `execute_returning_pairs` and `QuerySet::delete_returning` materialize one value per affected row. Apply `.filter(...)` to narrow the queryset before calling these terminals on large tables.
 
@@ -286,7 +286,7 @@ Contract:
 - `WHEN MATCHED [AND condition] THEN DELETE` removes the target row.
 - `WHEN NOT MATCHED BY SOURCE [AND condition] THEN [UPDATE | DELETE]` allows
   acting on target rows that have no source counterpart. PostgreSQL introduced
-  this `BY SOURCE` form in 17; Djogi's supported PostgreSQL floor remains 18.
+  this `BY SOURCE` form in 17; Djogi's supported PostgreSQL floor is 19.
 - **Auto-stamping**: `UPDATE` actions automatically append `updated_at = now()`.
 - **Validations**:
   - Rejects `source.none()` (structural empty) by default if `BY SOURCE` branches

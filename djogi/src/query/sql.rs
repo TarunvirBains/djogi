@@ -1864,7 +1864,7 @@ where
 
 /// Build the annotated SELECT, optionally wrapping in a derived table so
 /// an outer `WHERE` can filter on a window-function alias.
-/// PostgreSQL 18 has no `QUALIFY` clause, so a window-output filter has
+/// PostgreSQL has no `QUALIFY` clause, so a window-output filter has
 /// to live in an outer scope where the alias is in scope as a column
 /// reference. When `qualify` is `Some`, this emits:
 /// `SELECT * FROM (<inner annotated select>) AS __djogi_q WHERE
@@ -2701,7 +2701,7 @@ pub(crate) fn build_merge<S: Model + FromPgRow, T: Model>(
     Ok(acc)
 }
 
-// ── — PG18 OLD/NEW RETURNING helpers ──────────────────
+// ── PG18 OLD/NEW RETURNING helpers ────────────────────
 
 /// Append the `RETURNING WITH (OLD AS __djogi_old, NEW AS __djogi_new)`
 /// clause and the fully-aliased column projection for both sides to `acc`.
@@ -3034,7 +3034,7 @@ fn push_conflict_do_update<S: Model, T: Model>(
 ///    duplicate.
 /// # Limitations
 /// This is a best-effort string parse. It does not handle:
-/// - Nested subqueries in the SELECT list (not emitted by).
+/// - Nested subqueries in the SELECT list (this module does not emit them).
 /// - Unparenthesised comma-separated arguments at the top level (our
 ///   emitter always parenthesises function args).
 ///   The check is defensive; failure means something has gone subtly wrong
@@ -4244,7 +4244,7 @@ mod tests {
         );
     }
 
-    // ── — row-lock SQL tails ───────────────────────────
+    // ── row-lock SQL tails ───────────────────────────
 
     #[test]
     fn select_for_update_appends_lock_tail() {
@@ -4315,7 +4315,7 @@ mod tests {
         );
     }
 
-    // ── — FOR SHARE row-lock SQL tails ──────────────────────
+    // ── FOR SHARE row-lock SQL tails ──────────────────────
 
     #[test]
     fn select_for_share_appends_lock_tail() {
@@ -5088,7 +5088,7 @@ mod tests {
         );
     }
 
-    // ── — PG18 OLD/NEW RETURNING builder unit tests ────────────────
+    // ── PG18 OLD/NEW RETURNING builder unit tests ────────────────
 
     fn build_update_returning_pairs<T: Model + FromPgRow + crate::pg::decode::FromJoinedPgRow>(
         qs: &QuerySet<T>,

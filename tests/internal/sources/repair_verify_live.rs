@@ -1,4 +1,4 @@
-//  — live-PG integration tests for rollback, fake-apply,
+// Live-PG integration tests for rollback, fake-apply,
 // baseline, verify, and repair.
 //
 // # What these tests prove

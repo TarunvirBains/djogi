@@ -191,7 +191,7 @@ or more), declare a trgm-accelerated index on the column.
 
 **Index coverage note:** both opclasses accelerate the `%`, `<%`, `<<%`,
 `<->`, `<<->`, `<<<->`, and `=` operators (per Postgres
-[F.35.4 Index Support](https://www.postgresql.org/docs/18/pgtrgm.html#PGTRGM-INDEX)).
+[F.37.4 Index Support](https://www.postgresql.org/docs/19/pgtrgm.html#PGTRGM-INDEX)).
 They do **not** accelerate the function-form predicate
 `similarity(col, x) >= y` — that comparison is what
 `trgm_similarity(...).gte(...)` emits and it falls back to a per-row

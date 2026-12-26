@@ -709,7 +709,7 @@ impl<T: Model> QuerySet<T> {
             prefetch_paths: Vec::new(),
             select_related_paths: Vec::new(),
             lock: crate::query::lock::LockMode::None,
-            // 3: opt-in. The default queryset has no
+            // Opt-in. The default queryset has no
             // cache binding; `.cache(&p)` (defined in a separate
             // `impl<T: Model + sassi::Cacheable>` block) sets this
             // to `Some(_)`.
@@ -1219,9 +1219,9 @@ impl<T: Model> QuerySet<T> {
     /// **unconditionally promote to the FOR UPDATE family** for
     /// backward compatibility — chaining them after `select_for_share`
     /// silently swaps the base lock back to FOR UPDATE, which is a
-    /// footgun. Use the FOR SHARE-named modifiers when the base lock
-    /// is FOR SHARE.
-    /// .
+    /// footgun.
+    /// Use the FOR SHARE-named modifiers when the base lock is
+    /// FOR SHARE.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn select_for_share(mut self) -> Self {
         self.lock = crate::query::lock::LockMode::ForShare;
@@ -1237,9 +1237,9 @@ impl<T: Model> QuerySet<T> {
     /// with [`for_share_skip_locked`](QuerySet::for_share_skip_locked)
     /// last call wins.
     /// See [`select_for_share`](QuerySet::select_for_share) for the
-    /// pool-backed footgun and the rationale for keeping the FOR
-    /// SHARE and FOR UPDATE contention modifiers on separate methods.
-    /// .
+    /// pool-backed footgun and the rationale for keeping the
+    /// FOR SHARE and FOR UPDATE contention modifiers on separate
+    /// methods.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn for_share_nowait(mut self) -> Self {
         self.lock = crate::query::lock::LockMode::ForShareNowait;
@@ -1257,7 +1257,7 @@ impl<T: Model> QuerySet<T> {
     /// with [`for_share_nowait`](QuerySet::for_share_nowait) — last
     /// call wins.
     /// See [`select_for_share`](QuerySet::select_for_share) for the
-    /// pool-backed footgun. .
+    /// pool-backed footgun.
     #[must_use = "querysets are lazy — dropping one silently omits the query"]
     pub fn for_share_skip_locked(mut self) -> Self {
         self.lock = crate::query::lock::LockMode::ForShareSkipLocked;
@@ -2120,13 +2120,13 @@ impl<M: crate::SoftDeletable + 'static> QuerySet<M> {
 // for them. `CacheEligible` (rather than `Cacheable` alone) is the bound
 // because it follows the classification `#[model]` generates, so another
 // `Cacheable` impl on a generated encrypted model attaches nothing.
-// Spec anchors: §664 (`.cache(&punnu)` modifier; opt-in).
+// The cache is opt-in through the `.cache(&punnu)` modifier.
 impl<T: crate::cache::CacheEligible + Clone> QuerySet<T> {
     /// Internal helper: stamp this QuerySet with a type-erased Punnu cache
     /// target so the next terminal method sends each materialised row
     /// through [`sassi::Punnu::insert`] before returning to the caller.
-    /// `pub(crate)` because the public adopter surface is [`QuerySet::cache`]
-    /// , which gates entry through the trusted portable
+    /// `pub(crate)` because the public adopter surface is [`QuerySet::cache`],
+    /// which gates entry through the trusted portable
     /// predicate reducer. `bind_cache` runs unconditionally with no gate, so
     /// only framework code that has already proven the queryset's predicate
     /// is portable (e.g. [`CachedPortableQuerySet`]'s terminal methods) may

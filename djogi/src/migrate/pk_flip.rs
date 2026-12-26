@@ -128,8 +128,7 @@ impl std::error::Error for PkFlipError {}
 /// Lower a [`PkTypeFlipGroup`] into the multi-segment migration plan
 /// per the HeeRanjID playbook.
 /// **Whole-migration kind.** The plan returned is always
-/// non-transactional overall (per .2 deterministic
-/// A): segment classifications alternate Transactional / NonTransactional
+/// non-transactional overall: segment classifications alternate Transactional / NonTransactional
 /// as the playbook requires, but the migration as a whole is recorded
 /// as `non_transactional` in the ledger because at least one segment
 /// runs outside a Postgres transaction (the backfill `CALL` and the
@@ -3035,7 +3034,7 @@ fn emit_partitioned_self_fk_indexes(group: &PkTypeFlipGroup) -> Vec<OperationSql
 
 // `emit_partitioned_cutover` (the parent-only cutover for a
 // partitioned flip without cascade members) was folded into
-// [`emit_partitioned_cutover_with_cascade`] as part of . The
+// [`emit_partitioned_cutover_with_cascade`]. The
 // composed emitter handles both the cascade-empty and
 // cascade-populated cases — when `group.children`, `self_fk`,
 // `join_tables`, and `cycles` are all empty the body matches the

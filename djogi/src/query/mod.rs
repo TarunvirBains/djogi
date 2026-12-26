@@ -104,7 +104,7 @@ pub mod cross_set_op;
 pub mod spatial_grouping;
 // Djogi#180 — PG18 OLD/NEW RETURNING result type.
 // `ReturningPair<T>` is the public before/after snapshot for UPDATE returning.
-// No PG17 fallback; Djogi already has a hard PG18 floor.
+// No fallback for older servers; Djogi's floor is PostgreSQL 19.
 pub mod returning;
 pub(crate) mod sql;
 pub mod stream;

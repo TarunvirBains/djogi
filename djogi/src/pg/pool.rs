@@ -214,8 +214,8 @@ impl DjogiPool {
     /// - `max_size` = [`DEFAULT_MAX_SIZE`] (5)
     /// - no wait timeout (callers block until a slot is available)
     /// - no `post_connect` hook
-    ///   For tunable size, timeouts, or per-physical-connection setup use
-    ///   [`DjogiPool::builder`] instead.
+    ///   Use [`DjogiPool::builder`] to change them. No connection is opened
+    ///   and the server version is not checked: see [`DjogiPoolBuilder::build`].
     /// ```ignore
     /// let pool = djogi::pg::pool::DjogiPool::connect(&database_url).await?;
     /// let mut ctx = djogi::DjogiContext::from_pool(pool);
@@ -626,6 +626,11 @@ impl DjogiPoolBuilder {
     /// This constructs the deadpool pool eagerly — the `tokio` runtime
     /// must be available when `build` is awaited. The pool itself opens
     /// connections lazily on first checkout.
+    ///
+    /// `build` therefore cannot notice an unreachable server or one older
+    /// than the supported minimum. Call
+    /// [`check_postgres_version`](crate::pg::preflight::check_postgres_version)
+    /// once at startup to refuse such a server with a clear error.
     /// ```ignore
     /// let pool = djogi::pg::pool::DjogiPool::builder(&database_url)
     ///     .max_size(10)

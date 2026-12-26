@@ -9,7 +9,7 @@ exclude = ["sassi-reference"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0-alpha.22"
+version = "0.1.0-alpha.23"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/TarunvirBains/djogi"
@@ -125,8 +125,8 @@ phf = { version = "0.13", features = ["macros"] }
 # `[dev-dependencies]` (dev-deps are stripped from published tarballs anyway).
 # The requirements are exact because generated code and the runtime it calls
 # change together; bump them with `workspace.package.version`.
-djogi = { path = "djogi", version = "=0.1.0-alpha.22" }
-djogi-macros = { path = "djogi-macros", version = "=0.1.0-alpha.22" }
+djogi = { path = "djogi", version = "=0.1.0-alpha.23" }
+djogi-macros = { path = "djogi-macros", version = "=0.1.0-alpha.23" }
 
 # Encrypted at rest — AEAD codec dependencies (gate: `aes-codec` feature).
 # `aes-gcm` provides AES-256-GCM authenticated encryption; `getrandom` supplies
@@ -153,3 +153,16 @@ hkdf = "0.13"
 # (e.g., a single Postgres database). Prevents flaky race conditions when
 # multiple tests concurrently modify the same schema or fixture data.
 serial_test = { version = "3", default-features = false, features = ["async"] }
+
+# Dev tooling: YAML 1.2 parser for `cargo xtask check-spatial-ci`, which reads
+# the CI workflow files and `docker-compose.yml`. Used by `xtask` only
+# (`publish = false`); no published crate depends on it. The version is exact
+# because the check's refusals rest on this parser's behaviour (a key written
+# twice is a parse error, aliases expand within a node budget): upgrade it on
+# purpose and re-run `cargo test -p xtask`. This version aborts on block
+# collections nested thousands of levels deep and counts a mapping key as one
+# node of its alias budget however large the key is, so an upgrade should
+# re-test both with a hostile file. `default-features = false` leaves out the
+# optional `encoding_rs` byte decoder; the check parses text it has already
+# read as UTF-8.
+saphyr = { version = "=0.4.1", default-features = false }

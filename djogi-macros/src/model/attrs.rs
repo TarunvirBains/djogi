@@ -75,7 +75,7 @@ pub struct ModelAttrs {
     /// to [`ModelDescriptor::has_outbox`](djogi::descriptor::ModelDescriptor::has_outbox)
     /// at codegen time, where `djogi::outbox::emit_event` keys off it to
     /// decide whether to write to `{table}_outbox` inside the active
-    /// transaction. lands the CRUD-side emission; macro-
+    /// transaction. The macro emits the CRUD side; macro-
     /// side DDL emission to `target/djogi_outbox/{table}_outbox.sql` (so
     /// the migration differ can consume it) is **deferred**. For
     /// now, downstream crates hand-write the `{table}_outbox` DDL
@@ -106,7 +106,7 @@ pub struct ModelAttrs {
     pub idempotency_key: Option<String>,
 
     /// The user-field name that serves as the tenant discriminator for
-    /// Row Level Security — .
+    /// Row Level Security.
     /// Set via `#[model(table = "...", tenant_key = "org_id")]`. When present,
     /// the macro emits a side-channel `target/djogi_rls/{table}_rls.sql` file
     /// containing `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and a
@@ -120,7 +120,7 @@ pub struct ModelAttrs {
     /// block to activate the RLS policy for a request.
     pub tenant_key: Option<String>,
 
-    /// Full-text search specification — .
+    /// Full-text search specification.
     /// Set via `#[model(fts(source = "col1, col2", dictionary = "english"))]`.
     /// When present, the macro emits an `FtsDescriptor` into the
     /// `ModelDescriptor` and the `{Model}Fields` struct gains a `search()`
@@ -348,13 +348,13 @@ pub struct ModelAttrs {
     /// `feedback_no_regex_in_djogi`).
     pub watermark_field: Option<syn::LitStr>,
 
-    /// `#[model(table_comment = "<text>")]` — .
+    /// `#[model(table_comment = "<text>")]`.
     /// Free-text table-level comment lowered by the migration composer
     /// to `COMMENT ON TABLE <t> IS '<text>'` immediately after the
     /// `CREATE TABLE` statement. The composer doubles single quotes
     /// inside the value at SQL-emission time (per the standard Postgres
-    /// lexer rule under `standard_conforming_strings = on`, the PG 18
-    /// default that djogi requires), so adopters can write apostrophes
+    /// lexer rule under `standard_conforming_strings = on`, which
+    /// PostgreSQL 19 always applies), so adopters can write apostrophes
     /// verbatim.
     /// Validated as non-empty / non-whitespace-only at parse time in
     /// `ModelAttrs::parse`; the descriptor stores the adopter's
@@ -362,7 +362,7 @@ pub struct ModelAttrs {
     /// comment — the common case.
     pub table_comment: Option<String>,
 
-    /// `#[model(storage_params = "key=val, ...")]` — .
+    /// `#[model(storage_params = "key=val, ...")]`.
     /// Comma-separated Postgres storage-parameter fragment lowered to
     /// `ALTER TABLE <t> SET (key=val, ...)`. Parsed and validated at
     /// macro time; the descriptor stores a canonical safe fragment
@@ -370,7 +370,7 @@ pub struct ModelAttrs {
     /// string.
     pub storage_params: Option<String>,
 
-    /// `#[model(tablespace = "<name>")]` — .
+    /// `#[model(tablespace = "<name>")]`.
     /// Explicit table tablespace lowered to `ALTER TABLE <t> SET
     /// TABLESPACE <name>`. Validated with the same plain-identifier
     /// grammar used for table names so SQL emission can quote it
@@ -424,7 +424,7 @@ pub struct ModelAttrs {
     /// Empty when no `visage_names(...)` block is present.
     pub visage_names: Vec<(String, syn::Ident)>,
 
-    /// `#[model(strict_ids)]` — .
+    /// `#[model(strict_ids)]`.
     /// When `true`, the macro propagates the opt-in strict structural
     /// CHECK to every column on this model whose declared shape *could*
     /// be a HeerId / RanjId carrier: the framework-injected `id` field
@@ -878,7 +878,7 @@ impl ModelAttrs {
                     seen_soft_deletable = true;
                     soft_deletable = true;
                 }
-                // Flag-only attribute: `strict_ids` — .
+                // Flag-only attribute: `strict_ids`.
                 // Standalone keyword only; the descriptor emitter
                 // propagates `model_attrs.strict_ids` to every applicable
                 // column (id field on HeerId / RanjId PKs, bare HeerId /
@@ -1540,7 +1540,7 @@ impl ModelAttrs {
             table_comment,
             storage_params,
             tablespace,
-            // — opt-in strict HeerId /
+            // Opt-in strict HeerId /
             // RanjId structural CHECK propagation flag.
             strict_ids,
             // GH #227 — custom visage scopes.
@@ -1811,7 +1811,7 @@ pub struct FieldAttrs {
     /// transactional outbox payload emitted by models with
     /// `#[model(events)]`.
     /// Only valid value today is `"ignore"` (the field name appears in
-    /// the outbox-exclude set for). The single-valued
+    /// the outbox-exclude set). The single-valued
     /// enum shape lives behind a string literal so future additions
     /// (`outbox = "encrypt"`, `outbox = "hash"`, etc.) slot in without
     /// reshaping the macro surface. [`FieldAttrs::parse`] post-validates
@@ -1943,13 +1943,13 @@ pub struct FieldAttrs {
     pub protected: Option<crate::model::protected::ProtectedSpec>,
 
     /// `#[field(generated = "<sql expr>")]` — PR 7.
-    /// Marks this column as a Postgres generated column. Pg18 only
-    /// supports `STORED`, so the descriptor's
+    /// Marks this column as a Postgres generated column. Djogi emits only
+    /// `STORED` ones, so the descriptor's
     /// [`GeneratedColumnSpec::stored`](djogi::descriptor::GeneratedColumnSpec::stored)
     /// flag is hard-coded to `true` at lowering time. Any explicit
     /// `stored = ...` in the attribute syntax is rejected by
-    /// [`FieldAttrs::parse`] — one less knob to maintain until Pg19+
-    /// `VIRTUAL` support lands.
+    /// [`FieldAttrs::parse`] — one less knob to maintain until Djogi
+    /// supports `VIRTUAL` columns (PostgreSQL 18 and later).
     /// Set via raw attribute walking in [`FieldAttrs::parse`] (not via
     /// darling) so the parser can reject `stored = ...` co-occurring on
     /// the same field with a span-precise diagnostic. Empty-string
@@ -1957,7 +1957,7 @@ pub struct FieldAttrs {
     #[darling(skip)]
     pub generated: Option<syn::LitStr>,
 
-    /// `#[field(check = "<sql expr>")]` — .
+    /// `#[field(check = "<sql expr>")]`.
     /// Adopter-supplied CHECK constraint expression. The string is
     /// emitted verbatim into both inline CREATE TABLE form
     /// (`CONSTRAINT <table>_<column>_check CHECK (<expr>)`) and the
@@ -1983,13 +1983,13 @@ pub struct FieldAttrs {
     #[darling(default)]
     pub check: Option<String>,
 
-    /// `#[field(comment = "<text>")]` — .
+    /// `#[field(comment = "<text>")]`.
     /// Adopter-supplied free-text column comment lowered by the
     /// migration composer to `COMMENT ON COLUMN <t>.<c> IS '<text>'`.
     /// The composer doubles single quotes inside the value at
     /// SQL-emission time (per the standard Postgres lexer rule under
-    /// `standard_conforming_strings = on`, the PG 18 default that
-    /// djogi requires), so adopters can write apostrophes verbatim.
+    /// `standard_conforming_strings = on`, which PostgreSQL 19 always
+    /// applies), so adopters can write apostrophes verbatim.
     /// Set via darling. `FieldAttrs::parse` post-validates non-empty
     /// (whitespace-only also rejected) so the descriptor never carries
     /// a meaningless comment that would lower to `COMMENT ON COLUMN
@@ -1997,7 +1997,7 @@ pub struct FieldAttrs {
     #[darling(default)]
     pub comment: Option<String>,
 
-    /// `#[field(strict_id_check)]` — .
+    /// `#[field(strict_id_check)]`.
     /// Opts in to the structural CHECK constraint for this one
     /// HeerId / RanjId / FK column. Equivalent to enabling
     /// `#[model(strict_ids)]` model-wide but scoped to a single
@@ -2025,8 +2025,7 @@ pub struct FieldAttrs {
     #[darling(default)]
     pub strict_id_check: bool,
 
-    /// `#[field(type_change_using = "<sql expr>")]`
-    /// .
+    /// `#[field(type_change_using = "<sql expr>")]`.
     /// Adopter-supplied `USING` expression appended to the
     /// `ALTER TABLE … ALTER COLUMN … TYPE …` statement when the migration
     /// differ detects this column's SQL type changed. Unblocks non-default
@@ -2660,16 +2659,16 @@ impl FieldAttrs {
              `#[model(indexes(unique(fields = [{field_name_for_redirect}], nulls_not_distinct = true)))]`."
         );
         // PR 7 — `stored = ...` is rejected as a field-level
-        // attribute. Pg18 only supports STORED generated columns, so
+        // attribute. Djogi emits only STORED generated columns, so
         // the macro hard-codes `stored: true` at lowering time; an
         // explicit `stored = ...` would imply user-controlled choice
-        // between STORED and VIRTUAL, which Pg18 does not offer. The
+        // between STORED and VIRTUAL, which Djogi does not offer. The
         // redirect prevents the generic "unknown field attribute"
         // diagnostic and instead points users at the implicit-STORED
         // rule.
         let stored_redirect = format!(
             "`#[field(stored = ...)]` on `{field_name_for_redirect}`: `stored` is implicit \
-             on `#[field(generated = \"...\")]` (Pg18 supports only STORED generated columns). \
+             on `#[field(generated = \"...\")]` (Djogi emits only `STORED` generated columns). \
              Drop the explicit `stored = ...` — the macro emits `STORED` automatically."
         );
         let field_level_redirects: &[(&str, &str)] = &[
@@ -3595,7 +3594,6 @@ fn parse_visage_names_list(list: &syn::MetaList) -> syn::Result<Vec<(String, syn
 /// `strict_id_check: true` on bare HeerId / RanjId user fields — the
 /// relation-field arm is handled by [`detect_relation`] one branch
 /// over.
-/// .
 pub fn is_bare_heeranjid_family_type(ty: &syn::Type) -> bool {
     let (inner, _nullable) = unwrap_schema_type(ty);
     let s = quote::quote!(#inner).to_string().replace(' ', "");

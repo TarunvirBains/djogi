@@ -108,7 +108,7 @@ The context parameter is a `&mut DjogiContext`, which carries either a pool hand
 
 #### 4.2.0a PG18 OLD/NEW RETURNING
 
-In addition to the five base trait methods, `#[model]` emits two PG18-only returning methods for every pk-backed model:
+In addition to the five base trait methods, `#[model]` emits two returning methods that need PostgreSQL 18 or later for every pk-backed model:
 
 ```rust
 fn update_returning_pair(
@@ -138,7 +138,7 @@ Hook order: `before_delete → DELETE RETURNING → outbox(deleted) → after_de
 - `pair.old` — row state immediately before the UPDATE.
 - `pair.new` — row state after the UPDATE and all trigger effects. Continue working with `pair.new`.
 
-**PG18 only.** No fallback or polyfill for older PostgreSQL versions.
+**Requires PostgreSQL 18 or later.** Djogi's floor (PostgreSQL 19) always provides it; no fallback or polyfill for older PostgreSQL versions.
 
 **Protected fields.** Both sides are full model values, so they hold every field decoded — including the plaintext of fields encrypted at rest. Their `Debug` output prints encrypted fields as `<redacted>` (the model's generated `Debug`), and a derived `Serialize` must skip them; what the application does with the decrypted values is its own responsibility.
 

@@ -992,7 +992,7 @@ Out-of-order state is never silent.
 `djogi migrations verify` exits with:
 - **0** — no error-level diagnostics found across all verified buckets.
 - **1** — a runtime error (config load failure, pool connection failure, snapshot read failure, or at least one error-level diagnostic in a report); see also the full exit-code matrix in the configuration reference.
-- **2** — the connected Postgres server is below the support floor (PG 18). Verify refuses before reading any catalog data.
+- **2** — the connected Postgres server is below the support floor (PG 19). Verify refuses before reading any catalog data.
 
 **Missing snapshot:** A registered bucket (present in the descriptor inventory) that has declared models but no `schema_snapshot.json` on disk is treated as an **unverified** state — there is no recorded baseline to compare the live catalog against. Verify exits 1 and emits a message directing the operator to run `djogi migrations compose`, then `djogi migrations apply` with node identity (`--node-id`, `HEER_NODE_ID`, or `--single-node-dev`) to record a baseline. A registered bucket with zero declared models and no snapshot is informational (exit 0) — nothing to verify.
 
@@ -1256,7 +1256,7 @@ ALTER TABLE <t> ALTER COLUMN <c> SET EXPRESSION AS (<new_expr>);
 ```
 
 Postgres rewrites every row under `AccessExclusiveLock` to materialise
-the new expression. djogi targets Postgres 18 and later exclusively
+the new expression. djogi targets Postgres 19 and later exclusively
 (see [`decisions.md`](./decisions.md)), so this form is always
 available. The classifier
 ([`live_migrate::classify`]) routes the operation to `OfflineOnly`

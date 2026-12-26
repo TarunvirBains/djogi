@@ -81,7 +81,7 @@ code `2` if the target set changed while it was waiting for the lock.
 Exit codes: `0` success, `1` runtime error (config / network / SQL /
 down-statement failure), `2` refusal (lossy without opt-in, missing or
 non-rollbackable version, checksum drift, non-transactional down SQL, below
-Postgres 18, or ledger drift while waiting for the lock).
+Postgres 19, or ledger drift while waiting for the lock).
 
 > **Warning:** Down migrations for column drops and table drops are destructive — data is not recoverable after rollback. Each down migration file includes a comment warning about data loss. Review the down file before executing `rollback`.
 

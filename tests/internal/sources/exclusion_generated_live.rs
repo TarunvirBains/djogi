@@ -1,5 +1,5 @@
 // Live integration tests for `EXCLUDE` constraints
-// and stored-generated columns under a real Postgres 18.
+// and stored-generated columns under a real Postgres server.
 //
 // Three tests cover the constraints surface:
 //
@@ -297,7 +297,7 @@ async fn empty_table_stored_generated_emits_and_materialises(mut ctx: DjogiConte
         .expect("CREATE TABLE with inline GENERATED applies");
 
     // Verify the generated column registers as STORED in pg_attribute.
-    // attgenerated = 's' means STORED; 'v' would be VIRTUAL (Pg19+).
+    // attgenerated = 's' means STORED; 'v' would be VIRTUAL (PG 18+).
     let generation_kind: String = ctx
         .raw_scalar(
             "SELECT a.attgenerated::text FROM pg_attribute a \

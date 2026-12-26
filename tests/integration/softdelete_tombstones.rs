@@ -26,8 +26,8 @@
 //    for integration tests. What this test DOES pin is the structural
 //    contract: the deleted row reaches the fetcher's output (as a
 //    tombstone, not a live item) — a regression that completely dropped
-//    the row at SQL would also break Pattern 2/3 paths landing in .7
-//    and .8 (those tombstones merge with Pattern 1's into the same
+//    the row at SQL would also break the other tombstone sources
+//    (those tombstones merge with these into the same
 //    `HashSet` before `DeltaResult::new`), so this test serves as a
 //    forward-compat guard rail for the merge contract too.
 //
@@ -36,18 +36,10 @@
 //    `applied == N` (all rows as live items) with no tombstones — the Punnu
 //    contains all inserted rows after the tick.
 //
-// # Granular-plan reframing
+// # Which trait drives the tombstones
 //
-// The granular plan §3 .6 calls this "tombstone Pattern 1 — Tracked-
-// derived". That name is wrong for djogi's surface: `Tracked<T>` is a per-
-// field dirty wrapper (partial UPDATE emission). The actual soft-delete trait
-// is `SoftDeletable: Model` (`djogi/src/compose.rs`). This commit reframes
-// the task as "SoftDeletable-derived tombstones". The semantic intent is
-// identical; only the trait name differs.
-//
-// # Spec anchor
-//
-// §3 .6.
+// `SoftDeletable: Model` (`djogi/src/compose.rs`), not `Tracked<T>`, which is
+// a per-field dirty wrapper for partial UPDATE emission.
 //
 // # Fixture strategy
 //
@@ -74,7 +66,7 @@ pub struct SoftDeleteRow {
 
 // ── Fixture model 2 — non-soft-deletable (backward compat) ───────────────────
 //
-// Reuses the FetcherTickRow table from .5. Defining a new model here over
+// Mirrors the `FetcherTickRow` fixture. Defining a new model here over
 // the same table would cause a coherence conflict (two `impl Model for T` for
 // distinct types over the same table is fine, but both need to be registered
 // separately). We use a distinct table to keep test isolation clean.

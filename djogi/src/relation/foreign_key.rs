@@ -256,8 +256,8 @@ where
         self.key.into_filter_value()
     }
 
-    /// Delegate JSONB path LHS cast metadata to the target PK type
-    /// . Without this override the default body would walk
+    /// Delegate JSONB path LHS cast metadata to the target PK type.
+    /// Without this override the default body would walk
     /// `type_name::<ForeignKey<T>>()` (e.g.
     /// `djogi::relation::foreign_key::ForeignKey<adopter::Owner>`),
     /// which is not in the built-in cast table, so JSONB path
@@ -353,7 +353,7 @@ impl<M: Model, T: Model> crate::expr::OuterRef<M, ForeignKey<T>> {
 
 /// Post-eager-load variant of [`ForeignKey<T>`] that carries a cached child.
 /// Produced by `QuerySet::prefetch` and
-/// `QuerySet::select_related` . Never constructed by
+/// `QuerySet::select_related`. Never constructed by
 /// user code directly — the `new` constructor is `pub(crate)` on purpose.
 pub struct ForeignKeyResolved<T: Model> {
     key: T::Pk,

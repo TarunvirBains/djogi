@@ -1,5 +1,5 @@
 // Live integration tests for the
-// `RecursiveQuerySet<T>` surface against a real Postgres 18.
+// `RecursiveQuerySet<T>` surface against a real Postgres server.
 //
 // Drives every public terminal end-to-end:
 //

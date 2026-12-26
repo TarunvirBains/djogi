@@ -3,8 +3,8 @@
 //! plan §7 classification table. The descriptor change that triggers
 //! this pattern is an [`AlterColumn`](SchemaOperation::AlterColumn)
 //! carrying [`ColumnChange::ChangeType`] whose `from`/`to` rendered
-//! types differ in storage shape (varchar widening within `Pg18`
-//! catalog-only paths classifies as `OnlineSafe` and never reaches
+//! types differ in storage shape (varchar widening that only changes
+//! the catalog classifies as `OnlineSafe` and never reaches
 //! this pattern).
 //! # Step graph
 //! 1. [`StepKind::ExpandSchema`] — `ALTER TABLE <t> ADD COLUMN

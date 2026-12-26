@@ -1,4 +1,4 @@
-//! Postgres `NOTIFY`-based publisher — .
+//! Postgres `NOTIFY`-based publisher.
 //! `NotifyPublisher` delivers outbox rows by issuing `SELECT pg_notify($1, $2)`
 //! over a regular database connection. It requires no external broker and is
 //! available whenever the `outbox` feature is enabled.

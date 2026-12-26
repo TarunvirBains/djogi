@@ -93,7 +93,7 @@
 //! [`HEERANJID_ARTIFACT_TABLES`]. Adding a new HeeRanjID table goes
 //! through the HeeRanjID workspace; Djogi only mirrors the names.
 //! # Postgres-only
-//! Per the Djogi-wide Postgres-18-only stance, queries reach into
+//! Per the Djogi-wide Postgres-only stance, queries reach into
 //! `pg_class`, `pg_attribute`, `pg_index`, `pg_constraint`,
 //! `pg_attrdef`, and `information_schema.columns`. The selection
 //! preserves the ability to read materialised columns Postgres does
@@ -391,7 +391,7 @@ pub async fn verify_with_policy(
     let live = project_live_schema(ctx, IndexProjection::Verify).await?;
 
     // Compare snapshot tables to live tables (includes per-column
-    // default + nullability + type comparison; PK comparison from).
+    // default + nullability + type comparison, and PK comparison).
     diff_tables(snapshot, &live, &mut diagnostics);
 
     // Compare snapshot indexes to live indexes — name + table +
@@ -458,7 +458,7 @@ pub async fn verify_bucket(
     let mut diagnostics: Vec<VerifyDiagnostic> = Vec::new();
 
     // Ledger block — mirrors `verify_with_policy` (read-only probe, no
-    // bootstrap per). The ledger is shared per database, so the
+    // bootstrap). The ledger is shared per database, so the
     // ledger-lifecycle diagnostics (D621/D622/D699) are gated by
     // `emit_ledger_diagnostics` to fire once per database rather than once
     // per app bucket. The summary counts are populated in every branch so
@@ -1735,8 +1735,8 @@ fn diff_indexes(
         }
     }
 
-    // D612 / D613 / D614 / D615 — shape comparison on shared names
-    // . For every name present on both sides we compare table,
+    // D612 / D613 / D614 / D615 — shape comparison on shared names.
+    // For every name present on both sides we compare table,
     // columns (in order), uniqueness, and access method.
     for (name, snap_idx) in &snap_by_name {
         let Some(live_idx) = live_by_name.get(name) else {

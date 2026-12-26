@@ -17,7 +17,7 @@
 //! kind so the runner dispatches them to the metadata path instead
 //! of the SQL path.
 //! # Profile-free
-//! Per .2 ("Profile-free"): the planner does NOT
+//! The planner does NOT
 //! gate on dev / prod / CI / any other profile. The same input
 //! produces the same plan everywhere. The only signal that drives
 //! transactional vs non-transactional classification is

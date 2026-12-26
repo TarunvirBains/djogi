@@ -279,7 +279,7 @@ pub async fn run(workspace: Option<PathBuf>) -> Result<ExitCode, VerifyError> {
             match fetch_audit_signature(&mut audit_ctx, &bucket.database, &bucket.app).await {
                 Ok(opt) => opt,
                 Err(FetchAuditError::TableAbsent) => {
-                    // 42P01 — graceful skip per .
+                    // 42P01 — the audit table does not exist: warn and skip.
                     eprintln!(
                         "warn: djogi_ddl_audit absent on the audit database — \
                      skipping cross-check for {}/{} (snapshot at {})",

@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.23] - 2026-12-25
+
+### Changed
+
+- **Breaking — PostgreSQL 19 is now required. PostgreSQL 18 and earlier are
+  unsupported.** Commands that ask the server for its version refuse a server
+  older than 19. `migrations status`, `apply`, `attune`, `verify`, `rollback`,
+  `repair` and `baseline`, `db reset` and `db seed` exit with code 2. The
+  top-level `verify` and `analyze` and the database-backed `live` subcommands
+  (`show`, `run`, `resume`, `finalize`, `abandon`, `daemon`) report the refusal
+  as an ordinary error and exit with code 1; the help text of `verify` and
+  `analyze` no longer promises exit code 2, and the help text of
+  `migrations apply` (and its `migrate apply` alias), `rollback` and `repair`
+  now states the requirement. Commands that never ask the server for its version
+  (`migrations compose`, `schema`, `docs`, `live plan`, `db cleanup-test-dbs`)
+  are unaffected, and the `db cleanup-test-dbs` help no longer lists a version
+  check among its gate refusals. CI and `docker-compose.yml` use
+  `postgis/postgis:19-3.7`; PostGIS moves from 3.6 to 3.7, and the image is
+  published for amd64 only. The Compose service keeps its cluster in the
+  `djogi_pgdata` volume, which holds a PostgreSQL 18 cluster after the previous
+  image, and the PostgreSQL 19 image does not start on a volume that holds a
+  cluster of an older major version: use a new named volume for a fresh cluster,
+  or migrate the old data with a supported major-upgrade procedure
+  (`docker compose down -v` deletes the Compose volumes and everything in them,
+  so use it only to reset a throwaway database) (#522).
+- **Upgrading an existing PostgreSQL 18 database: check `btree_gist` indexes on
+  `inet` and `cidr` columns.** On 18 these indexes can hide rows from a query:
+  with IPv6 addresses, `<` and `<>` through such an index returned no rows where
+  a sequential scan returned them, and an exclusion constraint using `<>`
+  accepted conflicting rows. `pg_upgrade` refuses a cluster that has them. A
+  Djogi schema holds such indexes when the database has `btree_gist` installed
+  (Djogi installs it for an `exclusion(...)` constraint that uses a comparison
+  operator) and an `inet` or `cidr` column is in such a constraint or has
+  `#[field(index = "gist")]`. Build them again on 18 with the built-in `inet_ops`
+  operator class, which also makes `pg_upgrade` accept the cluster, or dump and
+  restore. The getting-started guide has a query that lists them, the statements
+  that repair them, and the steps after `pg_upgrade` (#522).
+- The getting-started and pool guides, the pool documentation and the
+  `elephant-tracker` example now call
+  `djogi::pg::preflight::check_postgres_version` once at startup. Building a pool
+  opens no connection and does not check the server version, so an application
+  that skips the call is not refused by a server older than 19 (#522).
+- The compile error for `#[field(stored = ...)]` no longer attributes the
+  `STORED`-only rule to PostgreSQL. PostgreSQL 18 added `VIRTUAL` generated
+  columns; Djogi emits only `STORED` ones.
+- The API documentation, guides and specifications state the PostgreSQL 19
+  floor. The documentation of `line_agg()` now says that stock PostGIS declares
+  no `ST_LineAgg` aggregate, so the method works only on a database that
+  provides one (#522).
+
+### Fixed
+
+- `djogi::migrate::find_non_transactional_statement_shape` recognises more
+  statements that PostgreSQL refuses inside a transaction block: `VACUUM`,
+  `REPACK` of the whole database or with `ANALYZE` or `CONCURRENTLY`, `CLUSTER`
+  of the whole database, `REINDEX` of a schema, database or system or with
+  `CONCURRENTLY`, `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY`, creating
+  or dropping a database or tablespace, `ALTER DATABASE ... SET TABLESPACE`,
+  `CREATE SUBSCRIPTION` unless `connect` or `create_slot` is off,
+  `COMMIT PREPARED`, `ROLLBACK PREPARED`, `ALTER SYSTEM` and `DISCARD ALL`.
+  Rollback and reset now refuse hand-written SQL holding one of them before they
+  open a transaction. A partitioned table named by `REPACK`, `CLUSTER` or
+  `REINDEX`, and `DROP SUBSCRIPTION` or `ALTER SUBSCRIPTION`, are also refused by
+  the server in some cases, which the statement text cannot show (#522).
+- `djogi::migrate::apply_plan` uses the same statement scan for transactional
+  segments. It knew only the concurrent index forms, so another statement that
+  needs its own transaction, such as `VACUUM`, was refused by the server in the
+  middle of the apply. Apply now returns
+  `RunnerError::SegmentSqlExecutionModeConflict` before it runs anything. `DO`
+  blocks are still left to the server (#522).
+- `djogi::migrate::apply_plan` and `djogi db reset` now find every statement
+  that controls a transaction before they run anything. The list lacked `END`,
+  `ABORT`, `PREPARE TRANSACTION` and `RELEASE` without the word `SAVEPOINT`, and
+  only the first statement of an operation was read. Such a statement was
+  refused only when the apply reached it, after earlier segments had been
+  committed. A prepared statement named `transaction`, and the
+  `BEGIN ATOMIC ... END` body of a function or procedure, are not refused by
+  this check (#522).
+- `djogi::testing::sync_models`, and with it
+  `#[djogi_test(sync_models = [...])]`, installs the extensions that the indexes
+  and exclusion constraints of the models depend on. A model whose
+  `exclusion(...)` constraint compares with `=` failed to create its table
+  unless the test also listed `extensions = ["btree_gist"]` (#522).
+
 ## [0.1.0-alpha.22] - 2026-12-25
 
 ### Added

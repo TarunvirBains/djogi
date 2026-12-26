@@ -39,7 +39,7 @@ use crate::types::HeerId;
 
 /// DDL that idempotently installs the `djogi_live_plans` table plus
 /// the per-bucket lookup index.
-/// Per .5, every live plan is scoped to a single
+/// Every live plan is scoped to a single
 /// `(target_database, app_label)` bucket. `plan_id` is a HeerId, so
 /// the table-level `PRIMARY KEY` already prevents collisions
 /// regardless of bucket. The composite index

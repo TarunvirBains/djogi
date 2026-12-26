@@ -18,9 +18,9 @@
 //!    [`super::node::ExprNode`] bind wiring and the [`FilterValue`
 //! ][crate::query::condition::FilterValue] variant. Sealing keeps
 //!    those two sides in lockstep.
-//! 3. **Forward-compat for .** The plan explicitly reserves
-//!    `Decimal` for and `Interval` for the interval-arithmetic
-//!    milestone. ships the integer + float subset only; sealing
+//! 3. **Room for more types.** `Decimal` and `Interval` are not
+//!    covered; the trait has the integers, the floats and
+//!    `time::Duration`. Sealing
 //!    means adding the missing types later is additive (one new impl)
 //!    rather than breaking (an existing blanket impl would already
 //!    admit them).
@@ -39,8 +39,7 @@ use crate::expr::node::ExprNode;
 use time::{Duration, OffsetDateTime};
 
 /// Sealed marker trait — only Djogi-blessed numeric types implement
-/// this. ships integer + float; extends with `Decimal`;
-/// the interval-arithmetic milestone extends again with `Interval`.
+/// this: the integers, the floats and `time::Duration`.
 /// Crate-private supertrait `sealed::Sealed` is the seal — downstream
 /// code cannot name `sealed::Sealed`, so `impl Numeric for MyType {}`
 /// fails at "the trait `Sealed` is not implemented for `MyType`".

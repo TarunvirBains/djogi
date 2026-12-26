@@ -1107,7 +1107,7 @@ mod tests {
         );
     }
 
-    // ── — `u64` JSONB cast (Numeric) ────────────────────────────
+    // ── `u64` JSONB cast (Numeric) ────────────────────────────
     // `u64` exceeds `int8`'s positive range, so it widens through
     // `IntoFilterValue` to `FilterValue::Decimal` (bare NUMERIC bind).
     // The matching JSONB path LHS cast is `::numeric`. Pre-#161 `u64`
@@ -1204,7 +1204,7 @@ mod tests {
         assert_eq!(JsonbSqlCast::Macaddr.suffix(), "::macaddr");
     }
 
-    // ── — `IntoFilterValue::jsonb_sql_cast` trait dispatch ────
+    // ── `IntoFilterValue::jsonb_sql_cast` trait dispatch ────
     // The trait method is the canonical adopter-facing entry point. The
     // default impl on `IntoFilterValue` walks `type_name::<Self>()`
     // through `jsonb_sql_cast_for_type`. Wrapper newtypes override the
@@ -1343,8 +1343,8 @@ mod tests {
             "JsonbPathRef<_, LocalI64Id> must carry ::int8 cast via delegation"
         );
         // Render the LHS SQL shape with the same cast suffix the emitter
-        // splices in for production queries — pins the end-to-end shape
-        // pre/post .
+        // splices in for production queries — pins the end-to-end
+        // shape.
         let lhs = build_path_sql(leaf.column, leaf.path, leaf.cast);
         assert_eq!(lhs, "(specs->>'rank')::int8");
     }

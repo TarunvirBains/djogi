@@ -416,8 +416,8 @@ impl<M: Model, V> FieldRef<M, V> {
 
 // ── SUM / AVG ─────────────────────────────────────────────────────────
 // Gated on the sealed `Numeric` trait from `expr::arithmetic` — same
-// seal that gates `+` / `-` / `*` / `/` on `Expr<T>`. ships
-// `i16 / i32 / i64 / f32 / f64`; `Decimal` extends the trait in .
+// seal that gates `+` / `-` / `*` / `/` on `Expr<T>`. It covers
+// `i16 / i32 / i64 / f32 / f64` and `time::Duration`.
 
 impl<M: Model, V: Numeric> FieldRef<M, V> {
     /// `SUM(column)` — returns `V`.
@@ -1444,7 +1444,7 @@ impl<M: Model, V: IntegerColumn> FieldRef<M, V> {
 
     /// `BIT_XOR(column)` — bitwise XOR across non-null integer values.
     /// Useful for parity / checksum-style aggregations. Postgres 14+
-    /// adds this aggregate; Djogi's PostgreSQL 18 floor includes it.
+    /// adds this aggregate; Djogi's PostgreSQL 19 floor includes it.
     /// Identity: 0.
     /// # Postgres NULL behaviour
     /// Empty groups (or all-NULL inputs) decode as SQL NULL — same

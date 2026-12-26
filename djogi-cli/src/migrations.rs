@@ -1016,8 +1016,8 @@ async fn run_status(workspace: &Path) -> i32 {
 /// Postgres-version preflight, with the support-boundary refusal kept
 /// distinct from ordinary runtime failures.
 /// The three arms drive different exit codes at the call site:
-/// - [`ContextOutcome::Ready`] — pool connected and PG ≥ 18; proceed.
-/// - [`ContextOutcome::UnsupportedVersion`] — PG < 18. The caller renders
+/// - [`ContextOutcome::Ready`] — pool connected and PG ≥ 19; proceed.
+/// - [`ContextOutcome::UnsupportedVersion`] — PG < 19. The caller renders
 ///   the support-boundary message via
 ///   [`crate::print_support_boundary_error`] and exits `2` (refusal: the
 ///   operator must upgrade Postgres; retrying changes nothing).
@@ -1046,7 +1046,7 @@ enum ContextOutcome {
 
 /// Connect a pool from `url` and run the Postgres-version preflight,
 /// returning a typed [`ContextOutcome`].
-/// Splits the support-boundary refusal (PG < 18, exit `2`) from runtime
+/// Splits the support-boundary refusal (PG < 19, exit `2`) from runtime
 /// failures (connect / query errors, exit `1`) so each call site can map
 /// the outcome onto the documented exit-code matrix. Connects via the
 /// public `DjogiPool::connect` entry point, then hands the pool to the
@@ -2353,7 +2353,7 @@ fn attune_error_exit_code(err: &AttuneError) -> i32 {
 /// against the projected schema from the descriptor inventory.
 /// Exit codes: 0 on success (no error-level diagnostics), 1 on runtime
 /// error (config / network / SQL / projection), 2 on refusal
-/// (below PG 18).
+/// (below PG 19).
 pub fn verify_cmd(
     provider: &dyn DescriptorProvider,
     workspace: Option<PathBuf>,
@@ -2383,7 +2383,7 @@ pub fn verify_cmd(
 /// with several app buckets connects once. The bucket set is the UNION of
 /// the inventory projection and the on-disk snapshot tree, so an orphaned
 /// snapshot (a removed app's snapshot still on disk) is verified and
-/// surfaces drift rather than being silently skipped .
+/// surfaces drift rather than being silently skipped.
 /// Exit codes:
 /// - `0` — every bucket verified with no error-severity diagnostic.
 /// - `1` — at least one runtime failure (pool / snapshot / verify error)
@@ -2428,7 +2428,7 @@ async fn run_verify(provider: &dyn DescriptorProvider, workspace: &Path, strict:
     };
 
     // 3. Build the bucket set as the UNION of the inventory projection and
-    // the on-disk snapshot tree . An orphaned snapshot
+    // the on-disk snapshot tree. An orphaned snapshot —
     // a removed app whose snapshot still sits on disk — is absent from
     // `models` but present on disk; without the union it would never be
     // verified and out-of-band drift would go unreported.
@@ -2498,7 +2498,7 @@ async fn run_verify(provider: &dyn DescriptorProvider, workspace: &Path, strict:
             continue;
         };
 
-        // b. Connect (lazily, once per distinct database). PG < 18 is a
+        // b. Connect (lazily, once per distinct database). PG < 19 is a
         // server-global refusal — there is no point continuing to other
         // buckets, so we return 2 immediately.
         if !contexts.contains_key(&bucket.database) {
@@ -2622,7 +2622,7 @@ async fn run_verify(provider: &dyn DescriptorProvider, workspace: &Path, strict:
 /// and message. Summary line at the end. Output is deterministic because
 /// `report.diagnostics` is already sorted by `(code, location)`.
 /// Returns the lines instead of printing directly so the rendering is unit-
-/// testable ; the caller iterates the returned vector and prints each
+/// testable; the caller iterates the returned vector and prints each
 /// line. Blank separator lines are returned as empty strings.
 fn render_verify_report(report: &VerifyReport, bucket: &BucketKey) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -4251,7 +4251,7 @@ async fn run_repair_snapshot_rebuild(
 /// Exit codes: `0` success, `1` runtime error (config / pool / projection
 /// failure), `2` refusal (empty `--reason`, unresolvable database URL,
 /// duplicate version collision, snapshot-persist failure after ledger
-/// insert, session-pinning correctness failure, or below PG 18).
+/// insert, session-pinning correctness failure, or below PG 19).
 #[expect(
     clippy::too_many_arguments,
     reason = "CLI command entry point mirrors clap arguments explicitly"

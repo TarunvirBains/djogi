@@ -11,7 +11,7 @@
 //! [`OnlineSafetyClassification::ExpandContract`]. That is the spec's
 //! `RequiresLivePlan` handoff marker — the one variant whose
 //! orchestration cannot complete inside a single segment.
-//! The remaining three variants stay inside :
+//! The remaining three variants stay with the ordinary migration runner:
 //! - `OnlineSafe` — the runner applies it directly.
 //! - `FastLockDestructiveGuarded` — the runner applies it behind
 //!   the `--allow-destructive` gate.

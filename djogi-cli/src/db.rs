@@ -182,7 +182,7 @@ async fn run_reset(
     allow_checksum_drift_reset: bool,
     runner_identity: Option<djogi::migrate::RunnerIdentity>,
 ) -> i32 {
-    // Version preflight — verify PostgreSQL >= 18 on the target cluster
+    // Version preflight — verify PostgreSQL >= 19 on the target cluster
     // before any destructive work.
     // Connect to the MAINTENANCE database, not the application database,
     // because db reset drops the application database — it may not exist

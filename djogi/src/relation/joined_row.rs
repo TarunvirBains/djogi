@@ -44,13 +44,13 @@
 //! cross-table projection. `row.try_get("rel_owner_id.id")` returns
 //! the child's `id` — and `try_get_raw("rel_owner_id.id").is_null()`
 //! distinguishes LEFT JOIN misses (all child columns NULL) from live
-//! child rows, matching the probe Task 4's prefetch loader established.
+//! child rows, matching the probe the prefetch loader uses.
 //! # Where
 //! Consumed by [`crate::relation::select_related::apply_select_related`]
 //! and emitted from [`crate::query::terminal::QuerySet::fetch_all_joined`].
 //! The post-fetch wrapper is returned as-is to user code — there is no
-//! terminal-free "join this and forget about prefetch" access path in
-//! ; callers consume the typed handle or reach for the raw
+//! terminal-free "join this and forget about prefetch" access
+//! path; callers consume the typed handle or reach for the raw
 //! `ctx.raw_execute` / `ctx.raw_scalar` escape hatch.
 
 use crate::model::Model;

@@ -1,5 +1,5 @@
 //! Typed `MERGE INTO ... USING ...` query surface.
-//! Djogi targets PostgreSQL 18+; the `WHEN NOT MATCHED BY SOURCE` form is
+//! Djogi targets PostgreSQL 19+; the `WHEN NOT MATCHED BY SOURCE` form is
 //! available in PostgreSQL 17 and later.
 //! # What
 //! `MERGE` is a single statement that can perform `INSERT`, `UPDATE`, or `DELETE`

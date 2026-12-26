@@ -1,7 +1,7 @@
 //! Migration runner — applies a [`MigrationPlan`] against a target
 //! database, recording each step in the `djogi_schema_migrations`
 //! ledger and persisting the snapshot only on full success.
-//! # Lifecycle (/ §8)
+//! # Lifecycle
 //! ```text
 //! 1. Acquire workspace file lock (guard primitive).
 //! 2. Bootstrap djogi_schema_migrations table.
@@ -67,6 +67,7 @@ use super::ledger::{
     VerifyError, compute_checksum, load_full_row_by_version,
 };
 use super::projection::BucketKey;
+use super::replay_plan::{find_server_refused_shape, find_transaction_control};
 use super::schema::SNAPSHOT_FORMAT_VERSION;
 use super::segment::{MigrationPlan, Segment, SegmentKind};
 use super::snapshot::{SnapshotError, save_snapshot};
@@ -82,7 +83,7 @@ pub enum SegmentSqlExecutionModeProblem {
     /// statements because the runner owns every BEGIN/COMMIT boundary.
     TransactionControl {
         /// Canonical leading keyword or keyword pair, e.g. `BEGIN`,
-        /// `START TRANSACTION`, `RELEASE SAVEPOINT`.
+        /// `START TRANSACTION`, `PREPARE TRANSACTION`, `RELEASE SAVEPOINT`.
         keyword: &'static str,
     },
     /// The statement must run outside any transaction, but the plan
@@ -4101,131 +4102,25 @@ pub(super) fn preflight_segment_sql_execution_compatibility(
     Ok(())
 }
 
+/// Transaction control is refused in every segment, also when it follows other
+/// statements in the same SQL text.
+///
+/// Uses the statement scan of rollback and reset, except for its rule about
+/// `DO` blocks: that one refuses any block whose text contains `COMMIT`, also
+/// one that would run.
 fn classify_segment_sql_execution_mode_problem(
     segment_kind: SegmentKind,
     sql: &str,
 ) -> Option<SegmentSqlExecutionModeProblem> {
-    let bytes = sql.as_bytes();
-    let mut idx = 0usize;
-    let first = next_sql_leading_keyword(bytes, &mut idx)?;
-    let second = next_sql_leading_keyword(bytes, &mut idx);
-    let third = next_sql_leading_keyword(bytes, &mut idx);
-    let fourth = next_sql_leading_keyword(bytes, &mut idx);
-
-    if token_eq(first, "BEGIN") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl { keyword: "BEGIN" });
+    if let Some(keyword) = find_transaction_control(sql) {
+        return Some(SegmentSqlExecutionModeProblem::TransactionControl { keyword });
     }
-    if token_eq(first, "START") && second.is_some_and(|tok| token_eq(tok, "TRANSACTION")) {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "START TRANSACTION",
-        });
-    }
-    if token_eq(first, "COMMIT") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl { keyword: "COMMIT" });
-    }
-    if token_eq(first, "ROLLBACK") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "ROLLBACK",
-        });
-    }
-    if token_eq(first, "SAVEPOINT") {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "SAVEPOINT",
-        });
-    }
-    if token_eq(first, "RELEASE") && second.is_some_and(|tok| token_eq(tok, "SAVEPOINT")) {
-        return Some(SegmentSqlExecutionModeProblem::TransactionControl {
-            keyword: "RELEASE SAVEPOINT",
-        });
-    }
-
     if segment_kind != SegmentKind::Transactional {
         return None;
     }
-
-    if token_eq(first, "CREATE")
-        && second.is_some_and(|tok| token_eq(tok, "INDEX"))
-        && third.is_some_and(|tok| token_eq(tok, "CONCURRENTLY"))
-    {
-        return Some(SegmentSqlExecutionModeProblem::RequiresNonTransactional {
-            statement_shape: "CREATE INDEX CONCURRENTLY",
-        });
-    }
-    if token_eq(first, "CREATE")
-        && second.is_some_and(|tok| token_eq(tok, "UNIQUE"))
-        && third.is_some_and(|tok| token_eq(tok, "INDEX"))
-        && fourth.is_some_and(|tok| token_eq(tok, "CONCURRENTLY"))
-    {
-        return Some(SegmentSqlExecutionModeProblem::RequiresNonTransactional {
-            statement_shape: "CREATE UNIQUE INDEX CONCURRENTLY",
-        });
-    }
-    if token_eq(first, "DROP")
-        && second.is_some_and(|tok| token_eq(tok, "INDEX"))
-        && third.is_some_and(|tok| token_eq(tok, "CONCURRENTLY"))
-    {
-        return Some(SegmentSqlExecutionModeProblem::RequiresNonTransactional {
-            statement_shape: "DROP INDEX CONCURRENTLY",
-        });
-    }
-
-    None
-}
-
-fn next_sql_leading_keyword<'a>(bytes: &'a [u8], idx: &mut usize) -> Option<&'a [u8]> {
-    skip_sql_leading_ws_and_comments(bytes, idx);
-    if *idx >= bytes.len() || !is_sql_ident_start(bytes[*idx]) {
-        return None;
-    }
-    let start = *idx;
-    *idx += 1;
-    while *idx < bytes.len() && is_sql_ident_continue(bytes[*idx]) {
-        *idx += 1;
-    }
-    Some(&bytes[start..*idx])
-}
-
-fn skip_sql_leading_ws_and_comments(bytes: &[u8], idx: &mut usize) {
-    loop {
-        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
-            *idx += 1;
-        }
-        if *idx + 1 < bytes.len() && bytes[*idx] == b'-' && bytes[*idx + 1] == b'-' {
-            *idx = super::replay_plan::skip_line_comment(bytes, *idx + 2);
-            continue;
-        }
-        if *idx + 1 < bytes.len() && bytes[*idx] == b'/' && bytes[*idx + 1] == b'*' {
-            *idx += 2;
-            let mut depth = 1usize;
-            while *idx < bytes.len() && depth > 0 {
-                if *idx + 1 < bytes.len() && bytes[*idx] == b'/' && bytes[*idx + 1] == b'*' {
-                    depth += 1;
-                    *idx += 2;
-                    continue;
-                }
-                if *idx + 1 < bytes.len() && bytes[*idx] == b'*' && bytes[*idx + 1] == b'/' {
-                    depth -= 1;
-                    *idx += 2;
-                    continue;
-                }
-                *idx += 1;
-            }
-            continue;
-        }
-        return;
-    }
-}
-
-fn is_sql_ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
-}
-
-fn is_sql_ident_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn token_eq(token: &[u8], expected: &str) -> bool {
-    token.eq_ignore_ascii_case(expected.as_bytes())
+    find_server_refused_shape(sql).map(|statement_shape| {
+        SegmentSqlExecutionModeProblem::RequiresNonTransactional { statement_shape }
+    })
 }
 
 /// Compute the `up`-side checksum across every segment's statements.
@@ -6412,6 +6307,52 @@ mod tests {
     }
 
     #[test]
+    fn segment_sql_preflight_names_statements_the_server_refuses_in_a_transaction() {
+        for (sql, expected) in [
+            ("VACUUM widgets", "VACUUM"),
+            (
+                "ALTER TABLE p DETACH PARTITION p1 CONCURRENTLY;",
+                "ALTER TABLE DETACH PARTITION CONCURRENTLY",
+            ),
+            (
+                "UPDATE widgets SET note = 'x'; REINDEX SCHEMA public;",
+                "REINDEX SCHEMA",
+            ),
+        ] {
+            let plan = single_segment_plan(SegmentKind::Transactional, "manual", sql);
+            let err =
+                preflight_segment_sql_execution_compatibility(&plan).expect_err("must reject");
+            assert!(
+                matches!(
+                    &err,
+                    RunnerError::SegmentSqlExecutionModeConflict {
+                        problem: SegmentSqlExecutionModeProblem::RequiresNonTransactional {
+                            statement_shape,
+                        },
+                        ..
+                    } if *statement_shape == expected
+                ),
+                "{sql}: {err:?}"
+            );
+            let plan = single_segment_plan(SegmentKind::NonTransactional, "manual", sql);
+            preflight_segment_sql_execution_compatibility(&plan)
+                .expect("allowed outside a transaction");
+        }
+    }
+
+    /// A `DO` block may mention `COMMIT` in a comment, a string or an exception
+    /// path it never reaches, so apply leaves the decision to the server.
+    #[test]
+    fn segment_sql_preflight_leaves_do_blocks_to_the_server() {
+        let plan = single_segment_plan(
+            SegmentKind::Transactional,
+            "manual do",
+            "DO $$ BEGIN RAISE NOTICE 'run COMMIT later'; END $$;",
+        );
+        preflight_segment_sql_execution_compatibility(&plan).expect("allowed");
+    }
+
+    #[test]
     fn segment_sql_preflight_rejects_begin_in_transactional_segment() {
         let plan = single_segment_plan(SegmentKind::Transactional, "manual begin", "BEGIN;");
 
@@ -6462,6 +6403,99 @@ mod tests {
                 );
             }
             other => panic!("expected SegmentSqlExecutionModeConflict, got {other:?}"),
+        }
+    }
+
+    /// The refusal names the statement and does not depend on the segment kind,
+    /// on the position in the operation, on comments or on letter case.
+    #[test]
+    fn segment_sql_preflight_rejects_every_transaction_control_statement() {
+        for (sql, expected) in [
+            ("BEGIN", "BEGIN"),
+            ("BEGIN ISOLATION LEVEL SERIALIZABLE", "BEGIN"),
+            ("BEGIN WORK", "BEGIN"),
+            ("START TRANSACTION READ ONLY", "START TRANSACTION"),
+            ("COMMIT", "COMMIT"),
+            ("COMMIT WORK", "COMMIT"),
+            ("COMMIT AND CHAIN", "COMMIT"),
+            ("END", "END"),
+            ("END WORK", "END"),
+            ("end /* note */ transaction and no chain", "END"),
+            ("ROLLBACK", "ROLLBACK"),
+            ("ROLLBACK AND CHAIN", "ROLLBACK"),
+            ("ROLLBACK WORK TO SAVEPOINT a", "ROLLBACK"),
+            ("ABORT", "ABORT"),
+            ("Abort Work", "ABORT"),
+            ("SAVEPOINT a", "SAVEPOINT"),
+            ("RELEASE SAVEPOINT a", "RELEASE SAVEPOINT"),
+            ("RELEASE a", "RELEASE SAVEPOINT"),
+            ("PREPARE TRANSACTION 'a'", "PREPARE TRANSACTION"),
+            ("prepare -- note\n transaction U&'a'", "PREPARE TRANSACTION"),
+            ("COMMIT PREPARED 'a'", "COMMIT PREPARED"),
+            ("ROLLBACK PREPARED 'a'", "ROLLBACK PREPARED"),
+        ] {
+            for kind in [SegmentKind::Transactional, SegmentKind::NonTransactional] {
+                for up in [
+                    sql.to_string(),
+                    format!("-- note\nUPDATE widgets SET note = 'x';\n{sql};\nSELECT 1;"),
+                    format!(
+                        "CREATE FUNCTION f() RETURNS int LANGUAGE SQL \
+                         BEGIN ATOMIC SELECT 1; END; {sql};"
+                    ),
+                ] {
+                    let plan = single_segment_plan(kind, "manual", &up);
+                    let err = preflight_segment_sql_execution_compatibility(&plan)
+                        .expect_err("must reject");
+                    assert!(
+                        matches!(
+                            &err,
+                            RunnerError::SegmentSqlExecutionModeConflict {
+                                problem: SegmentSqlExecutionModeProblem::TransactionControl {
+                                    keyword,
+                                },
+                                ..
+                            } if *keyword == expected
+                        ),
+                        "{kind:?} {up}: {err:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Transaction words that are part of another statement are not refused.
+    #[test]
+    fn segment_sql_preflight_allows_transaction_words_inside_other_statements() {
+        for up in [
+            // A prepared statement, also one that is named `transaction`.
+            "PREPARE plan (int) AS SELECT $1",
+            "PREPARE transaction AS SELECT 1",
+            "PREPARE transaction (int) AS SELECT $1",
+            "PREPARE \"transaction\" AS SELECT 1",
+            "UPDATE widgets SET size = CASE WHEN size > 0 THEN 1 ELSE 0 END;",
+            "SELECT CASE WHEN true THEN 1\nEND; SELECT 2;",
+            "SELECT 'x; COMMIT; END; ABORT'; -- ; COMMIT;\n/* ; END; */ SELECT 2;",
+            "COMMENT ON TABLE widgets IS $$; PREPARE TRANSACTION 'a'; END;$$;",
+            "CREATE TABLE commit_log (\"end\" int, abort int, savepoint int);",
+            "DO $$ BEGIN PERFORM 1; END; $$;",
+            // The closing `END` starts a statement of the function body, and a
+            // body may hold `CASE ... END` and result columns named `end`.
+            "CREATE FUNCTION f(x int) RETURNS int LANGUAGE SQL BEGIN ATOMIC\n\
+             SELECT 1 AS end; SELECT 2 end;\n\
+             SELECT CASE WHEN x > 0 THEN 1 ELSE 0 END;\n\
+             END; SELECT 1;",
+            "create or replace procedure p() begin /* note */ atomic\n\
+             -- first\n insert into widgets default values; end;",
+            "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1; END; \
+             CREATE FUNCTION g() RETURNS int BEGIN ATOMIC SELECT 2; END;",
+        ] {
+            for kind in [SegmentKind::Transactional, SegmentKind::NonTransactional] {
+                let plan = single_segment_plan(kind, "manual", up);
+                assert!(
+                    preflight_segment_sql_execution_compatibility(&plan).is_ok(),
+                    "{kind:?} {up}"
+                );
+            }
         }
     }
 

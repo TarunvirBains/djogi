@@ -1,4 +1,4 @@
-// .7 — Canonical-sequence integration test.
+// Canonical-sequence integration test.
 //
 // Pins the full six-hook ordering through a single create → save →
 // delete pipeline:
@@ -7,29 +7,28 @@
 //     before_save   → UPDATE  → after_save
 //     before_delete → DELETE  → after_delete
 //
-// .4 / .5 / .6 each pin one CRUD terminal in isolation. This
+// The per-verb hook tests each pin one CRUD terminal in isolation. This
 // file proves the three terminals cooperate — that no rebinding,
 // shadowing, or branch-folding regression in any one of them
 // disturbs the relative ordering when all six hooks fire across one
 // row's lifecycle.
 //
-// §D3 lines 118-129 fix the canonical sequence as
+// The hook contract fixes the canonical sequence as
 // `before_<verb> → SQL → outbox → after_<verb> → on_commit drain`
 // for each of {create, save, delete}. The vec assertion below pins
 // the verb-level interleaving without depending on the inter-step
-// outbox / on_commit framing (those are pinned by .4–.6
-// individually).
+// outbox / on_commit framing (those are pinned by the
+// per-verb hook tests).
 //
 // # Why `OnceLock<Mutex<Vec<&'static str>>>`
 //
-// Per the spec (.md lines 549–599) and the
-// `feedback_log_codex_findings.md` design, the recorder is
+// The recorder is
 // `static ORDER: OnceLock<Mutex<Vec<&'static str>>>`. `OnceLock` gives
 // us safe lazy init, `Mutex` makes the push interior-mutable across
 // the six `&self` / `&mut self` hook bodies, and the contained
 // `Vec<&'static str>` is the simplest possible append-only log.
 //
-// `static mut` would be UB; `tokio::task_local!` (used by .5 / .6)
+// `static mut` would be UB; `tokio::task_local!` (used by the per-verb tests)
 // is overkill for a single-test file with no shared model. If a
 // future test in this file declares a second model, the recorder
 // must be scoped via separate `OnceLock`s or via `task_local!` to

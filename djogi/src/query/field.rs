@@ -467,8 +467,8 @@ pub trait DjogiPortableEq:
 }
 
 // Explicit impls for built-in scalar types whose Rust ordering matches the
-// SQL ordering Djogi emits. PR2a opts these in; PR3 populates the
-// generated `DjogiField` ordering callsites once macros flip.
+// SQL ordering Djogi emits. They gate the ordering methods of the
+// generated `DjogiField` handles.
 // Coverage rationale per type:
 // - Signed integers `i8`/`i16`/`i32`/`i64`: Postgres int2/int4/int8 ordering
 // is numeric and matches Rust `Ord`. `i8` directly satisfies
@@ -4184,8 +4184,8 @@ impl IntoPortableFieldValue<Tracked<String>> for &str {
     }
 }
 
-// One impl per SQL-bindable type Djogi ships with. New types (e.g. Decimal
-// in) extend both `FilterValue` and this trait in lockstep.
+// One impl per SQL-bindable type Djogi supports. New types
+// extend both `FilterValue` and this trait in lockstep.
 impl IntoFilterValue for String {
     fn into_filter_value(self) -> FilterValue {
         FilterValue::String(self)
@@ -6436,9 +6436,10 @@ impl<M: crate::model::Model> FieldRef<M, crate::geo::LineString> {
     /// # Postgres NULL behaviour
     /// Empty groups produce SQL NULL — wrap `Out = Option<MultiLineString>`
     /// at the call site if your dataset has known empty groups.
-    /// # PostGIS version
-    /// `ST_LineAgg` is PostgreSQL 17+ / PostGIS 3.5+. Djogi targets
-    /// PG 18 + PostGIS 3.5 so the canonical keyword is the safe choice.
+    /// # Availability
+    /// Stock PostGIS (checked with 3.6 and 3.7) declares no aggregate named
+    /// `ST_LineAgg`, so this method works only on a database that provides
+    /// one. Unit tests pin the emitted SQL; no live test runs it.
     #[must_use = "aggregates are lazy — dropping one silently omits the column"]
     pub fn line_agg(self) -> crate::expr::AggregateExpr<crate::geo::MultiLineString> {
         crate::expr::AggregateExpr::unary_agg(

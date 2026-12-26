@@ -688,7 +688,8 @@ short-circuit evaluation.
 
 ### Notes
 
-- **PG18 only.** Djogi has a hard PostgreSQL 18 floor; no polyfill exists.
+- **Requires PostgreSQL 18 or later.** Djogi's floor (PostgreSQL 19) always
+  provides it; no polyfill exists.
 - **INSERT** — `create()` already returns the DB post-image; the `OLD` side
   is normally NULL for a simple INSERT. No pair type is needed or provided.
 - **MERGE** — MERGE result hydration is not supported.

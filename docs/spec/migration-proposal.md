@@ -1100,7 +1100,7 @@ This is a long list, intentionally so. The proposal is additive on top of a stab
 - Descriptor-first architecture (`#[model]` structs as desired-state source of truth)
 - `migrations/` as a git submodule, pipeline-managed
 - Paired `_up.sql` / `_down.sql` files as the primary review artifact
-- Postgres 18+ exclusively
+- Postgres 19+ exclusively
 - HeerIdRecencyBiased as the default PK (`BIGINT DEFAULT heerid_next_desc()`)
 - No regex anywhere in the codebase or documentation
 - Explicit field rename via `#[field(renamed_from = "old_name")]`

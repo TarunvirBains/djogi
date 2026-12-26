@@ -82,7 +82,7 @@ fn main() -> std::process::ExitCode {
 
 ## Targets
 
-PostgreSQL 18 and later.
+PostgreSQL 19 and later.
 
 ## See Also
 

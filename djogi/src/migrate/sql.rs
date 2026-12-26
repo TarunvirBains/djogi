@@ -520,8 +520,8 @@ fn try_emit_add_table(t: &TableSchema) -> Result<OperationSql, SqlEmitError> {
     up.push(';');
 
     // Append `COMMENT ON TABLE …` immediately after the `CREATE TABLE`
-    // statement when the adopter declared `#[model(table_comment = "…")]`
-    // . The composer renders the text through a setting-independent
+    // statement when the adopter declared `#[model(table_comment = "…")]`.
+    // The composer renders the text through a setting-independent
     // SQL string literal helper so apostrophes and backslashes round-trip safely.
     if let Some(comment) = t.table_comment.as_deref() {
         up.push('\n');
@@ -931,7 +931,7 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
             let down = format!("CREATE INDEX {qname} ON {qt} ({qc});");
             (up, down, "drop indexed", None)
         }
-        // Stored generated column transitions — .
+        // Stored generated column transitions.
         // Three transition shapes the differ can emit:
         // 1. `(None, Some(spec))` — ADD generation expression to an
         // existing regular column. Postgres has no `ALTER COLUMN
@@ -951,14 +951,14 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
         // existing column in place — restoring the generation
         // requires `DROP COLUMN + ADD COLUMN`, which destroys row
         // data — so we emit a comment-only down with a `lossy`
-        // marker. djogi targets Postgres 18+
+        // marker. djogi targets Postgres 19+
         // (see `docs/spec/decisions.md`), so the in-place
         // `DROP EXPRESSION` form is always available.
         // 3. `(Some(prev), Some(next))` with different expressions
         // CHANGE the expression in place. Postgres 17+ ships
         // `ALTER COLUMN <c> SET EXPRESSION AS (<new_expr>)` which
         // replaces the expression and rewrites the table under
-        // `AccessExclusiveLock`. djogi targets PG 18+ so the
+        // `AccessExclusiveLock`. djogi targets PG 19+ so the
         // statement is always available; the classifier still
         // routes this to `OfflineOnly` because the row-rewrite
         // lock window matches the standard offline pattern. The
@@ -989,7 +989,7 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
             (None, Some(spec)) => {
                 let up = format!(
                     "-- OfflineOnly: adding a stored generated expression to existing column\n\
-                     -- `{table}.{column}` has no online ALTER form in Postgres 18. Hand-edit\n\
+                     -- `{table}.{column}` has no online ALTER form in Postgres. Hand-edit\n\
                      -- the migration to `DROP COLUMN {column}` + `ADD COLUMN {column} \
                      <type> GENERATED ALWAYS AS ({expr}) STORED`.\n\
                      -- See `docs/spec/decisions.md` and the `generated_column_refusal`\n\
@@ -1051,14 +1051,14 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
                 );
                 // PG 17+: `ALTER COLUMN c SET EXPRESSION AS (<expr>)`
                 // replaces the expression and rewrites the table.
-                // djogi targets PG 18+ so this is always available.
+                // djogi targets PG 19+ so this is always available.
                 // The trailing `STORED` keyword is NOT part of the
                 // syntax — Postgres infers stored-ness from the
                 // column's existing declaration (which is always
                 // STORED in djogi; the macro rejects `stored = false`).
                 let up = format!(
                     "-- djogi#221: in-place stored generated expression change on PG 17+\n\
-                     -- (djogi targets PG 18+). The runner rewrites every row under\n\
+                     -- (djogi targets PG 19+). The runner rewrites every row under\n\
                      -- AccessExclusiveLock — classified OfflineOnly even though the\n\
                      -- statement is structurally a single ALTER COLUMN.\n\
                      ALTER TABLE {qt} ALTER COLUMN {qc} SET EXPRESSION AS ({next_expr});",
@@ -2507,7 +2507,7 @@ fn write_index_target(out: &mut String, target: &IndexTargetSchema) {
 /// This is the safe renderer for `UniqueConstraint` kind; `write_index_target`
 /// is used for `NonUnique` and `UniqueIndex` kinds where the full element syntax
 /// is valid.
-/// Reference: <https://www.postgresql.org/docs/18/sql-createtable.html>
+/// Reference: <https://www.postgresql.org/docs/19/sql-createtable.html>
 /// (`UNIQUE [ NULLS [NOT] DISTINCT ] (column_name [, ...]) …`)
 fn write_constraint_column_list(out: &mut String, target: &IndexTargetSchema) {
     match target {
@@ -3238,7 +3238,7 @@ mod tests {
         assert!(sql.down.contains("TYPE TEXT USING \"amount\"::TEXT"));
     }
 
-    // ── — `#[field(type_change_using = "<expr>")]` ───────────────
+    // ── `#[field(type_change_using = "<expr>")]` ───────────────
 
     #[test]
     fn alter_column_change_type_with_using_inlines_adopter_expression() {
@@ -3496,7 +3496,7 @@ mod tests {
         );
     }
 
-    // ── — type-derived integer-bound CHECKs ──────────────────────
+    // ── type-derived integer-bound CHECKs ──────────────────────
     // Mirrors `alter_column_set_check_uses_named_constraint` for every
     // Rust integer width that projects a CHECK expression. The
     // expression strings come from `migrate::projection::field_type_check`;
@@ -3597,7 +3597,7 @@ mod tests {
         );
     }
 
-    // ── — type-derived temporal year-bounds CHECKs ───────────────
+    // ── type-derived temporal year-bounds CHECKs ───────────────
     // Mirrors `alter_column_set_check_uses_named_constraint` for the
     // temporal column types whose Rust source range (±9999 years for
     // `time::Date` / `time::OffsetDateTime`) is narrower than the
@@ -5183,7 +5183,7 @@ mod tests {
         );
     }
 
-    // ── — `SetGenerated` lowering ────────────────────────────────
+    // ── `SetGenerated` lowering ────────────────────────────────
 
     #[test]
     fn alter_column_change_generated_expression_uses_in_place_form() {
@@ -5192,7 +5192,7 @@ mod tests {
         // emitter must lower this to a single
         // `ALTER COLUMN c SET EXPRESSION AS (<new_expr>)` statement
         // the Postgres 17+ in-place form djogi targets exclusively
-        // (PG 18+ per `docs/spec/decisions.md`). The destructive
+        // (PG 19+ per `docs/spec/decisions.md`). The destructive
         // `DROP COLUMN + ADD COLUMN` shape must NOT appear.
         let sql = emit_alter_column(
             "users",
@@ -5281,7 +5281,7 @@ mod tests {
     fn alter_column_add_generated_keeps_offline_placeholder() {
         // (None, Some) — adding a generation expression to an
         // existing regular column has no online ALTER form even on
-        // PG 18+. The emitter keeps a SQL-comment placeholder that
+        // PG 19. The emitter keeps a SQL-comment placeholder that
         // documents the required DROP COLUMN + ADD COLUMN sequence;
         // the classifier routes the operation to OfflineOnly so the
         // live-migration runner refuses the path entirely.

@@ -403,7 +403,7 @@ pub async fn fetch_table_health(pool: &DjogiPool) -> Result<Vec<TableHealth>, An
         .is_empty();
 
     // Primary query — `pg_stat_user_tables` is always available on
-    // every Postgres cluster djogi targets (>= 18). The schema name is
+    // every Postgres cluster djogi targets (>= 19). The schema name is
     // joined into `table_name` so partitioned tables in non-public
     // schemas show up unambiguously in the operator output.
     let stats_sql = "SELECT \

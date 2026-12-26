@@ -379,8 +379,8 @@ pub fn validate_codec_startup_inventory() -> Result<(), Vec<CodecStartupError>> 
 /// Adding a codec ID requires updating BOTH this `phf::Set` and the
 /// sibling `KNOWN_CODEC_IDS` sorted const slice in
 /// `djogi-macros::model::protected`. The macro validates
-/// `#[field(protected(codec = "<id>"))]` at proc-macro expansion time
-/// ; the runtime registry serves runtime queries.
+/// `#[field(protected(codec = "<id>"))]` at proc-macro expansion
+/// time; the runtime registry serves runtime queries.
 /// The duplicate is intentional: proc macros run before any runtime
 /// dependency is available, so the macro crate cannot read this
 /// `phf::Set` directly. A `const fn is_registered` would push the

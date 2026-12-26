@@ -90,7 +90,7 @@ fn default_cli_bin() -> String {
 /// Migration-engine settings. Controls the runner's relpages-probe
 /// behaviour for `CREATE INDEX` statements that lack
 /// `requires_out_of_transaction = true`.
-/// Per .5 — when a transactional `CREATE INDEX` is
+/// When a transactional `CREATE INDEX` is
 /// about to run against a table whose `pg_class.relpages` exceeds
 /// `concurrent_warn_relpages`, the runner emits a
 /// `tracing::warn!` advising the operator to opt the index into

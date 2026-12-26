@@ -1,4 +1,4 @@
-//  — live-PG integration tests for the migration runner.
+// Live-PG integration tests for the migration runner.
 //
 // # What these tests prove
 //
@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use djogi::config::MigrateConfig;
+use djogi::migrate::runner::SegmentSqlExecutionModeProblem;
 use djogi::migrate::{
     AppLifecycle, AppliedSchema, BucketKey, Classification, LedgerStatus, LossyRollbackPolicy,
     MigrationPlan, PHASE_ZERO_VERSION, RollbackError, RunnerCtx, RunnerError, RunnerIdentity,
@@ -279,13 +280,13 @@ fn make_runner_ctx(
         snapshot,
         snapshot_path,
         config,
-        //  tests do not exercise out-of-order policy; pick the
+        // These tests do not exercise out-of-order policy; pick the
         // permissive default so existing assertions are unaffected.
-        // The dedicated *.rs tests cover the policy paths.
+        // `policy_attune_live.rs` covers the policy paths.
         out_of_order_policy: djogi::migrate::OutOfOrderPolicy::AllowWithDiagnostic,
-        // .4 audit-pool plumbing: tests do not provision the
-        // audit DB. .7 owns the integration coverage that flips
-        // this to `Some`.
+        // These tests do not provision the
+        // audit DB. `reset_writes_audit_rows.rs` covers
+        // `Some`.
         audit_pool: None,
         drift_baseline: djogi::migrate::DriftBaseline::Disabled,
         runner_identity: Some(RunnerIdentity::SingleNodeDev),
@@ -600,6 +601,54 @@ async fn split_apply_records_non_tx_progress(mut ctx: djogi::DjogiContext) {
     // Snapshot file must exist.
     assert!(snapshot_path.exists());
     safe_remove_snapshot(&snapshot_path);
+}
+
+// ── Refusal: transaction control in a later segment ───────────────────────
+
+/// The refusal comes before the first segment runs, so the same version applies
+/// once the statement is gone.
+#[djogi::djogi_test]
+async fn transaction_control_is_refused_before_any_segment_runs(mut ctx: djogi::DjogiContext) {
+    let _guard = acquire_test_workspace_guard();
+    let plan = |last: &str| {
+        split_plan(
+            vec![op(
+                "AddTable guarded",
+                "CREATE TABLE \"guarded\" (\"id\" BIGINT)",
+                "DROP TABLE \"guarded\"",
+            )],
+            vec![op("manual", last, "")],
+        )
+    };
+    let version = "V20260425000009__transaction_control";
+    for (last, expected) in [
+        ("SELECT 1; END;", "END"),
+        ("ABORT;", "ABORT"),
+        ("PREPARE TRANSACTION 'a';", "PREPARE TRANSACTION"),
+    ] {
+        let plan = plan(last);
+        let runner_ctx = make_runner_ctx(&plan, version, None, None, MigrateConfig::default());
+        let err = apply_plan(&mut ctx, &plan, &runner_ctx, &_guard)
+            .await
+            .expect_err("must refuse");
+        assert!(
+            matches!(
+                &err,
+                RunnerError::SegmentSqlExecutionModeConflict {
+                    segment_index: 1,
+                    problem: SegmentSqlExecutionModeProblem::TransactionControl { keyword },
+                    ..
+                } if *keyword == expected
+            ),
+            "{last}: {err:?}"
+        );
+    }
+
+    let plan = plan("SELECT 1;");
+    let runner_ctx = make_runner_ctx(&plan, version, None, None, MigrateConfig::default());
+    apply_plan(&mut ctx, &plan, &runner_ctx, &_guard)
+        .await
+        .expect("the refused applies left no table and no ledger row");
 }
 
 // ── Split apply: non-tx mid-step failure ──────────────────────────────────
@@ -1202,9 +1251,9 @@ async fn metadata_only_segment_accounted_in_run_report(mut ctx: djogi::DjogiCont
 
     // The metadata segment's canary CREATE TABLE must NOT have run —
     // metadata segments are filesystem + ledger-row mutations only
-    // (RenameApp / MoveModelBetweenApps per ). If the canary table
+    // (RenameApp / MoveModelBetweenApps). If the canary table
     // exists, the runner accidentally executed metadata-segment DDL,
-    // which is the bug A-5 is guarding against.
+    // which is the bug this test guards against.
     let canary_exists: bool = ctx
         .raw_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_class \
@@ -1419,7 +1468,7 @@ async fn advisory_lock_key_is_stable_across_processes(mut ctx: djogi::DjogiConte
 // After the fix, apply_plan pins ONE physical Postgres session for the entire
 // operation window. We verify through pg_locks:
 //
-// pg_locks shows advisory locks held by ALL sessions . If the pre-fix
+// pg_locks shows advisory locks held by ALL sessions. If the pre-fix
 // bug occurs (lock acquired on session A, release attempted on session B → false
 // ignored → lock stays on A), the lock appears in pg_locks after apply_plan returns.
 // With the fix, the lock is properly released on the same pinned session and
@@ -1446,7 +1495,7 @@ async fn apply_plan_advisory_lock_not_held_after_success(mut ctx: djogi::DjogiCo
         .await
         .expect("apply ok");
 
-    // After apply_plan the advisory lock must be fully released .
+    // After apply_plan the advisory lock must be fully released.
     // pg_locks surfaces advisory locks held by ANY backend, so this query
     // detects the pre-fix bug (lock leaked on the acquirer's session) regardless
     // of which pool connection the query itself uses.

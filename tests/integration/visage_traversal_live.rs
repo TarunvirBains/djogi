@@ -103,7 +103,7 @@ async fn typed_fk_filter_returns_related_rows(mut ctx: DjogiContext) {
     assert_eq!(employees[1].display_name, "Grace");
 }
 
-// ---  — reverse-FK visage boundary live coverage ---
+// --- reverse-FK visage boundary live coverage ---
 
 #[model(table = "live_v9_depts")]
 #[derive(Debug, Clone)]
@@ -184,7 +184,7 @@ async fn reverse_fk_visage_accessor_projects_to_peer_visage(mut ctx: DjogiContex
     assert_eq!(names, vec!["Ada", "Grace"]);
 }
 
-// ---  — M2M visage boundary live coverage ---
+// --- M2M visage boundary live coverage ---
 
 #[model(table = "live_v9_m2m_persons")]
 #[derive(Debug, Clone)]

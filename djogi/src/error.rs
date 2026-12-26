@@ -638,8 +638,7 @@ pub enum DjogiError {
     /// did — this is a strict-mode user error, not a query failure.
     /// `model` is the source model name (e.g. `"Vehicle"`), `field` is the
     /// relation field on that model (e.g. `"owner_id"`). Both are compile-time
-    /// `&'static str`s — the macro fills them in from the struct definition
-    /// in . Until then, callers supply them at the call site.
+    /// `&'static str`s — the macro fills them in from the struct definition.
     #[error(
         "relation field `{field}` on `{model}` was not loaded — \
          use .prefetch() or .select_related() before .expect_resolved()"
@@ -1280,8 +1279,7 @@ pub enum DjogiError {
     /// [`DjogiContext::set_constraints_immediate`] observed two
     /// [`crate::DeferrabilitySpec`] entries sharing the same
     /// `(model_type_name, field_name)` key but disagreeing on
-    /// `(deferrable, initially_deferred)`. issue
-    /// #169) — .
+    /// `(deferrable, initially_deferred)` (#169).
     /// `inventory::iter` order is not deterministic across builds.
     /// A silent last-writer-wins on a disagreeing duplicate would
     /// make the runtime validator non-deterministic — one build
@@ -1322,8 +1320,7 @@ pub enum DjogiError {
     /// [`DjogiContext::defer_constraints`] /
     /// [`DjogiContext::set_constraints_immediate`] observed a
     /// [`crate::DeferrabilitySpec`] whose `model_type_name` has no
-    /// matching [`crate::ModelDescriptor`] entry. Cluster
-    /// 4 (issue #169) — .
+    /// matching [`crate::ModelDescriptor`] entry (#169).
     /// The descriptor is the source of truth for `type_name →
     /// table_name`. A `DeferrabilitySpec` without a matching
     /// `ModelDescriptor` means the FK is not really registered, but
@@ -1356,8 +1353,7 @@ pub enum DjogiError {
     /// [`DjogiContext::defer_constraints`] /
     /// [`DjogiContext::set_constraints_immediate`] observed two
     /// distinct `(model_type_name, field_name)` pairs whose
-    /// conventional FK constraint names collide. Cluster
-    /// 4 (issue #169) — .
+    /// conventional FK constraint names collide (#169).
     /// The constraint-name convention is
     /// `<table>_<column>_fkey` (truncated to Postgres' 63-byte
     /// identifier limit). Truncation can produce collisions for
@@ -1587,9 +1583,11 @@ pub enum DjogiError {
 
     /// Connected PostgreSQL server version is below Djogi's minimum supported
     /// version. Raised by [`check_postgres_version`](crate::pg::preflight::check_postgres_version)
-    /// preflight when the detected major version is less than 18.
+    /// preflight when the detected major version is less than
+    /// [`MINIMUM_PG_MAJOR`](crate::pg::preflight::MINIMUM_PG_MAJOR).
     /// `detected_major` and `detected_minor` are the actual server version components.
-    /// `minimum_major` is Djogi's minimum supported major version (always 18).
+    /// `minimum_major` is Djogi's minimum supported major version
+    /// ([`MINIMUM_PG_MAJOR`](crate::pg::preflight::MINIMUM_PG_MAJOR)).
     #[error(
         "PostgreSQL {detected_major}.{detected_minor} is below the minimum supported \
          version {minimum_major}. Upgrade to PostgreSQL {minimum_major} or later"
@@ -1997,6 +1995,7 @@ pub(crate) fn map_pg_err(e: tokio_postgres::Error) -> DjogiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pg::preflight::MINIMUM_PG_MAJOR;
 
     /// A server error formats as its severity, SQLSTATE and the SQLSTATE
     /// class's name, never its message, whatever the class: a PL/pgSQL
@@ -2502,7 +2501,7 @@ mod tests {
             );
         }
         assert!(
-            DjogiError::unsupported_postgres_version(17, 4, 18).is_terminal(),
+            DjogiError::unsupported_postgres_version(17, 4, MINIMUM_PG_MAJOR).is_terminal(),
             "UnsupportedPostgresVersion must be terminal — version mismatch cannot be resolved by retrying"
         );
         assert!(
@@ -2816,7 +2815,7 @@ mod tests {
 
     #[test]
     fn unsupported_postgres_version_is_terminal() {
-        let err = DjogiError::unsupported_postgres_version(16, 4, 18);
+        let err = DjogiError::unsupported_postgres_version(16, 4, MINIMUM_PG_MAJOR);
         assert!(
             err.is_terminal(),
             "UnsupportedPostgresVersion must be terminal"
@@ -2829,14 +2828,14 @@ mod tests {
 
     #[test]
     fn unsupported_postgres_version_displays_versions_and_upgrade() {
-        let err = DjogiError::unsupported_postgres_version(16, 4, 18);
+        let err = DjogiError::unsupported_postgres_version(16, 4, MINIMUM_PG_MAJOR);
         let msg = format!("{err}");
         assert!(
             msg.contains("16.4"),
             "Display must name detected version, got: {msg}"
         );
         assert!(
-            msg.contains("18"),
+            msg.contains(&MINIMUM_PG_MAJOR.to_string()),
             "Display must name minimum version, got: {msg}"
         );
         assert!(
@@ -2847,7 +2846,7 @@ mod tests {
 
     #[test]
     fn unsupported_postgres_version_error_is_clear() {
-        let err = DjogiError::unsupported_postgres_version(17, 0, 18);
+        let err = DjogiError::unsupported_postgres_version(17, 0, MINIMUM_PG_MAJOR);
         let msg = format!("{err}");
         assert!(
             msg.contains("PostgreSQL"),
@@ -2856,6 +2855,17 @@ mod tests {
         assert!(
             msg.contains("minimum") || msg.contains("below"),
             "Display must indicate minimum requirement, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn unsupported_postgres_version_display_uses_the_given_minimum() {
+        // A minimum that is not the production floor: the number in the text
+        // can only come from the argument.
+        let err = DjogiError::unsupported_postgres_version(17, 4, 23);
+        assert_eq!(
+            err.to_string(),
+            "PostgreSQL 17.4 is below the minimum supported version 23. Upgrade to PostgreSQL 23 or later"
         );
     }
 }

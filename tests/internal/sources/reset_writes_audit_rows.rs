@@ -25,7 +25,7 @@
 // This test exercises the library wiring end-to-end: it provisions a
 // virgin DB, composes a bootstrap migration, calls `reset_app_database`
 // with `audit_pool: Some(pool_to_same_db)` (single-DB simplification
-// mirroring the .7 verify CLI integration test), and then asserts
+// mirroring the verify CLI integration test), and then asserts
 // that `djogi_ddl_audit` exists post-reset and carries at least one
 // row pointing at the replayed migration. It also verifies the
 // negative case: passing `audit_pool: None` (the pre-fix shape) leaves

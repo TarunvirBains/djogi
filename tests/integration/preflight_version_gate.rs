@@ -1,20 +1,21 @@
 //! Integration tests for the PostgreSQL version preflight gate.
 //!
 //! These tests exercise the live `check_postgres_version` path against
-//! the local development database. The dev environment runs PG 18+,
-//! so the "passing" path is verified against a real server.
+//! the local development database, which must meet the minimum supported
+//! version, so the "passing" path is verified against a real server.
 //!
-//! The "failing" path (PG < 18) is covered by unit tests in
+//! The "failing" path (a server below the minimum) is covered by unit tests in
 //! `djogi/src/pg/preflight.rs` that test the comparison logic in
-//! isolation — we do not maintain a PG 17 instance for CI.
+//! isolation — we do not maintain a separate unsupported server for CI.
 
 /// The live database passes the version preflight.
 ///
 /// This test verifies the full round-trip: pool construction, `SHOW
 /// server_version_num` query, integer parse, version comparison. If
-/// the dev database is PG 18+, the test passes. If it is below 18,
-/// the test fails with `UnsupportedPostgresVersion` — which is the
-/// correct behavior and signals a dev-environment misconfiguration.
+/// the dev database meets the minimum supported version, the test passes. If
+/// the dev database is below the minimum, the test fails with
+/// `UnsupportedPostgresVersion` — which is the correct behavior and signals a
+/// dev-environment misconfiguration.
 #[tokio::test]
 async fn live_database_passes_version_preflight() {
     let url = std::env::var("DATABASE_URL")
@@ -25,7 +26,7 @@ async fn live_database_passes_version_preflight() {
 
     let report = djogi::pg::preflight::check_postgres_version(&pool)
         .await
-        .expect("dev database should be PG 18+");
+        .expect("dev database should meet the minimum supported version");
 
     assert!(
         report.major >= djogi::pg::preflight::MINIMUM_PG_MAJOR,

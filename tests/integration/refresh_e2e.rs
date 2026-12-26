@@ -10,8 +10,8 @@
 //
 // 2. **`refresh_into_auth_locked_to_subscription`** — structural proof that
 //    the `AuthContext` captured at `refresh_into` time is the auth used
-//    per-tick (not whatever caller-side auth holds at tick time). Closes the
-//    gap that .5 test 4 admitted.
+//    per-tick (not whatever caller-side auth holds at tick time). Covers a
+//    gap the fetcher tick tests leave open.
 //
 //    **Option C** is used here rather than Option B (RLS-backed filtering).
 //    The `djogi` test role is a Postgres superuser; Postgres superusers
@@ -21,8 +21,7 @@
 //    is a normal role, not a superuser. Since the fetcher connects as the
 //    `djogi` superuser, RLS-based row-count filtering cannot be observed at
 //    integration-test level without switching to a restricted role inside the
-//    fetch transaction — which would require production-code changes outside
-//    .10 scope.
+//    fetch transaction — which would require production-code changes.
 //
 //    **What Option C proves instead:** two handles constructed with different
 //    `AuthContext` values each complete ticks successfully, and the auth set
@@ -30,8 +29,7 @@
 //    (proven via `ctx.auth().tenant_id` plumbing through `auto_set_tenant` +
 //    `ctx.applied_tenant_id()`). The structural proof that auth IS captured by
 //    value (not by reference) is the `'static` bound on `DeltaPunnuFetcher<T>`
-//    and the `DjogiDeltaFetcher::auth: AuthContext` owned field verified in
-//    .3–.5.
+//    and the `DjogiDeltaFetcher::auth: AuthContext` owned field.
 //
 //    **Companion full-RLS test:** the row-count proof under a real
 //    non-superuser pool now lives in
@@ -353,7 +351,7 @@ async fn refresh_into_auth_locked_to_subscription(mut ctx: djogi::DjogiContext) 
     // Neither carries a tenant_id (plain model, no tenant_key → auto_set_tenant
     // is a no-op). The auth is captured by value via Clone in
     // `DjogiDeltaFetcher::auth: AuthContext` — proven by the `'static` bound
-    // on `DeltaPunnuFetcher<T>` and the owned-field layout verified in .3.
+    // on `DeltaPunnuFetcher<T>` and the owned-field layout.
     let auth_a =
         djogi::auth::AuthContext::new(djogi::HeerId::from_i64(1).expect("HeerId(1) is valid"));
     let auth_b =

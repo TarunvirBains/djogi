@@ -1,12 +1,12 @@
 // `stored = ...` is not accepted alongside
 // `generated = "<expr>"` in V1 syntax.
 //
-// Pg18 supports only STORED generated columns, so the macro hard-codes
+// Djogi emits only STORED generated columns, so the macro hard-codes
 // `stored: true` at lowering time and rejects the explicit knob with a
-// dedicated diagnostic. The slot exists on the descriptor type for a
-// future Pg19+ VIRTUAL variant but is intentionally inaccessible from
-// the attribute syntax today — one less surface to maintain across
-// review rounds.
+// dedicated diagnostic. The slot exists on the descriptor type for
+// VIRTUAL columns (PostgreSQL 18 and later) but is intentionally
+// inaccessible from the attribute syntax today — one less surface to
+// maintain.
 use djogi::prelude::*;
 
 #[model(table = "users", no_default)]

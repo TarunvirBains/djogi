@@ -56,7 +56,7 @@ use std::num::NonZeroUsize;
 
 // ── Fixture model ─────────────────────────────────────────────────────────────
 //
-// Separate table from .5/.6 fixtures for test isolation. `lru_size` is
+// Separate table from the other refresh fixtures for test isolation. `lru_size` is
 // deliberately small in Test 1 to force evictions without inserting thousands
 // of rows.
 

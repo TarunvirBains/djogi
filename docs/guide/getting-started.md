@@ -6,7 +6,7 @@ This guide walks through setting up a Djogi project from scratch, defining
 your first model, creating the table, and performing CRUD operations — from
 a blank directory to a passing integration test.
 
-Djogi targets PostgreSQL 18 and later, exclusively. The framework fields
+Djogi targets PostgreSQL 19 and later, exclusively. The framework fields
 (`id`, `created_at`, `updated_at`) are injected by the proc macro — you
 define only the fields you own.
 
@@ -22,7 +22,7 @@ covers connection pooling, transactions, and the raw-SQL escape hatch.
 ### Prerequisites
 
 - Rust toolchain (stable, 1.95 or later)
-- PostgreSQL 18 running locally or via Docker
+- PostgreSQL 19 or later running locally or via Docker
 
 ### Docker Compose quickstart
 
@@ -30,7 +30,7 @@ covers connection pooling, transactions, and the raw-SQL escape hatch.
 # docker-compose.yml
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     ports:
       # Bind to loopback explicitly. The unqualified `"5432:5432"` shorthand
       # listens on `0.0.0.0` and would expose the dev DB to anything that can
@@ -43,7 +43,9 @@ services:
       POSTGRES_PASSWORD: djogi
       POSTGRES_DB: myapp
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # The image keeps the cluster in a version-specific directory under
+      # this path, so mount the volume here and not on a `data` subdirectory.
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U djogi"]
       interval: 2s
@@ -58,6 +60,88 @@ volumes:
 docker compose up -d
 export DATABASE_URL="postgres://djogi:djogi@localhost/myapp"
 ```
+
+### Upgrading a PostgreSQL 18 database
+
+A volume that holds a PostgreSQL 18 cluster cannot be reused by the 19 image,
+which does not start on it. For a fresh database, give the service a new named
+volume. To keep the data, migrate it with a dump and restore or with
+`pg_upgrade`.
+
+#### `btree_gist` indexes on `inet` and `cidr` columns
+
+Look for these indexes first, because they return wrong results on
+PostgreSQL 18 and `pg_upgrade` refuses a cluster that has them. A Djogi schema
+holds them when `btree_gist` is installed (Djogi installs it for an
+`exclusion(...)` constraint that uses a comparison operator such as `=`) and an
+`inet` or `cidr` column is in such a constraint or has
+`#[field(index = "gist")]`. This query lists them; run it in every database
+of the cluster:
+
+```sql
+SELECT DISTINCT i.indrelid::regclass AS "table", i.indexrelid::regclass AS "index",
+       c.conname AS "exclusion constraint"
+FROM pg_index i
+JOIN pg_opclass o ON o.oid = ANY (i.indclass)
+LEFT JOIN pg_constraint c ON c.conindid = i.indexrelid AND c.contype = 'x'
+WHERE o.opcname IN ('gist_inet_ops', 'gist_cidr_ops');
+```
+
+What goes wrong, as seen on PostgreSQL 18.6 with 200 IPv6 addresses:
+
+- **Queries miss rows.** `ip < '2001:db8::64'` returned 99 rows without the
+  index and none through it; `ip <> '2001:db8::64'` returned 199 and none. `<`
+  on a `cidr` column of IPv6 networks missed its rows too. Equality, and the
+  same conditions on IPv4 addresses, returned the right rows in that test.
+- **Exclusion constraints let conflicting rows in.** A constraint with
+  `room WITH =, ip WITH <>` accepted two different IPv6 addresses for one room.
+  Check the data of every constraint that compares such a column with `<`, `<=`,
+  `>`, `>=` or `<>`.
+
+Repair them on 18 by building the index again with `inet_ops`, the operator
+class that PostgreSQL 19 uses by default for both types:
+
+```sql
+-- A plain index. CONCURRENTLY keeps the table writable; run each statement
+-- outside a transaction block. Drop the old index only after the new one
+-- has been built; if the build fails, drop the invalid new index and retry.
+-- PostgreSQL refuses CONCURRENTLY on a partitioned table: leave it out there.
+CREATE INDEX CONCURRENTLY hosts_ip_new ON hosts USING gist (ip inet_ops);
+DROP INDEX CONCURRENTLY hosts_ip_idx;
+ALTER INDEX hosts_ip_new RENAME TO hosts_ip_idx;
+
+-- An exclusion constraint. This locks the table until it commits.
+-- Keep every other clause of your constraint, such as WHERE or DEFERRABLE;
+-- pg_get_constraintdef(oid) on its pg_constraint row prints the definition.
+BEGIN;
+ALTER TABLE leases DROP CONSTRAINT leases_one_host;
+ALTER TABLE leases ADD CONSTRAINT leases_one_host
+    EXCLUDE USING gist (room WITH =, ip inet_ops WITH =);
+COMMIT;
+```
+
+`ADD CONSTRAINT` fails and names two of the rows when conflicting rows are
+already in the table; correct them and run the block again. Afterwards the
+queries are right on 18, `pg_upgrade --check` accepts the cluster, and on 19 the
+definitions are the ones Djogi generates, so committed migrations need no
+change.
+
+A dump and restore also rebuilds the indexes with `inet_ops`, but it does not
+correct the data: when conflicting rows are in the table, the restore reports an
+error for the exclusion constraint and leaves it out.
+
+#### Moving the data
+
+- **Dump and restore.** Use the `pg_dump` of PostgreSQL 19 against the 18 server.
+- **`pg_upgrade`.** It keeps the old version of each extension and writes
+  `update_extensions.sql`; run that file on the new cluster. PostGIS has its own
+  [upgrade steps](https://postgis.net/docs/postgis_administration.html#upgrading).
+  If the database uses a locale provider other than `libc`, the PostgreSQL
+  release notes ask you to reindex full-text search and `pg_trgm` indexes
+  afterwards.
+
+Read the [PostgreSQL 19 release notes](https://www.postgresql.org/docs/19/release-19.html)
+for the other changes, before you upgrade.
 
 ### Cargo.toml
 
@@ -185,6 +269,24 @@ HeeRanjID deployment references are in
 https://github.com/TarunvirBains/heeranjid-sql/blob/main/README.md and
 the open sibling issue that tracks an explicit provisioning playbook:
 https://github.com/TarunvirBains/HeeRanjID/issues/49.
+
+### Checking the server version at startup
+
+Building a pool opens no connection, so it cannot tell that the server is too
+old. Check the version once, right after you build the pool:
+
+```rust
+let pool = djogi::DjogiPool::connect(&database_url).await?;
+djogi::pg::preflight::check_postgres_version(&pool).await?;
+```
+
+On a server older than PostgreSQL 19 the check returns
+`DjogiError::UnsupportedPostgresVersion`, whose message names both versions:
+`PostgreSQL 18.6 is below the minimum supported version 19. Upgrade to
+PostgreSQL 19 or later`. The CLI runs the same check for every command that asks
+the server for its version. The library does not run it by itself: an application
+that skips the check is not refused, and runs on a server version that Djogi is
+not tested with.
 
 ---
 
@@ -497,7 +599,7 @@ async fn delete_removes_row(mut ctx: DjogiContext) {
 Run the tests:
 
 ```bash
-# Requires DATABASE_URL pointing to a Postgres 18 instance the harness
+# Requires DATABASE_URL pointing to a Postgres 19 instance the harness
 # can create throwaway databases against.
 cargo test --test articles -- --test-threads=1
 ```

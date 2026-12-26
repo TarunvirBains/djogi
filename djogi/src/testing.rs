@@ -271,6 +271,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::__bypass::RawAccessExt as _;
 use crate::apps::AppRegistry;
 use crate::descriptor::{EnumDescriptor, ModelDescriptor};
+use crate::migrate::bootstrap::{compose_extension_installs, extensions_for_database};
 use crate::migrate::diff::{Classification, SchemaOperation};
 use crate::migrate::projection::{BucketKey, project_from_iters, rfc3339_now_seconds};
 use crate::migrate::schema::{AppliedSchema, SNAPSHOT_FORMAT_VERSION};
@@ -333,7 +334,7 @@ pub async fn setup_test_db() -> Result<(TestDbCleanup, DjogiContext), DjogiError
 /// the cleanup token + context.
 /// Called by macro-generated code from `#[djogi_test(extensions = [...])]`
 /// tests. Also available for direct use from hand-written test harnesses.
-/// # Steps (— bootstrap-routed)
+/// # Steps
 /// 1. Read `DATABASE_URL` from the environment (same convention as
 ///    sqlx::test).
 /// 2. Connect to the admin database via `tokio_postgres`.
@@ -944,7 +945,7 @@ pub async fn list_orphaned_test_databases(admin_url: &str) -> Result<Vec<String>
 /// (the underscores are escaped because `_` is a single-character LIKE
 /// wildcard) and issues `DROP DATABASE … WITH (FORCE)` for each. The
 /// `WITH (FORCE)` clause
-/// (Postgres 13+; required by Djogi's ≥ Postgres 18 target) terminates any
+/// (Postgres 13+; Djogi targets Postgres 19 and later) terminates any
 /// lingering connections before dropping.
 /// **No filesystem scan.** The cleanup is driven entirely from `pg_database`
 /// no directory listing, no regex.
@@ -1136,8 +1137,15 @@ fn replace_db_in_url(url: &str, new_db: &str) -> Result<String, DjogiError> {
 ///    produces a destructive op against an empty target the
 ///    invariant is broken — error rather than silently executing it.
 /// 6. Plans each per-bucket delta via [`plan_delta`] (segment
-///    planner), then executes every statement via
+///    planner).
+/// 7. Installs the extensions that the indexes and exclusion
+///    constraints of the set depend on, such as `btree_gist`, with the
+///    statements the bootstrap migration uses.
+/// 8. Executes every planned statement via
 ///    [`DjogiContext::raw_ddl`] in segment + statement order.
+///
+/// A column type that comes from an extension is not covered by step 7:
+/// request that extension with `extensions = [...]`.
 /// # No advisory lock, no ledger
 /// Per the v3 plan rationale: per-test databases are ephemeral and
 /// have no concurrent writers, so the `apply` orchestration layer
@@ -1166,6 +1174,8 @@ fn replace_db_in_url(url: &str, new_db: &str) -> Result<String, DjogiError> {
 ///   on an empty-target diff in practice).
 /// - FK-to-missing-model violations.
 /// - Invariant-violation classification (any non-additive op).
+/// - A required extension that Djogi does not know, or that the server
+///   cannot install.
 /// - Statement-execution failures from `ctx.raw_ddl`.
 ///   All paths preserve the per-test DB drop in the macro-generated
 ///   wrapper: `sync_models` failures bubble out as `Err`, the macro's
@@ -1176,8 +1186,17 @@ pub async fn sync_models(
     ctx: &mut DjogiContext,
     descriptors: &[&'static ModelDescriptor],
 ) -> Result<(), DjogiError> {
-    let plans = build_sync_plans(descriptors)?;
-    for plan in &plans {
+    let setup = prepare_sync(descriptors)?;
+    if !setup.extension_sql.is_empty() {
+        ctx.raw_ddl(&setup.extension_sql).await.map_err(|e| {
+            DjogiError::Db(DbError::other(format!(
+                "sync_models: failed to install the required extensions: {e}\n\
+                 -- offending SQL --\n{sql}",
+                sql = setup.extension_sql,
+            )))
+        })?;
+    }
+    for plan in &setup.plans {
         execute_plan(ctx, plan).await?;
     }
     Ok(())
@@ -1513,8 +1532,20 @@ pub async fn clear_outbox_for_test(ctx: &mut DjogiContext, table: &str) -> Resul
 pub fn build_sync_plans(
     descriptors: &[&'static ModelDescriptor],
 ) -> Result<Vec<MigrationPlan>, DjogiError> {
+    prepare_sync(descriptors).map(|setup| setup.plans)
+}
+
+/// What [`sync_models`] executes, in order.
+#[derive(Default)]
+struct SyncSetup {
+    /// `CREATE EXTENSION IF NOT EXISTS` statements, empty when none is needed.
+    extension_sql: String,
+    plans: Vec<MigrationPlan>,
+}
+
+fn prepare_sync(descriptors: &[&'static ModelDescriptor]) -> Result<SyncSetup, DjogiError> {
     if descriptors.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SyncSetup::default());
     }
 
     // ── Step 0 — relation-accessor registry gate (GH #158). Walks the
@@ -1654,7 +1685,19 @@ pub fn build_sync_plans(
         })?;
         plans.push(plan);
     }
-    Ok(plans)
+
+    // Every bucket lands in the one per-test database, whichever database it
+    // targets in production, so install the extensions of all of them.
+    let extensions: BTreeSet<String> = target
+        .keys()
+        .flat_map(|bucket| extensions_for_database(&target, &bucket.database))
+        .collect();
+    let extension_sql = compose_extension_installs(&extensions)
+        .map_err(|e| DjogiError::Db(DbError::other(format!("sync_models: {e}"))))?;
+    Ok(SyncSetup {
+        extension_sql,
+        plans,
+    })
 }
 
 /// Wrap a [`crate::relation::registry::validate_global_relation_accessor_registry`]

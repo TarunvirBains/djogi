@@ -63,6 +63,18 @@ The defaults are dev-friendly. Production deployments size against
 their concurrent-request budget and bound the wait so a saturated
 pool fails fast.
 
+`build` and `connect` open no connection: the first checkout does. A wrong
+address, a refused login or a server older than PostgreSQL 19 therefore goes
+unnoticed at this point. Call `check_postgres_version` once at startup to find
+all three before the application serves requests:
+
+```rust
+djogi::pg::preflight::check_postgres_version(&pool).await?;
+```
+
+It returns `DjogiError::UnsupportedPostgresVersion` for a server that is too
+old. The pool never runs the check itself, so it adds no query to a checkout.
+
 ---
 
 ## Sizing — `max_size`
@@ -466,6 +478,7 @@ impl UserService {
 
 - `djogi::pg::pool::DjogiPool` — the pool type
 - `djogi::pg::pool::DjogiPoolBuilder` — the builder
+- `djogi::pg::preflight::check_postgres_version` — the startup version check
 - `djogi::pg::pool::ClientFuture<'a, R>` — boxed future alias for
   `raw_with_client` closures
 - `djogi::pg::pool::resolve_max_connections` — the env > config

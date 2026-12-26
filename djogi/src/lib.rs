@@ -11,12 +11,12 @@
 //! | Module | Role |
 //! |--------------|------|
 //! | `config` | `DjogiConfig` loaded from `Djogi.toml` + env (figment). |
-//! | `context` | `DjogiContext` — carries either a pooled handle or active transaction. Replaces `E: Executor` generics on `Model` + `QuerySet` signatures . |
+//! | `context` | `DjogiContext` — carries either a pooled handle or active transaction. Replaces `E: Executor` generics on `Model` + `QuerySet` signatures. |
 //! | `descriptor` | `ModelDescriptor` and friends — the single source of truth about every registered model. Populated by `#[model]` via `inventory::submit!`. |
 //! | `error` | `DjogiError` — the one error type returned by every `Model` method. |
-//! | `model` | The `Model` trait the macro implements for every user struct. Defined in . |
-//! | `query` | Filter AST: public API is `Condition` + `FieldRef` (plus `QuerySet<T>` and `OrderExpr`). Low-level enums (`Leaf`, `LookupOp`, `FilterValue`) live under `djogi::query::internal` for advanced/custom emitters. Filled in across . |
-//! | `relation` | Relation field types — `ForeignKey<T>`, `OneToOneField<T>`, resolved-cache wrappers, and `OnDelete`. Landed in ; extended by Tasks 2–6 with `RelationPath`, `ManyToMany`, and the macro glue. |
+//! | `model` | The `Model` trait the macro implements for every user struct. |
+//! | `query` | Filter AST: public API is `Condition` + `FieldRef` (plus `QuerySet<T>` and `OrderExpr`). Low-level enums (`Leaf`, `LookupOp`, `FilterValue`) live under `djogi::query::internal` for advanced/custom emitters. |
+//! | `relation` | Relation field types — `ForeignKey<T>`, `OneToOneField<T>`, resolved-cache wrappers, `OnDelete`, `RelationPath` and `ManyToMany`. |
 //! | `types` | `DateTime`, `Date`, and re-exports of `HeerId`/`RanjId` — the canonical types imported via `prelude`. |
 //! # Recommended usage
 //! ```ignore
@@ -70,11 +70,11 @@ pub mod model;
 pub mod notify;
 pub mod outbox;
 pub mod pg;
-// Djogi#170) — typed Postgres newtypes
-// with hand-rolled wire codecs. Ships `Interval`, `Range<T>`
-// (substrate), and the network family (`MacAddr` /
-// `CidrAddr`, , behind the `network` feature flag). Future
-// Future dispatches add more newtypes alongside without reshaping
+// Typed Postgres newtypes (djogi#170)
+// with hand-rolled wire codecs: `Interval`, `Range<T>`,
+// and the network family (`MacAddr` /
+// `CidrAddr`, behind the `network` feature flag).
+// More newtypes can be added alongside without reshaping
 // the public surface.
 pub mod pg_types;
 pub mod presentation;
@@ -849,10 +849,10 @@ pub mod prelude {
     // is the only import a model definition needs.
     pub use djogi_macros::model;
     // Re-export the `djogi::apps!` function-like macro — required to declare
-    // compile-time schema ownership domains .
+    // compile-time schema ownership domains.
     pub use djogi_macros::apps;
     // Re-export the `djogi::primary_key!` function-like macro — lets
-    // adopters declare custom PK newtypes .
+    // adopters declare custom PK newtypes.
     pub use djogi_macros::primary_key;
     // Re-export the `#[djogi_test]` attribute macro for test functions.
     // The macro generates code that calls `::djogi::testing::setup_test_db`;

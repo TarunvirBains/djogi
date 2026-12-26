@@ -571,7 +571,7 @@ impl LookupOp {
 
 /// A concrete value to bind to a query parameter. One variant per
 /// SQL-bindable Rust type Djogi knows about. Implementers adding a new
-/// column type (e.g. `Decimal` in) extend this enum here; `sql.rs`
+/// column type extend this enum here; `sql.rs`
 /// pattern-matches and calls `qb.push_bind(v)` on each variant.
 /// `List` carries a boxed `Vec<FilterValue>` for `IN (...)` / `NOT IN (...)`.
 /// Mixed-type lists are representable but the emitter rejects them — the
@@ -631,25 +631,25 @@ pub enum FilterValue {
     List(Vec<FilterValue>),
     /// BETWEEN a AND b payload (two bound values).
     Pair(Box<FilterValue>, Box<FilterValue>),
-    /// `NUMERIC` / `DECIMAL` column values .
+    /// `NUMERIC` / `DECIMAL` column values.
     Decimal(rust_decimal::Decimal),
     /// Postgres `INTERVAL` column values.
     Interval(crate::Interval),
     /// Postgres `BYTEA` column values. Carries `Vec<u8>`; tokio-postgres
     /// native `ToSql`/`FromSql` codec.
     Bytea(Vec<u8>),
-    /// Postgres `INET` column values (, `network` feature).
+    /// Postgres `INET` column values (`network` feature).
     /// Carries `std::net::IpAddr`; the wire codec is the always-on
     /// `postgres-types` native impl which writes /32 or /128 netmasks
     /// for the host-address case.
     #[cfg(feature = "network")]
     Inet(std::net::IpAddr),
-    /// Postgres `CIDR` column values (, `network` feature).
+    /// Postgres `CIDR` column values (`network` feature).
     /// Carries `djogi::CidrAddr { addr, prefix }` with construction-time
     /// host-bit-zero validation.
     #[cfg(feature = "network")]
     Cidr(crate::CidrAddr),
-    /// Postgres `MACADDR` column values (, `network` feature).
+    /// Postgres `MACADDR` column values (`network` feature).
     /// Carries `djogi::MacAddr([u8; 6])`.
     #[cfg(feature = "network")]
     Macaddr(crate::MacAddr),

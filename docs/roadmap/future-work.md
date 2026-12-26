@@ -104,7 +104,7 @@ Djogi is Postgres-first, so common Postgres extensions should be routed by produ
 
 Test infrastructure normalization is Phase 8.5 scope, tracked in `djogi#149`. It must keep "extension available in the image" separate from "extension created in a database":
 
-- The local `docker-compose.yml` currently uses `postgis/postgis:18-3.6`; the main GitHub Actions `check` job currently uses `postgres:18`; the dedicated spatial job uses `postgis/postgis:18-3.6`.
+- The local `docker-compose.yml` and every database-backed CI job use `postgis/postgis:19-3.7`. `cargo xtask check-spatial-ci` catches accidental drift of that image; it is not a security boundary against a file written to mislead it. It parses every workflow file in `.github/workflows` and `docker-compose.yml` with a YAML 1.2 parser. It fails when one of the five database jobs of `ci.yml` (`test`, `feature-tests`, `adopter-cli-tests-1`, `adopter-cli-tests-2`, `spatial`) or the compose `postgres` service is missing, and when a service named `postgres`, or a service or job container running a `postgres` or `postgis/postgis` image (also when written with `docker://`, `docker.io/`, `index.docker.io/` or `library/`, in any letter case, with any tag or digest), runs anything but the pinned image. It also fails, instead of guessing, on a key written twice, a merge key or a key that is not a plain string in a mapping it reads, a GitHub expression in a key, an image chosen by an expression or a Compose variable, a Compose service that builds or extends its image, a Compose `include`, a job that calls a workflow of another repository, a NEL, LS or PS character (some YAML loaders read it as a line break), and any other tracked file that Docker Compose loads by default. It does not cover databases started by steps or by workflows of other repositories, compose files passed with `-f` or `COMPOSE_FILE`, ignored local overrides, PostgreSQL images from other registries or publishers on a service not named `postgres`, whether a service actually starts (Compose profiles and job conditions are not evaluated), or text that another YAML loader reads differently from a YAML 1.2 parser.
 - Ordinary contrib extensions such as `pg_trgm`, `btree_gist`, `unaccent`, `citext`, `ltree`, `pgcrypto`, and `postgres_fdw` are expected to be available in the standard Postgres/PostGIS images, but still need `CREATE EXTENSION` in each test database that uses them.
 - `pg_stat_statements` is different: meaningful production-like coverage requires `shared_preload_libraries` and a server restart or a purpose-built image.
 - `pgvector` is not part of the current local PostGIS image; any pgvector phase needs either a custom CI image, package installation, or a separate extension-enabled service.
@@ -116,9 +116,9 @@ Test infrastructure normalization is Phase 8.5 scope, tracked in `djogi#149`. It
 
 Items that don't yet have a phase home and don't need one immediately. Captured so they aren't lost.
 
-### 4.1 Postgres version floor — DECIDED 2026-04-20: Postgres 18
+### 4.1 Postgres version floor — DECIDED 2026-12-19: Postgres 19 (replaces Postgres 18, decided 2026-04-20)
 
-Floor locked at Postgres 18. No support for older versions. Rationale (user-stated): Djogi is pre-publish and unapologetic about adoption shape; teams migrating an existing app to Djogi have substantial app-side work regardless, so bundling a Postgres upgrade is a small marginal cost. The framework may freely use any Postgres 18+ feature without version-gating fallbacks. Decision captured in `docs/spec/decisions.md` (Postgres version floor row).
+Floor locked at Postgres 19. No support for older versions. Rationale (user-stated): Djogi is pre-publish and unapologetic about adoption shape; teams migrating an existing app to Djogi have substantial app-side work regardless, so bundling a Postgres upgrade is a small marginal cost. The framework may freely use any Postgres 19+ feature without version-gating fallbacks. Decision captured in `docs/spec/decisions.md` (Postgres version floor row).
 
 ### 4.2 Multi-tenancy beyond `TenantScoped<T>`
 

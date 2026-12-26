@@ -24,9 +24,9 @@
 // # Why these three tests belong together
 //
 // Together they form the "lifetime audit" for the owned-substrate invariant
-// landed in .3: a `DjogiDeltaFetcher<T>` holds no borrowed references —
+// of the fetcher: a `DjogiDeltaFetcher<T>` holds no borrowed references —
 // only owned, `'static` values — so `DeltaRefreshHandle<T>` can freely cross
-// thread and lifetime boundaries. If .3's invariant were accidentally broken
+// thread and lifetime boundaries. If that invariant were accidentally broken
 // (e.g. a borrowed `DjogiContext` added to the fetcher), Test 1 and Test 3
 // would fail to compile, surfacing the regression before it reaches production.
 //
@@ -35,10 +35,6 @@
 // Tests 1 and 2 call `ctx.share_pool()` to obtain a `DjogiPool` for `refresh_into`.
 //
 // Test 3 is fully clean (compile-only check, no DB interaction beyond setup).
-//
-// # Spec anchor
-//
-// §3 commit .9.
 //
 // # Fixture strategy
 //

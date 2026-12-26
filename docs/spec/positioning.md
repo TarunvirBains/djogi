@@ -11,7 +11,7 @@
 
 ## How to read this doc
 
-This is a positioning doc, not a competitive-takedown doc. Djogi stands on its own choices — a Postgres-native, Model-first data engine targeting Postgres 18 and later, with Tokio as the async runtime and HeeRanjId for primary keys. The matrix below catalogues what Djogi ships and how the surface compares to other Rust data-tier projects an adopter might evaluate. Where a row reads "first-class" for Djogi and a different mode for another project, treat that as a description of design intent, not a verdict — every project in the matrix made deliberate trade-offs that fit different audiences.
+This is a positioning doc, not a competitive-takedown doc. Djogi stands on its own choices — a Postgres-native, Model-first data engine targeting Postgres 19 and later, with Tokio as the async runtime and HeeRanjId for primary keys. The matrix below catalogues what Djogi provides and how the surface compares to other Rust data-tier projects an adopter might evaluate. Where a row reads "first-class" for Djogi and a different mode for another project, treat that as a description of design intent, not a verdict — every project in the matrix made deliberate trade-offs that fit different audiences.
 
 If you came here from the README's design-north-star section, the short version is: Djogi treats the data tier as the primary derivation target. The long version of why that pays off, and what Djogi gives up to commit to it, is what the rest of this doc maps out.
 
@@ -112,7 +112,7 @@ The decision: keep Tokio-only as a permanent design choice, alongside Postgres-o
 
 ## 4. The two axes: Rust-first and Postgres-first
 
-Djogi's design intent is explicit: **Rust-first** (idiomatic Rust where user code touches, leverage the type system, zero-cost abstractions) and **Postgres-first** (target Postgres 18+ features without lowest-common-denominator compromises). This section grades Djogi against that intent.
+Djogi's design intent is explicit: **Rust-first** (idiomatic Rust where user code touches, leverage the type system, zero-cost abstractions) and **Postgres-first** (target Postgres 19+ features without lowest-common-denominator compromises). This section grades Djogi against that intent.
 
 ### Rust-first scorecard
 
@@ -156,13 +156,13 @@ Djogi's design intent is explicit: **Rust-first** (idiomatic Rust where user cod
 
 The most important architectural finding: **Rust-first and Postgres-first are complementary, not orthogonal.** Postgres-only freedom lets Rust's type system fully model Postgres's feature set without LCD compromise — typed JSONB, typed PostGIS, typed window-fn modifiers per aggregate category, four-tier online-safety classification with PG-specific destructive-lock semantics. A multi-DB Djogi could not have been as Rust-first because the type machinery would have to abstract away PG-specific behaviours.
 
-The mirror-image observation also lands: multi-DB Rust data projects that aim for Rust-first surface ergonomics still must flatten the Rust types to portable SQL semantics. That is precisely why typed JSONB, typed FTS, typed spatial, RLS, GROUPING SETS, and Postgres 18 recursive-CTE machinery don't surface in those projects — the Rust types can't model what the abstraction has to hide. This is not a flaw in those projects; it is the cost of the portability they chose. Djogi made the opposite trade.
+The mirror-image observation also lands: multi-DB Rust data projects that aim for Rust-first surface ergonomics still must flatten the Rust types to portable SQL semantics. That is precisely why typed JSONB, typed FTS, typed spatial, RLS, GROUPING SETS, and recursive-CTE machinery don't surface in those projects — the Rust types can't model what the abstraction has to hide. This is not a flaw in those projects; it is the cost of the portability they chose. Djogi made the opposite trade.
 
 ### Places to double down further (post-v0.1.0)
 
 - **Typed `EdgeName` enum for tree-query paths** (currently `Vec<String>`) — pure Rust-first improvement; deferred v0.2.
 - **Field-accessor property-style API** (#138) — a more compact accessor surface than the current closure form. Rust-first.
-- **Postgres 18 `MERGE … RETURNING`** typed surface — Postgres-first envelope extension.
+- **`MERGE … RETURNING`** typed surface (`RETURNING` on `MERGE` is PostgreSQL 17; the `OLD`/`NEW` aliases are PostgreSQL 18) — Postgres-first envelope extension.
 - **Logical replication slots / publication management** — Postgres-first extension into the operational surface.
 - **Column-level statistics targets** (`ALTER COLUMN SET STATISTICS`) — declarable via attribute; Postgres-first.
 

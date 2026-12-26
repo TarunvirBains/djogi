@@ -101,8 +101,7 @@ use super::target::{bucket_dir, pending_json_path, phase_zero_pending_json_path}
 /// Default node id used by single-node deployments.
 /// Matches the value `heeranjid::postgres_schema::seed_default_node`
 /// inserts and the value the test harness hard-coded pre-Track-0.
-/// Multi-node deployments override at the operator layer (separate
-/// roadmap item — not in scope for).
+/// Multi-node deployments override at the operator layer.
 pub const DEFAULT_NODE_ID: i32 = 1;
 
 /// Canonical version label for the auto-emitted migration.
@@ -521,7 +520,7 @@ where
 ///    extension (`postgis` for GiST-on-geography, `pg_trgm` for trigram
 ///    indexes, etc.).
 /// 2. `AppliedSchema::models[*].exclusion_constraints[i].extension_dependency`
-///    set by the macro auto-derivation under when a
+///    set by the macro auto-derivation when a
 ///    `using = "gist"` EXCLUDE mixes btree comparison operators with
 ///    range / geometric operators. Resolves to `Some("btree_gist")`.
 #[cfg(test)]
@@ -619,9 +618,9 @@ impl From<BootstrapError> for AutoEmitError {
 }
 
 /// Walk every database referenced in `models` ∪ `apps` and emit a
-/// Bootstrap migration for any database that doesn't already
+/// bootstrap migration for any database that doesn't already
 /// have one on disk.
-/// **When this fires.** A database is considered "missing "
+/// **When this fires.** A database is considered "missing"
 /// when the file
 /// `<workspace>/migrations/<database>/_global_/V00000000000000__phase_zero_bootstrap.sdjql`
 /// does not exist. Once it exists, subsequent compose runs leave it
@@ -632,10 +631,10 @@ impl From<BootstrapError> for AutoEmitError {
 /// compose runs that introduce NEW extensions (e.g. adding a
 /// `pgvector` index after PostGIS was already in use) emit a regular
 /// migration via the standard delta path — they do NOT re-emit
-/// . The trade-off: simpler invariant (is one-shot)
+/// the bootstrap. The trade-off: a simpler invariant (it is one-shot)
 /// at the cost of a separate `CREATE EXTENSION` migration for any
 /// extension added later.
-/// **Bucket placement.** lives in the synthetic global
+/// **Bucket placement.** The bootstrap lives in the synthetic global
 /// bucket (empty-string app label) of each database, on disk at
 /// `migrations/<database>/_global_/`. This means the auto-emit fires
 /// once per `(database, "")` pair and the regular `_global_` app
@@ -850,18 +849,18 @@ fn compose_phase_zero_down_text() -> String {
 /// Aggregate extension dependencies from every bucket in a single
 /// database.
 /// PostGIS declared in `main.billing` and `main.shipping` merges to
-/// one install in `main`'s . PostGIS declared in
-/// `crud_log.audit` lives in a separate for the `crud_log`
-/// database.
+/// one install in `main`'s bootstrap migration. PostGIS declared in
+/// `crud_log.audit` goes into the separate bootstrap migration of the
+/// `crud_log` database.
 /// **Source slots walked.** Two slots feed the result:
 /// 1. `AppliedSchema::indexes[i].extension_dependency` — set when an
 ///    index requires a specific extension (`postgis` for GiST-on-
 ///    geography, `pg_trgm` for trigram indexes, etc.).
 /// 2. `AppliedSchema::models[*].exclusion_constraints[i].extension_dependency`
-///    set by the macro auto-derivation under when a
+///    set by the macro auto-derivation when a
 ///    `using = "gist"` EXCLUDE mixes btree comparison operators with
 ///    range / geometric operators. Resolves to `Some("btree_gist")`.
-fn extensions_for_database(
+pub(crate) fn extensions_for_database(
     models: &BTreeMap<BucketKey, AppliedSchema>,
     database: &str,
 ) -> BTreeSet<String> {
@@ -875,10 +874,10 @@ fn extensions_for_database(
                 deps.insert(dep.clone());
             }
         }
-        // exclusion constraints can carry their own
+        // Exclusion constraints can carry their own
         // extension dependency (typically `btree_gist`) auto-derived by
         // the macro. Aggregate alongside index dependencies so the
-        // Bootstrap migration installs every required extension
+        // bootstrap migration installs every required extension
         // in one place.
         for table in schema.models.values() {
             for excl in &table.exclusion_constraints {
@@ -1536,7 +1535,7 @@ mod tests {
             },
             mk_schema(vec![mk_index("idx_geom2", "postgis")]),
         );
-        // Cross-database — should NOT bleed into main's .
+        // Cross-database — should NOT bleed into main's bootstrap.
         models.insert(
             BucketKey {
                 database: "crud_log".to_string(),

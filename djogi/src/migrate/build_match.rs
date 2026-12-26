@@ -270,8 +270,8 @@ pub fn classify_bucket(
 }
 
 /// Same as [`classify_bucket`] but accepts the pending migration's
-/// version ID (e.g. `"V20260425010203__add_widgets"`) so the Outcome
-/// 2 warning includes the filename + version (per).
+/// version ID (e.g. `"V20260425010203__add_widgets"`) so the
+/// composed-but-not-applied warning includes the filename + version.
 /// **Caller mapping:**
 /// - `migrations status` (CLI): threads the real `version` from each
 ///   pending JSON it loads; the operator sees an actionable filename.
@@ -797,7 +797,7 @@ mod tests {
 
     #[test]
     fn outcome2_composed_not_applied_with_pending_version() {
-        // ,
+        // With a pending version,
         // the message names both the migration filename AND the version ID
         // alongside the bucket. Production build.rs / status callers
         // always supply this.

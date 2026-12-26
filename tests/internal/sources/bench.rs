@@ -233,7 +233,7 @@ async fn bench_qualify_top_n_10000_rows_100_partitions(mut ctx: djogi::DjogiCont
     );
 
     // (a) Framework path — typed RowNumber + .qualify(rn ≤ 3) lowered to a
-    //     derived-table outer-WHERE because PG18 has no QUALIFY clause.
+    //     derived-table outer-WHERE because PostgreSQL has no QUALIFY clause.
     let start_fw = Instant::now();
     let framework_rows: Vec<(BenchWindowRow, i64)> = BenchWindowRow::objects()
         .annotate(|f| {

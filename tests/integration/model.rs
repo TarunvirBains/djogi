@@ -22,10 +22,10 @@ pub struct Post {
 }
 
 // ---------------------------------------------------------------------------
-// FromPgRow test ()
+// FromPgRow test
 // ---------------------------------------------------------------------------
 //
-//  replaced the macro-emitted `sqlx::FromRow` impl with
+// The macro emits
 // `FromPgRow` (ordinal decode + debug-build column-name guard). This
 // test round-trips a row through `Post::create` so it exercises the
 // full path (INSERT + `RETURNING <COLUMN_LIST>` + positional decode)

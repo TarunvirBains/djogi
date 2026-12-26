@@ -1,7 +1,7 @@
-// Integration tests — descriptor population () and query-surface
-// IR shape ().
+// Integration tests — descriptor population and query-surface
+// IR shape.
 //
-// ## : Descriptor population for GeoPoint fields
+// ## Descriptor population for GeoPoint fields
 //
 // Verifies that the `#[derive(Model)]` / `#[model]` macro pair correctly
 // populates the `ModelDescriptor` when a model declares a `GeoPoint` field:
@@ -16,7 +16,7 @@
 // 4. `non_spatial_model_has_empty_indexes` — a plain non-spatial model has no
 //    entries in `ModelDescriptor::indexes` (regression guard).
 //
-// ## : Spatial query-surface IR shape
+// ## Spatial query-surface IR shape
 //
 // Verifies the Condition / OrderExpr routing without a live database:
 //
@@ -321,11 +321,12 @@ fn spgist_field_index_projects_postgis_build_metadata_beside_the_spatial_index()
 }
 
 // ---------------------------------------------------------------------------
-// : Spatial query-surface IR shape (DB-free)
+// Spatial query-surface IR shape (DB-free)
 // ---------------------------------------------------------------------------
 
 /// `FieldRef<Place, GeoPoint>::within_km(center, km)` must return
-/// `Condition::Expr` so the spatial predicate routes through the /// expression substrate rather than introducing a parallel `Condition::Spatial`
+/// `Condition::Expr` so the spatial predicate routes through the
+/// expression substrate rather than introducing a parallel `Condition::Spatial`
 /// arm. IR uniformity means spatial predicates compose with `filter`,
 /// `filter_expr`, `And`/`Or`, and correlated subqueries without special-casing
 /// in the condition emitter.
@@ -386,10 +387,10 @@ fn queryset_with_spatial_filter_and_ordering_composes_without_panic() {
 }
 
 // ---------------------------------------------------------------------------
-// : Live PostGIS CRUD and query semantics
+// Live PostGIS CRUD and query semantics
 // ---------------------------------------------------------------------------
 //
-// These tests require a live PostgreSQL 18 instance with the PostGIS 3.x
+// These tests require a live PostgreSQL instance with the PostGIS 3.x
 // extension installable by the test role. The harness provisions PostGIS
 // and `sync_models` materialises the `places` table from the typed model
 // descriptor.
@@ -580,7 +581,7 @@ async fn order_by_distance_is_deterministic(mut ctx: djogi::DjogiContext) {
 }
 
 // ---------------------------------------------------------------------------
-// : IndexSpec migration-policy fields (DB-free descriptor inspection)
+// IndexSpec migration-policy fields (DB-free descriptor inspection)
 // ---------------------------------------------------------------------------
 
 /// The macro-emitted GiST index for `Place.location` must set
@@ -642,7 +643,7 @@ fn non_spatial_indexes_default_benignly() {
 }
 
 // ---------------------------------------------------------------------------
-// : MigrationShape contract-validation (DB-free)
+// MigrationShape contract-validation (DB-free)
 // ---------------------------------------------------------------------------
 //
 // These four tests prove that `ModelDescriptor` encodes enough information

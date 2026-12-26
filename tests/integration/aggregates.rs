@@ -4,7 +4,7 @@
 // # Scope
 //
 // These tests exercise the full round-trip for the aggregation
-// additions against a real Postgres 18 instance (provisioned per-test by the
+// additions against a real Postgres instance (provisioned per-test by the
 // `#[djogi_test]` harness):
 //
 // 1. `.group_by(...).annotate(...).fetch_all(...)` — basic GROUP BY + SUM.

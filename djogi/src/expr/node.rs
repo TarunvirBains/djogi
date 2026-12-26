@@ -1074,7 +1074,7 @@ pub(crate) enum AggOp {
     BitOr,
     /// `BIT_XOR(col)` — bitwise XOR across all non-null values. Same
     /// type gating as [`AggOp::BitAnd`]. PostgreSQL 14+ feature; Djogi's
-    /// floor (PostgreSQL 18) safely supports it.
+    /// floor (PostgreSQL 19) safely supports it.
     BitXor,
     /// `STDDEV_POP(col)` — population standard deviation, returned as
     /// `f64` (cast to `DOUBLE PRECISION` to honour the typed surface's
@@ -1289,15 +1289,10 @@ pub(crate) enum AggOp {
     /// `MultiLineString` builder. Collects per-row `LineString` values
     /// into a single `MultiLineString`. Returns `MultiLineString`.
     /// Gated on `feature = "spatial"`.
-    /// `ST_LineAgg` is PostgreSQL 17+ / PostGIS 3.5+; on earlier
-    /// installations the equivalent shape is
-    /// `ST_LineFromMultiPoint(ST_Collect(<col>))` for a multipoint
-    /// input. Djogi targets PG 18 + PostGIS 3.5, so the canonical
-    /// `ST_LineAgg` keyword is the safe choice. If a future
-    /// installation drift surfaces, the emitter arm is the single
-    /// migration site.
-    /// This aggregate shipped after the initial deferral — no arbitrary deferrals per
-    /// `feedback_no_arbitrary_deferrals.md`.
+    /// Availability: stock PostGIS (checked with 3.6 and 3.7) declares no
+    /// aggregate named `ST_LineAgg`, so this variant works only on a
+    /// database that provides one. Unit tests pin the emitted SQL; no live
+    /// test runs it.
     #[cfg(feature = "spatial")]
     SpatialLineAgg,
     /// `ST_Collect(<col>::geometry)::geography` — per-group polygon

@@ -13,9 +13,9 @@
 //! decodes both sides through
 //! [`FromJoinedPgRow`](crate::pg::decode::FromJoinedPgRow) using aliases
 //! `"__djogi_old__"` / `"__djogi_new__"` and stable `o0` / `n0` column aliases.
-//! # Why PostgreSQL 18 only
-//! Djogi has a hard PostgreSQL 18 floor. No fallback, CTE polyfill, or
-//! trigger-backed emulation is provided — PG18's native syntax is the only
+//! # Requires PostgreSQL 18 or later
+//! Djogi's floor (PostgreSQL 19) always provides it. No fallback, CTE polyfill, or
+//! trigger-backed emulation is provided — the native syntax is the only
 //! supported path.
 //! # Scope
 //! `ReturningPair<T>` covers **UPDATE only**. DELETE exposes the old row as a
