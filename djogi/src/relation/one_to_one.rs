@@ -232,9 +232,9 @@ where
 // ---------------------------------------------------------------------------
 
 /// Variant of [`OneToOneField<T>`] that can carry a cached child.
-/// No djogi loader produces one, and user code cannot construct it. The `Option<Box<T>>` lives inside the wrapped
-/// [`ForeignKeyResolved<T>`]; `expect_resolved` forwards through with
-/// the same "strict mode" semantics.
+/// No djogi loader produces one, and user code cannot construct it. The
+/// `Option<Box<T>>` lives inside the wrapped [`ForeignKeyResolved<T>`];
+/// `expect_resolved` forwards through with the same "strict mode" semantics.
 /// `Clone` and `Debug` are hand-rolled rather than derived so the bounds
 /// match the inner `ForeignKeyResolved<T>` precisely (`T::Pk: Clone` +
 /// `T: Clone` for Clone; `T::Pk: Debug` + `T: Debug` for Debug). A
