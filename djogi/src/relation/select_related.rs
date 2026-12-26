@@ -57,7 +57,7 @@ use crate::model::Model;
 use crate::pg::accumulator::SqlAccumulator;
 use crate::pg::decode::FromJoinedPgRow;
 use crate::relation::joined_row::JoinedRow;
-use crate::relation::prefetch::RelatedMap;
+use crate::relation::prefetch::{RelatedMap, ResolvedTargetSlot};
 use std::any::Any;
 use std::collections::HashMap;
 use tokio_postgres::Row as PgRow;
@@ -163,7 +163,7 @@ impl std::fmt::Debug for ErasedSelectRelated {
 /// child row. The probe decodes `Option<Child::Pk>`, so it works for every
 /// primary-key type (`BIGINT`, `UUID`, `INTEGER`, custom keys): SQL `NULL`
 /// is a miss, a value is a hit.
-/// Returns `Ok(None)` on miss so the caller can omit the child from the
+/// Returns `Ok(None)` on miss so the caller can store an empty slot in the
 /// row's relation map; returns `Ok(Some(box))` on hit. A probe that cannot
 /// decode — a missing alias or a key of an unexpected type — is a decode
 /// error, never a silent miss: treating it as absence would drop real
@@ -351,8 +351,8 @@ pub(crate) fn select_columns<T: Model>(paths: &[ErasedSelectRelated]) -> String 
 /// Each path contributes one entry to the `relations` map, keyed by
 /// `source_column` (matching
 /// [`PrefetchedRow`](crate::relation::PrefetchedRow)'s key convention).
-/// LEFT JOIN misses — surfaced by `join_decoder` returning
-/// `Ok(None)` — skip the map insert so
+/// A LEFT JOIN miss — `join_decoder` returning `Ok(None)` — is stored as an
+/// empty slot: the relation was requested and no row was found, so
 /// [`JoinedRow::get`](crate::relation::JoinedRow::get) returns `None`
 /// for that path.
 /// `FromJoinedPgRow::from_joined_pg_row(row, "")` decodes the parent
@@ -367,9 +367,7 @@ pub(crate) fn decode_joined_row<T: Model + FromJoinedPgRow>(
     let mut relations: RelatedMap = HashMap::with_capacity(paths.len());
     for path in paths {
         let prefix = format!("{CHILD_ALIAS_PREFIX}{}.", path.source_column);
-        if let Some(child_box) = (path.decoder)(row, &prefix)? {
-            relations.insert(path.source_column, Some(child_box));
-        }
+        relations.insert(path.source_column, (path.decoder)(row, &prefix)?);
     }
     Ok(JoinedRow::new(parent, relations))
 }
@@ -392,6 +390,15 @@ where
         out.push(decode_joined_row::<T>(row, paths)?);
     }
     Ok(out)
+}
+
+/// Fold one prefetched slot into a joined row's relation map. An empty slot
+/// is kept, because the relation was requested, but it does not replace a row
+/// the join already found.
+fn stitch_slot(relations: &mut RelatedMap, column: &'static str, slot: ResolvedTargetSlot) {
+    if slot.is_some() || !relations.contains_key(column) {
+        relations.insert(column, slot);
+    }
 }
 
 /// Erased-prefetch stitcher used by the `fetch_all_joined` terminal.
@@ -453,10 +460,7 @@ where
         // `take`-per-slot pattern the prefetch stitcher uses
         // each boxed target moves into exactly one row.
         for (jr, slot) in joined.iter_mut().zip(aligned) {
-            if let Some(child_box) = slot {
-                jr.relations_mut()
-                    .insert(prefetch.source_column, Some(child_box));
-            }
+            stitch_slot(jr.relations_mut(), prefetch.source_column, slot);
         }
     }
 
@@ -730,5 +734,47 @@ mod alias_tests {
             RelationKind::ForeignKey,
         ));
         assert!(validate_aliases::<Entry>(&fits.select_related_paths).is_ok());
+    }
+}
+
+/// An empty prefetch slot records that the relation was requested, and never
+/// removes a row the join found.
+#[cfg(test)]
+mod stitch_tests {
+    use super::*;
+
+    fn child(value: u8) -> ResolvedTargetSlot {
+        Some(Box::new(value))
+    }
+
+    fn stored(relations: &RelatedMap) -> Option<Option<u8>> {
+        relations.get("owner_id").map(|slot| {
+            slot.as_ref()
+                .and_then(|row| row.downcast_ref::<u8>())
+                .copied()
+        })
+    }
+
+    #[test]
+    fn an_empty_slot_records_the_request() {
+        let mut relations = RelatedMap::new();
+        stitch_slot(&mut relations, "owner_id", None);
+        assert_eq!(stored(&relations), Some(None));
+    }
+
+    #[test]
+    fn an_empty_slot_keeps_a_joined_row() {
+        let mut relations = RelatedMap::new();
+        relations.insert("owner_id", child(1));
+        stitch_slot(&mut relations, "owner_id", None);
+        assert_eq!(stored(&relations), Some(Some(1)));
+    }
+
+    #[test]
+    fn a_found_row_fills_an_empty_slot() {
+        let mut relations = RelatedMap::new();
+        relations.insert("owner_id", None);
+        stitch_slot(&mut relations, "owner_id", child(2));
+        assert_eq!(stored(&relations), Some(Some(2)));
     }
 }

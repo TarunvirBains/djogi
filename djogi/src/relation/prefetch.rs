@@ -600,11 +600,11 @@ where
         for (source_column, aligned) in per_path_results.iter_mut() {
             // `aligned[i]` is the slot for row `i`. Take it out of the
             // vector so each boxed target is moved into its row exactly
-            // once — no cloning of the outer Box, no shared ownership.
-            if let Some(slot) = aligned.get_mut(i)
-                && let Some(boxed_target) = slot.take()
-            {
-                relations.insert(*source_column, Some(boxed_target));
+            // once — no cloning of the outer Box, no shared ownership. An
+            // empty slot is kept: the relation was requested, and no row was
+            // found.
+            if let Some(slot) = aligned.get_mut(i) {
+                relations.insert(*source_column, slot.take());
             }
         }
         out.push(PrefetchedRow::new(row, relations));
@@ -700,6 +700,19 @@ mod tests {
         let path: RelationPath<Parent, Child> =
             RelationPath::new("child_id", "children", RelationKind::ForeignKey);
         assert!(pr.get(path).is_some(), "resolved child should be present");
+    }
+
+    #[test]
+    fn prefetched_row_treats_an_empty_slot_as_no_row() {
+        // A requested relation with no row is not returned and not listed.
+        let mut relations: RelatedMap = HashMap::new();
+        relations.insert("child_id", None);
+        let row: PrefetchedRow<Parent> = PrefetchedRow::new(Parent, relations);
+        let path: RelationPath<Parent, Child> =
+            RelationPath::new("child_id", "children", RelationKind::ForeignKey);
+        assert!(row.get(path).is_none());
+        let debug = format!("{row:?}");
+        assert!(!debug.contains("child_id"), "{debug}");
     }
 
     #[test]

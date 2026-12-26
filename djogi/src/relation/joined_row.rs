@@ -76,9 +76,9 @@ use crate::relation::prefetch::RelatedMap;
 /// types without a variadic generic; `Send + Sync` propagates so
 /// `Vec<JoinedRow<T>>` can cross async task boundaries. When a path is
 /// registered via `.select_related(...)` and the corresponding LEFT JOIN
-/// missed (NULL FK or orphan target), the map carries no entry for that
-/// source column — [`get`](JoinedRow::get) returns `None`, matching the
-/// prefetch wrapper's contract.
+/// missed (NULL FK or hidden or missing target), the map carries an empty
+/// entry for that source column — [`get`](JoinedRow::get) returns `None`,
+/// matching the prefetch wrapper's contract.
 pub struct JoinedRow<T: Model> {
     /// The parent-query row, decoded via
     /// [`FromJoinedPgRow::from_joined_pg_row`] with an empty prefix.
@@ -236,6 +236,19 @@ mod tests {
         let path: RelationPath<Parent, Child> =
             RelationPath::new("child_id", "children", RelationKind::ForeignKey);
         assert!(jr.get(path).is_some(), "joined child should be present");
+    }
+
+    #[test]
+    fn joined_row_treats_an_empty_slot_as_no_row() {
+        // A requested relation with no row is not returned and not listed.
+        let mut relations: RelatedMap = HashMap::new();
+        relations.insert("child_id", None);
+        let row: JoinedRow<Parent> = JoinedRow::new(Parent, relations);
+        let path: RelationPath<Parent, Child> =
+            RelationPath::new("child_id", "children", RelationKind::ForeignKey);
+        assert!(row.get(path).is_none());
+        let debug = format!("{row:?}");
+        assert!(!debug.contains("child_id"), "{debug}");
     }
 
     #[test]
