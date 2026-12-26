@@ -147,6 +147,8 @@ For now, every adopter-visible rationale comes from
   scope, embed a relation field that declares one, or embed the whole of a
   model that declares one, and a proxy must repeat the policy of each column
   it maps. Djogi does not transform the value itself.
+  A `#[derived(...)]` expression is not checked and can output the stored value
+  of a redacted field.
 
 ---
 

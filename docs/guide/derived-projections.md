@@ -281,6 +281,12 @@ the `rust` expression (`model.token.clone()` compiles and puts the plaintext
 into the visage). To show the field to an audience, expose the field itself
 with a presentation codec for the scope.
 
+## Redacted fields
+
+A [redaction policy](./protected-fields.md#redaction-policies) does not reach a
+derived entry: its `sql` and `rust` expressions can put the field's stored
+value into a visage, and nothing refuses that.
+
 ## Per-audience JSONB schemas
 
 A common use of derived fields is projecting a narrower `Jsonb<T>` shape
