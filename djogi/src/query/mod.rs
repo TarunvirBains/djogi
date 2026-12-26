@@ -87,7 +87,7 @@ pub mod recursive;
 pub(crate) mod refresh;
 // Row-shape aggregate terminals (#92)
 // (`as_mvt(...)` / `as_geobuf(...)`). Gated on `feature = "spatial"`
-// because both shipped row aggregates are PostGIS surfaces.
+// because both row aggregates are PostGIS surfaces.
 #[cfg(feature = "spatial")]
 pub mod row_aggregate_terminal;
 // #101) — typed set operations between same-model
@@ -175,7 +175,7 @@ pub use merge::{
     MergeMatchKind, MergeOnEq, MergeStmt, MergeTargetExpr, MergeUpdateAssignment,
     MergeWhenCondition,
 };
-// `PairAreaOverlapRatio<L, R>` ships only with the `spatial` feature
+// `PairAreaOverlapRatio<L, R>` exists only with the `spatial` feature
 // flag enabled: its constructor's `SpatialColumnValue` bound and the
 // `crate::geo::*` types its SQL emitter references are themselves
 // `#[cfg(feature = "spatial")]`. Re-exporting it unconditionally would

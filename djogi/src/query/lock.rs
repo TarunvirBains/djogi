@@ -49,7 +49,7 @@
 /// hand-construct a variant that bypasses the `push_tail` emitter,
 /// which is the only path that produces Postgres-valid lock SQL.
 /// `Default` is `None` so a fresh `QuerySet<T>` carries no lock tail
-/// the same behaviour shipped before Task 7 landed.
+///
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum LockMode {
     /// No row-level lock. Ordinary `SELECT` with no trailing clause.

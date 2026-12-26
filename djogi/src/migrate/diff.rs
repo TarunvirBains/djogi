@@ -2799,7 +2799,7 @@ fn custom_pk_unsupported_reason(
         "table `{table}`: primary key change involves a \
          `djogi::primary_key!` custom newtype ({bucket}: {before_desc} → \
          {after_desc}) and is not auto-supported in v0.1.0. The \
-         `pk_flip` family only ships migration playbooks for the four \
+         `pk_flip` family only has migration playbooks for the four \
          built-in asc↔desc pairs (HeerId ↔ HeerIdRecencyBiased, \
          RanjId ↔ RanjIdRecencyBiased); transitions involving a custom \
          PK newtype must be hand-written so the operator can decide on \

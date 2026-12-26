@@ -6,7 +6,7 @@
 -- keeps this namespaced away from fixtures so all
 -- tests can share a database without DDL collisions.
 --
--- Scoping note: this file ships here (rather than in the
+-- Scoping note: this file lives here (rather than in the
 -- framework-level `migrations/` submodule) because it is *test*
 -- schema, not application schema. machinery will be introduced; 
 -- for now, integration tests issue this DDL

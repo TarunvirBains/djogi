@@ -1,6 +1,6 @@
 //! E_DJG_VDF_017 (new in #312): same-name simple-column passthrough.
 //! `name = metadata, sql = "metadata"` over a `Jsonb` storage column
-//! ships the full admin JSON to the wire and leaks admin-only keys via
+//! sends the full admin JSON to the wire and leaks admin-only keys via
 //! the projected `Jsonb<PublicMeta>::extra` on re-serialize. Rejected at
 //! parse time. docs/spec/jsonb-per-audience-schema.md §Error taxonomy
 //! extension.

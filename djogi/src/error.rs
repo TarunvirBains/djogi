@@ -2513,7 +2513,7 @@ mod tests {
         );
     }
 
-    /// 1 — `SetRoleOutsideTransaction` is a misuse signal,
+    /// `SetRoleOutsideTransaction` is a misuse signal,
     /// never retryable. Mirrors the `StreamOutsideTransaction`
     /// classification: the caller must restructure their code to wrap
     /// the call in `atomic()`, not back off and retry.
@@ -2530,7 +2530,7 @@ mod tests {
         );
     }
 
-    /// 1 — `InvalidRoleName` is a validation error;
+    /// `InvalidRoleName` is a validation error;
     /// retrying with the same string would fail again. The variant
     /// carries the offending name but the classification is fixed.
     #[test]
@@ -2540,7 +2540,7 @@ mod tests {
         assert!(!err.is_transient(), "InvalidRoleName must not be transient");
     }
 
-    /// 1 — the `Display` formatter uses `{0:?}` to debug-
+    /// The `Display` formatter uses `{0:?}` to debug-
     /// quote the offending role name. This protects log lines from
     /// confusion when the input contains embedded quotes, semicolons,
     /// or other shell/SQL-loaded characters: the rendered form makes

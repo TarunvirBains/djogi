@@ -59,7 +59,7 @@ impl Pattern for NullableNotNull {
     /// `false` because this pattern never emits a chunked backfill
     /// the §3 idempotent-predicate contract is therefore satisfied
     /// vacuously. See the module-level docstring for why no chunked
-    /// step ships.
+    /// step exists.
     const IDEMPOTENT_PREDICATE: bool = false;
 
     fn emit(op: &SchemaOperation, _ctx: &PatternContext) -> Result<Vec<Step>, PatternError> {

@@ -18,8 +18,8 @@
 //! traits are convention-sealed (doc only — see
 //! [`djogi::compose`] module docs); a sealed-supertrait route would
 //! require `__private::compose::Sealed` plumbing, which
-//! was deliberately not shipped. See `feedback_macro_path_routing.md` for
-//! the full routing rule.
+//! was deliberately left out.
+//!
 //! # Composition with `#[model(hooks)]`
 //! `#[model(auditable)]` / `#[model(soft_deletable)]` and
 //! `#[model(hooks)]` compose orthogonally. The composition populator

@@ -252,7 +252,7 @@ pub struct QuerySet<T: Model> {
     /// path follow-up query — and combining them would leak that
     /// distinction into the type.
     pub(crate) select_related_paths: Vec<ErasedSelectRelated>,
-    /// Row-level lock mode — shipped the `ForUpdate*`
+    /// Row-level lock mode — the `ForUpdate*`
     /// family; added the `ForShare*` family. Default
     /// [`LockMode::None`] emits no tail; non-default variants append
     /// `FOR UPDATE` / `FOR SHARE` (optionally `NOWAIT` / `SKIP LOCKED`)

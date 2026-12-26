@@ -29,7 +29,7 @@
 //!   makes the discipline structural: row aggregates simply have no
 //!   modifier methods.
 //! # Bytes at the Rust boundary
-//! Both shipped row aggregates return `bytea` at the Postgres level — MVT
+//! Both row aggregates return `bytea` at the Postgres level — MVT
 //! protobuf bytes / Geobuf bytes. The typed surface decodes that into
 //! `Vec<u8>` via `postgres_types::FromSql` on `Vec<u8>` (Postgres `bytea`
 //! decodes natively into `Vec<u8>`). The `Out = Vec<u8>` parameter on
@@ -60,7 +60,7 @@ pub(crate) mod sealed {
 
 /// Compile-time marker for row-aggregate modifier families.
 /// Row aggregates share a single kind family at v0.1.0 ([`BinaryRowAgg`]):
-/// every shipped row aggregate (`ST_AsMVT` / `ST_AsGeobuf`) returns binary
+/// every row aggregate (`ST_AsMVT` / `ST_AsGeobuf`) returns binary
 /// `bytea` and admits no modifiers. The trait is sealed via [`sealed::Sealed`]
 /// only framework-internal markers implement it, mirroring the
 /// [`super::aggregate::KindEvidence`] discipline.

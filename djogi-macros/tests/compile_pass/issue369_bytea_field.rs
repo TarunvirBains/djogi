@@ -19,7 +19,7 @@
 // (`portable_field_emit::classify_inner`), so the closure filter does not
 // expose `.eq` on a BYTEA field through the generic path.
 //
-// `tokio-postgres` ships the native `ToSql`/`FromSql` codec for `Vec<u8>` ↔
+// `tokio-postgres` provides the native `ToSql`/`FromSql` codec for `Vec<u8>` ↔
 // BYTEA, so the macro-generated bind path (`push_bind`) and decode path
 // (`try_get`) take the `BindKind::Direct` route with no widening shim — the
 // same route every other directly-mapped scalar uses.

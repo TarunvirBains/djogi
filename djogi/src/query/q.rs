@@ -50,7 +50,7 @@
 //!   collapses to `*inner` to avoid stacked `NOT NOT` SQL.
 //! ## FTS and spatial route through `Q::Expression`
 //! Spec §8e bullet 1 lists `Q::FullText` and `Q::Spatial` as named
-//! variants. The shipped design subsumes both into `Q::Expression`
+//! variants. The design subsumes both into `Q::Expression`
 //! because:
 //! - `FtsFieldRef::matches(q) -> Condition` already produces
 //!   `Condition::Expr(Expr::from_node(ExprNode::TsMatch { … }))`. There
@@ -817,7 +817,7 @@ pub(crate) fn q_to_condition<T: Model>(q: Q<T>) -> Condition {
 ///    `(field_name, op, value_as<V>())` reconstruction.
 ///    Today the arm logs a debug-only warning and lowers to
 ///    `Condition::True` (vacuous-truth identity). The SQL-parity
-///    SQL-parity guarantee is unaffected because no shipped code path
+///    SQL-parity guarantee is unaffected because no current code path
 ///    produces a `BasicPredicate::Field(_)` that flows through this
 ///    bridge.
 fn basic_predicate_to_condition<T: Model>(bp: BasicPredicate<T>) -> Condition {

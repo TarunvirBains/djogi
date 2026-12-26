@@ -31,7 +31,7 @@
 //! - [`multi_fk_staging`] — split four-or-more FK additions on a
 //!   single table across paired NOT VALID + VALIDATE steps.
 //! - [`generated_column_refusal`] — documentation breadcrumb
-//!   explaining why no shadow-column pattern ships for stored
+//!   explaining why no shadow-column pattern exists for stored
 //!   generated column rewrites.
 //! # Why no `generated_column_replacement.rs`
 //! Stored generated column rewrites classify as
@@ -136,7 +136,7 @@ impl PatternContext {
     }
 }
 
-/// Trait every shipped pattern implements. Implementors are zero-
+/// Trait every pattern implements. Implementors are zero-
 /// sized marker structs; the trait is generic only via the
 /// [`Pattern::ID`] / [`Pattern::IDEMPOTENT_PREDICATE`] associated
 /// constants and the [`Pattern::emit`] entry point.
@@ -393,7 +393,7 @@ mod tests {
         assert!(msg.contains("ordinal sequence broken"));
     }
 
-    /// Cross-pattern dispatch witness — every shipped pattern handles
+    /// Cross-pattern dispatch witness — every pattern handles
     /// the operation shape it documents, and rejects an operation it
     /// does not own. The test reaches into module-private pattern
     /// types accessed directly; once the dispatch layer API matures,

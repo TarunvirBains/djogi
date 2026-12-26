@@ -1,5 +1,5 @@
 //! Literal bridges — `impl From<V> for Expr<V>` for every SQL-bindable
-//! scalar Djogi ships with.
+//! scalar Djogi supports.
 //! # What
 //! Each scalar `V` that Djogi knows how to bind to a Postgres parameter
 //! (every variant of [`FilterValue`] that carries exactly one value) gets

@@ -427,7 +427,7 @@ fn try_expand(
                 // BYTEA — the codec's Encoded type is `Vec<u8>` regardless of
                 // the decoded Rust type (e.g. an encrypted `String` column is
                 // BYTEA, not VARCHAR/TEXT). The codec ID is validated against
-                // KNOWN_CODEC_IDS at parse time; every shipped codec uses
+                // KNOWN_CODEC_IDS at parse time; every built-in codec uses
                 // BYTEA storage. Ordered AFTER the FK arm so a codec on an FK
                 // field cannot override the FK's target-PK type — FK + codec
                 // is not a supported combination and the FK arm wins safely.
@@ -1531,7 +1531,7 @@ fn sql_str_to_tokens(s: &str) -> TokenStream {
         // lower to the typed `FieldSqlType::Range { subtype }` variant.
         // The mapping tracks `rust_type_to_sql`'s explicit outer-wrapper
         // namespace policy for runtime-backed `djogi::Range<T>`; one arm
-        // per Postgres built-in range type the public surface ships.
+        // per Postgres built-in range type the public surface has.
         "INT4RANGE" | "int4range" => quote! {
             ::djogi::FieldSqlType::Range {
                 subtype: ::djogi::descriptor::RangeSubtypeKind::Int4,

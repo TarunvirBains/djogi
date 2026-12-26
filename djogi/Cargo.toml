@@ -29,7 +29,7 @@ outbox = []
 # (Redis, Kafka, NATS). They are NOT part of the public feature set: they are
 # undocumented, unsupported, may be renamed or removed at any time, and
 # enabling one compiles a publisher whose `publish` panics. Only
-# `NotifyPublisher` (under `outbox`) ships. Do not enable these.
+# `NotifyPublisher` (under `outbox`) is available. Do not enable these.
 __unstable-outbox-redis = ["outbox"]
 __unstable-outbox-kafka = ["outbox"]
 __unstable-outbox-nats = ["outbox"]

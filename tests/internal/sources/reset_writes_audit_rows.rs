@@ -319,7 +319,7 @@ async fn db_reset_with_audit_pool_writes_djogi_ddl_audit_rows() {
 
     // 5b. At least one row was written, and it points at the virgin
     //     DB with the empty (global) app label. The migration
-    //     ships at least one transactional segment so we expect >= 1
+    //     has at least one transactional segment so we expect >= 1
     //     row, not exactly 1.
     let row_count: i64 = client
         .query_one(

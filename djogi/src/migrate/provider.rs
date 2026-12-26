@@ -24,7 +24,7 @@ use crate::descriptor::{DeferrabilitySpec, EnumDescriptor, ModelDescriptor};
 /// boundary between "djogi works in its own test suite" and "djogi
 /// works for someone who `cargo add djogi`s it".
 /// # How
-/// The only shipped implementation is [`InventoryDescriptorProvider`],
+/// The only built-in implementation is [`InventoryDescriptorProvider`],
 /// which reads the link-time `inventory` registry — exactly the
 /// descriptors compiled into the calling binary. Pass it to
 /// [`super::project_from_provider`] /
@@ -74,7 +74,7 @@ pub trait DescriptorProvider {
 }
 
 /// The link-time inventory-backed [`DescriptorProvider`] — the only
-/// shipped implementation.
+/// built-in implementation.
 /// # What
 /// Reads the `inventory` registry: exactly the `#[derive(Model)]` /
 /// `#[derive(DjogiEnum)]` / `djogi::apps!` items compiled into the

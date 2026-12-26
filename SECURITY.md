@@ -25,7 +25,7 @@ complex or low-impact issues may take longer.
 ## Supported versions
 
 Pre-v1.0, only the `main` branch and the most recent published
-release receive security fixes. Once v1.0 ships, supported
+release receive security fixes. Once v1.0 is released, supported
 version ranges will be documented per release.
 
 ## Scope
@@ -42,6 +42,6 @@ Out of scope:
 
 - Vulnerabilities in transitive dependencies — please report to
   the upstream project; we'll bump the dep version once a fix
-  ships
+  is released
 - Issues in adopter applications built with djogi — those are
   the application's responsibility, not djogi's

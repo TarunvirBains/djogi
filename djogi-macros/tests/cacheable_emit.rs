@@ -1,7 +1,7 @@
 //! Runtime checks for the auto-emitted
 //! `impl Cacheable for {Model}` and `impl DeltaSyncCacheable for {Model}`.
 //!
-//! Ships in `djogi-macros/tests/` rather than `djogi/tests/` because
+//! Lives in `djogi-macros/tests/` rather than `djogi/tests/` because
 //! the surface under test is what the macro emits — `#[derive(Model)]`
 //! is `djogi-macros`-owned, the trait re-exports are `djogi`-owned,
 //! and putting the integration test alongside the macro keeps the

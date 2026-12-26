@@ -375,7 +375,7 @@ impl<Out> AggregateExpr<Out, HypotheticalSetAgg> {
 // does not need a column reference — users call it as
 // `AggregateExpr::<i64>::count_star()` or, from a field-closure context,
 // build it manually by reaching into the `ExprNode` (which they cannot
-// the enum is crate-private). Task 4 ships `.count` only; the
+// the enum is crate-private). Task 4 has `.count` only; the
 // `COUNT(*)` variant is exposed through `FieldRef::count_star()` as an
 // inherent method that uses any FieldRef to satisfy the receiver but
 // renders as `COUNT(*)`.
@@ -823,7 +823,7 @@ impl<M: Model, V: Numeric> FieldRef<M, V> {
 }
 
 // ── MIN / MAX ─────────────────────────────────────────────────────────
-// Bound on `V: IntoFilterValue` — every SQL-bindable type Djogi ships
+// Bound on `V: IntoFilterValue` — every SQL-bindable type Djogi provides
 // with already implements that trait (see `query::field::IntoFilterValue`).
 // Mirroring that bound here keeps the set of MIN/MAX-able columns in
 // lockstep with the set of filter-able columns: one seal to extend
@@ -872,7 +872,7 @@ impl<M: Model, V> FieldRef<M, V> {
     /// `ARRAY_AGG(column)` — collects non-null column values into a Postgres
     /// array, returned as `Vec<V>` at the Rust level.
     /// postgres-types decodes a Postgres array column into `Vec<V>` when `V`
-    /// implements `FromSql`; all scalar column types Djogi ships satisfy that
+    /// implements `FromSql`; all scalar column types Djogi provides satisfy that
     /// bound. If `V` does not implement `FromSql`, the failure is a runtime
     /// decode error at fetch time, not a compile error here, because
     /// `FieldRef` is constructed at macro-expansion time with a type the

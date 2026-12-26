@@ -8,7 +8,7 @@
 //! of rows. Every adopter doing tree queries at non-trivial scale needs
 //! it; without a framework helper, every adopter hand-rolls the walker.
 //! [`Model::materialize_closure`](crate::model::Model::materialize_closure)
-//! ships the helper. Adopters declare a closure model with the same five
+//! provides the helper. Adopters declare a closure model with the same five
 //! columns the helper writes (`source`, `ancestor`, `depth`, `path_count`,
 //! plus a unique index on `(source, ancestor, depth)`), implement the
 //! [`ClosureModel`] trait to surface the column names, and call

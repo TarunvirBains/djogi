@@ -844,7 +844,7 @@ async fn cat5_a_check_constraint_blocked_by_105(mut ctx: djogi::DjogiContext) {
             // GAP(#105): `weight_kg` should be `> 0` per the model
             // invariant, but no `#[field(check = "weight_kg > 0")]`
             // attribute exists today. Negative weight inserts succeed
-            // unless the adopter ships a hand-written CHECK migration.
+            // unless the adopter adds a hand-written CHECK migration.
             weight_kg: -1.0,
             ..Default::default()
         },

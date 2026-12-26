@@ -724,7 +724,7 @@ pub trait Model: Sized + Send + Sync + 'static + __sealed::Sealed {
     // (Risk 10), materialised transitive closure is the production-
     // scale answer for tree queries: every adopter doing tree
     // queries at non-trivial scale eventually reaches for one, and
-    // shipping a framework helper means the framework *supports* the
+    // providing a framework helper means the framework *supports* the
     // production pattern rather than just *demonstrating* the
     // recursive-CTE one.
     // The macro-side wiring (`#[model(closure_for = T)]`) that would

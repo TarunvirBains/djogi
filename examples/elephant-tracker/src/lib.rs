@@ -5,7 +5,7 @@
 //!
 //! # Why both `main.rs` and `lib.rs`
 //!
-//! The binary target (`main.rs`) ships the `elephant-tracker` CLI;
+//! The binary target (`main.rs`) is the `elephant-tracker` CLI;
 //! its modules (`models`, `seed`, `migrate`, `demos`, `output`,
 //! `visages`) are private to the binary. Cargo's default integration-
 //! test target sees only the library half of the crate, so tests

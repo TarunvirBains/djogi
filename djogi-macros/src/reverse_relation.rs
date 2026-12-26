@@ -7,7 +7,7 @@
 //! - [`reverse_one_to_one`] — reverse of a forward `OneToOneField<Target>`
 //!   (or a `ForeignKey<Target>` + `UNIQUE` pair), returns `Option<Source>`.
 //!   The third Task 7 macro — `many_to_many!` — is **not** implemented
-//!   here; it ships in a later commit once the `ManyToMany<Target>` trait
+//!   here; it comes later once the `ManyToMany<Target>` trait
 //!   (Task 6) is finalized.
 //! # Why function-like and not derive
 //! A reverse accessor lives on the **opposite** side of the relation

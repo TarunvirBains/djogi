@@ -2,7 +2,7 @@
 //! This module owns the Rust newtypes that wrap Postgres column types
 //! `postgres-types` does not encode natively (or whose native encoding
 //! does not fit the typed surface djogi wants to expose). Each newtype
-//! ships its own `postgres_types::{ToSql, FromSql}` impl against the raw
+//! has its own `postgres_types::{ToSql, FromSql}` impl against the raw
 //! Postgres wire format — djogi pulls in no third-party crate to bridge
 //! these types.
 //! # Types
@@ -485,7 +485,7 @@ impl<T> Default for Range<T> {
 /// semantics stay explicit. Djogi's `DateTime` alias remains
 /// timezone-aware and lowers to `tstzrange`.
 /// The trait is open for future extensions but the only implementors
-/// shipping in #215 are the six rows above. Because `Range<T>` has a
+/// added in #215 are the six rows above. Because `Range<T>` has a
 /// blanket `DjogiSqlType` impl for every `T: RangeSubtype`, adopters
 /// who add a custom range subtype only need to implement this trait
 /// for the element type; the `Range<T>` descriptor SQL type then
@@ -794,7 +794,7 @@ where
 }
 
 // ── Network types — MacAddr / CidrAddr (`network` feature) ────────
-// Postgres ships three network-shaped column types — `INET`, `CIDR`, and
+// Postgres has three network-shaped column types — `INET`, `CIDR`, and
 // `MACADDR`. Djogi's coverage of them:
 // * **`INET`**: `std::net::IpAddr` reuses the always-on `postgres-types`
 // native `ToSql` / `FromSql` impls. The netmask defaults to /32 (IPv4)
@@ -821,7 +821,7 @@ where
 // error at the model struct, matching the spatial flag's behaviour.
 // # Why no third-party crate?
 // The Postgres INET/CIDR/MACADDR wire formats are stable, documented,
-// and narrow. `postgres-protocol` ships its own `inet_to_sql` /
+// and narrow. `postgres-protocol` has its own `inet_to_sql` /
 // `inet_from_sql` helpers (which `postgres-types` reaches for
 // `std::net::IpAddr`'s native impl), but djogi consumes
 // `postgres-protocol` only transitively — pulling it in as a direct
@@ -868,7 +868,7 @@ const PGSQL_AF_INET6: u8 = 3;
 /// Postgres binary `MACADDR` wire format: 6 bytes, oui first. See
 /// `pq_sendbytes(value->a, 6)` in `src/backend/utils/adt/mac.c`.
 /// # `MACADDR8` (EUI-64) is intentionally out of scope
-/// Postgres also ships `MACADDR8` (8-byte EUI-64). The
+/// Postgres also has `MACADDR8` (8-byte EUI-64). The
 /// surface targets the more common 6-byte EUI-48 form. Adopters with
 /// `MACADDR8` columns today use `Custom("MACADDR8")` + a hand-rolled
 /// newtype; the tracks future-work for full
@@ -1490,7 +1490,7 @@ mod tests {
 
     #[test]
     fn range_subtype_mapping_matches_postgres_type_constants() {
-        // Pin every shipped subtype's range-type / element-type wiring
+        // Pin every supported subtype's range-type / element-type wiring
         // so a future swap (e.g. accidental TS_RANGE → TSTZ_RANGE)
         // surfaces here rather than silently corrupting wire codecs.
         assert_eq!(<i32 as RangeSubtype>::pg_range_type(), Type::INT4_RANGE);

@@ -5,7 +5,7 @@
 -- `003_entries.sql` (child table with a non-null FK into this one) to
 -- exercise the generalised prefetch loader inside an `atomic()` scope.
 --
--- Scoping note: this file ships here because it is *test*
+-- Scoping note: this file lives here because it is *test*
 -- schema, not application schema. machinery will be introduced; 
 -- for now, integration tests issue this DDL
 -- manually during test setup.

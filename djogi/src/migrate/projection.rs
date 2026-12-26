@@ -2690,7 +2690,7 @@ mod tests {
         assert!(global.models.is_empty());
     }
 
-    /// 5 — proxy descriptors are skipped from DDL emission
+    /// Proxy descriptors are skipped from DDL emission
     /// (schema-passthrough). Two proxies of the same parent register
     /// alongside the parent without surfacing a duplicate-table-in-bucket
     /// collision; the parent's projection is the only one that reaches
@@ -2729,7 +2729,7 @@ mod tests {
         assert!(global.models.contains_key("vehicles"));
     }
 
-    /// 5 — proxy descriptors registering before the parent
+    /// Proxy descriptors registering before the parent
     /// in inventory iteration order (which is non-deterministic per
     /// `inventory` semantics) still resolve cleanly: the parent's
     /// projection wins regardless of the order proxies appear in the
@@ -3844,9 +3844,9 @@ mod tests {
             "2026-04-25T00:00:00Z".to_string(),
         )
         .expect("ok");
-        let shipped = &buckets[&empty_global()].models["widgets"].columns[0];
+        let column = &buckets[&empty_global()].models["widgets"].columns[0];
         assert_eq!(
-            shipped.default_sql, None,
+            column.default_sql, None,
             "user-declared Timestamptz must NOT get the framework default"
         );
     }

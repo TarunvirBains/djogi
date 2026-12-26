@@ -121,7 +121,7 @@ async fn setup(ctx: &mut djogi::DjogiContext) {
     .expect("force RLS");
 
     // ::bigint is the literal post-fix cast: `ForeignKey<Owner>` →
-    // BigInt → "::bigint". Shipping the policy DDL hand-written in the
+    // BigInt → "::bigint". Including the policy DDL hand-written in the
     // test mirrors what the macro emits to `target/djogi_rls/`. The
     // companion test `rls_policy_ddl_uses_bigint_cast` verifies the
     // emitted file matches.

@@ -1415,7 +1415,7 @@ async fn apply_plan_inner(
     // ledger rows and surface any whose `version` is lexically greater
     // than ours — that indicates this version applies "before" a
     // previously-applied peer (the dev branch picked up a feature
-    // branch's older migration after main shipped a newer one).
+    // branch's older migration after main gained a newer one).
     // Lexical compare is correct because the version prefix is
     // `V<14 digits>` (timestamp-derived) so lexical order = chronological.
     // The detection runs BEFORE inserting the pending row so a

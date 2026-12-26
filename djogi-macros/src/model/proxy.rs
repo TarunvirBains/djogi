@@ -509,7 +509,7 @@ mod tests {
 // `Like` shapes carry a wildcard convention that's better reasoned about
 // at typed call sites than via raw SQL fragments. Both can be added in a
 // later phase once the macro pipeline has grown an `Expr<T>`-typed
-// closure walker; v0.1.0 ships the equality/range/null
+// closure walker; v0.1.0 supports the equality/range/null
 // surface adopters most often want for proxy default filters.
 // # Output format
 // A single SQL fragment string suitable for splicing into a WHERE clause

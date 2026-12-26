@@ -237,7 +237,7 @@ fn generate_default_impl(struct_item: &ItemStruct, model_attrs: &ModelAttrs) -> 
 /// Used by both `inject_fields` (to build the field declaration) and
 /// `generate_default_impl` (to build the `<T as PrimaryKey>::sentinel()`
 /// expression). Custom PK paths are interpolated verbatim — the macro
-/// `djogi::primary_key!` ships the matching trait impls at the path's
+/// `djogi::primary_key!` emits the matching trait impls at the path's
 /// definition site.
 fn pk_type_tokens(pk: &PkStrategy) -> Option<TokenStream> {
     Some(match pk {

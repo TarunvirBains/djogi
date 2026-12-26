@@ -114,7 +114,7 @@ pub enum FieldSqlType {
     /// `NUMERIC(precision, scale)` — bounded numeric. Not currently emitted
     /// by the framework for any built-in Rust source type: `u64` historically
     /// used `NUMERIC(20, 0)` but is now `Numeric` + CHECK, and
-    /// `rust_decimal::Decimal` ships as `Numeric` + structural
+    /// `rust_decimal::Decimal` maps to `Numeric` + structural
     /// CHECK rather than a bounded `NUMERIC(P, S)` shape (see the
     /// `Decimal precision and scale projection` decision row
     /// for why every fixed `(P, S)` default either rejects realistic adopter
@@ -132,7 +132,7 @@ pub enum FieldSqlType {
     Jsonb,
     /// Postgres `BYTEA` — raw variable-length binary data.
     /// Rust source type is `Vec<u8>` (nullable form `Option<Vec<u8>>`).
-    /// `tokio-postgres` ships the native `ToSql`/`FromSql` wire codec for
+    /// `tokio-postgres` provides the native `ToSql`/`FromSql` wire codec for
     /// `Vec<u8>` ↔ BYTEA, so no third-party crate is pulled in and the
     /// `FromPgRow` codegen uses the same `row.try_get::<_, Vec<u8>>(...)`
     /// path as every other built-in scalar.
@@ -168,7 +168,7 @@ pub enum FieldSqlType {
     /// is a typed `GeographySubtype` so the migration differ can
     /// compare subtypes by discriminant — subtype renames or new variants
     /// do not surface as spurious migration diffs.
-    /// Shipped with `Point` hardcoded in `Display`; the descriptor
+    /// Has `Point` hardcoded in `Display`; the descriptor
     /// shape is frozen for the consumer.
     Geography {
         subtype: GeographySubtype,
@@ -471,7 +471,7 @@ pub enum PartitionSpec {
 
 /// Index method Postgres uses for a column or composite index.
 /// Declares; the migration differ emits `USING btree|gin|gist|...`
-/// based on this field. The enum covers every method Postgres ships — `BRIN`
+/// based on this field. The enum covers every method Postgres offers — `BRIN`
 /// is included for the partitioning plan's time-series optimization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexType {

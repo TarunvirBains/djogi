@@ -76,7 +76,7 @@
 //! `.refresh_from_db()`.
 //! A future phase will introduce a separate trait or code path for
 //! composite/user-managed PK models. deliberately excludes them
-//! from `impl Model` rather than shipping a shim that lies about the key.
+//! from `impl Model` rather than adding a shim that lies about the key.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -2867,7 +2867,7 @@ pub fn expand(
                 /// `#[model(idempotency_key = "...")]`, this method
                 /// emits [`DjogiError::MissingIdempotencyKey`] at
                 /// runtime pointing at the attribute that must be
-                /// added. Shipping the stub (rather than hiding the
+                /// added. Emitting the stub (rather than hiding the
                 /// method behind a cfg flag) keeps the API shape
                 /// uniform across models and surfaces the missing
                 /// attribute eagerly when a consumer expects it.

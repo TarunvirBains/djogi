@@ -26,7 +26,7 @@
 //! │       └── audit/
 //! │           └── …
 //! └── target/                                  build artifact; gitignored
-//!     ├── djogi_models.json                    written by `#[derive(Model)]`
+//!     ├── djogi_models.json                    reserved; nothing writes it yet
 //!     └── djogi_pending/                       written by `migrations compose`
 //!         ├── main/
 //!         │   └── billing.json

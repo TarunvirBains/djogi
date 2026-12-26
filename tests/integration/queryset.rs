@@ -155,7 +155,7 @@ async fn seed_bulk_hooks_rows(
 #[djogi::djogi_test(sync_models = [Post])]
 async fn objects_returns_empty_queryset(mut ctx: djogi::DjogiContext) {
     // `T::objects()` resolves and returns a lazy builder. No SQL has been
-    // emitted or executed — the lazy builder deliberately ships without
+    // emitted or executed — the lazy builder deliberately has no
     // terminal methods.
     let qs = Post::objects();
 

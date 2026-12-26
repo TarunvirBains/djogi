@@ -152,7 +152,7 @@ pub struct DjogiContext {
     /// one transaction.
     pub(crate) applied_tenant_id: Option<String>,
 
-    /// 4 — typed `Punnu<T>` pool registry for this context.
+    /// Typed `Punnu<T>` pool registry for this context.
     /// Built once at construction time by walking `inventory::iter::<SassiBootHook>()`.
     /// Top-level contexts (`from_pool`, `from_connection`) each own a fresh
     /// `Arc<Sassi>`. `begin()` and `atomic(&mut pool_ctx, ...)` SHARE the

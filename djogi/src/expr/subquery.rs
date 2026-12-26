@@ -1,7 +1,7 @@
 //! Correlated subqueries, EXISTS predicates, and typed outer-scope
 //! column references — the remaining expression-IR surface the plan's
 //! Task 5 brief calls out.
-//! # What this module ships
+//! # What this module provides
 //! Three typed wrappers, one macro seal:
 //! - [`Subquery<T, V>`] — `(SELECT <col> FROM T::table_name() WHERE ...)`
 //!   as a scalar [`Expr<V>`]. Built from a [`QuerySet<T>`] plus a

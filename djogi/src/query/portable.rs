@@ -922,7 +922,7 @@ fn emit_jsahibon_body(
         // between Postgres and Sassi is a known divergence that
         // surfaces only when comparing two integer-shaped numbers
         // with different scale text representations (`1.0` vs `1`).
-        // The shipped behaviour matches the spec contract literally.
+        // The behaviour matches the spec contract literally.
         JSahibONPredicateBody::JsonEq { path, value } => {
             acc.push_sql("COALESCE(");
             push_j_expression(acc, column, path, ctx);

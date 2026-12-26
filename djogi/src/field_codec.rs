@@ -399,7 +399,7 @@ pub(crate) static REGISTRY: phf::Set<&'static str> = phf::phf_set! {
 pub(crate) static REGISTRY: phf::Set<&'static str> = phf::phf_set! {};
 
 /// Returns `true` iff `id` is the compile-time identifier of a codec
-/// shipped with this build of Djogi.
+/// included in this build of Djogi.
 /// The macro consumes this during expansion of
 /// `#[field(protected(codec = "<id>"))]` — an unknown identifier is a
 /// compile error, never a runtime failure. Adopter code rarely needs

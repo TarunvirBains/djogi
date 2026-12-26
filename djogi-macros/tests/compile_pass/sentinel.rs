@@ -4,9 +4,9 @@
 // NOTE: the original plan called for an inherent
 // `const SENTINEL: Self` on each built-in. That form is double-blocked:
 // (1) the orphan rule forbids inherent impls on foreign types (HeerId
-// lives in `heeranjid`), and (2) heeranjid 0.3 ships no `const fn`
+// lives in `heeranjid`), and (2) heeranjid 0.3 has no `const fn`
 // constructor for the built-ins, so even if the impl were legal there
-// would be nothing to evaluate at compile time. The shipped design
+// would be nothing to evaluate at compile time. The design
 // routes sentinels through the `PrimaryKey::sentinel()` trait method;
 // this fixture exercises the runtime form across all five PK shapes.
 //

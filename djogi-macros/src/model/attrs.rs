@@ -244,7 +244,7 @@ pub struct ModelAttrs {
     ///    are rejected, mirroring the convention `hooks`, `events`,
     ///    `through`, and `no_default` already follow.
     /// # 2026-05-03 design pivot
-    /// Commit 939b9ab shipped `#[derive(Auditable)]` as the
+    /// An earlier design used `#[derive(Auditable)]` as the
     /// opt-in surface; the current design supersedes it with this attribute and the
     /// derive is removed from the current surface. Per spec line 1037
     /// (locked 2026-05-03): proc macros cannot observe sibling derives,
@@ -273,7 +273,7 @@ pub struct ModelAttrs {
     /// `auditable`, `hooks`, `events`, `through`, and `no_default` already
     /// follow.
     /// # 2026-05-03 design pivot
-    /// Commit 863c4cb shipped `#[derive(SoftDeletable)]` as the
+    /// An earlier design used `#[derive(SoftDeletable)]` as the
     /// opt-in surface; the current design supersedes it with this attribute and the
     /// derive is removed from the current surface — same constraint that drove
     /// the Auditable pivot. Proc macros cannot observe sibling
@@ -2372,8 +2372,8 @@ impl ExposeSpec {
         if input.peek(syn::token::Brace) {
             return Err(input.error(
                 "nested traversal `{ ... }` inside `expose(scope -> Peer { ... })` \
-                 is not yet implemented by the visage emitter — ships in a later \
-                 phase task. Use `scope -> PeerPath` (no braces) for now.",
+                 is not yet implemented by the visage emitter. \
+                 Use `scope -> PeerPath` (no braces) for now.",
             ));
         }
         Ok(RelationExposure {
@@ -3015,7 +3015,7 @@ impl FieldAttrs {
                      or drop the override.",
                 ));
             }
-            // TODO: once `pg_volatility.rs` ships, warn (not error)
+            // TODO: once `pg_volatility.rs` exists, warn (not error)
             // when the override matches the static-table
             // classification. Until the lookup table exists we accept
             // the redundancy silently.
@@ -3969,7 +3969,7 @@ pub fn rust_type_to_sql(ty: &syn::Type) -> Option<&'static str> {
         // feature off, the compile error surfaces at the model struct as
         // "unresolved type `MacAddr`" rather than from the macro.
         // INET routes through `std::net::IpAddr` — the postgres-types
-        // crate ships the native ToSql/FromSql for INET already.
+        // crate provides the native ToSql/FromSql for INET already.
         // The path forms accepted here mirror the bare / std-qualified /
         // absolute spellings adopters might reach for.
         "IpAddr"

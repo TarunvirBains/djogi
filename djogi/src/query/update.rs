@@ -356,7 +356,7 @@ impl<M: Model> FieldRef<M, crate::Interval> {
 /// Closure-return shape for [`QuerySet::update`]. The closure can return
 /// a single [`UpdateAssignment`] or a `Vec<UpdateAssignment>` — this trait
 /// bridges both so the user writes the natural thing at the call site.
-/// Sealed-by-convention: only the two shipped impls (`UpdateAssignment<M>`
+/// Sealed-by-convention: only the two provided impls (`UpdateAssignment<M>`
 /// and `Vec<UpdateAssignment<M>>`) exist, and there is no public trait
 /// method that a downstream impl would add value beyond. Users do not
 /// implement this trait by hand. `M` is the model being updated: an

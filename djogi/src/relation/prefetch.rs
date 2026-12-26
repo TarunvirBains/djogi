@@ -90,7 +90,7 @@
 //! # Where
 //! Consumed by [`crate::query::terminal::QuerySet::fetch_all_prefetched`]
 //! and emitted in [`crate::query::queryset::QuerySet::prefetch`].
-//! Task 5 (`select_related`) ships a *separate* JOIN-based path
+//! Task 5 (`select_related`) adds a *separate* JOIN-based path
 //! (`JoinedRow<Parent, Child>`) that does not share this loader infrastructure
 //! see the Task 5 header comment on that module for the split rationale.
 
@@ -557,7 +557,7 @@ where
         // consumes its input by downcasting out of the box. Using a
         // fresh clone per loader keeps the caller free of ownership
         // gymnastics and costs one extra `T::Pk::clone` per parent per
-        // prefetch, which is negligible for the PK types Djogi ships.
+        // prefetch, which is negligible for the PK types Djogi provides.
         let parent_pks_for_loader: Vec<Box<dyn Any + Send + Sync>> = parent_pks
             .iter()
             .map(|pk_box| {

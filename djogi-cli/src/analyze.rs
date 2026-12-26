@@ -235,7 +235,7 @@ pub enum AnalyzeError {
 }
 
 impl std::fmt::Display for AnalyzeError {
-    /// Every variant ships an operator-actionable remediation hint after
+    /// Every variant carries an operator-actionable remediation hint after
     /// the cause — `eprintln!("djogi analyze: {e}")` should be enough to
     /// either fix the problem or know what to file. The shape is
     /// "<cause>. <remediation verb>...". The

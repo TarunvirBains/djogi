@@ -4070,7 +4070,7 @@ mod tests {
     // and the joined-safe gate so a future refactor can't regress the
     // shape silently.
     // The whole bank is gated behind `feature = "spatial"`: the slot
-    // itself ships only with the spatial feature on, and these tests
+    // itself exists only with the spatial feature on, and these tests
     // reference `crate::geo::Polygon` (also spatial-gated) so they
     // cannot compile in the no-spatial configuration.
 

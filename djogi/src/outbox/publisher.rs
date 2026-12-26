@@ -1,6 +1,6 @@
 //! The `Publisher` trait and `PublishError` enum.
 //! Any struct that can deliver an outbox row to a downstream transport
-//! implements `Publisher`. The framework ships one built-in implementation
+//! implements `Publisher`. The framework has one built-in implementation
 //! ([`NotifyPublisher`](super::publishers::notify::NotifyPublisher)) that uses
 //! Postgres `NOTIFY` with zero extra dependencies.
 //! # Object safety

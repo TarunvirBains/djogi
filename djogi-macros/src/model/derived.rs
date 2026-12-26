@@ -1421,7 +1421,7 @@ fn sql_is_simple_reference_to(sql: &str, ident: &str) -> bool {
 /// wrapper combination an adopter can declare.
 ///
 /// This is a structural `syn::Type` match, NOT a token-string match — it
-/// mirrors the shipped `descriptor.rs::is_jsonb_type` (which strips the same
+/// mirrors `descriptor.rs::is_jsonb_type` (which strips the same
 /// wrappers via `unwrap_schema_type`) and the structural `Jsonb<…>` arm of
 /// `attrs::rust_type_to_sql` (`attrs.rs:3563-3582`), so the guard's JSONB
 /// detection is exactly as strong as the descriptor / migration emitter's.

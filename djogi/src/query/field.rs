@@ -114,7 +114,7 @@ impl<M: Model, V> FieldRef<M, V> {
     /// every `FieldRef` transparently coerce into `Expr<V>`, which is
     /// fine in isolation but would collide with future `Into` impls
     /// (for example, the `IntoAssignments` / `IntoDistinctColumns`
-    /// bridges the API already ships). Keeping the promotion
+    /// bridges the API already has). Keeping the promotion
     /// explicit — call sites read `f.balance.as_expr.lt(f.overdraft_limit.as_expr)`
     /// also matches the Django / SeaORM idiom users are porting
     /// queries from.
@@ -474,7 +474,7 @@ pub trait DjogiPortableEq:
 // is numeric and matches Rust `Ord`. `i8` directly satisfies
 // `postgres_types::ToSql` (binds as int2 with range-checked widening).
 // - `u32`: directly satisfies `postgres_types::ToSql` (binds as `oid`).
-// `u8` / `u16` do not have shipped `ToSql` impls, so they cannot enter
+// `u8` / `u16` do not have `ToSql` impls, so they cannot enter
 // `DjogiPortableOrd`'s `ToSql` supertrait; adopters who model fields
 // as `u8` / `u16` widen at the column type or reach the legacy
 // `IntoFilterValue` widening through `FieldRef` / `explicit_pg_predicate`.
@@ -3950,7 +3950,7 @@ pub mod djogi_field_macro_support {
     /// so portable predicates and SQL emission target the same column
     /// name by construction.
     /// - Constructs a `FieldRef<M, V>` through the same intern path the
-    /// shipped macro already uses.
+    /// existing macro already uses.
     /// **Function pointer, not closure.** `extract: fn(&M) -> &V` keeps
     /// `DjogiField` `Copy` without captured state; computed/projected
     /// values that need captured state are non-portable in 8eta and reach
@@ -3977,7 +3977,7 @@ pub mod djogi_field_macro_support {
 /// gets one impl and maps to exactly one `FilterValue` variant.
 /// External crates cannot add new `FilterValue` variants, so extending
 /// this trait for user-defined types means wrapping them in one of the
-/// shipped variants (typically `String` for JSONB-friendly types).
+/// current variants (typically `String` for JSONB-friendly types).
 /// # Two distinct responsibilities
 /// 1. **Bind-value conversion** — [`into_filter_value`](Self::into_filter_value)
 ///    maps a Rust value to a typed [`FilterValue`] discriminant for the
@@ -3990,7 +3990,7 @@ pub mod djogi_field_macro_support {
 ///    the text-extracted LHS before comparing against the bind. The
 ///    default body walks a built-in lookup table keyed by
 ///    `std::any::type_name::<Self>()`; that covers every primitive Rust
-///    type djogi ships an impl for. **Wrapper implementors (custom PK
+///    type djogi has an impl for. **Wrapper implementors (custom PK
 ///    newtypes from `primary_key!`, `ForeignKey<T>`, `OneToOneField<T>`,
 ///    and any other inner-type-delegating shape) MUST override
 ///    `jsonb_sql_cast` to delegate to the inner SQL value type's impl.**
@@ -4007,7 +4007,7 @@ pub trait IntoFilterValue {
     /// [`JsonbPathRef<M, Self>`](crate::jsonb::JsonbPathRef).
     /// The default body resolves the type's `std::any::type_name`
     /// through djogi's built-in cast table. This covers every primitive
-    /// the framework ships an `IntoFilterValue` impl for (integers,
+    /// the framework provides an `IntoFilterValue` impl for (integers,
     /// floats, bool, temporal, UUID, Decimal, Interval, HeerId/RanjId
     /// family, INET/CIDR/MACADDR under the `network` feature).
     /// **Wrapper types MUST override this method** to delegate to their
@@ -4040,7 +4040,7 @@ pub trait IntoFilterValue {
 /// `FieldRef<M, Option<i16>>::lte(1970_i16)`, and
 /// `FieldRef<M, Tracked<String>>::eq("x")` compile without allowing
 /// unrelated mismatches such as `FieldRef<M, i32>::eq("x")`.
-/// # Shipped impls
+/// # Provided impls
 /// - `impl<V: IntoFilterValue> IntoFieldFilterValue<V> for V` — the blanket
 ///   that keeps every existing `field.eq(v)` call site compiling (passing
 ///   the column's declared `V` directly).
@@ -4121,7 +4121,7 @@ impl IntoFieldFilterValue<Tracked<String>> for &str {
 /// surface while preserving the field's declared type for in-memory predicate
 /// evaluation. Mirrors [`IntoFieldFilterValue`] one impl at a time — the SQL
 /// emitter and Punnu agree on which forms reach each field type.
-/// # Shipped impls
+/// # Provided impls
 /// - `impl<V> IntoPortableFieldValue<V> for V` — the identity blanket: any
 ///   value type can stand in as its own portable form (so existing
 ///   `field.eq(v)` call sites continue to compile against `DjogiField<M, V>`).

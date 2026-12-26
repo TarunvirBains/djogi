@@ -14,7 +14,7 @@
 pub use heeranjid::{HeerId, HeerIdDesc, RanjId, RanjIdDesc, RanjPrecision};
 
 // Postgres typed-surface newtypes (typed PG types).
-// `Interval` ships now; follow-on dispatches in the
+// `Interval` exists now; follow-on dispatches in the
 // follow-on dispatches add additional newtypes alongside.
 pub use crate::pg_types::Interval;
 

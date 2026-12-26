@@ -98,7 +98,7 @@ impl ToSql for TsVector {
     }
 
     fn accepts(ty: &Type) -> bool {
-        // Accept TSVECTOR (named constant shipped by postgres-types) or TEXT
+        // Accept TSVECTOR (named constant provided by postgres-types) or TEXT
         // (fallback when the OID constant is absent in older versions).
         matches!(ty.name(), "tsvector" | "text")
     }

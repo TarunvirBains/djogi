@@ -323,7 +323,7 @@ pub fn emit_rust_getters(
 // `f.total_price()` symmetrically with regular fields. That decision
 // requires extending `FieldRef` with an internal `Source` enum
 // (Column | RawSql), which is a substantial surface-area change
-// touching every method. This ships the simpler ZST split for
+// touching every method. This uses the simpler ZST split for
 // v0.1.0 — the call-site difference is `Vehicle::computed()
 // .total_price()` vs `f.total_price()`. Adopter ergonomics drift
 // slightly but the API surface stays narrow. The Q-Algebra refactor
@@ -522,7 +522,7 @@ mod tests {
     /// #225 — `expose = "..."` inside `#[computed]`
     /// is rejected with a remediation pointer to `#[derived(...)]`.
     /// (parse-time hard rejection): the Path A draft was
-    /// never adopted publicly, so this ships without a deprecation
+    /// never adopted publicly, so this has no a deprecation
     /// warning intermediate step.
     #[test]
     fn rejects_expose_assignment_inside_computed_attribute() {

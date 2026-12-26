@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn relation_path_one_to_one_kind_round_trips() {
-        // OneToOne paths are the other variant ships
+        // OneToOne paths are the other variant;
         // pin the discriminant so Task 7's `ManyToMany` addition
         // doesn't accidentally renumber the existing variants.
         let p: RelationPath<Src, Dst> = RelationPath::new("dst_id", "dsts", RelationKind::OneToOne);

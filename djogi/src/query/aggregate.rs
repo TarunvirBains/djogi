@@ -35,7 +35,7 @@
 //! SQL. For `COUNT`-shaped aggregates the sentinel is `0`; for
 //! `MIN`/`MAX` it would be `NULL` in SQL (the queryset matched no
 //! rows), but we cannot conjure a `V` at the Rust level without a
-//! trait bound. Task 4 ships the straightforward version: structural-
+//! trait bound. Task 4 uses the straightforward version: structural-
 //! empty querysets still run the SQL and Postgres returns `NULL` /
 //! `0` / `0.0` per the per-aggregate rules. If a later task adds
 //! zero-value defaults per `Out`, it will close this gap additively.

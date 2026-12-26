@@ -955,7 +955,7 @@ fn emit_alter_column(table: &str, column: &str, change: &ColumnChange) -> Operat
         // (see `docs/spec/decisions.md`), so the in-place
         // `DROP EXPRESSION` form is always available.
         // 3. `(Some(prev), Some(next))` with different expressions
-        // CHANGE the expression in place. Postgres 17+ ships
+        // CHANGE the expression in place. Postgres 17+ has
         // `ALTER COLUMN <c> SET EXPRESSION AS (<new_expr>)` which
         // replaces the expression and rewrites the table under
         // `AccessExclusiveLock`. djogi targets PG 19+ so the

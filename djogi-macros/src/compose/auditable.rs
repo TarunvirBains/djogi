@@ -2,7 +2,7 @@
 //! `__djogi_auditable_populate` helper invoked from `Model::create`.
 //! .4.
 //! # 2026-05-03 design pivot
-//! Commit 939b9ab shipped `#[derive(Auditable)]` as the opt-in
+//! An earlier design used `#[derive(Auditable)]` as the opt-in
 //! surface; the current design supersedes it with `#[model(auditable)]` per spec
 //! line 1037 (locked 2026-05-03, lens). Proc macros cannot observe
 //! sibling derives — `#[derive(Auditable)]` could not deterministically

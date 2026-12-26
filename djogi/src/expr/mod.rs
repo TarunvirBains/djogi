@@ -111,7 +111,7 @@ where
     T: Into<Expr<T>>,
 {
     /// Construct an `Expr<T>` from a Rust value.
-    /// Every SQL-bindable scalar Djogi ships with has an `impl From<V>
+    /// Every SQL-bindable scalar Djogi supports has an `impl From<V>
     /// for Expr<V>` in [`literal`], which in turn means
     /// `V: Into<Expr<V>>`. This wrapper lets call sites read
     /// `Expr::literal(100i32)` instead of `Expr::<i32>::from(100i32)`

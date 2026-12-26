@@ -18,7 +18,7 @@
 //! 's projection generator — the first real consumer — walks
 //! these records to discover which reverse accessors live on each
 //! model without re-parsing source or inspecting method tables. Phase
-//! 3 itself does not consume them; shipping the registry now is
+//! 3 itself does not consume them; adding the registry now is
 //! forward-compatibility infrastructure.
 //! ## Collision detection
 //! rustc covers the trait-layer half; the registry walker

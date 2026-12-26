@@ -4964,7 +4964,7 @@ mod tests {
         djogi::migrate::write_workspace_file(&ws_canon, &global_path, b"{}").unwrap();
         // A third on-disk directory WITHOUT a snapshot file — must
         // not be reported (we only union buckets that actually
-        // shipped a snapshot).
+        // have a snapshot).
         let no_snap_dir =
             vetted_workspace_path(&work.join("migrations/main/empty_app/.keep"), &ws_canon);
         djogi::migrate::write_workspace_file(&ws_canon, &no_snap_dir, b"").unwrap();

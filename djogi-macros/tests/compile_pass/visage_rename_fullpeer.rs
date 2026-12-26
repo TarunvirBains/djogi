@@ -33,7 +33,7 @@ pub struct Vehicle {
 /// Narrow-embed traversal composes through the peer's canonical `Fields`
 /// alias. `VehiclePublic` is relation-nesting (no `::filter`), so the chain
 /// is proven through a standalone helper that takes the embedder's `Fields`
-/// — exactly as the shipped required/optional traversal fixtures do. The
+/// — exactly as the required/optional traversal fixtures do. The
 /// embedder's own `Fields` type uses the ELIDED generic form
 /// (`&VehiclePublicFields`, no `<Vehicle>`) because `{Visage}Fields` defaults
 /// `RootModel = Source`, so the embedder's root binds to itself — matching the

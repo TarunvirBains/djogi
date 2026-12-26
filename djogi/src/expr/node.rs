@@ -76,7 +76,7 @@ pub(crate) enum ExprNode {
     /// for a supported surface.
     RawSql(&'static str),
 
-    /// Scalar literal. Every SQL-bindable type Djogi ships with already
+    /// Scalar literal. Every SQL-bindable type Djogi supports already
     /// lives in [`FilterValue`]; reusing that enum avoids parallel
     /// variant lists and keeps the emitter's bind path in one place
     /// (it delegates to `push_filter_value`).
@@ -399,7 +399,7 @@ pub(crate) enum ExprNode {
     /// against the enclosing query scope when there is no matching
     /// column in the subquery's own `FROM` list. When both inner and
     /// outer tables expose a same-named column, the unqualified
-    /// emission is ambiguous and Postgres raises `42702`. Djogi ships
+    /// emission is ambiguous and Postgres raises `42702`. Djogi has
     /// the unqualified form; a qualified variant (carrying the outer
     /// table alias) is deferred alongside the broader `parent_table`
     /// threading needed for `select_related + filter_expr` composition.
@@ -1028,7 +1028,7 @@ pub(crate) enum AggOp {
     /// [`super::aggregate::FieldRef`] pins `Out = Vec<V>` so the
     /// annotate decode path calls `row.try_get::<_, Vec<V>>(alias)`.
     /// postgres-types decodes Postgres arrays into `Vec<V>` when `V`
-    /// implements `FromSql` — all scalar column types Djogi ships already
+    /// implements `FromSql` — all scalar column types Djogi provides already
     /// satisfy that bound.
     ArrayAgg,
     /// `JSONB_AGG(col)` — aggregates rows into a JSON array, returned as
@@ -1153,7 +1153,7 @@ pub(crate) enum AggOp {
     /// a subtotal row from `ROLLUP` / `CUBE` / `GROUPING SETS`), `0`
     /// otherwise. Returns `INTEGER` at the Postgres level; the typed
     /// surface decodes into `i32`.
-    /// Single-column form. The variadic `GROUPING(c1, …, cN)` ships
+    /// Single-column form. The variadic `GROUPING(c1, …, cN)` is
     /// through the dedicated [`ExprNode::GroupingVariadic`] variant
     /// rather than reshaping this op's arg slot.
     Grouping,

@@ -18,7 +18,7 @@
 //! # Postgres codec
 //! [`Jsonb<T>`] implements [`postgres_types::ToSql`] and
 //! [`postgres_types::FromSql`]. Both implementations delegate via
-//! [`serde_json::Value`] — the postgres-types crate ships a `serde_json::Value`
+//! [`serde_json::Value`] — the postgres-types crate has a `serde_json::Value`
 //! codec behind the `with-serde_json-1` feature, which is already enabled in
 //! Djogi's workspace `Cargo.toml`.
 //! # Serde contract
@@ -494,7 +494,7 @@ mod tests {
     fn to_jsahibon_round_trips_through_mirjzson() {
         // Build `Jsonb<KnownSpec>` -> JSahibON -> MirJzSON -> serde_json
         // round-trip — the cache-boundary pipeline an adopter exercises
-        // when shipping a Djogi DB read into a Sassi Punnu wire payload.
+        // when sending a Djogi DB read into a Sassi Punnu wire payload.
         let j = Jsonb {
             data: KnownSpec {
                 name: "x".to_string(),

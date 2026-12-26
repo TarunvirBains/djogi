@@ -34,7 +34,7 @@ use djogi::relation::OnDelete;
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// `--format` value for `djogi schema`. v0.1.0 ships JSON only;
+/// `--format` value for `djogi schema`. v0.1.0 emits JSON only;
 /// `openapi` and `markdown` slots are reserved for a future phase
 /// and will land without reshaping the existing flag.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]

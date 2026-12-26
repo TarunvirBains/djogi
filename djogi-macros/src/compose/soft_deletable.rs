@@ -1,7 +1,7 @@
 //! `#[model(soft_deletable)]` — emit the `SoftDeletable` trait impl.
 //! (supersedes `#[derive(SoftDeletable)]`).
 //! # 2026-05-03 design pivot
-//! Commit 863c4cb shipped `#[derive(SoftDeletable)]` as the
+//! An earlier design used `#[derive(SoftDeletable)]` as the
 //! opt-in surface; the current design supersedes it with `#[model(soft_deletable)]`,
 //! mirroring the Auditable pivot. Proc macros cannot observe
 //! sibling derives — `#[derive(SoftDeletable)]` could not

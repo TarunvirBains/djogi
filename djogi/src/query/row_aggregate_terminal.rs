@@ -23,7 +23,7 @@
 //! against a hostile FROM alias the emitter cannot validate.
 //! # Why a separate module
 //! The terminal handles are gated on `feature = "spatial"` (both PostGIS
-//! row aggregates Djogi ships at v0.1.0 require the feature). Putting
+//! row aggregates Djogi has at v0.1.0 require the feature). Putting
 //! them next to the other spatial query surface keeps the cfg-gating
 //! crisp and avoids polluting [`crate::query::annotate`] with spatial
 //! references.

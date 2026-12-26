@@ -1,6 +1,6 @@
 ## Summary
 
-<2–4 bullets — what ships, what's notable>
+<2–4 bullets — what changes, what's notable>
 
 -
 -

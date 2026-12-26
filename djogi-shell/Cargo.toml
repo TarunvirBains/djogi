@@ -13,7 +13,7 @@ readme = "../README.md"
 keywords = ["djogi", "rhai", "shell", "repl", "orm"]
 categories = ["command-line-utilities", "database"]
 # The Rhai shell is deferred in v0.1.0-alpha.0; not part of the alpha
-# shipped surface. Remove this once the shell ships.
+# published surface. Remove this once the shell is available.
 publish = false
 
 [dependencies]

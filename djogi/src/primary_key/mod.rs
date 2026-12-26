@@ -38,7 +38,7 @@
 //! const-position sentinel values.
 //! # Historical note
 //! Earlier heeranjid releases did not expose a const sentinel; 0.3.5
-//! shipped `T::ZERO`, while `sentinel()` remains the polymorphic entry point.
+//! added `T::ZERO`, while `sentinel()` remains the polymorphic entry point.
 
 use crate::context::DjogiContext;
 use crate::descriptor::PkType;

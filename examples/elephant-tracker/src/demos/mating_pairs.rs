@@ -57,7 +57,7 @@
 //!   to the full Wright recurrence, or substitute a heavier-weight
 //!   library such as a published Wright/Malécot implementation.
 //!   The demo's value here is showing the framework substrate (one
-//!   `materialize_closure` call + indexed self-join), not shipping
+//!   `materialize_closure` call + indexed self-join), not adding
 //!   a kinship library.
 //!
 //! - **Top-N per partition.** The Wright F values come back as
@@ -76,9 +76,9 @@
 //!   `age_compat`), so the natural place to combine them is Rust. A
 //!   future slice that adds a pair-side `Expr`-based
 //!   `order_by_pair_desc` surface would let the entire ranking pass
-//!   land in SQL; see #99 and #65's "What changes when this ships"
+//!   land in SQL; see #99 and #65's "What changes when this is implemented"
 //!   note. (The pair-tuple `Expr::area_of_intersection` shape is now
-//!   shipped as `PairAreaOverlapRatio<L, R>` — see Step 2.5 below.)
+//!   provided as `PairAreaOverlapRatio<L, R>` — see Step 2.5 below.)
 //!
 //! - **Punnu cache showcase.** Step 2 binds the mature-elephant typed
 //!   fetch to a `Punnu<Elephant>` L1 pool via the canonical
@@ -698,7 +698,7 @@ fn render_markdown(target: &mut output::OutputTarget, pairs: &[MatingPair]) -> R
          factor can be substantial enough to shift the top-N ranking. \
          The demo's role is showcasing the framework substrate \
          (`materialize_closure` + typed pair-tuple closure self-join \
-         + `PairClosureKinshipSum` aggregate), not shipping a kinship \
+         + `PairClosureKinshipSum` aggregate), not adding a kinship \
          library. `territory_overlap_pct` is the typed pair-tuple \
          `PairAreaOverlapRatio<Herd, Herd>` annotation on a \
          `Herd::objects().self_pairs()` join — emits \
