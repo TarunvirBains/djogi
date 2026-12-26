@@ -667,7 +667,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
     // validated by `identifier_guard` above because it is not persisted
     // in the marker record.
     // `via` carries the `this_fk` column (not `that_fk`) because
-    // 's projection generator walks the registry to discover
+    // the projection generator walks the registry to discover
     // "how do I reach this accessor from the source?", and the answer
     // is "filter the through table on `this_fk == source.pk`". The
     // `that_fk` column is discoverable by inspecting the through

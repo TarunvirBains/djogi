@@ -22,9 +22,9 @@
 //! particular value. Returning [`OnlineSafetyClassification::OnlineSafe`]
 //! for the identity transition (a codec to itself) is the conventional
 //! no-op signal; returning [`OnlineSafetyClassification::OfflineOnly`]
-//! refuses the change; returning
+//! says there is no online route; returning
 //! [`OnlineSafetyClassification::ExpandContract`] hands the migration
-//! over to 's live-plan layer per the boundary contract
+//! over to the live-plan layer per the boundary contract
 //! frozen in [`crate::migrate::OnlineSafetyClassification`].
 //! # AES-256-GCM codec (feature `aes-codec`)
 //! When the `aes-codec` feature is enabled, the [`aes`] submodule provides
@@ -278,12 +278,13 @@ pub trait FieldCodec: Send + Sync + 'static {
     /// - [`OnlineSafetyClassification::OnlineSafe`] is the convention
     ///   for the identity transition (`Self == Other`).
     /// - [`OnlineSafetyClassification::ExpandContract`] hands the
-    ///   migration over to 's live-plan layer.
-    /// - [`OnlineSafetyClassification::OfflineOnly`] refuses the
-    ///   migration outright; the operator must acknowledge downtime
-    ///   or rewrite the change by hand.
-    /// - [`OnlineSafetyClassification::FastLockDestructiveGuarded`] is
-    ///   gated by `--allow-destructive` in the runner.
+    ///   migration over to the live-plan layer.
+    /// - [`OnlineSafetyClassification::OfflineOnly`] means there is no
+    ///   online route; the operator must plan the downtime or rewrite
+    ///   the change by hand.
+    /// - [`OnlineSafetyClassification::FastLockDestructiveGuarded`]
+    ///   marks a short-lock change that destroys data or invalidates
+    ///   dependents.
     ///   Reads as an associated function because the answer is a
     ///   property of the two codec types, not of any value.
     fn classify_transition<Other: FieldCodec>() -> OnlineSafetyClassification;

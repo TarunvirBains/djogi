@@ -503,8 +503,8 @@ fn try_emit_add_table(t: &TableSchema) -> Result<OperationSql, SqlEmitError> {
     // emission order matches the projection's name-sorted slice for
     // deterministic SQL. The standalone
     // `AddExclusionConstraint` variant is reserved for "add EXCLUDE
-    // to an already-existing table" which never reaches the live
-    // runner (OfflineOnly verdict from the classifier).
+    // to an already-existing table", which the classifier rates
+    // OfflineOnly.
     for exclusion in &t.exclusion_constraints {
         up.push_str(",\n    CONSTRAINT ");
         up.push_str(&quote_ident(&exclusion.name));

@@ -928,7 +928,7 @@ impl DjogiContext {
     /// Begin a transaction and wrap it in a new `DjogiContext`.
     /// Only valid on pool-backed contexts — returns an error if called on an
     /// already-transaction-backed context (nested transactions will be
-    /// modelled via savepoints in 's `atomic` wrapper).
+    /// modelled via savepoints in the `atomic` wrapper).
     /// This is a low-level helper used by tests and by the `atomic()`
     /// implementation; production code should reach for `atomic()`.
     pub async fn begin(&self) -> Result<DjogiContext, DjogiError> {

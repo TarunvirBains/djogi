@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn public_macro_still_forwards_ignore_for_adopter_shape() {
-        // 's no-quarantine guard is repo-local. It must not
+        // The no-quarantine guard is repo-local. It must not
         // mutate the public macro contract for downstream crates that
         // still compile a temporarily ignored `#[djogi_test]`.
         let expanded =

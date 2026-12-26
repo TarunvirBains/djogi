@@ -1288,8 +1288,8 @@ Postgres' intended in-place change form is the single statement.
   Postgres has no `ALTER COLUMN ADD GENERATED` for stored expressions.
   The emitter keeps a SQL-comment placeholder documenting the required
   `DROP COLUMN + ADD COLUMN` sequence; the classifier routes the
-  operation to `OfflineOnly` and the live-migration runner refuses the
-  path entirely.
+  operation to `OfflineOnly`, so no live plan covers it; write the
+  statements by hand in place of the placeholder.
 - `(Some(_), None)` — DROP generation: `ALTER COLUMN <c> DROP EXPRESSION;`
   (PG 13+). The column becomes a regular column with the
   previously-computed values frozen as data. Rollback is structurally

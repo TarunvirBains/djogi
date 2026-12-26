@@ -83,6 +83,9 @@ pub enum TopCommand {
     /// Live migration: not available in this release. No subcommand can
     /// produce a plan, so no live migration can run; use
     /// `djogi migrations compose` and `djogi migrations apply`.
+    /// The database-backed subcommands (`show`, `run`, `resume`,
+    /// `finalize`, `abandon`, `daemon`) require PostgreSQL 19 or later;
+    /// `plan` never connects to a database.
     Live {
         #[command(subcommand)]
         command: live::LiveCmd,

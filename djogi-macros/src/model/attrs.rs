@@ -4744,7 +4744,7 @@ mod tests {
     // ── `#[model(tree_edge = "...")]` ──
     // Parser-side coverage. Field-existence + self-FK validation runs
     // at descriptor-emit time (where the user-field list is in scope)
-    // and is exercised by 's lihaaf compile-fail fixtures
+    // and is exercised by the lihaaf compile-fail fixtures
     // the parser itself only enforces the standard Djogi identifier
     // grammar.
     use super::ModelAttrs;

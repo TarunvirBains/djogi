@@ -6,7 +6,7 @@
 //! single transaction so a failure mid-apply rolls back to a clean
 //! state. But a handful of operations cannot run inside a transaction
 //! at all — `CREATE INDEX CONCURRENTLY` is the canonical example, and
-//! 's `IndexSpec::requires_out_of_transaction` field
+//! the `IndexSpec::requires_out_of_transaction` field
 //! captures the operator's intent at descriptor time. The segment
 //! planner laddered the lowered SQL into transactional batches with
 //! non-transactional segments between them; the runner drives each

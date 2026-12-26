@@ -22,10 +22,12 @@
 //! orchestration cannot complete inside a single segment.
 //! The remaining three variants stay with the ordinary migration runner:
 //! - `OnlineSafe` — the runner applies it directly.
-//! - `FastLockDestructiveGuarded` — the runner applies it behind
-//!   the `--allow-destructive` gate.
-//! - `OfflineOnly` — Djogi refuses to emit SQL; the operator must
-//!   acknowledge downtime or handle the change manually.
+//! - `FastLockDestructiveGuarded` — applied by the runner like any
+//!   other change; `djogi migrations compose` is what asks for
+//!   `--allow-destructive` on destructive deltas.
+//! - `OfflineOnly` — no live plan. The runner does not refuse it, so
+//!   the operator has to plan the downtime or handle the change
+//!   manually.
 //!   Those three are operator-acknowledgement or direct-apply
 //!   branches; none of them are live-plan branches.
 //! # What this module does *not* consume

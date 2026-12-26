@@ -44,7 +44,6 @@
 //! - `VOLATILE` defaults: `ExpandContract` (3-step pattern — add
 //!   nullable column with no default → SET DEFAULT → chunked
 //!   backfill).
-//!   See `docs/spec/live-migrations.md` for the full routing matrix.
 
 /// Postgres `provolatile` category lifted into Rust.
 /// Mirrors the `pg_proc.provolatile` axis; the variant order
