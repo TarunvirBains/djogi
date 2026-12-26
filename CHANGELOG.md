@@ -55,6 +55,8 @@ These are open in this release. Check your code against them before relying on i
 
 ## [0.1.0-alpha.23] - 2026-12-25
 
+Not published to crates.io on its own. These changes are part of 0.1.0-alpha.24.
+
 ### Changed
 
 - **Breaking — PostgreSQL 19 is now required. PostgreSQL 18 and earlier are
@@ -138,6 +140,8 @@ These are open in this release. Check your code against them before relying on i
   unless the test also listed `extensions = ["btree_gist"]` (#522).
 
 ## [0.1.0-alpha.22] - 2026-12-25
+
+Not published to crates.io on its own. These changes are part of 0.1.0-alpha.24.
 
 ### Added
 
@@ -1765,14 +1769,5 @@ CRUD history are planned.*
 
 [Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.24...HEAD
 [0.1.0-alpha.24]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.24
-[0.1.0-alpha.23]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.23
-[0.1.0-alpha.22]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.22
 [0.1.0-alpha.21]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.21
-[0.1.0-alpha.20]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.20
-[0.1.0-alpha.19]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.19
 [0.1.0-alpha.18]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.18
-[0.1.0-alpha.14]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.13...v0.1.0-alpha.14
-[0.1.0-alpha.13]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.12...v0.1.0-alpha.13
-[0.1.0-alpha.2]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
-[0.1.0-alpha.1]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.0...v0.1.0-alpha.1
-[0.1.0-alpha.0]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.0
