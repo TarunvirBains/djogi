@@ -289,6 +289,13 @@ async fn refresh_full_tick_pushes_portable_filter_and_source_watermark(
     );
 }
 
+/// Points at [`CacheRefreshGateRow`], for the relation loaders.
+#[model(table = "cache_refresh_children", pk = HeerId, no_default)]
+#[derive(Debug, Clone)]
+pub struct CacheRefreshGateChild {
+    pub parent_id: ForeignKey<CacheRefreshGateRow>,
+}
+
 /// A subscription follows every row the filter accepts, so a queryset that
 /// narrows them further is handed back instead of being followed in full.
 #[djogi::djogi_test(sync_models = [CacheRefreshGateRow])]
@@ -311,6 +318,30 @@ async fn refresh_rejects_modifiers_it_cannot_apply(mut ctx: djogi::DjogiContext)
         (all().select_for_update(), "row locks"),
     ] {
         match queryset.refresh_into(&punnu, pool.clone(), auth.clone()) {
+            Err((
+                _queryset,
+                djogi::query::PortablePredicateError::UnsupportedRefreshModifiers { modifiers },
+            )) => assert_eq!(modifiers, vec![modifier]),
+            Err((_queryset, other)) => panic!("{modifier}: unexpected error {other:?}"),
+            Ok(_) => panic!("{modifier}: refresh_into must refuse the queryset"),
+        }
+    }
+
+    let children = ctx
+        .punnu::<CacheRefreshGateChild>()
+        .expect("punnu registered for CacheRefreshGateChild");
+    let child = CacheRefreshGateChild::objects;
+    for (queryset, modifier) in [
+        (
+            child().prefetch(CacheRefreshGateChildRelated::parent()),
+            "prefetch",
+        ),
+        (
+            child().select_related(CacheRefreshGateChildRelated::parent()),
+            "select_related",
+        ),
+    ] {
+        match queryset.refresh_into(&children, pool.clone(), auth.clone()) {
             Err((
                 _queryset,
                 djogi::query::PortablePredicateError::UnsupportedRefreshModifiers { modifiers },

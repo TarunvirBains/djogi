@@ -734,6 +734,33 @@ async fn scalar_aggregate_reads_the_selected_rows(mut ctx: djogi::DjogiContext) 
     assert_eq!(locked, 35);
 }
 
+/// A row lock applies to the rows an aggregate reads: with `nowait`, the
+/// aggregate fails while another transaction holds one of them.
+#[djogi::djogi_test(sync_models = [Order])]
+async fn a_locking_aggregate_takes_the_row_locks(mut ctx: djogi::DjogiContext) {
+    seed_status_orders(&mut ctx).await;
+    let mut holder = ctx.begin().await.expect("begin the holder");
+    Order::objects()
+        .select_for_update()
+        .fetch_all(&mut holder)
+        .await
+        .expect("lock every order");
+
+    let mut other = ctx.begin().await.expect("begin the other");
+    let refused = Order::objects()
+        .select_for_update()
+        .nowait()
+        .aggregate(|f| f.amount().sum())
+        .fetch_one(&mut other)
+        .await;
+    assert!(
+        matches!(refused, Err(djogi::DjogiError::LockConflict(_))),
+        "{refused:?}"
+    );
+    other.rollback().await.expect("rollback");
+    holder.rollback().await.expect("rollback");
+}
+
 /// Grouping folds exactly the rows the queryset would return.
 #[djogi::djogi_test(sync_models = [Order])]
 async fn group_by_reads_the_selected_rows(mut ctx: djogi::DjogiContext) {
