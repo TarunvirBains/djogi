@@ -1,4 +1,4 @@
-//  — live-PG integration tests for the seed runner +
+// Live-PG integration tests for the seed runner +
 // deterministic docs generation.
 //
 // # What these tests prove

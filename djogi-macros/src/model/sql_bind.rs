@@ -647,7 +647,7 @@ pub fn decode_joined_field_tokens(
 /// even though the bind/decode path is `BindKind::Direct` (no shim)
 /// the discriminator is read by the projection layer to emit a
 /// structural CHECK enforcing rust_decimal's 96-bit-mantissa / scale-≤-28
-/// representable range. .
+/// representable range.
 pub fn rust_source_type_tokens_for_type(ty: &Type) -> TokenStream {
     let (inner, _nullable) = unwrap_schema_type(ty);
     let s = quote::quote!(#inner).to_string().replace(' ', "");

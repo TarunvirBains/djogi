@@ -1,5 +1,5 @@
 //! `djogi migrations attune` — local-history reconciliation.
-//! # Scope (— amendment)
+//! # Scope
 //! `attune` operates on local migration history. Three modes:
 //! 1. **Default (`AttuneMode::DiffOnly`)**: read-only diff between
 //!    on-disk SQL files and the ledger. Reports SQL files present on
@@ -67,10 +67,8 @@
 //!   [`AttuneDiagnostic::LedgerTableMissing`] entry and the ledger
 //!   stays absent. The operator must run `apply` or `attune --record
 //! --apply` (or `baseline`) to bootstrap. Only Record / Squash with
-//!   `--apply` call `ledger::bootstrap`.
-//!   , Record / Squash bootstrapped the ledger up-front
-//!   regardless of `--apply`, which silently created the table during
-//!   a dry-run — an out-of-contract mutation. The fix gates the bootstrap behind `req.apply`.
+//!   `--apply` call `ledger::bootstrap`: a dry run that created the
+//!   table would change the database it promises only to read.
 //! # No regex
 //! Per the Djogi-wide no-regex rule, the SQL filename detection uses
 //! byte-level prefix / suffix checks against the [`super::naming`]

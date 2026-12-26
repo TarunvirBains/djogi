@@ -416,8 +416,8 @@ impl<M: Model, V> FieldRef<M, V> {
 
 // ── SUM / AVG ─────────────────────────────────────────────────────────
 // Gated on the sealed `Numeric` trait from `expr::arithmetic` — same
-// seal that gates `+` / `-` / `*` / `/` on `Expr<T>`. ships
-// `i16 / i32 / i64 / f32 / f64`; `Decimal` extends the trait in .
+// seal that gates `+` / `-` / `*` / `/` on `Expr<T>`. It covers
+// `i16 / i32 / i64 / f32 / f64` and `time::Duration`.
 
 impl<M: Model, V: Numeric> FieldRef<M, V> {
     /// `SUM(column)` — returns `V`.

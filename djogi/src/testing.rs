@@ -334,7 +334,7 @@ pub async fn setup_test_db() -> Result<(TestDbCleanup, DjogiContext), DjogiError
 /// the cleanup token + context.
 /// Called by macro-generated code from `#[djogi_test(extensions = [...])]`
 /// tests. Also available for direct use from hand-written test harnesses.
-/// # Steps (— bootstrap-routed)
+/// # Steps
 /// 1. Read `DATABASE_URL` from the environment (same convention as
 ///    sqlx::test).
 /// 2. Connect to the admin database via `tokio_postgres`.

@@ -1,17 +1,17 @@
-// -01 — assert that the two table-creation paths produce
+// Assert that the two table-creation paths produce
 // byte-identical schema state.
 //
 // # What this proves
 //
 // Djogi has two ways to materialise a model set into a live database:
 //
-// - **Path A — `sync_models`** (): the test-time helper
+// - **Path A — `sync_models`**: the test-time helper
 //   the `#[djogi_test(sync_models = [...])]` macro emits a call to.
 //   It projects descriptors, diffs against an empty source, and
 //   calls `execute_plan` to run the resulting SQL directly — no
 //   ledger, no advisory lock, no classification gate.
 //
-// - **Path B — `apply_plan`** (): the production migration
+// - **Path B — `apply_plan`**: the production migration
 //   runner. It takes the same `MigrationPlan` `sync_models` would
 //   build, then routes it through `apply_plan_inner` which inserts
 //   a pending ledger row, acquires a Postgres advisory lock for

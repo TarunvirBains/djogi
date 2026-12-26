@@ -149,7 +149,7 @@ pub enum Q<T: Model> {
     Ilike(FieldRef<T, String>, String),
 
     /// JSONB-path leaf — wraps the existing
-    /// [`crate::jsonb::path::JsonbPathLeaf`] from .
+    /// [`crate::jsonb::path::JsonbPathLeaf`].
     JsonbPath(crate::jsonb::path::JsonbPathLeaf),
 
     /// Postgres POSIX regex — `col ~ $1` (case-sensitive when the

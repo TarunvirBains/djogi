@@ -3034,7 +3034,7 @@ fn push_conflict_do_update<S: Model, T: Model>(
 ///    duplicate.
 /// # Limitations
 /// This is a best-effort string parse. It does not handle:
-/// - Nested subqueries in the SELECT list (not emitted by).
+/// - Nested subqueries in the SELECT list (this module does not emit them).
 /// - Unparenthesised comma-separated arguments at the top level (our
 ///   emitter always parenthesises function args).
 ///   The check is defensive; failure means something has gone subtly wrong
@@ -4244,7 +4244,7 @@ mod tests {
         );
     }
 
-    // ── — row-lock SQL tails ───────────────────────────
+    // ── row-lock SQL tails ───────────────────────────
 
     #[test]
     fn select_for_update_appends_lock_tail() {
@@ -4315,7 +4315,7 @@ mod tests {
         );
     }
 
-    // ── — FOR SHARE row-lock SQL tails ──────────────────────
+    // ── FOR SHARE row-lock SQL tails ──────────────────────
 
     #[test]
     fn select_for_share_appends_lock_tail() {

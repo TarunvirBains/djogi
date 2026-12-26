@@ -3650,7 +3650,7 @@ pub fn expand(
             type Pk = #pk_type_tokens;
 
             // Typed field handles — the ZST generated alongside this impl by
-            // `stubs::expand` / `fields::expand` .
+            // `stubs::expand` / `fields::expand`.
             // Its `Default` impl lets `QuerySet::filter` construct the handle
             // inside the closure without the caller naming the type.
             type Fields = #fields_name;

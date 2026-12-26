@@ -192,7 +192,7 @@ pub fn expand(
     // time — the whole `{Model}Filter` refuses to compile for any
     // model whose columns include a type without an `IntoFilterValue`
     // impl. That would be a whole-model regression, not the localized
-    // call-site failure the review called for.
+    // call-site failure that is wanted here.
     // # Deferred-bound pattern
     // Introduce a method generic `__V` and tie it to `#ty` via a
     // reflexive trait: `trait SameAs<T: ?Sized> {}` with a blanket

@@ -60,14 +60,14 @@
 //! #create_value_binding
 //! #auditable_populate ← composition populator
 //! #before_create_call ← user hook
-//! #sequence_upsert_preamble ← fix
+//! #sequence_upsert_preamble ← scoped sequence counter
 //! ... INSERT, outbox, after_create ...
 //! ```
 //! # Display vs Debug for `user_id`
 //! The populator emits `format!("{}", a.user_id)` — Display — not
 //! `format!("{:?}", a.user_id)` — Debug. Per spec line 1064, Debug
-//! shape is unstable. `HeerId` implements `Display` per the framework
-//! cols established in ; `RanjId` likewise. The Display
+//! shape is unstable. `HeerId` implements `Display`, and
+//! `RanjId` likewise. The Display
 //! shape is the canonical string representation.
 //! # No warn-on-null
 //! When `ctx.auth()` returns `None` (framework-internal contexts:

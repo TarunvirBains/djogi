@@ -47,14 +47,14 @@
 //!     .await?;
 //! ```
 //! # What this surface does NOT cover
-//! - **Set operations** (`UNION` / `INTERSECT` / `EXCEPT`) — tracked in
-//!   .
-//! - **`LATERAL` joins** — tracked in .
-//! - **`VALUES` inline relations as join sources** — tracked in .
-//! - **PG18 `OLD` / `NEW` in `RETURNING`** — tracked in .
+//! - **Set operations** (`UNION` / `INTERSECT` / `EXCEPT`) as
+//!   the source.
+//! - **`LATERAL` joins**.
+//! - **`VALUES` inline relations as join sources**.
+//! - **PG18 `OLD` / `NEW` in `RETURNING`**.
 //! - **`RETURNING` for INSERT...SELECT** — use
 //!   [`InsertSelectStmt::execute_returning`] to receive every inserted
-//!   row back as a decoded `Vec<T>` (closes ).
+//!   row back as a decoded `Vec<T>`.
 //!   [`InsertSelectStmt::execute`] remains the default for bulk operations
 //!   where materialising the full result set is unnecessary.
 //! # Framework-column semantics

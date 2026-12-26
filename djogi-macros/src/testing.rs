@@ -247,7 +247,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Parsed `#[djogi_test(...)]` attribute arguments.
 /// Recognized keys: `extensions = [ ... ]` and
-/// `sync_models = [ ... ]` . Any other key produces a
+/// `sync_models = [ ... ]`. Any other key produces a
 /// compile error at [`parse_args`].
 /// `#[derive(Debug)]` is for the unit tests' `Result::unwrap_err`
 /// path — `syn::Error` already implements `Display`, but `unwrap_err`
@@ -261,7 +261,7 @@ struct Args {
     /// their original spans inside the generated slice expression.
     extensions: Vec<syn::LitStr>,
     /// Models to materialise on the per-test database via
-    /// [`djogi::testing::sync_models`] . Each entry is
+    /// [`djogi::testing::sync_models`]. Each entry is
     /// the bare type path the user wrote — re-emitted with original
     /// span inside the generated slice. `None` means the
     /// `sync_models` keyword was absent (preserves the

@@ -31,7 +31,7 @@ pub use crate::pg_types::Interval;
 // only with the `Range<T>` value itself.
 pub use crate::pg_types::{Range, RangeBound};
 
-// Network types (, `network` feature).
+// Network types (`network` feature).
 // `MacAddr` carries a 6-byte EUI-48 MAC address (Postgres `MACADDR`
 // columns); `CidrAddr` carries an `(IpAddr, u8)` network address +
 // prefix (Postgres `CIDR` columns). The `INET` column type is reached

@@ -1,6 +1,6 @@
-// / .1 — Live integration test: tenant_key + ForeignKey<T> RLS
+// Live integration test: tenant_key + ForeignKey<T> RLS
 //
-// Regression test for [GH issue #37]. / already cover
+// Regression test for [GH issue #37]. Other tests already cover
 // tenant isolation when `tenant_key` names a plain `i64` column (see
 // `postgres_native::set_tenant_rls_isolates_tenants`). What that
 // test does NOT cover is the case where `tenant_key` names a

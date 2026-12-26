@@ -67,7 +67,7 @@ pub enum TopCommand {
         #[command(subcommand)]
         command: DbCommand,
     },
-    /// Schema migration tooling .
+    /// Schema migration tooling.
     Migrations {
         #[command(subcommand)]
         command: MigrationsCommand,
@@ -129,7 +129,7 @@ pub enum TopCommand {
     /// the inventory walk is fully in-process.
     Schema {
         /// Output format. `json` is the only value in v0.1.0;
-        /// `openapi` and `markdown` are reserved for .
+        /// `openapi` and `markdown` are reserved.
         #[arg(long, value_enum, default_value_t = SchemaFormat::Json)]
         format: SchemaFormat,
         /// Optional output file. Absent means stdout.

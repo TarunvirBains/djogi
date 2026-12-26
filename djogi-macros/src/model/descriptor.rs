@@ -620,7 +620,7 @@ fn try_expand(
                 quote! { ::std::option::Option::None }
             };
 
-            // — source-type discriminator.
+            // Source-type discriminator.
             // FK columns always get `None` (their type is the target's PK,
             // which is always identity-width). Relation fields are scalar
             // proxies for the FK column; the source type is irrelevant there.
@@ -630,7 +630,7 @@ fn try_expand(
                 rust_source_type_tokens_for_type(&inner_ty)
             };
 
-            // — adopter `#[field(check = "...")]`
+            // Adopter `#[field(check = "...")]`
             // raw-SQL CHECK expression. The string is already validated as
             // non-empty / non-whitespace by `FieldAttrs::parse`; emit it
             // verbatim into the descriptor so the projection layer can
@@ -746,11 +746,11 @@ fn try_expand(
                     // field-name + attribute opt-in to eliminate the
                     // adopter false-positive risk); `None` otherwise.
                     composed_via: #composed_via_tokens,
-                    // — bind/decode
+                    // Bind/decode
                     // source-type discriminator. `Some(RustSourceType::*)`
                     // for i8/u8/u16/u32/u64; `None` for direct-mapped types.
                     rust_source_type: #rust_source_type_tokens,
-                    // — adopter
+                    // Adopter
                     // `#[field(check = "<sql>")]` raw-SQL CHECK expression.
                     // `None` for fields without an adopter check.
                     check_sql: #check_sql_tokens,
@@ -1688,8 +1688,8 @@ fn fts_descriptor_tokens(spec: &Option<FtsSpec>) -> TokenStream {
             let dictionary = &s.dictionary;
             quote! {
                 ::std::option::Option::Some(::djogi::descriptor::FtsDescriptor {
-                    // Default generated column name. will add a
-                    // `column = "..."` override; until then it is always "search".
+                    // Default generated column name. There is no
+                    // `column = "..."` override; it is always "search".
                     // `storage::emit_storage_model` lists the same name among the
                     // table's columns.
                     column: "search",

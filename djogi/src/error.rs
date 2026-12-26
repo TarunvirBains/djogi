@@ -638,8 +638,7 @@ pub enum DjogiError {
     /// did — this is a strict-mode user error, not a query failure.
     /// `model` is the source model name (e.g. `"Vehicle"`), `field` is the
     /// relation field on that model (e.g. `"owner_id"`). Both are compile-time
-    /// `&'static str`s — the macro fills them in from the struct definition
-    /// in . Until then, callers supply them at the call site.
+    /// `&'static str`s — the macro fills them in from the struct definition.
     #[error(
         "relation field `{field}` on `{model}` was not loaded — \
          use .prefetch() or .select_related() before .expect_resolved()"
@@ -1280,8 +1279,7 @@ pub enum DjogiError {
     /// [`DjogiContext::set_constraints_immediate`] observed two
     /// [`crate::DeferrabilitySpec`] entries sharing the same
     /// `(model_type_name, field_name)` key but disagreeing on
-    /// `(deferrable, initially_deferred)`. issue
-    /// #169) — .
+    /// `(deferrable, initially_deferred)` (#169).
     /// `inventory::iter` order is not deterministic across builds.
     /// A silent last-writer-wins on a disagreeing duplicate would
     /// make the runtime validator non-deterministic — one build
@@ -1322,8 +1320,7 @@ pub enum DjogiError {
     /// [`DjogiContext::defer_constraints`] /
     /// [`DjogiContext::set_constraints_immediate`] observed a
     /// [`crate::DeferrabilitySpec`] whose `model_type_name` has no
-    /// matching [`crate::ModelDescriptor`] entry. Cluster
-    /// 4 (issue #169) — .
+    /// matching [`crate::ModelDescriptor`] entry (#169).
     /// The descriptor is the source of truth for `type_name →
     /// table_name`. A `DeferrabilitySpec` without a matching
     /// `ModelDescriptor` means the FK is not really registered, but
@@ -1356,8 +1353,7 @@ pub enum DjogiError {
     /// [`DjogiContext::defer_constraints`] /
     /// [`DjogiContext::set_constraints_immediate`] observed two
     /// distinct `(model_type_name, field_name)` pairs whose
-    /// conventional FK constraint names collide. Cluster
-    /// 4 (issue #169) — .
+    /// conventional FK constraint names collide (#169).
     /// The constraint-name convention is
     /// `<table>_<column>_fkey` (truncated to Postgres' 63-byte
     /// identifier limit). Truncation can produce collisions for

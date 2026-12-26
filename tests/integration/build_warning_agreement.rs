@@ -1,4 +1,4 @@
-//!  — build.rs warning text agreement test.
+//! build.rs warning text agreement test.
 //!
 //! Two independent code paths emit the exact same warning text:
 //!

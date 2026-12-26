@@ -185,8 +185,8 @@ pub struct TableSchema {
     /// self-contained (e.g. when iterating `applied.models.values()`).
     pub table: String,
 
-    /// `#[model(table_comment = "…")]` value when set
-    /// . Lowered to `COMMENT ON TABLE <t> IS '<text>'` by
+    /// `#[model(table_comment = "…")]` value when set.
+    /// Lowered to `COMMENT ON TABLE <t> IS '<text>'` by
     /// the migration composer after `CREATE TABLE`; the differ
     /// surfaces value changes via
     /// [`crate::migrate::diff::SchemaOperation::SetTableComment`].
@@ -197,8 +197,8 @@ pub struct TableSchema {
     #[serde(default)]
     pub table_comment: Option<String>,
 
-    /// `#[model(tablespace = "<name>")]` value when set
-    /// . Lowered to `ALTER TABLE <t> SET TABLESPACE <name>`.
+    /// `#[model(tablespace = "<name>")]` value when set.
+    /// Lowered to `ALTER TABLE <t> SET TABLESPACE <name>`.
     /// `None` means the database default tablespace.
     #[serde(default)]
     pub tablespace: Option<String>,
@@ -255,8 +255,8 @@ pub struct ColumnSchema {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec_identity: Option<CodecIdentitySchema>,
 
-    /// `#[field(comment = "<text>")]` value when set
-    /// . Lowered to `COMMENT ON COLUMN <t>.<c> IS
+    /// `#[field(comment = "<text>")]` value when set.
+    /// Lowered to `COMMENT ON COLUMN <t>.<c> IS
     /// '<text>'` by the migration composer immediately after the
     /// column appears in either `CREATE TABLE` (initial creation)
     /// or `ADD COLUMN` (later addition); the differ surfaces value
@@ -633,7 +633,7 @@ pub enum RelationKindSchema {
 /// `ByDefault` means INSERTs that supply an explicit `id` are honored
 /// (Postgres' typical lookup-table pattern). `Always` means INSERTs
 /// that supply an explicit `id` are rejected unless the caller uses
-/// `OVERRIDING SYSTEM VALUE`. ships `ByDefault` for
+/// `OVERRIDING SYSTEM VALUE`. Djogi emits `ByDefault` for
 /// `pk = Serial` since lookup-table seeding often supplies fixed IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdentityKindSchema {
@@ -751,7 +751,7 @@ pub struct NamedNotNullConstraintSchema {
 }
 
 /// Standalone PostgreSQL 18 temporal primary-key payload
-/// (`... WITHOUT OVERLAPS`) for .
+/// (`... WITHOUT OVERLAPS`).
 /// Stored separately from [`PrimaryKeySchema`] so this DDL-only lane
 /// can add the explicit migration lowering without widening the
 /// snapshot / descriptor contract in the same patch.
@@ -772,8 +772,7 @@ pub struct TemporalPrimaryKeyConstraintSchema {
 }
 
 /// Standalone PostgreSQL 18 temporal foreign-key payload
-/// (`FOREIGN KEY (..., PERIOD ...) REFERENCES ... (..., PERIOD ...)`)
-/// for .
+/// (`FOREIGN KEY (..., PERIOD ...) REFERENCES ... (..., PERIOD ...)`).
 /// The shape models the explicit migration DDL directly: one or more
 /// equality columns plus one PERIOD column on each side. PostgreSQL 18
 /// temporal PERIOD FKs do not use the ordinary FK `ON DELETE` action
@@ -1052,10 +1051,10 @@ pub struct EnumSchema {
 /// overlaps with PK-flip work; PK flips sit architecturally below the
 /// live-plan layer.
 /// # Consumption boundary
-/// 's `live_migrate` module consumes **only**
+/// The `live_migrate` module consumes **only**
 /// `OnlineSafetyClassification::ExpandContract` — the variant whose
 /// handoff marker is the spec term `RequiresLivePlan`. The other
-/// three variants stay inside :
+/// three variants stay with the ordinary migration runner:
 /// - `OnlineSafe` is applied directly by the runner.
 /// - `FastLockDestructiveGuarded` is gated on `--allow-destructive`
 ///   and applied directly; no live plan is generated.

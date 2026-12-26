@@ -1,7 +1,7 @@
 //! Migration runner — applies a [`MigrationPlan`] against a target
 //! database, recording each step in the `djogi_schema_migrations`
 //! ledger and persisting the snapshot only on full success.
-//! # Lifecycle (/ §8)
+//! # Lifecycle
 //! ```text
 //! 1. Acquire workspace file lock (guard primitive).
 //! 2. Bootstrap djogi_schema_migrations table.

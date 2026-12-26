@@ -565,7 +565,7 @@ fn classify_raw_ddl_transaction_backed_refusal(
 /// that is actually inside a multibyte identifier character.
 /// This is used for the word-boundary checks around keyword matches, so that
 /// `BEGIN` in `x$begin`, `begin$x`, or a non-ASCII-adjacent identifier is not
-/// mistaken for the standalone `BEGIN` keyword. See .
+/// mistaken for the standalone `BEGIN` keyword.
 fn is_identifier_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b > 127
 }
@@ -579,7 +579,7 @@ fn is_identifier_byte(b: u8) -> bool {
 /// `dividend`, `BEGIN` inside `xBEGIN`, `END` inside `ENDPOINT`, and (because
 /// PostgreSQL allows `$` and non-ASCII letters in identifiers) `BEGIN` inside
 /// `x$begin` / `begin$x` or alongside a multibyte identifier character are all
-/// rejected. See .
+/// rejected.
 fn match_keyword_at(bytes: &[u8], idx: usize, target: &str) -> Option<usize> {
     // Leading boundary: the previous byte must not be an identifier byte.
     if idx > 0 && is_identifier_byte(bytes[idx - 1]) {
@@ -1959,7 +1959,7 @@ mod tests {
         assert_eq!(classify_raw_ddl_transaction_backed_refusal(sql), None);
     }
 
-    // --- Classifier two-keyword peek (, Step 2c) ---
+    // --- Classifier two-keyword peek ---
 
     #[test]
     fn classify_transaction_control_statement_begin_atomic_is_none() {
@@ -1993,7 +1993,7 @@ mod tests {
         );
     }
 
-    // --- : $ and non-ASCII identifier bytes must not trigger keyword matches ---
+    // --- $ and non-ASCII identifier bytes must not trigger keyword matches ---
 
     #[test]
     fn classify_raw_ddl_batch_dollar_suffix_begin_not_atomic_opener() {
@@ -2040,7 +2040,7 @@ mod tests {
         );
     }
 
-    // --- : comments between BEGIN and ATOMIC must still open a block ---
+    // --- Comments between BEGIN and ATOMIC must still open a block ---
 
     #[test]
     fn classify_raw_ddl_batch_begin_block_comment_atomic_opens_block() {

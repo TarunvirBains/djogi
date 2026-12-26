@@ -335,11 +335,10 @@ fn extract_url_host(body: &str) -> &str {
 /// grammar — a value may start with `'` or `"` and run until the next
 /// unescaped matching quote byte, with `\` escaping the following
 /// byte. Outside a quoted form, the value runs until the next ASCII
-/// whitespace byte. Round-2 A-2 added the double-quoted variant; the
-/// single-quoted path was wired up by .
+/// whitespace byte.
 /// Empty input → empty host (the allowlist treats that as localhost
 /// since libpq defaults to a Unix-domain socket).
-/// **Empty-host edge case (.** A pathological
+/// **Empty-host edge case.** A pathological
 /// input like `host= dbname=test` follows libpq's actual grammar:
 /// libpq skips whitespace after `=` and then reads the value up to the
 /// next whitespace byte, which means the next token (`dbname=test`)

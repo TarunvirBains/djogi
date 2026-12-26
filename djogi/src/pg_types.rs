@@ -41,7 +41,7 @@ use std::error::Error;
 
 // ── Interval ────────────────────────────────────────────────────────────────
 
-/// A Postgres `INTERVAL` value — .
+/// A Postgres `INTERVAL` value.
 /// Represents a calendar duration as three independent fields:
 /// - `months` — calendar months (a year is 12 months).
 /// - `days` — calendar days (a day is NOT 24 hours; DST shifts move it
@@ -233,14 +233,14 @@ impl crate::descriptor::DjogiSqlType for Interval {
 // that has no bounds at all. The Rust type mirrors that shape exactly so
 // adopters never need to invent their own range encoding when declaring
 // `pub period: Range<DateTime>` on a `#[model]` struct.
-// #215 ships the user-facing typed field and predicate surface. Two sibling
-// lanes remain explicitly out of scope here:
-// * — `btree_gist` EXCLUDE constraint grammar (`#[model(exclude(
-// ...))]`) and the `CREATE EXTENSION btree_gist` migration step.
-// * — PostgreSQL 18 temporal-constraint DDL (`WITHOUT OVERLAPS`,
-// `PERIOD` foreign keys, `NOT ENFORCED`, named `NOT NULL`).
-// Both lanes consume range columns as their input. Centralizing the
-// `Range<T>` shape here keeps future lanes from diverging on
+// This is the user-facing typed field and predicate surface. DB-level
+// no-overlap rules are declared elsewhere:
+// * `EXCLUDE` constraints with `#[model(exclusion(...))]`; the migration
+//   engine installs `btree_gist` when one needs it.
+// * PostgreSQL 18 temporal-constraint DDL (`WITHOUT OVERLAPS`,
+//   `PERIOD` foreign keys) has no model attribute yet.
+// Both consume range columns as their input. Centralizing the
+// `Range<T>` shape here keeps them from diverging on
 // what "a range column" looks like.
 // # No third-party crate
 // `postgres-types` exports the range *type OIDs* as `Type::INT4_RANGE`,
@@ -325,19 +325,19 @@ pub enum RangeBound<T> {
 /// is whatever `T::to_sql` produces for the element-type `&Type`
 /// e.g. `i32` writes 4 big-endian bytes for `INT4`, `OffsetDateTime`
 /// writes 8 big-endian microseconds-since-2000 bytes for `TIMESTAMPTZ`.
-/// # Future siblings - DB-level no-overlap
-/// `Range<T>` is also the substrate for two future DB-level no-overlap
-/// surfaces tracked separately:
-/// * `btree_gist` EXCLUDE constraint grammar
-///   (`#[model(exclude(...))]`) and `CREATE EXTENSION btree_gist`.
-///   The general-purpose no-overlap mechanism that works on every
-///   supported Postgres version.
+/// # DB-level no-overlap
+/// `Range<T>` columns are also the input of the two DB-level no-overlap
+/// mechanisms:
+/// * `EXCLUDE` constraints, the general-purpose mechanism. Declare one
+///   with `#[model(exclusion(...))]`; the migration engine installs
+///   the `btree_gist` extension when the constraint
+///   needs it.
 /// * PostgreSQL 18 temporal-constraint DDL
-///   (`WITHOUT OVERLAPS`, `PERIOD` foreign keys, `NOT ENFORCED`,
-///   named `NOT NULL`). The modern SQL-standard no-overlap mechanism
-///   on PG18+.
-///   Both lanes consume `Range<T>` columns as their inputs. Neither lane is
-///   part of #215.
+///   (`WITHOUT OVERLAPS`, `PERIOD` foreign keys), the SQL-standard
+///   mechanism.
+///   Djogi has no model attribute for it yet; the
+///   migration engine only has types that hold
+///   the DDL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Range<T> {
     lower: RangeBound<T>,
@@ -793,7 +793,7 @@ where
     }
 }
 
-// ── Network types — MacAddr / CidrAddr (, `network` feature) ────────
+// ── Network types — MacAddr / CidrAddr (`network` feature) ────────
 // Postgres ships three network-shaped column types — `INET`, `CIDR`, and
 // `MACADDR`. Djogi's coverage of them:
 // * **`INET`**: `std::net::IpAddr` reuses the always-on `postgres-types`
@@ -845,7 +845,7 @@ const PGSQL_AF_INET6: u8 = 3;
 
 // ── MacAddr ─────────────────────────────────────────────────────────────────
 
-/// A Postgres `MACADDR` value — .
+/// A Postgres `MACADDR` value.
 /// A 6-byte EUI-48 MAC address. The wire encoding is the bare 6 bytes
 /// in network (big-endian) order with no header.
 /// # Construction
@@ -1032,7 +1032,7 @@ impl crate::descriptor::DjogiSqlType for MacAddr {
 
 // ── CidrAddr ────────────────────────────────────────────────────────────────
 
-/// A Postgres `CIDR` value — .
+/// A Postgres `CIDR` value.
 /// Carries both an IP address and an explicit network prefix length.
 /// Postgres CIDR rejects values whose host bits past the prefix are
 /// non-zero (e.g., `192.168.1.5/24` is rejected because the trailing

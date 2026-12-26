@@ -57,12 +57,6 @@
 // to record the new pinned mode (e.g. mode-B with a specific
 // `DjogiError` variant) and re-pin this assertion accordingly. The
 // point is that the change does not silently slip through.
-//
-// # Spec / memory anchors
-//
-// - v3 plan §159–166 (D7 documented orderings).
-// - v3 plan §456–462, §710–712, §729 — .7 brief.
-// - The set-role / tenant-ordering design notes.
 
 #[djogi::djogi_test]
 async fn tenant_first_then_role_succeeds(mut ctx: djogi::DjogiContext) {

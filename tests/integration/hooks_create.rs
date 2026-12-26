@@ -12,10 +12,10 @@
 //    sequence: no INSERT lands, and a follow-up `objects().count()`
 //    confirms zero rows landed.
 //
-// §D3 lines 118-129 fix the canonical sequence as
+// The hook contract fixes the canonical sequence as
 // `before_create -> INSERT -> outbox -> after_create -> on_commit drain`.
-// Order is load-bearing: .7 will add the events-model variant that
-// also asserts the outbox row exists by the time `after_create` runs.
+// Order is load-bearing: a test with an events model
+// could also assert the outbox row exists by the time `after_create` runs.
 //
 // # One model per test — coherence
 //

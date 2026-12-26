@@ -1,6 +1,6 @@
 //! Runtime model descriptors — emitted by `#[model]` via `inventory`,
 //! consumed by the migration system, `djogi docs`,
-//! RLS generation, and the partitioning analyzer .
+//! RLS generation, and the partitioning analyzer.
 //! # Why `ModelDescriptor` is the single source of truth
 //! The framework has several consumers that need to reason about a model's
 //! schema at runtime or build time: the migration differ compares the live
@@ -161,8 +161,8 @@ pub enum FieldSqlType {
     UuidArray,
     /// `NUMERIC[]` — one-dimensional array of arbitrary-precision decimals.
     NumericArray,
-    /// Case-insensitive text (Postgres `CITEXT`). Declared in ;
-    /// used by the SQL linting plan in later phases.
+    /// Case-insensitive text (Postgres `CITEXT`). Matches
+    /// case-insensitively on the server; needs the `citext` extension.
     Citext,
     /// PostGIS `geography(<subtype>, SRID)`. The `subtype` discriminant
     /// is a typed `GeographySubtype` so the migration differ can
@@ -186,7 +186,7 @@ pub enum FieldSqlType {
     /// Always-available — no feature flag. The codec lives in
     /// `pg_types.rs` and pulls in no third-party crate.
     Interval,
-    /// Postgres `INET` — IP address column type (, `network`
+    /// Postgres `INET` — IP address column type (`network`
     /// feature). Rust source type is [`std::net::IpAddr`]; the wire
     /// codec is `postgres-types`' always-on native impl, which writes
     /// the netmask as /32 (IPv4) or /128 (IPv6) — host-address case.
@@ -199,8 +199,8 @@ pub enum FieldSqlType {
     /// `DjogiPortableEq` impls, not a macro-time error — matching the
     /// spatial flag pattern.
     Inet,
-    /// Postgres `CIDR` — network address column type (,
-    /// `network` feature). Rust source type is `djogi::CidrAddr`
+    /// Postgres `CIDR` — network address column type
+    /// (`network` feature). Rust source type is `djogi::CidrAddr`
     /// (`pg_types::CidrAddr`) — a typed newtype carrying both
     /// address and prefix length, with construction-time validation
     /// that host bits past the prefix are zero (Postgres's CIDR
@@ -211,7 +211,7 @@ pub enum FieldSqlType {
     /// = "...")]` attribute.
     Cidr,
     /// Postgres `MACADDR` — EUI-48 MAC address column type
-    /// (, `network` feature). Rust source type is
+    /// (`network` feature). Rust source type is
     /// `djogi::MacAddr` (`pg_types::MacAddr`) — a typed newtype over
     /// `[u8; 6]` with a hand-rolled 6-byte wire codec.
     /// `MACADDR8` (the 8-byte EUI-64 variant) is intentionally out of
@@ -236,14 +236,15 @@ pub enum FieldSqlType {
     ///   point and uses `time::PrimitiveDateTime`. Djogi's `DateTime`
     ///   alias remains timezone-aware and lowers to `tstzrange`.
     /// # Future siblings
-    /// This variant is the shared substrate for two future DB-level
-    /// no-overlap lanes; neither is shipped by #215:
-    /// * `btree_gist` EXCLUDE constraint grammar
-    ///   (`#[model(exclude(...))]`) and `CREATE EXTENSION btree_gist`.
+    /// This variant is the shared substrate for DB-level no-overlap
+    /// rules:
+    /// * `EXCLUDE` constraints, declared with
+    ///   `#[model(exclusion(...))]`; the migration engine installs
+    ///   `btree_gist` when one needs it.
     /// * PostgreSQL 18 temporal-constraint DDL
-    ///   (`WITHOUT OVERLAPS`, `PERIOD` foreign keys, `NOT ENFORCED`,
-    ///   named `NOT NULL`).
-    ///   Both lanes consume range columns as input but neither alters
+    ///   (`WITHOUT OVERLAPS`, `PERIOD` foreign keys), which has no
+    ///   model attribute yet.
+    ///   Both consume range columns as input and neither alters
     ///   the [`FieldSqlType::Range`] variant itself.
     Range {
         /// The Postgres range subtype this column resolves to.
@@ -949,7 +950,7 @@ mod tests {
         assert_eq!(format!("{ft}"), "geography(MultiPolygon, 4326)");
     }
 
-    // ── — network family Display projection ─────────────────────
+    // ── network family Display projection ─────────────────────
     // The migration composer projects column types by calling
     // `FieldSqlType::to_string()` (see `migrate/projection.rs` and
     // `migrate/sql.rs`). These tests pin the Display surface so a future
@@ -1715,7 +1716,7 @@ mod tests {
         );
     }
 
-    // ── — MigrationShape collects extension deps from exclusions ──
+    // ── MigrationShape collects extension deps from exclusions ──
 
     static EXCL_BTREE_GIST_ELEMENTS: &[ExclusionElement] = &[
         ExclusionElement {
@@ -1892,7 +1893,7 @@ mod tests {
         assert_eq!(c.value_type, FieldSqlType::DoublePrecision);
     }
 
-    // ── — FieldSqlType::Varchar ───────────────────────────────────
+    // ── FieldSqlType::Varchar ───────────────────────────────────
 
     #[test]
     fn varchar_display_formats_with_bound() {
@@ -2080,7 +2081,7 @@ mod protected_field_metadata_tests {
 /// can land a value with 100 digits or scale 50, and the typed `SELECT`
 /// decode via `rust_decimal::Decimal::FromSql` then fails with
 /// `DjogiError::Decode` — the same single-bad-row poisoning class as the
-/// integer family. closes the hole by projecting a structural CHECK
+/// integer family. Projecting a structural CHECK closes the hole
 /// on adopter Decimal columns. The discriminator value `Decimal` exists so the
 /// projection layer can distinguish a `u64 → NUMERIC` column (range +
 /// integrality CHECK) from an adopter `Decimal → NUMERIC` column (structural
@@ -2110,7 +2111,7 @@ pub enum RustSourceType {
     /// can emit `scale(col) <= 28 AND abs(col) * power(10::numeric,
     /// scale(col)) <= 79228162514264337593543950335` against an adopter
     /// Decimal column instead of the U64 range CHECK that fires when
-    /// `rust_source_type == Some(U64)`. .
+    /// `rust_source_type == Some(U64)`.
     Decimal,
 }
 
@@ -2138,21 +2139,20 @@ pub struct FieldDescriptor {
     /// is set without a rationale — surfaces forgotten context at review time.
     pub rationale: Option<&'static str>,
     /// `#[field(outbox = "ignore")]` — exclude the field from the outbox
-    /// payload. Declared in ; outbox writes land in .
+    /// payload.
     pub outbox_exclude: bool,
     /// `#[field(sequence_within = "parent_fk_column")]` — parent FK
     /// column that scopes this field's monotonic sequence. When
     /// `Some(col)`, the emitted `Model::create` runs a counter
     /// upsert against `<table>_seq_<col>` inside the caller's
     /// atomic scope before inserting the row, captures the returned
-    /// `last_seq`, and writes it into this field. .
+    /// `last_seq`, and writes it into this field.
     /// `None` for every field that is not scope-sequenced. The
     /// macro enforces that at most one field per model carries this
     /// attribute (multi-scope sequencing is a future extension).
     pub sequence_within: Option<&'static str>,
     /// Override the index method for this field's implicit index.
-    /// `None` falls back to `IndexType::BTree`. Declared in ;
-    /// migration generation for non-BTree methods lands in .
+    /// `None` falls back to `IndexType::BTree`.
     pub index_type: Option<IndexType>,
 
     // ── Relation metadata ────────────────────────────────
@@ -2194,9 +2194,9 @@ pub struct FieldDescriptor {
     /// `ModelDescriptor::type_name`.
     pub is_self_fk: bool,
 
-    /// Forward-declared visage-per-scope mapping. emits an
-    /// empty slice; extends `#[field(expose(scope = "column"))]`
-    /// parsing to populate this without reshaping the descriptor. The
+    /// Visage-per-scope mapping declared with
+    /// `#[field(expose(scope = "column"))]`; empty when the field
+    /// has none. The
     /// slice shape is `&[(scope_name, emitted_column_alias)]` — the
     /// visage emitter projects the column under the aliased name
     /// when the given scope is active.
@@ -2293,7 +2293,6 @@ pub struct FieldDescriptor {
     /// for user fields whose Rust type maps directly to the SQL carrier
     /// (`i16 → SMALLINT`, `i32 → INTEGER`, `i64 → BIGINT`, `String → TEXT`,
     /// etc.). See [`RustSourceType`] for the full mapping table.
-    /// (— integer widening bind/decode shims).
     pub rust_source_type: Option<RustSourceType>,
 
     /// Adopter-supplied `#[field(check = "<sql expr>")]` raw-SQL CHECK
@@ -2317,7 +2316,6 @@ pub struct FieldDescriptor {
     /// Both clauses must pass for an INSERT / UPDATE to land. The single
     /// constraint slot keeps the ADD / DROP / AMEND lifecycle in the
     /// differ unchanged.
-    /// .
     pub check_sql: Option<&'static str>,
 
     /// Adopter-supplied `#[field(comment = "<text>")]` free-text column
@@ -2401,11 +2399,9 @@ pub struct FieldDescriptor {
     ///   The opt-in attribute surface stays unchanged across that
     ///   migration. See `docs/spec/decisions.md` "HeerId / RanjId
     ///   structural CHECK" for the route-A / route-B trade.
-    ///   .
     pub strict_id_check: bool,
 
-    /// Adopter-supplied `#[field(type_change_using = "<sql expr>")]` — Phase
-    /// 8.5 .
+    /// Adopter-supplied `#[field(type_change_using = "<sql expr>")]`.
     /// **One-time migration directive.** When the migration differ detects
     /// that this column's `sql_type` changed between the prior snapshot and
     /// the current descriptor, the SQL emitter appends the adopter's
@@ -2505,11 +2501,11 @@ pub const fn field_descriptor(
         // `None`. Composition-derive emitters (Auditable / SoftDeletable)
         // override this on the specific contributed columns.
         composed_via: None,
-        // — source-type discriminator.
+        // Source-type discriminator.
         // Defaults to `None` (direct bind — no shim needed). The macro
         // sets `Some(RustSourceType::*)` for i8 / u8 / u16 / u32 / u64.
         rust_source_type: None,
-        // — adopter `#[field(check)]`
+        // Adopter `#[field(check)]`
         // raw-SQL CHECK expression. Defaults to `None` (no adopter
         // check); the macro fills `Some(<expr>)` from the attribute.
         check_sql: None,
@@ -2519,7 +2515,7 @@ pub const fn field_descriptor(
         // to `None` (no comment); the macro fills `Some(<text>)` from
         // the attribute.
         comment: None,
-        // — opt-in structural CHECK
+        // Opt-in structural CHECK
         // for HeerId / RanjId columns. Defaults to `false` (no extra
         // CHECK; matches pre-189 behaviour). The macro sets `true`
         // for fields opted in via `#[field(strict_id_check)]` or
@@ -2575,7 +2571,7 @@ impl Default for DefaultVolatility {
     }
 }
 
-/// Sensitivity classification for protected fields. .
+/// Sensitivity classification for protected fields.
 /// Drives downstream policy: redaction (logs / the planned admin UI), codec
 /// selection (at-rest encryption), retention (purge cadence). Ordered
 /// from least to most sensitive — `None` is the explicit "ordinary
@@ -2609,7 +2605,7 @@ impl Default for Sensitivity {
 
 /// Redaction policy applied when a protected field is rendered into
 /// logs, a planned admin UI, or any downstream surface that the adopter has not
-/// explicitly opted into. .
+/// explicitly opted into.
 /// `#[non_exhaustive]` so future strategies (tokenisation, format-
 /// preserving redaction, etc.) can be added without breaking matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2637,7 +2633,7 @@ impl Default for RedactionPolicy {
     }
 }
 
-/// Retention label drives later purge / archival policy. .
+/// Retention label drives later purge / archival policy.
 /// `Standard` is the neutral default — the project's default retention
 /// window applies unless an adopter calls out a different label.
 /// `#[non_exhaustive]` so future labels (e.g. legal-hold subclasses)
@@ -2664,7 +2660,7 @@ impl Default for RetentionLabel {
     }
 }
 
-/// Protected-field metadata attached to a [`FieldDescriptor`]. .
+/// Protected-field metadata attached to a [`FieldDescriptor`].
 /// Attached as `Option<ProtectedFieldMetadata>` on `FieldDescriptor`;
 /// `None` means "no protected-field semantics set" (the absence is
 /// distinct from `Sensitivity::None` because absence also implies the
@@ -2800,9 +2796,9 @@ pub enum PkType {
 /// Full descriptor for a registered model — collected via `inventory::submit!`.
 /// This is the single source of truth for every framework subsystem that
 /// reflects on schema: migrations, `djogi docs`, RLS
-/// generation, partitioning, the outbox system
-/// , visages (— `expose(...)` scope membership),
-/// protected-data governance (— sensitivity, codecs, redaction),
+/// generation, partitioning, the outbox system,
+/// visages (`expose(...)` scope membership),
+/// protected-data governance (sensitivity, codecs, redaction),
 /// data-lifecycle planning, and distributed topology
 /// (shard/residency/placement metadata). Extending this struct
 /// is a coordinated action across all call sites — every
@@ -2842,7 +2838,7 @@ pub struct ModelDescriptor {
     /// Column name used as the Row Level Security tenant isolation key.
     /// Set via `#[model(tenant_key = "org_id")]`.
     /// When set, `query()` warns if `set_tenant()` has not been called.
-    /// `query_insecurely` bypasses the check .
+    /// `query_insecurely` bypasses the check.
     pub tenant_key: Option<&'static str>,
 
     // ── Redis Write-Through Cache (item 29, realtime-tenancy-outbox plan) ────
@@ -2855,12 +2851,11 @@ pub struct ModelDescriptor {
     /// Human-readable rationale for why this model exists or non-obvious
     /// design choices. Set via `#[model(rationale = "...")]`. Included in
     /// `djogi docs` output. The proc macro emits an advisory warning when
-    /// `partition_by` is set without a rationale .
+    /// `partition_by` is set without a rationale.
     pub rationale: Option<&'static str>,
 
     // ── Indexes (items 43–46, graph-spatial-advanced-indexing plan) ─────────
-    /// Named index declarations. emits an empty slice by default.
-    /// Migration generation for these lands in .
+    /// Named index declarations; empty by default.
     pub indexes: &'static [IndexSpec],
 
     // ── Many-to-many (Task 6, phase3-relations plan) ────────────────────────
@@ -2951,8 +2946,8 @@ pub struct ModelDescriptor {
     pub tree_edge: Option<&'static str>,
 
     // ── Proxy models ──────────────────────────────
-    /// `Some("Vehicle")` when this model is a proxy of `Vehicle`
-    /// shares its parent's table, has its own Rust type. .
+    /// `Some("Vehicle")` when this model is a proxy of `Vehicle`:
+    /// it shares its parent's table and has its own Rust type.
     /// Migration differ treats proxies as schema-passthrough: no
     /// `CREATE TABLE` emitted; the parent owns the table. Proxies
     /// can override the `Model` trait surface (`default_filter`,
@@ -3214,9 +3209,9 @@ impl ModelDescriptor {
     /// DDL decision the descriptor encodes — column SQL types, index DDL
     /// (including `CONCURRENTLY` placement for out-of-transaction indexes),
     /// and the set of Postgres extensions that must be present.
-    /// This is a **contract helper**, not a runtime path. will
-    /// subsume it by emitting the same shape's content as actual migration
-    /// SQL files. Until then, contract tests assert against this structure
+    /// This is a **contract helper**, not a runtime path. The
+    /// migration engine emits the same shape's content as migration
+    /// SQL files. Contract tests assert against this structure
     /// to prove the descriptor encodes enough information for a downstream
     /// emitter to produce correct DDL without type-name inference.
     /// Visibility is `pub` so feature-gated integration tests can call it;
@@ -3311,11 +3306,11 @@ inventory::collect!(DeferrabilitySpec);
 /// Contract-validation helper that maps a [`ModelDescriptor`] to the DDL
 /// intent it implies.
 /// # Why this module exists
-/// Will emit actual `.sql` migration files. Before lands,
-/// this module proves the descriptor already encodes *all* information the
-/// emitter will need: column SQL types (including PostGIS `GEOGRAPHY`),
+/// The migration engine emits the `.sql` migration files. This module
+/// proves that the descriptor encodes *all* the information the
+/// emitter needs: column SQL types (including PostGIS `GEOGRAPHY`),
 /// per-index CONCURRENTLY placement, required Postgres extensions
-/// (including `btree_gist` for exclusion constraints under ), and
+/// (including `btree_gist` for exclusion constraints), and
 /// exclusion-constraint shape. Contract tests assert against
 /// [`MigrationShape`] values constructed from macro-emitted
 /// `ModelDescriptor`s.
@@ -3356,7 +3351,7 @@ pub mod migration_shape {
         /// - every field whose `sql_type` is `FieldSqlType::Geography`
         ///   (even if no index exists — the column itself requires PostGIS)
         /// - every `ExclusionConstraintSpec::extension_dependency` that
-        ///   is `Some` (— typically `btree_gist` for gist
+        ///   is `Some` (typically `btree_gist` for gist
         ///   EXCLUDEs that mix `=` with `&&` overlap operators)
         pub required_extensions: BTreeSet<&'static str>,
         /// One entry per [`ExclusionConstraintSpec`] in
@@ -3455,7 +3450,7 @@ pub mod migration_shape {
                     required_extensions.insert("postgis");
                 }
             }
-            // — exclusion constraints carry their
+            // Exclusion constraints carry their
             // own extension dependency (typically `btree_gist` for gist
             // EXCLUDEs that mix `=` with `&&` overlap operators). The
             // macro auto-derives the dependency so adopters do not have

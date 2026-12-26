@@ -12,14 +12,14 @@
 //!    to `<final>.tmp.<pid>` siblings, fsync, then rename the SQL pair
 //!    into place, then rename the pending JSON. On any rename failure
 //!    the partial state is rolled back.
-//! # — overwrite-on-same-slug
+//! # Overwrite on the same slug
 //! Re-running `compose --name <slug>` against the same model state
 //! and snapshot overwrites both files. The same input produces
 //! byte-identical output (the SQL emitter is deterministic), so the
 //! overwrite is a no-op on disk modulo the rename dance. Different
 //! `--name` against the same delta refuses with [`ComposeError::NothingToCompose`]
 //! because the differ produces an empty operation list.
-//! # / — lifecycle markers
+//! # Lifecycle markers
 //! - `#[app(renamed_from = "old")]` → emit
 //!   [`SchemaOperation::RenameApp`](super::diff::SchemaOperation::RenameApp)
 //!   in addition to whatever the per-bucket diff produces, plus the

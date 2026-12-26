@@ -1228,7 +1228,7 @@ fn project_generated_column(spec: &GeneratedColumnSpec) -> GeneratedColumnSchema
 /// `f32`, `f64`, ...) — the column type already enforces the range,
 /// and a redundant CHECK would inflate every snapshot for no safety
 /// win.
-/// **Active arms (— temporal year bounds + finite guard).** Each
+/// **Temporal arms (year bounds + finite guard).** Each
 /// temporal `FieldSqlType` variant has exactly one Rust source type that
 /// lowers to it (`time::Date` → `Date`, `time::OffsetDateTime` →
 /// `Timestamptz`), so dispatch on `FieldSqlType` alone is unambiguous and
@@ -1266,9 +1266,9 @@ fn project_generated_column(spec: &GeneratedColumnSpec) -> GeneratedColumnSchema
 /// at the default ±9999 by design — `time::Date::MAX_YEAR` is a
 /// compile-time constant the projection layer cannot inspect without
 /// leaking the feature flag into the descriptor surface.
-/// **Live arms (— integer widening).** The integer arms
-/// (`i8 / u8 / u16 / u32 / u64`) are now gated on the
-/// `rust_source_type` discriminator introduced by on
+/// **Integer-widening arms.** The integer arms
+/// (`i8 / u8 / u16 / u32 / u64`) are gated on the
+/// `rust_source_type` discriminator on
 /// `FieldDescriptor`. Only columns whose descriptor carries a
 /// `Some(RustSourceType::*)` value receive a range CHECK; every other
 /// `SmallInt` / `Integer` / `BigInt` / `NumericPrecision` column
@@ -1288,7 +1288,7 @@ fn field_type_check(
 
     let qcol = quote_ident_for_check(column_name);
     match sql_type {
-        // ── — temporal year upper bound + finite guard ─────
+        // ── temporal year upper bound + finite guard ─────
         // Two layered defenses against `time::Date` /
         // `time::OffsetDateTime` decode poisoning:
         // 1. **Year upper bound** — `time::Date` /
@@ -1336,7 +1336,7 @@ fn field_type_check(
             // `time::OffsetDateTime` MAX of `9999-12-31 23:59:59.999999 UTC`.
             Some(timestamptz_range_expr(&qcol))
         }
-        // ── — integer widening (live, gated on rust_source_type) ──
+        // ── integer widening (live, gated on rust_source_type) ──
         // The discriminator ensures the CHECK fires ONLY for the narrow /
         // unsigned types (i8/u8/u16/u32/u64), not for every adopter `i16` /
         // `i64` column that shares the same `FieldSqlType` variant.
@@ -1362,8 +1362,8 @@ fn field_type_check(
         // `i32 → INTEGER`, `i64 → BIGINT`); the Postgres column type
         // already enforces the relevant range. Adopter `Decimal → NUMERIC`
         // columns reach the `FieldSqlType::Numeric` arm below — they carry
-        // `Some(RustSourceType::Decimal)` and project a structural CHECK
-        // , not None.
+        // `Some(RustSourceType::Decimal)` and project a structural CHECK,
+        // not None.
         FieldSqlType::SmallInt => match rust_source_type {
             Some(RustSourceType::I8) => Some(format!("{qcol} >= -128 AND {qcol} <= 127")),
             Some(RustSourceType::U8) => Some(format!("{qcol} >= 0 AND {qcol} <= 255")),
@@ -1505,9 +1505,9 @@ fn field_type_check(
         },
         // All other `FieldSqlType` variants (`Text`, `Real`,
         // `DoublePrecision`, `Boolean`, `Uuid`, `Jsonb`, `Bytea`
-        // (— raw binary has no representable-range constraint),
+        // (raw binary has no representable-range constraint),
         // arrays, `Citext`, `Geography`, `Custom`, and every
-        // `NumericPrecision { .. }` instance — ships
+        // `NumericPrecision { .. }` instance — the macro lowers
         // `rust_decimal::Decimal` as bare `Numeric` + structural CHECK,
         // not as `NumericPrecision`) carry their own type bounds via
         // the column type itself; no Rust-derived CHECK applies. Future
@@ -1747,7 +1747,6 @@ enum StrictIdFamily {
 /// unconditionally — the framework cannot inspect a third-party
 /// `PrimaryKey::SQL_TYPE`'s semantic identity, so the only safe default
 /// is "no HeerRanjID invariant to enforce."
-/// .
 fn strict_id_family_of_pk(pk: &PkType) -> StrictIdFamily {
     match pk {
         PkType::HeerId | PkType::HeerIdDesc => StrictIdFamily::HeerId,
@@ -1766,8 +1765,7 @@ fn strict_id_family_of_pk(pk: &PkType) -> StrictIdFamily {
     }
 }
 
-/// Project the opt-in structural CHECK for HeerId / RanjId columns
-/// .
+/// Project the opt-in structural CHECK for HeerId / RanjId columns.
 /// Returns `Some(<sql expression>)` when the column's HeerRanjID
 /// semantic family is [`StrictIdFamily::HeerId`] or
 /// [`StrictIdFamily::RanjId`], and `None` for [`StrictIdFamily::None`].
@@ -1820,7 +1818,6 @@ fn strict_id_family_of_pk(pk: &PkType) -> StrictIdFamily {
 /// can still propagate the opt-in flag broadly when `#[model(strict_ids)]`
 /// fires; the projection layer's family lookup is where applicability
 /// is filtered.
-/// .
 fn strict_id_check_expr(family: StrictIdFamily, column_name: &str) -> Option<String> {
     let qcol = quote_ident_for_check(column_name);
     match family {
@@ -3400,7 +3397,7 @@ mod tests {
     /// inlining the clause into `sql_type`, which would route through
     /// `ColumnChange::ChangeType` and emit invalid `ALTER COLUMN ...
     /// TYPE INTEGER GENERATED BY DEFAULT AS IDENTITY` for snapshot
-    /// upgrades — .
+    /// upgrades.
     /// The DDL emitter renders `INTEGER GENERATED BY DEFAULT AS
     /// IDENTITY NOT NULL` from `sql_type = "INTEGER"` plus
     /// `identity = Some(IdentityKindSchema::ByDefault)`. The differ
@@ -4111,7 +4108,7 @@ mod tests {
         assert!(msg.contains("GH #158"), "missing issue anchor: {msg}");
     }
 
-    // ── — temporal year-bounds CHECK projection ──────────────────
+    // ── temporal year-bounds CHECK projection ──────────────────
     // `field_type_check` projects a year ±9999 CHECK on `Date` and
     // `Timestamptz` columns to match `time::Date` and
     // `time::OffsetDateTime` representable range. These arms ship
@@ -4314,7 +4311,7 @@ mod tests {
         }
     }
 
-    // ── — integer widening CHECK projection (now live) ──────────
+    // ── integer widening CHECK projection (now live) ──────────
     // `field_type_check` now emits range CHECKs for the five narrow /
     // unsigned Rust types, gated on the `rust_source_type` discriminator.
     // Each test drives the helper directly and asserts the expression string.
@@ -4404,7 +4401,7 @@ mod tests {
         );
     }
 
-    // ── — integer source-type discriminator projection tests ────
+    // ── integer source-type discriminator projection tests ────
     // `project_column` passes `f.rust_source_type` to `field_type_check`.
     // Columns WITHOUT a `rust_source_type` discriminator (i.e. direct-mapped
     // `i16 → SmallInt`, `i32 → Integer`, `i64 → BigInt`) keep `check: None`
@@ -4621,7 +4618,7 @@ mod tests {
         );
     }
 
-    // ── — temporal year-bounds projection (live wiring) ──────────
+    // ── temporal year-bounds projection (live wiring) ──────────
     // The Date and Timestamptz arms of `field_type_check` ship active
     // `FieldSqlType::Date` has a single Rust source type
     // (`time::Date`) and `FieldSqlType::Timestamptz` has a single Rust
@@ -4778,7 +4775,7 @@ mod tests {
         );
     }
 
-    // ── — Decimal structural CHECK projection ────────────────────
+    // ── Decimal structural CHECK projection ────────────────────
     // `Decimal` columns (`rust_decimal::Decimal`) lower to `FieldSqlType::Numeric`
     // and carry `Some(RustSourceType::Decimal)`. The projection emits a
     // structural CHECK bounding the value to rust_decimal's representable
@@ -5463,7 +5460,7 @@ mod tests {
         );
     }
 
-    // ── — adopter `#[field(check = "...")]` projection ───────────
+    // ── adopter `#[field(check = "...")]` projection ───────────
     // The macro emits `FieldDescriptor::check_sql` from the parsed
     // `#[field(check = "...")]` attribute. The projection layer combines
     // it with any type-derived CHECK via logical `AND` into a single
@@ -5816,7 +5813,7 @@ mod tests {
         }
     }
 
-    // ── — opt-in HeerId / RanjId structural CHECK ─────────────
+    // ── opt-in HeerId / RanjId structural CHECK ─────────────
     // The helper `strict_id_check_expr` maps a HeerRanjID semantic family
     // ([`StrictIdFamily::HeerId`] / [`StrictIdFamily::RanjId`]) to the
     // structural CHECK that enforces the HeeRanjID bit-layout invariants.

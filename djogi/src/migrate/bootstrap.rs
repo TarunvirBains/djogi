@@ -101,8 +101,7 @@ use super::target::{bucket_dir, pending_json_path, phase_zero_pending_json_path}
 /// Default node id used by single-node deployments.
 /// Matches the value `heeranjid::postgres_schema::seed_default_node`
 /// inserts and the value the test harness hard-coded pre-Track-0.
-/// Multi-node deployments override at the operator layer (separate
-/// roadmap item — not in scope for).
+/// Multi-node deployments override at the operator layer.
 pub const DEFAULT_NODE_ID: i32 = 1;
 
 /// Canonical version label for the auto-emitted migration.
@@ -619,9 +618,9 @@ impl From<BootstrapError> for AutoEmitError {
 }
 
 /// Walk every database referenced in `models` ∪ `apps` and emit a
-/// Bootstrap migration for any database that doesn't already
+/// bootstrap migration for any database that doesn't already
 /// have one on disk.
-/// **When this fires.** A database is considered "missing "
+/// **When this fires.** A database is considered "missing"
 /// when the file
 /// `<workspace>/migrations/<database>/_global_/V00000000000000__phase_zero_bootstrap.sdjql`
 /// does not exist. Once it exists, subsequent compose runs leave it
@@ -632,10 +631,10 @@ impl From<BootstrapError> for AutoEmitError {
 /// compose runs that introduce NEW extensions (e.g. adding a
 /// `pgvector` index after PostGIS was already in use) emit a regular
 /// migration via the standard delta path — they do NOT re-emit
-/// . The trade-off: simpler invariant (is one-shot)
+/// the bootstrap. The trade-off: a simpler invariant (it is one-shot)
 /// at the cost of a separate `CREATE EXTENSION` migration for any
 /// extension added later.
-/// **Bucket placement.** lives in the synthetic global
+/// **Bucket placement.** The bootstrap lives in the synthetic global
 /// bucket (empty-string app label) of each database, on disk at
 /// `migrations/<database>/_global_/`. This means the auto-emit fires
 /// once per `(database, "")` pair and the regular `_global_` app
@@ -1536,7 +1535,7 @@ mod tests {
             },
             mk_schema(vec![mk_index("idx_geom2", "postgis")]),
         );
-        // Cross-database — should NOT bleed into main's .
+        // Cross-database — should NOT bleed into main's bootstrap.
         models.insert(
             BucketKey {
                 database: "crud_log".to_string(),

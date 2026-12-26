@@ -35,10 +35,6 @@
 // the everyday filter API and is documented as an advanced/internal
 // framework utility.
 //
-// # Spec anchor
-//
-// §3 commit .4.
-//
 // # Fixture strategy
 //
 // Tables are provisioned via `#[djogi_test(sync_models = [ExtractRow])]`
@@ -258,7 +254,7 @@ fn filter_struct_bridge_compiles_with_tracked_and_option_bool_string_fields() {
 // Test 5 — refresh_into compiles and returns a handle for unfiltered queryset.
 //
 // Verifies the end-to-end type signature. The handle is dropped immediately;
-// runtime SQL behavior is covered by the later .5 / PR4 integration tests.
+// runtime SQL behavior is covered by the refresh integration tests.
 // `ctx.share_pool()` produces the `DjogiPool` value `refresh_into` consumes.
 // ---------------------------------------------------------------------------
 

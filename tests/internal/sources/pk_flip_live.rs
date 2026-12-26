@@ -1,4 +1,4 @@
-//  — live-PG integration tests for the PK-type-flip
+// Live-PG integration tests for the PK-type-flip
 // migration engine.
 //
 // Each `#[djogi::djogi_test]` provisions a fresh `djogi_test_<uuid>`
@@ -1098,7 +1098,7 @@ async fn flip_cycle_with_deferrable_fks(mut ctx: djogi::DjogiContext) {
     group.self_fk = Some(PkFlipSelfFk {
         fk_columns: vec!["manager_id".to_string()],
         fk_constraint_names: vec!["users_c_manager_id_fkey".to_string()],
-        // : cycle path forces deferrable + initially_deferred so
+        // The cycle path forces deferrable + initially_deferred so
         // the recreated FK preserves the deferrable property post-
         // cutover. The synthetic group exercises the cutover-emitter
         // contract that lives in `emit_cutover` / phase helpers.
@@ -1233,7 +1233,7 @@ async fn flip_partitioned_parent_pg13(mut ctx: djogi::DjogiContext) {
 
 // ── Test 13b — partitioned verification halts on NULL shadow ─────────────
 
-/// : deliberately leave one leaf row's `id_desc` NULL after
+/// Deliberately leave one leaf row's `id_desc` NULL after
 /// backfill, then run the verification segment, and assert the
 /// runner halts with `RunnerError::PkFlipVerificationFailed`
 /// BEFORE the cutover segment runs.
@@ -1452,9 +1452,9 @@ async fn post_cutover_invalid_index_cleanup_surfaced_by_status(mut ctx: djogi::D
     );
 }
 
-// ── Test 15b — INVALID index live test through PK-flip path () ─────
+// ── Test 15b — INVALID index live test through PK-flip path ─────
 
-/// : drive a real PK-flip plan, interrupt the CONCURRENT
+/// Drive a real PK-flip plan, interrupt the CONCURRENT
 /// unique-index build during the non-tx phase, and verify status
 /// surfaces the INVALID-index warning in the contractual format.
 /// Then resume via repair.
@@ -1912,14 +1912,14 @@ async fn flip_partial_apply_resume_via_repair(mut ctx: djogi::DjogiContext) {
     assert_eq!(status2, "applied", "resume run must apply cleanly");
 }
 
-// ── Test 21 —  (): real two-table A↔B cycle  ────────────
+// ── Test 21 — real two-table A↔B cycle ────────────
 //
 // This is the FIRST cycle live test that drives the planner via
 // `diff_bucket_maps` end-to-end against real per-bucket
 // `AppliedSchema`s. Every previous cycle test fabricated
 // `PkTypeFlipGroup` directly via `synth_single_group` and grafted
 // `PkFlipCycle` entries onto an otherwise child-less group — that
-// path missed the structural defect  found, which is
+// path missed the structural defect
 // that cycle peers were recorded ONLY in `cycles` and never in
 // `children`, so the segment emitters (preparation / backfill /
 // concurrent index / NOT NULL proof / cutover) never created the
@@ -2174,7 +2174,7 @@ async fn flip_real_two_table_cycle_via_diff_bucket_maps(mut ctx: djogi::DjogiCon
         "cyc_a.b_id linkage preserved (50 rows had NULL FK at seed time)",
     );
 
-    // ──  () — FK deferrability preservation ─────────
+    // ── FK deferrability preservation ─────────
     //
     // The source FKs were created `DEFERRABLE INITIALLY DEFERRED`
     // (cycle requirement). Post-cutover the recreated FKs MUST
@@ -2183,7 +2183,7 @@ async fn flip_real_two_table_cycle_via_diff_bucket_maps(mut ctx: djogi::DjogiCon
     // mid-tx FK violation would trip immediately even though the
     // cycle was declared deferrable).
     //
-    // Pre- the cutover emitter rendered plain `ADD CONSTRAINT
+    // The cutover emitter once rendered plain `ADD CONSTRAINT
     // ... FOREIGN KEY (...) REFERENCES ...(id);` and silently
     // downgraded both FKs to non-deferrable. The fix carries the
     // deferrability through `PkFlipChild::fk_deferrable` /
@@ -2219,10 +2219,10 @@ async fn flip_real_two_table_cycle_via_diff_bucket_maps(mut ctx: djogi::DjogiCon
         );
     }
 
-    // ──  partial () — full two-way FK integrity ─────
+    // ── Full two-way FK integrity ─────
     //
-    // Round-3 only counted rows + checked one direction's linkage.
-    // The round strengthening verifies BOTH directions: every
+    // Counting rows and checking one direction's linkage is not
+    // enough. This verifies BOTH directions: every
     // cyc_a row with a non-null `b_id` has a matching cyc_b row,
     // and every cyc_b row with a non-null `a_id` has a matching
     // cyc_a row. A 3-way JOIN through both FK columns proves the
@@ -2287,14 +2287,13 @@ async fn flip_real_two_table_cycle_via_diff_bucket_maps(mut ctx: djogi::DjogiCon
     );
 }
 
-// ── Test 22 —  (): Option A vs B produce DIFFERENT SQL ──
+// ── Test 22 — Option A vs B produce DIFFERENT SQL ──
 //
-// The round fix landed `pk_flip_join_table_option` in config /
-// compose / `apply_pk_flip_join_table_option` plumbing, but the
-// planner only read the field to print a comment marker. Same
+// Regression: the planner once read `pk_flip_join_table_option`
+// only to print a comment marker. The same
 // `PkTypeFlipGroup` with different `join_table_option` produced
-// IDENTICAL SQL aside from one comment line.  found
-// the gap; this fixup wires the planner to emit the playbook §7
+// IDENTICAL SQL aside from one comment line.
+// The planner must emit two
 // shapes — Option A: single mega-tx covering BOTH FK columns of
 // a cross-flipping join table; Option B: sequential per-parent
 // flips, each cutover only touches its own FK column.
@@ -2371,7 +2370,7 @@ fn cross_flipping_join_schema_with_pk_kind(pk_kind: PkKindSchema) -> AppliedSche
 
 #[test]
 fn pk_flip_option_a_vs_option_b_produce_different_sql_via_diff_bucket_maps() {
-    //  : Option A now emits a SINGLE
+    // Option A emits a SINGLE
     // `PkTypeFlipMultiGroup` per cluster (the merger interleaves
     // all parents at every stage so the cutover is one mega-tx).
     // Option B keeps the per-parent `PkTypeFlipGroup` shape so
@@ -2858,15 +2857,15 @@ async fn flip_three_level_cascade_via_diff_bucket_maps(mut ctx: djogi::DjogiCont
         .expect("count chain");
     assert_eq!(n_chain, 20, "FK chain p_root → c_mid → gc_leaf intact");
 
-    // ──  partial () — gc_leaf untouched at the catalog level ─
+    // ── gc_leaf untouched at the catalog level ─
     //
     // The asc↔desc invariant says only DIRECT children of the
     // migrating parent get shadow-column orchestration; transitive
     // descendants (`gc_leaf` here) must NOT receive a `_desc`
     // shadow column because their FK target's PK value-space does
-    // NOT re-key when the parent flips. Round-3's test asserted
-    // this at the GROUP level (`group.children` only contained
-    // `c_mid`) but never verified it at the live-DB level — a
+    // NOT re-key when the parent flips. An assertion
+    // at the GROUP level (`group.children` only contains
+    // `c_mid`) does not verify it at the live-DB level — a
     // regression in segment 1 emission that mistakenly added
     // `gc_leaf.c_id_desc` would have slipped through if the cutover
     // somehow tolerated it.
@@ -3025,8 +3024,8 @@ async fn flip_option_a_multi_parent_via_diff_bucket_maps_end_to_end(mut ctx: djo
     let mut deltas = diff_bucket_maps(&before, &after).expect("differ");
     apply_pk_flip_join_table_option(&mut deltas, PkFlipJoinTableOption::OptionA);
 
-    // 3. Confirm the merger produced a single MultiGroup (the
-    //    structural fix for ).
+    // 3. Confirm the merger produced a single MultiGroup (one
+    //    group per cluster).
     let delta = deltas
         .iter()
         .find(|d| d.bucket == bucket_key)

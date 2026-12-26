@@ -467,8 +467,8 @@ pub trait DjogiPortableEq:
 }
 
 // Explicit impls for built-in scalar types whose Rust ordering matches the
-// SQL ordering Djogi emits. PR2a opts these in; PR3 populates the
-// generated `DjogiField` ordering callsites once macros flip.
+// SQL ordering Djogi emits. They gate the ordering methods of the
+// generated `DjogiField` handles.
 // Coverage rationale per type:
 // - Signed integers `i8`/`i16`/`i32`/`i64`: Postgres int2/int4/int8 ordering
 // is numeric and matches Rust `Ord`. `i8` directly satisfies
@@ -4184,8 +4184,8 @@ impl IntoPortableFieldValue<Tracked<String>> for &str {
     }
 }
 
-// One impl per SQL-bindable type Djogi ships with. New types (e.g. Decimal
-// in) extend both `FilterValue` and this trait in lockstep.
+// One impl per SQL-bindable type Djogi supports. New types
+// extend both `FilterValue` and this trait in lockstep.
 impl IntoFilterValue for String {
     fn into_filter_value(self) -> FilterValue {
         FilterValue::String(self)

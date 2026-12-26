@@ -18,7 +18,7 @@
 //! dispatch.
 //! # FTS query descriptor
 //! `FtsDescriptor` and `FtsSpec` are the runtime-descriptor types consumed by
-//! the migration differ . They are declared here alongside the
+//! the migration differ. They are declared here alongside the
 //! wire types so the full FTS story lives in one module.
 //! # Path routing
 //! These types are re-exported from `djogi::types::fts` and from the crate
@@ -321,14 +321,11 @@ pub fn parse_source_columns(source: &str) -> Result<Vec<String>, String> {
 /// opportunity). The `fts` field on `ModelDescriptor` appearing or
 /// disappearing likewise represents a generated column being added or
 /// removed.
-/// # deferred items
-/// Full differ wiring (comparing two `FtsDescriptor` values and emitting
-/// `DROP COLUMN` + `ADD COLUMN`) is deferred to . This struct
-/// establishes the shape so the differ authors have a stable target.
+/// This struct holds the shape that the schema projection reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FtsDescriptor {
-    /// The generated column name. Defaults to `"search"`. will add
-    /// support for custom names via `#[model(fts = { column = "..." })]`.
+    /// The generated column name. Always `"search"`; there is no
+    /// attribute to choose another name.
     pub column: &'static str,
     /// Comma-separated list of source column names, e.g. `"title, body"`.
     /// Stored verbatim — the differ can compare this to detect source

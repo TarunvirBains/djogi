@@ -1,4 +1,4 @@
-//  — Live integration tests for chunked backfill execute,
+// Live integration tests for chunked backfill execute,
 // resume, and chunk-boundary behavior under a real Postgres server.
 //
 // Drives the public `live_migrate::backfill` API end-to-end:

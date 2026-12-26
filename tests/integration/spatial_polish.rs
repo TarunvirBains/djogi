@@ -1,12 +1,12 @@
 // Live-Postgres integration tests for the spatial-polish
-// surface ( /  /  / ).
+// surface.
 //
 // # Scope
 //
 // Each test is annotated `#[djogi_test(extensions = ["postgis"])]` so the
 // per-test database is auto-provisioned with PostGIS 3.x. All eleven
-// scenarios are live under .5 after the four emitter fixes described
-// below.
+// scenarios are live; four emitter fixes described
+// below made them pass.
 //
 // ## Scenarios
 //
@@ -33,24 +33,24 @@
 // 10. **`bucket_by_cell_tight_cluster_single_bucket`** — geohash
 //     bucketing at `P5` collapses 5 tightly-clustered points into one cell.
 //
-// # .5 emitter fixes (landed before these tests ran green)
+// # Emitter fixes these tests rely on
 //
-// The initial  run surfaced four pre-existing emitter defects; all four
-// were fixed in the .5 follow-up commit so every scenario above now
+// The first run found four emitter defects; all four
+// are fixed, so every scenario above
 // runs end-to-end. The defects and their fixes:
 //
-// - ** `$1::geography` bind mismatch** → `$n::bytea::geography` double
+// - **`$1::geography` bind mismatch** → `$n::bytea::geography` double
 //   cast so bound EWKB bytes are prepared as `bytea` and Postgres casts to
 //   `geography` at query time.
-// - ** `ST_Contains` / `ST_Touches` / `ST_Within` wrong argument type**
+// - **`ST_Contains` / `ST_Touches` / `ST_Within` wrong argument type**
 //   → `emit_binary_predicate` now casts both the column and the bind to
 //   `::geometry` for these three functions, keeping `::geography` only for
 //   `ST_Intersects` (which has a native geography overload).
-// - ** `ST_Contains(geography, geography)` in the JOIN** →
+// - **`ST_Contains(geography, geography)` in the JOIN** →
 //   `build_spatial_join_grouped_select` now emits `ST_Covers(...)` instead,
 //   which has a native `geography` overload and identical semantics for
 //   the point-in-polygon use case.
-// - ** window-function in GROUP BY** → `build_cluster_grouped_select`
+// - **window function in GROUP BY** → `build_cluster_grouped_select`
 //   now wraps the `ST_ClusterDBSCAN(...) OVER ()` call in an inner subquery
 //   so the outer `GROUP BY cluster_id` references a materialised column.
 //

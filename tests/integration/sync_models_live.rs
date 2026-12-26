@@ -1,4 +1,4 @@
-//  — live-PG integration tests for
+// Live-PG integration tests for
 // `#[djogi_test(sync_models = [...])]` (closes #18).
 //
 // Each test provisions a fresh `djogi_test_<uuid>` database via the

@@ -34,18 +34,14 @@
 //
 // Tables are provisioned via `#[djogi_test(sync_models = [GuardRow])]`.
 // Tests 2 and 3 additionally need two sibling DjogiContext instances backed
-// by the same pool. This requires `ctx.share_pool()` — a genuine typed-surface
-// tests do not need the bypass). Tests 1 is fully typed.
-//
-// # Spec anchor
-//
-// §3 commit .6.
+// by the same pool. This requires `ctx.share_pool()`, which
+// the typed surface does not offer. Test 1 is fully typed.
 
 use djogi::prelude::*;
 
 // ---------------------------------------------------------------------------
 // Fixture model — a unique type name avoids descriptor-inventory conflicts
-// with .4/.5 fixtures that live in separate test binaries.
+// with the cache fixtures that live in separate test binaries.
 // ---------------------------------------------------------------------------
 
 #[model(table = "guard_rows", pk = HeerId)]

@@ -2383,7 +2383,7 @@ pub fn verify_cmd(
 /// with several app buckets connects once. The bucket set is the UNION of
 /// the inventory projection and the on-disk snapshot tree, so an orphaned
 /// snapshot (a removed app's snapshot still on disk) is verified and
-/// surfaces drift rather than being silently skipped .
+/// surfaces drift rather than being silently skipped.
 /// Exit codes:
 /// - `0` — every bucket verified with no error-severity diagnostic.
 /// - `1` — at least one runtime failure (pool / snapshot / verify error)
@@ -2428,7 +2428,7 @@ async fn run_verify(provider: &dyn DescriptorProvider, workspace: &Path, strict:
     };
 
     // 3. Build the bucket set as the UNION of the inventory projection and
-    // the on-disk snapshot tree . An orphaned snapshot
+    // the on-disk snapshot tree. An orphaned snapshot —
     // a removed app whose snapshot still sits on disk — is absent from
     // `models` but present on disk; without the union it would never be
     // verified and out-of-band drift would go unreported.
@@ -2622,7 +2622,7 @@ async fn run_verify(provider: &dyn DescriptorProvider, workspace: &Path, strict:
 /// and message. Summary line at the end. Output is deterministic because
 /// `report.diagnostics` is already sorted by `(code, location)`.
 /// Returns the lines instead of printing directly so the rendering is unit-
-/// testable ; the caller iterates the returned vector and prints each
+/// testable; the caller iterates the returned vector and prints each
 /// line. Blank separator lines are returned as empty strings.
 fn render_verify_report(report: &VerifyReport, bucket: &BucketKey) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();

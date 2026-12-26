@@ -1457,7 +1457,7 @@ fn emit_assert_derived_parity(
 
 /// Emit one `inventory::submit!(VisageDescriptor { ... })` block for the
 /// `(Source, Scope)` pair when at least one derived entry is in scope
-/// #231 reconciliation .
+/// (#231).
 /// Structurally separate from the [`ModelDescriptor`] inventory the
 /// migration differ walks: registers against
 /// [`::djogi::descriptor::VisageDescriptor`]'s own

@@ -74,7 +74,7 @@ pub struct ClassifyContext<'a> {
     /// Drives the §6.5 three-DB short-circuit:
     /// - Event-log database — never live-plans regardless of profile;
     ///   the classifier reports every operation as `OnlineSafe` so
-    ///   compose routes the delta directly through .
+    ///   compose routes the delta directly to the ordinary runner.
     /// - Crud-log database under [`LoggingProfile::Light`] /
     ///   [`LoggingProfile::Balanced`] — same direct route; brief
     ///   `AccessExclusiveLock` windows on crud-log mirror tables are
@@ -2001,7 +2001,7 @@ mod tests {
             default_volatility_overrides: overrides,
         };
         // Without short-circuit this would be ExpandContract; the
-        // §6.5 rule routes event-log targets directly to .
+        // three-database rule routes event-log targets directly to `OnlineSafe`.
         let op = SchemaOperation::AddColumn {
             table: "events".to_string(),
             column: non_null_column("required", None),

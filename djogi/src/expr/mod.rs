@@ -10,8 +10,8 @@
 //! - `impl Add/Sub/Mul/Div for Expr<T> where T: Numeric` — arithmetic
 //!   in [`arithmetic`], gated on a sealed [`arithmetic::Numeric`] trait
 //!   so only framework-blessed numeric types compose. The blessed set
-//!   is `i16 / i32 / i64 / f32 / f64` for ; `Decimal` / `Interval`
-//!   extend the trait later.
+//!   is `i16 / i32 / i64 / f32 / f64` and `time::Duration`; `Decimal`
+//!   and `Interval` are not covered.
 //!   The `Expr<bool>` produced by a comparison slots into the filter tree
 //!   via the [`crate::query::condition::Condition::Expr`] variant; the
 //!   [`crate::query::QuerySet::filter_expr`] entry point wires the closure
@@ -164,9 +164,9 @@ impl Expr<f64> {
     /// `ST_Area($1::bytea::geography)` — area of the bound geometry in
     /// **square meters** (geography overload — meters, not square degrees).
     /// Returns `Expr<f64>` so it composes with the existing arithmetic IR
-    /// for ratios such as `Expr::area_of_intersection(a, b) / Expr::area_of(a)`
+    /// for ratios such as `Expr::area_of_intersection(a, b) / Expr::area_of(a)`,
     /// the canonical territory-overlap-percentage shape from the
-    /// elephant-tracker mating-pairs demo .
+    /// elephant-tracker mating-pairs demo.
     /// # SQL emission
     /// Emits `ST_Area($n::bytea::geography)` — the `::bytea::geography`
     /// double cast matches the bind discipline of the geometry-only shape

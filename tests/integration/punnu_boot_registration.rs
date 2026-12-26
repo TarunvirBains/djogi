@@ -19,12 +19,8 @@
 //
 //    NOTE: Test 3 uses `ctx.share_pool()` to obtain the underlying pool for
 //    constructing two sibling contexts via `DjogiContext::from_pool`. This
-//    is a genuine typed-surface gap — there is no public non-bypass API to
-//    `DjogiContext::share_pool() -> DjogiPool` (or `DjogiContext::sibling()`)
-//
-// # Spec anchor
-//
-// §3 commit .4.
+//    is a genuine typed-surface gap: no public API returns the pool or a
+//    sibling context without the bypass.
 //
 // # Fixture strategy
 //

@@ -72,16 +72,16 @@ pub(crate) enum LockMode {
     /// `FOR SHARE` — acquire a shared (non-exclusive) row lock for
     /// the duration of the enclosing transaction. Blocks `UPDATE` /
     /// `DELETE` of the locked rows but allows other readers to take
-    /// the same `FOR SHARE` lock concurrently. .
+    /// the same `FOR SHARE` lock concurrently.
     ForShare,
     /// `FOR SHARE NOWAIT` — same shared-lock semantics as
     /// [`LockMode::ForShare`], but fail immediately with Postgres
     /// SQLSTATE `55P03` (`lock_not_available`) when another session
-    /// holds a conflicting writer lock. .
+    /// holds a conflicting writer lock.
     ForShareNowait,
     /// `FOR SHARE SKIP LOCKED` — same shared-lock semantics as
     /// [`LockMode::ForShare`], but silently skip rows currently
-    /// locked exclusively by another session. .
+    /// locked exclusively by another session.
     ForShareSkipLocked,
 }
 

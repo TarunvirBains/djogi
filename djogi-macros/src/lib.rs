@@ -203,7 +203,7 @@ pub fn reverse_one_to_one(input: TokenStream) -> TokenStream {
 
 /// Emit one direction of a many-to-many relation — the
 /// `ManyToMany<Target>` trait impl, the named inherent accessor on the
-/// source type, and an inventory marker for .
+/// source type, and an inventory marker for the relation registry.
 /// Invocation form:
 /// ```ignore
 /// djogi::many_to_many!(

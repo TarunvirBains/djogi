@@ -1,8 +1,8 @@
-//! Computed-field attribute parsing — 3.
+//! Computed-field attribute parsing.
 //! Parses `#[computed(sql = "...")]` annotations on struct fields and
 //! captures the per-field metadata (`sql` source, return type, the
 //! optional `stored` keyword which is **always rejected** in v0.1.0
-//! with a deferral error pointing at).
+//! with a not-supported error).
 //! The parser captures syntactic state only — no Rust-side getter emission
 //! and no `{Model}Computed` ZST emission. The parser
 //! runs alongside the existing `FieldAttrs::parse` walker so adopters

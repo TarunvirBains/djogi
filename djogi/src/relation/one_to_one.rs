@@ -168,8 +168,8 @@ where
         self.0.into_filter_value()
     }
 
-    /// Delegate JSONB path LHS cast metadata to the target PK type
-    /// . Same rationale as the `ForeignKey<T>` override
+    /// Delegate JSONB path LHS cast metadata to the target PK type.
+    /// Same rationale as the `ForeignKey<T>` override:
     /// without this, `JsonbPathRef::<M, OneToOneField<T>>` falls back
     /// to text comparison because `type_name::<OneToOneField<T>>()`
     /// is not in the built-in cast table.

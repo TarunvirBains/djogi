@@ -82,13 +82,13 @@ use crate::types::DateTime;
 /// Marker trait emitted by `#[model(auditable)]`
 /// (supersedes the legacy `#[derive(Auditable)]` per spec line 1037).
 /// A model carrying this bound declares `created_by: Option<String>`
-/// itself (Path B per) and the
+/// itself, and the
 /// `#[model(auditable)]` attribute emits the trait impl plus an
 /// inherent `__djogi_auditable_populate` helper invoked from
 /// [`Model::create`](crate::model::Model::create) before the user
 /// `before_create` hook. When [`ctx.auth()`](crate::context::DjogiContext::auth)
 /// is `Some`, the helper captures `format!("{}", auth.user_id)`
-/// (Display, not Debug — Debug shape is unstable per spec line 1064)
+/// (Display, not Debug — the Debug shape is unstable)
 /// into the field unless the user already set a value; otherwise the
 /// field stays `None`. No warn-on-null per §D6.
 /// The single accessor returns a borrowed `&str` to keep audit reads
@@ -115,7 +115,7 @@ pub trait Auditable: Model {
 /// proc-macros-cannot-observe-sibling-derives constraint that drove
 /// the auditable pivot).
 /// A model carrying this bound declares `deleted_at: Option<DateTime>`
-/// itself (Path B per) and the
+/// itself, and the
 /// `#[model(soft_deletable)]` attribute emits the trait impl.
 /// `objects()` on a soft-deletable model excludes deleted rows by default
 /// via an automatic `deleted_at IS NULL` filter; the explicit bypass is the
@@ -248,7 +248,6 @@ mod tests {
     /// reference `Self::Pk` in surprising ways and that a hand-written
     /// `impl Auditable` / `impl SoftDeletable` block satisfies the
     /// `crate::Model` super-bound when the model is otherwise inert.
-    /// Required by .1 line 793.
     #[test]
     fn traits_compile_with_dummy_models() {
         let a = DummyAuditable {

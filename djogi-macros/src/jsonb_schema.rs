@@ -669,8 +669,8 @@ fn unwrap_option(ty: &Type) -> Option<Type> {
 // `djogi::query::field`), and the path emitter casts to the smallest
 // Postgres int type that fits its full range (see `jsonb_sql_cast_for_type`
 // in `djogi::jsonb::path`).
-// `u64` exceeds `int8`'s positive range. adds
-// `u64 => JsonbSqlCast::Numeric` so the path emitter casts
+// `u64` exceeds `int8`'s positive range, so the cast table has
+// `u64 => JsonbSqlCast::Numeric` and the path emitter casts
 // `(col->>'key')::numeric` before comparing — aligning with the
 // `IntoFilterValue for u64` → `FilterValue::Decimal` bind path.
 // Pre-#161 no Postgres type fit the full u64 range and JSONB

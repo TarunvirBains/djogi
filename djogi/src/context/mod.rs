@@ -148,8 +148,8 @@ pub struct DjogiContext {
     /// still in effect, so we re-issue `SET LOCAL` whenever the requested
     /// tid differs from the applied one. A plain `tenant_set: bool` short-
     /// circuit was insufficient because it let stale-tenant reads land
-    /// silently across tenant boundaries inside one transaction (
-    /// Task 10 fixup — .
+    /// silently across tenant boundaries inside
+    /// one transaction.
     pub(crate) applied_tenant_id: Option<String>,
 
     /// 4 — typed `Punnu<T>` pool registry for this context.
@@ -1055,7 +1055,7 @@ impl DjogiContext {
 /// rationale (Djogi runs `deadpool_postgres::RecyclingMethod::Fast`, which
 /// only checks `is_closed()` and does not issue `ROLLBACK` / `RESET ALL` /
 /// `DISCARD ALL`, so a poisoned session would otherwise leak to the next
-/// checkout). Tracking issue: .
+/// checkout).
 struct PoolConnGuard {
     /// `Some` until `Drop` moves it out to either return to the pool or
     /// detach via [`PgConnection::detach`].

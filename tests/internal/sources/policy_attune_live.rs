@@ -1,4 +1,4 @@
-//  — live-PG integration tests for the out-of-order policy
+// Live-PG integration tests for the out-of-order policy
 // gate, multi-DB guardrails, and the `attune` reconciliation
 // command.
 //
@@ -1296,7 +1296,7 @@ async fn attune_diff_only_does_not_bootstrap_ledger(mut ctx: djogi::DjogiContext
     let _ = remove_workspace_dir_all(&work, &work);
 }
 
-// ── B-2 regression: disk scan filters by current_database() ──────────────
+// ── Regression: disk scan filters by current_database() ──────────────
 
 #[djogi::djogi_test]
 async fn attune_record_filters_disk_scan_by_active_database(mut ctx: djogi::DjogiContext) {

@@ -25,10 +25,6 @@
 //    fetcher can complete ticks without panicking under auth and that the
 //    correct rows are returned.
 //
-// # Spec anchor
-//
-// §3 commit .5.
-//
 // # Fixture strategy
 //
 // Tables are provisioned via `#[djogi_test(sync_models = [FetcherTickRow])]`

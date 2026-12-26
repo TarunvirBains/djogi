@@ -487,7 +487,7 @@ pub enum ColumnChange {
     },
 
     /// Set / change / clear the column-level `COMMENT ON COLUMN`
-    /// metadata. .
+    /// metadata.
     /// Carries both `from` and `to` so the SQL emitter renders a
     /// fully reversible down side — `from = Some(prev)` restores the
     /// pre-operation comment, `from = None` rolls back to the
@@ -3503,7 +3503,7 @@ mod tests {
         ));
     }
 
-    // ── — custom-PK newtype shape flips ─────────────────
+    // ── custom-PK newtype shape flips ─────────────────
     // Every transition involving a `djogi::primary_key!`-declared
     // custom newtype on either side gets the typed reject diagnostic
     // from `custom_pk_unsupported_reason`. We pin the bucket label
@@ -3905,7 +3905,7 @@ mod tests {
         )));
     }
 
-    // ── — CHECK constraint AMEND-replace lifecycle ───────────────
+    // ── CHECK constraint AMEND-replace lifecycle ───────────────
     // The differ detects CHECK transitions and emits
     // ColumnChange::SetCheck variants. The AMEND case (`Some(old) →
     // Some(new)` with `old != new`) emits two `SetCheck` entries

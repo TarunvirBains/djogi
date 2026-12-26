@@ -199,7 +199,7 @@ pub fn down_filename(version: &str) -> String {
 /// The pending JSON is keyed by app, not by version, because there
 /// can be at most one pending compose per `(database, app)` at a time.
 /// Re-running compose with the same `--name` overwrites this file
-/// atomically (per).
+/// atomically.
 pub fn pending_json_filename(app_label: &str) -> String {
     if app_label.is_empty() {
         // Synthetic global bucket — use a stable token instead of an

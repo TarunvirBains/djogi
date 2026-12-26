@@ -706,7 +706,7 @@ mod tests {
         assert!(err.to_string().contains("non-empty"));
     }
 
-    // ── — btree_gist extension-dependency derivation ──────────
+    // ── btree_gist extension-dependency derivation ──────────
 
     #[test]
     fn derive_btree_gist_for_gist_with_equality_operator() {

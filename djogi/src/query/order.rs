@@ -71,7 +71,7 @@ pub enum NullsOrder {
 /// produces `SpatialDistance`). All construction paths ensure the column string
 /// has already been validated by [`crate::ident::assert_plain_ident`].
 /// # Note on `Copy`
-/// `OrderExpr` was `Copy` before . The `SpatialDistance` variant stores a
+/// The `SpatialDistance` variant stores a
 /// `GeoPoint`, which is `Clone` but not `Copy`. `Copy` is therefore not derived
 /// on the enum — callers that need a second handle should `.clone()` explicitly.
 /// `Debug` omits the distance reference point: a location is a query
