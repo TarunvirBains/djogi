@@ -118,7 +118,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Subquery::new(qs.order_by(...).limit(1), ...)` failed when more than one
   row matched. The statement now reads a derived table that applies them; a
   queryset without them renders the same SQL as before. `count()` and
-  `exists()` still ignore `limit` and `offset`, and now say so (#603).
+  `exists()` still ignore `limit` and `offset`, and now say so. Because the
+  modifiers now apply, statements that ran while they were ignored can fail in
+  PostgreSQL: `aggregate` over an ordering that does not start with the
+  `distinct_on` keys, including a proxy's `default_order`; a row lock with
+  `distinct` under `aggregate`, `group_by` or in a subquery; plain `distinct()`
+  with `order_by_distance` under `aggregate` or `group_by`; and, after `limit`,
+  a grouped `order_by` or `having` that names a column outside the group key,
+  also with `group_by(id)` (#603).
 - **Breaking: a second `having(...)` on a grouped query and a second
   `filter(...)` on an aggregate expression add a condition**, joined by
   `AND`. The last call silently replaced the earlier ones, so

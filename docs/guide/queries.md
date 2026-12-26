@@ -234,9 +234,9 @@ let rows: Vec<(Order, i64)> = Order::objects()
 `.qualify(...)` filters that page by a window annotation. Every `.qualify`
 condition must hold, as with `.filter`.
 
-`.aggregate(...)`, `.group_by(...)`, pair queries, `.in_bulk(...)` and
-subqueries read only the rows the queryset returns. `distinct`, `limit`,
-`offset` and row locks apply first, in a derived table:
+`.aggregate(...)`, `.group_by(...)`, `self_pairs()` / `cross_join_with(...)`,
+`.in_bulk(...)` and subqueries read only the rows the queryset returns.
+`distinct`, `limit`, `offset` and row locks apply first, in a derived table:
 
 ```rust
 // The sum of the two largest orders.
@@ -250,12 +250,30 @@ let top_two: i64 = Order::objects()
 // FROM (SELECT * FROM orders ORDER BY amount DESC LIMIT $1) AS orders
 ```
 
+After `limit`, `offset`, `distinct` or a row lock the groups are built from
+that derived table, so `group_by(|f| f.id())` no longer lets the grouped
+`order_by` and `having` name the model's other columns (SQLSTATE `42803`). Add
+those columns to the group key.
+
 `.count()` and `.exists()` ignore `limit`, `offset`, `order_by` and row
 locks: they answer for every match, not for one page.
+
+The VALUES joins (`join_values`, `left_join_values`, `cross_join_values`) are
+different: they refuse `distinct` and row locks, and `limit` / `offset` page
+the joined pairs.
 
 `prefetch`, `select_related` and `cache` decide what is loaded beside a
 row. They have no effect on a query that returns something else, such as an
 aggregate, or on `.annotate(...)` and pair queries.
+
+PostgreSQL rejects these combinations:
+
+- an ordering that does not start with the `distinct_on` keys, including the
+  `default_order` of a proxy model (SQLSTATE `42P10`);
+- a row lock together with `distinct` or `distinct_on`, under `aggregate`,
+  `group_by` and in a subquery as for `fetch_all` (`0A000`);
+- plain `distinct()` with `order_by_distance`, because `SELECT DISTINCT` orders
+  only by selected columns (`42P10`).
 
 ---
 

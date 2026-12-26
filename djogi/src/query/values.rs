@@ -951,6 +951,8 @@ impl<T: Model> QuerySet<T> {
     /// # Short-circuit
     /// If the left queryset is `none()`-derived or `InlineValues` has zero
     /// rows, terminals return the empty result without a database round-trip.
+    /// The queryset's `limit` and `offset` apply to the joined pairs, not to
+    /// the model rows before the join; `count` and `exists` ignore them.
     pub fn join_values<Row, F>(
         self,
         values: InlineValues<Row>,
@@ -976,6 +978,8 @@ impl<T: Model> QuerySet<T> {
     /// Unlike [`QuerySet::join_values`], an empty `InlineValues` does **not**
     /// short-circuit to zero results. All model rows are returned with `None`
     /// for the values column.
+    /// The queryset's `limit` and `offset` apply to the joined pairs, not to
+    /// the model rows before the join; `count` and `exists` ignore them.
     pub fn left_join_values<Row, F>(
         self,
         values: InlineValues<Row>,
@@ -1006,6 +1010,8 @@ impl<T: Model> QuerySet<T> {
     /// If the left queryset is `none()`-derived or [`InlineValues`] has zero
     /// rows, terminals return the empty result without a database round-trip.
     /// A Cartesian product with an empty set is always empty.
+    /// The queryset's `limit` and `offset` apply to the joined pairs, not to
+    /// the model rows before the join; `count` and `exists` ignore them.
     pub fn cross_join_values<Row>(
         self,
         values: InlineValues<Row>,
@@ -1831,6 +1837,7 @@ where
     }
 
     /// Count matching pairs.
+    /// The queryset's `limit` and `offset` are ignored: every pair counts.
     pub fn count<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -1859,6 +1866,7 @@ where
     }
 
     /// Return `true` if at least one pair matches.
+    /// The queryset's `limit` and `offset` are ignored.
     pub fn exists<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -2025,6 +2033,7 @@ where
     /// Empty values is the one special case: the typed zero-row relation path
     /// yields one `None` pair per left row, so `count()` there equals the
     /// filtered left-row count.
+    /// The queryset's `limit` and `offset` are ignored: every pair counts.
     pub fn count<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -2057,6 +2066,7 @@ where
     }
 
     /// Return `true` if any joined pairs exist.
+    /// The queryset's `limit` and `offset` are ignored.
     pub fn exists<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -2212,6 +2222,7 @@ where
     /// Count pairs in the Cartesian product.
     /// Short-circuits to `Ok(0)` when the model queryset is `none()`-derived
     /// or `InlineValues` has zero rows.
+    /// The queryset's `limit` and `offset` are ignored: every pair counts.
     pub fn count<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
@@ -2245,6 +2256,7 @@ where
     /// Return `true` if the Cartesian product is non-empty (both sides have rows).
     /// Short-circuits to `Ok(false)` when the model queryset is
     /// `none()`-derived or `InlineValues` has zero rows.
+    /// The queryset's `limit` and `offset` are ignored.
     pub fn exists<'ctx>(
         self,
         ctx: &'ctx mut DjogiContext,
