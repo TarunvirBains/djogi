@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0-alpha.24] - 2026-12-25
 
+### Known issues
+
+These are open in this release. Check your code against them before relying on it.
+
+- `protected(redaction = "mask" | "drop" | "hash_id")` is not applied. A visage
+  that exposes such a field without a presentation codec returns the plaintext
+  value (#679).
+- A second `filter` on an aggregate, a second `having`, and a second `qualify`
+  discard the first condition without an error (#678, #629).
+- Scalar aggregates and visage reads skip the tenant setup that other reads
+  perform, and so does a query on a model without a tenant key that reads a
+  tenant-keyed table through a join or subquery (#634).
+- `none()` is ignored by some terminals, which then read the whole table (#603,
+  #635).
+- A visage that nests a relation cannot be built from a fetched model (#680).
+- `djogi db seed` without `--database` replaces the database in the configured
+  URL with `main` (#681).
+
 ### Changed
 
 - Documentation and help text now match the code: live migration is not
