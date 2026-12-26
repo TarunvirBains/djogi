@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0-alpha.24] - 2026-12-25
 
+### Changed
+
+- Documentation and help text now match the code: live migration is not
+  available, no build-time model drift warning or CRUD audit logging exists,
+  and aggregate legality checks cover only three combinations. The redundant
+  `homepage` manifest field is removed.
+
 ### Fixed
 
 - `line_agg()` on `LineString` fields now emits the PostGIS `ST_Collect`
