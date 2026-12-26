@@ -874,8 +874,10 @@ pub trait Model: Sized + Send + Sync + 'static {
 All CRUD methods take `&mut DjogiContext`. The same call site works against a pool or a transaction — the context pattern-matches on pool-vs-transaction at the `tokio-postgres` boundary internally:
 
 ```rust
-// Against a pool:
-let pool = djogi::DjogiPool::connect(&database_url).await?;
+use std::time::Duration;
+
+// Against a pool (wait at most 5 seconds, leave 5 connections to others):
+let pool = djogi::DjogiPool::connect(&database_url, Duration::from_secs(5), 5).await?;
 let mut ctx = DjogiContext::from_pool(pool);
 let article = Article::create(&mut ctx, Article { /* … */ }).await?;
 
@@ -1089,7 +1091,9 @@ lowercase hexadecimal characters (representing 32 bytes). Validation runs at
 pool connection time:
 
 ```rust
-let pool = DjogiPool::connect(&database_url).await?;
+use std::time::Duration;
+
+let pool = DjogiPool::connect(&database_url, Duration::from_secs(5), 5).await?;
 // Pool calls validate_startup_inventory() internally.
 // If DJOGI_PRESENTATION_HMAC_KEY is invalid or missing, returns
 // Err(DjogiError::PresentationStartup(vec![...]))
@@ -1107,7 +1111,7 @@ async fn test_with_hmac() -> Result<(), djogi::DjogiError> {
             "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
         );
     }
-    let pool = DjogiPool::connect(url).await?;
+    let pool = DjogiPool::connect(url, std::time::Duration::from_secs(5), 5).await?;
     // ...
     Ok(())
 }

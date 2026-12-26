@@ -3,10 +3,13 @@
 # Connection Pool — DjogiPool
 
 `DjogiPool` is the framework's Postgres connection pool. It wraps
-`deadpool_postgres::Pool` with a Djogi-specific builder, a
-`post_connect` hook for per-physical-connection setup, and a
-config-driven entry point that walks `env > Djogi.toml > builder
-default` for sizing.
+`deadpool_postgres::Pool` with:
+
+- a required wait timeout, so that no checkout waits without a limit;
+- a required connection headroom, and a check of the pool's size against the
+  connection limits of the database;
+- a `post_connect` hook for per-physical-connection setup;
+- a config-driven entry point that reads the environment and `Djogi.toml`.
 
 For the rare cases where a closure needs a raw `&mut
 tokio_postgres::Client` — `COPY FROM STDIN` / `COPY TO STDOUT`,
@@ -26,13 +29,14 @@ the `post_connect` hook for per-physical-connection setup, and the
 [Transactions guide](./transactions.md) and the
 [Getting Started guide](./getting-started.md).
 
-> **Status — public pool surface.** `DjogiPool::builder`,
-> `DjogiPool::status`, and the explicit
-> `RawPoolAccessExt::raw_with_client` bypass are the supported public
-> surface for Phase 8.5. COPY, server-side cursors, cold-start DDL, and
-> third-party direct-driver integrations intentionally stay behind the
-> raw bypass; no separate typed COPY/streaming wrapper is part of this
-> surface.
+> **Status — public pool surface.** `DjogiPool::connect`, `DjogiPool::builder`,
+> `DjogiPool::from_database_config`, `PoolSettings`, `DjogiPool::status`,
+> `DjogiPool::connection_limits`, `DjogiPool::limit_warning`,
+> `djogi::pg::limits::connection_report` and the explicit
+> `RawPoolAccessExt::raw_with_client` bypass are the supported public surface.
+> COPY, server-side cursors, cold-start DDL, and third-party direct-driver
+> integrations intentionally stay behind the raw bypass; no separate typed
+> COPY/streaming wrapper is part of this surface.
 
 ---
 
@@ -42,9 +46,9 @@ the `post_connect` hook for per-physical-connection setup, and the
 use djogi::pg::pool::DjogiPool;
 use std::time::Duration;
 
-let pool = DjogiPool::builder("postgres://localhost/myapp")
+// Wait at most 5 seconds, and leave 5 connections to others.
+let pool = DjogiPool::builder("postgres://localhost/myapp", Duration::from_secs(5), 5)
     .max_size(20)
-    .timeout(Duration::from_secs(5))
     .post_connect(|client| Box::pin(async move {
         client.batch_execute("SET statement_timeout = '5s'").await?;
         Ok(())
@@ -53,25 +57,29 @@ let pool = DjogiPool::builder("postgres://localhost/myapp")
     .await?;
 ```
 
-Defaults if you skip the builder knobs (or call `DjogiPool::connect(url)`):
+Two values are arguments because they have no default:
+
+- the **wait timeout**, the longest a task waits for a connection;
+- the **connection headroom**, the number of connections, at least 2, that the
+  pool leaves free for everything that is not a pool of this process.
+
+Everything else has a default:
 
 - `max_size = 5` (`djogi::pg::pool::DEFAULT_MAX_SIZE`)
-- no wait timeout (callers block until a slot is available)
+- `on_oversize = OnOversize::Error`: a pool that does not fit the database's
+  connection limits is refused
 - no `post_connect` hook
 
-`connect` ignores `DJOGI_DATABASE_MAX_CONNECTIONS` and
-`[database].max_connections`, so the pool keeps the default size of 5. This
-includes `djogi-outbox-relay`, which connects this way (djogi#685). Use
-`DjogiPool::from_database_config` to apply them.
+`DjogiPool::connect(url, wait_timeout, connection_headroom)` is the short form.
+It takes the size from `DJOGI_DATABASE_MAX_CONNECTIONS` and the policy from
+`DJOGI_DATABASE_ON_OVERSIZE`. It does not read `Djogi.toml`; use
+`DjogiPool::from_database_config` for that. `DjogiPool::builder` reads neither
+the environment nor a file.
 
-The defaults are dev-friendly. Production deployments size against
-their concurrent-request budget and bound the wait so a saturated
-pool fails fast.
-
-`build` and `connect` open no connection: the first checkout does. A wrong
-address, a refused login or a server older than PostgreSQL 19 therefore goes
-unnoticed at this point. Call `check_postgres_version` once at startup to find
-all three before the application serves requests:
+Building a pool connects to the server once to read its connection limits, so a
+wrong address or a refused login is reported there. It does not check the
+server's version. Call `check_postgres_version` once at startup to refuse a
+server older than PostgreSQL 19 before the application serves requests:
 
 ```rust
 djogi::pg::preflight::check_postgres_version(&pool).await?;
@@ -97,9 +105,9 @@ connections, not 8. The math:
 max_size ≈ p99 concurrent requests × queries-per-request × p99 query time
 ```
 
-If your DB box has a `max_connections` cap of its own (Postgres
-default is 100), keep the sum of every service's `max_size` below
-that, leaving headroom for psql, monitoring, and replication.
+The database limits how many connections all clients together may have. Djogi
+checks the pools of a process against that limit; see
+[Connection limits](#connection-limits).
 
 ### Zero is rejected
 
@@ -110,29 +118,162 @@ rather than as a mysterious hang at first query.
 
 ---
 
-## Bounding the wait — `timeout`
+## Bounding the wait
 
-`.timeout(Duration)` sets deadpool's wait timeout. When the pool is
-saturated and no slot frees within the deadline, the originating
-checkout returns `DjogiError::PoolTimeout { phase: "wait" }`.
+The wait timeout is required. Zero is rejected, and so is a duration too large
+to be added to the current time: there is no way to wait forever.
 
-Production budget: pick something in the 1-10 second range. Long
-enough to absorb burst load, short enough that a tipping-over service
-sheds queue depth instead of accumulating it. `DjogiError::PoolTimeout`
-is classified as **transient** by `is_transient()` — generic retry
-helpers see it as a back-off-and-retry condition, not a permanent
-failure.
+It bounds each stage of a checkout separately, so a checkout that goes through
+several stages can take their sum. A stage that runs out returns
+`DjogiError::PoolTimeout`, whose `phase` says which one:
 
-The `phase` field carries `"wait"`, `"create"`, or `"recycle"`
-identifying which deadpool timeout fired:
+- `"wait"`: the pool is at `max_size` and no connection came free. Raise
+  `max_size` or stop holding connections across awaits unrelated to the
+  database.
+- `"create"`: opening a connection did not finish. A network or server problem,
+  not pool sizing.
+- `"post_connect"`: the `post_connect` hook did not finish.
+- `"limits"`: building the pool could not read the database's connection limits
+  in time.
 
-- `"wait"` — pool at `max_size`, no slot freed in time. Tune
-  `max_size` upward or stop holding connections across awaits
-  unrelated to the database.
-- `"create"` — `Manager::create` (opening a fresh socket) timed out.
-  Network or DB-side problem, not pool sizing.
-- `"recycle"` — recycling on the checkout path timed out. Same root
-  cause as `"create"` for `Verified`/`Clean` recycling methods.
+The error also carries `waited`, the timeout that ran out, and `last_failure`,
+why the last attempt to reach the server failed, when there was an answer. Its
+message reads, for example:
+
+```text
+pool timeout (wait) after 5s: every connection was in use
+```
+
+Pick a value in the range of 1 to 10 seconds: long enough to absorb a burst,
+short enough that an overloaded service sheds its queue. It also decides how
+long a start waits for a database that is not there.
+
+`PoolTimeout` is **transient** (`is_transient()` is `true`), so the retry
+helpers back off and retry it.
+
+The wait timeout does not limit queries. Use PostgreSQL's `statement_timeout`
+for that, for example in the `post_connect` hook.
+
+---
+
+## Waiting for the server
+
+While building a pool, Djogi repeats the read of the connection limits for as
+long as the server is not available, at most for the wait timeout. The same
+rule holds for the connections that are not pooled: those of `djogi db reset`,
+the test harness and the notification listener.
+
+It tries again when the server refuses because a connection limit is reached
+(SQLSTATE `53300`), because it is starting, shutting down or has crashed
+(`57P01`, `57P02`, `57P03`), when a connection is lost or cannot be established
+(`08001`, `08006`), and on network errors, a failed name lookup among them. It
+pauses 250 ms between attempts. Pools of one role that wait for the same database share the
+attempts, and each keeps to its own wait.
+
+Every other error is returned at once: a wrong password, a missing database, a
+TLS refusal, or a server that does not speak PostgreSQL.
+
+When the wait is over, the error is a `PoolTimeout` with the phase `"limits"`
+(or `"create"` for a connection outside a pool) that names the last failure:
+
+```text
+pool timeout (limits) after 5s: last failure: <what the server or the network said>
+```
+
+A single attempt that hangs, for example on an address that drops packets, uses
+up the rest of the wait. `connect_timeout` in the connection URL limits one
+attempt. An orchestrator that restarts a service which does not become ready in
+time needs a startup limit longer than the wait timeout.
+
+A checkout from an existing pool makes one attempt. Retry it in the caller:
+`PoolTimeout`, `53300` and lost connections are transient.
+
+---
+
+## Connection limits
+
+PostgreSQL limits connections for the server (`max_connections` less its
+reserved slots), for a database and for a login role (`CONNECTION LIMIT`).
+Building a pool reads these limits and checks the pool's `max_size` against the
+live pools of this process for the same database:
+
+```text
+all pools together     <= min(max_connections - reserved slots, database limit) - headroom
+pools of the same role <= role limit - headroom
+```
+
+`on_oversize` decides what happens when a pool does not fit:
+
+- `OnOversize::Error` (default) refuses, and the message says what is left and
+  what to change.
+- `OnOversize::Warn` builds the pool as requested and logs a warning. Nothing is
+  enforced, and limits that cannot be read are only logged too: with an
+  unreachable server the pool is built unchecked once the wait is over. Use it
+  behind a connection pooler such as PgBouncer, where the limits read are the
+  server's and not the pooler's, or for an application that must start while the
+  database is down.
+- `OnOversize::Clamp` builds the pool with the connections that are left and
+  logs the size. It refuses when fewer than `require_min_size` are left
+  (default 1). The size depends on the order in which pools are built and does
+  not grow later, so build long-lived pools first.
+
+Set it with `[database].on_oversize`, `DJOGI_DATABASE_ON_OVERSIZE`
+(`error`, `warn` or `clamp`) or `DjogiPoolBuilder::on_oversize`.
+
+What building a pool logged as a warning is also returned by
+`pool.limit_warning()`, for programs that collect no `tracing` events. The
+`djogi` commands, the outbox relay and the test harness print it to stderr.
+
+**The headroom** must cover everything Djogi cannot see: other instances of the
+application, pools for other databases on the same server, `psql`, backups, one
+connection for each pool that uses `djogi::notify::subscribe` (the listener is
+not part of the pool), and one for a moment when limits are read. The pools that
+enforce the budget (`error` and `clamp`) must use the same headroom for one
+database while they are alive.
+
+**When the limits are read.** The first pool of a role reads them; later pools
+of that role take them from memory while any pool for the database is alive. A
+limit that an administrator changes is therefore noticed only once the last
+pool is dropped. `djogi::pg::limits::connection_report(&pool)` always asks the
+server, and also returns the number of sessions open now.
+`pool.connection_limits()` returns what was read when the pool was built.
+
+**Which pools count together.** Pools whose connection URLs name the same
+servers and database. The user and the password do not matter for the server's
+and the database's limits, which all roles share; a role's limit counts only the
+pools of that role. `localhost` and `127.0.0.1` are two different servers here.
+A role with higher limits, such as a superuser, must still leave the connections
+that the live pools of other roles were checked against.
+
+A pool gives its share back when its last clone is dropped. Building a
+replacement before dropping the old pool needs room for both: drop first, or
+leave room.
+
+### A worked example
+
+PostgreSQL allows 100 connections and reserves 3, so an ordinary role can use
+97. **One application process**, plus `psql` and backups:
+`connection_headroom = 5` is a good production value. The pool may then have up
+to 92 connections.
+
+**Several processes** cannot see each other. Each one's headroom must cover
+everything that is not itself. Three web instances with `max_connections = 20`
+and one outbox relay with 2:
+
+| Process | Others it must leave room for | `connection_headroom` | Budget |
+|---|---|---|---|
+| each web instance | 2 × 20 (other instances) + 2 (relay) + 5 (operators) | 47 | 97 − 47 = 50, holds 20 |
+| relay | 3 × 20 + 5 | 65 | 97 − 65 = 32, holds 2 |
+
+A rolling deployment that starts a fourth instance before stopping one needs 20
+more in each headroom: 67 and 85, with budgets of 30 and 12. Both still hold
+their pools. A `CONNECTION LIMIT` on each service's role is an alternative that
+PostgreSQL enforces itself; Djogi reads it.
+
+Add one connection for each pool that uses `djogi::notify::subscribe`: its
+listener is not part of the pool. If each web instance subscribes, the three
+listeners use 3 more, so the headrooms become 50 (its own listener, and two
+others) and 68.
 
 ---
 
@@ -339,41 +480,40 @@ async fn bootstrap(pool: &djogi::pg::pool::DjogiPool) -> djogi::Result<()> {
 
 ## Config-driven entry point — `from_database_config`
 
-`DjogiPool::from_database_config(&cfg.database)` builds a pool whose
-`max_size` is resolved from `[database]` configuration plus environment
-variables:
+`DjogiPool::from_database_config(&cfg.database)` builds a pool from the
+`[database]` section and the environment. Each setting comes from its variable
+or, when that is unset, from the file:
 
-1. `DJOGI_DATABASE_MAX_CONNECTIONS` env var — if set and parseable as a
-   positive integer.
-2. `[database].max_connections` from the loaded `Djogi.toml`, if non-zero.
-3. Builder default (`DEFAULT_MAX_SIZE = 5`).
+| `[database]` key | Environment variable | When neither is set |
+|---|---|---|
+| `wait_timeout_ms` | `DJOGI_DATABASE_WAIT_TIMEOUT_MS` | required |
+| `connection_headroom` | `DJOGI_DATABASE_CONNECTION_HEADROOM` | required |
+| `max_connections` | `DJOGI_DATABASE_MAX_CONNECTIONS` | 5 |
+| `on_oversize` | `DJOGI_DATABASE_ON_OVERSIZE` | `"error"` |
 
-Empty / unparseable / `0` env values fall through to the next layer
-rather than zeroing the pool — a typo in the env var must NOT
-silently disable the database.
+A value that is set and unusable (zero, unparseable, a headroom below 2, or an
+empty variable) is an error. It never falls through to the other source. A
+missing required value is an error that names the lines to add.
 
 ```rust
 // `load` returns `figment::Error`, which does not convert into `DjogiError`,
 // so `?` needs a function that returns e.g. `Box<dyn std::error::Error>`.
-let cfg = djogi::config::DjogiConfig::load()?;
-let pool = djogi::pg::pool::DjogiPool::from_database_config(&cfg.database).await?;
+let cfg = djogi::DjogiConfig::load()?;
+let pool = djogi::DjogiPool::from_database_config(&cfg.database).await?;
 ```
 
-### Combining config-driven sizing with a `post_connect` hook
+### Combining the configuration with a `post_connect` hook
 
 `from_database_config` does NOT register a `post_connect` hook —
-hooks are application-specific. To get both the env > TOML > default
-chain AND a hook, use the public `resolve_max_connections` helper:
+hooks are application-specific. Read the same settings with `PoolSettings` and
+continue with its builder:
 
 ```rust
-use djogi::pg::pool::{DjogiPool, resolve_max_connections};
+use djogi::pg::pool::PoolSettings;
 
-let cfg = djogi::config::DjogiConfig::load()?; // `figment::Error`, as above
-let mut b = DjogiPool::builder(&cfg.database.url);
-if let Some(n) = resolve_max_connections(&cfg.database) {
-    b = b.max_size(n);
-}
-let pool = b
+let cfg = djogi::DjogiConfig::load()?; // `figment::Error`, as above
+let pool = PoolSettings::from_env_or_config(&cfg.database)?
+    .builder(&cfg.database.url)
     .post_connect(|client| Box::pin(async move {
         client.batch_execute("SET application_name = 'web'").await?;
         Ok(())
@@ -381,6 +521,20 @@ let pool = b
     .build()
     .await?;
 ```
+
+A program without a `Djogi.toml` uses `PoolSettings::from_env()`.
+
+That kind of `post_connect` block is where a single-node application sets its
+HeeRanjID node. The pool does NOT read `HEER_NODE_ID` automatically — node
+identity is caller-owned through explicit `post_connect` wiring. For multi-node
+deployments, register each node in HeeRanjID first, then set both HeeRanjID
+session GUCs from the deployment-selected value in your `post_connect` hook.
+Migration-runner CLI commands have a separate identity resolver (`--node-id` /
+`HEER_NODE_ID` at the CLI boundary only); runtime application pools remain
+caller-owned.
+
+See https://github.com/TarunvirBains/heeranjid-sql/blob/main/README.md and
+https://github.com/TarunvirBains/HeeRanjID/issues/49.
 
 ---
 
@@ -407,31 +561,6 @@ and for integration tests that need to assert pool-state invariants.
 
 `DjogiPoolStatus` is `Copy`, so the call is a cheap snapshot read — it does
 not lock the pool or block on in-flight checkouts.
-
----
-
-## Backwards compatibility
-
-`DjogiPool::connect(url)` is preserved as sugar for
-`DjogiPool::builder(url).build().await`. Every existing call site
-keeps compiling against the same defaults (`max_size = 5`, no
-timeout, no hook).
-
-Production deployments that previously hard-coded
-`DjogiPool::connect` should migrate to either `DjogiPool::builder` or
-`DjogiPool::from_database_config` to size against their actual
-concurrency budget.
-
-That `post_connect` block is a single-node example. The pool does NOT read
-`HEER_NODE_ID` automatically — node identity is caller-owned through explicit
-`post_connect` wiring. For multi-node deployments, register each node in
-HeeRanjID first, then set both HeeRanjID session GUCs from the deployment-selected
-value in your `post_connect` hook. Migration-runner CLI commands have a separate
-identity resolver (`--node-id` / `HEER_NODE_ID` at the CLI boundary only);
-runtime application pools remain caller-owned.
-
-See https://github.com/TarunvirBains/heeranjid-sql/blob/main/README.md and
-https://github.com/TarunvirBains/HeeRanjID/issues/49.
 
 ---
 
@@ -494,23 +623,27 @@ impl UserService {
 - `djogi::pg::preflight::check_postgres_version` — the startup version check
 - `djogi::pg::pool::ClientFuture<'a, R>` — boxed future alias for
   `raw_with_client` closures
-- `djogi::pg::pool::resolve_max_connections` — the env > config
-  resolver, exposed for adopters who need both the chain and a hook
-- `djogi::pg::pool::ENV_DATABASE_MAX_CONNECTIONS` — the env var name
-  (`"DJOGI_DATABASE_MAX_CONNECTIONS"`) read by the resolver
+- `djogi::pg::pool::PoolSettings` — the settings from the environment and
+  `Djogi.toml`, for adopters who need them and a hook
+- `djogi::pg::pool::ENV_DATABASE_MAX_CONNECTIONS`,
+  `ENV_DATABASE_WAIT_TIMEOUT_MS`, `ENV_DATABASE_CONNECTION_HEADROOM`,
+  `ENV_DATABASE_ON_OVERSIZE` — the names of the variables
+- `djogi::pg::pool::MIN_CONNECTION_HEADROOM` — `2`
+- `djogi::pg::limits` — `OnOversize`, `ConnectionLimits`, `ConnectionReport`,
+  `connection_report`
 - `djogi::pg::pool::DEFAULT_MAX_SIZE` — `5`
 - `djogi::__bypass::RawPoolAccessExt` — sealed bypass trait that
   exposes `raw_with_client` (and `raw_pool` / `raw_conn`) on
   `DjogiPool` and `DjogiContext`. The trait module is `#[doc(hidden)]`;
   see [raw SQL escape hatches](../spec/raw-sql-escape-hatches.md).
-- `djogi::DjogiError::PoolTimeout { phase }` — saturation error
-  variant; `phase` is `"wait"`, `"create"`, or `"recycle"`
+- `djogi::DjogiError::PoolTimeout { phase, waited, last_failure, .. }` — a
+  wait that ran out; see [Bounding the wait](#bounding-the-wait)
 
 ---
 
 ## Performance reference
 
-djogi has smoke benchmarks at `tests/internal/pool_bench.rs`.
+djogi has smoke benchmarks in the `pool_bench` test target.
 Run
 
 ```bash

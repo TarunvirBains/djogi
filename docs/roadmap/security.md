@@ -321,6 +321,8 @@ url = "postgres://djogi:supersecretpassword@prod.db.example.com/myapp"
 # CORRECT — non-secret configuration only
 [database]
 max_connections = 10
+wait_timeout_ms = 5000
+connection_headroom = 5
 dev_mode = false
 ```
 

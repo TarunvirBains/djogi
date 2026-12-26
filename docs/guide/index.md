@@ -9,7 +9,7 @@ For design history and items still on the horizon, see
 | Guide | Covers |
 |---|---|
 | [Getting Started](./getting-started.md) | Installation, first model, first CRUD, first test |
-| [Connection Pool](./pool.md) | `DjogiPool` builder, `post_connect` hook, `raw_with_client` raw-driver bypass (via `RawPoolAccessExt`), env > TOML > default sizing |
+| [Connection Pool](./pool.md) | `DjogiPool` builder, `post_connect` hook, `raw_with_client` raw-driver bypass (via `RawPoolAccessExt`), required wait timeout and connection headroom, connection limits |
 | [Models](./models.md) | `#[model(...)]` attributes, `#[field(...)]` attributes, Phase 1 field types |
 | [Queries](./queries.md) | `QuerySet<T>`, filter closures, programmatic filters, bulk update/delete, set operations (`union`/`intersect`/`except`), INSERT SELECT bulk copy, recursive/tree queries, pair-tuple closure self-joins, `.cache(&pool)` |
 | [Cross-Model Set Operations](./cross-model-set-ops.md) | `union_as`/`intersect_as`/`except_as` across different Model types, decode target `R`, visage arms, arm restrictions, outer modifiers, tenant reconciliation |

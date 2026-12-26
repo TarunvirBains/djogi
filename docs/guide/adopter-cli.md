@@ -198,6 +198,10 @@ The binary contains all model descriptors baked in via link-time inventory. At r
 - `Djogi.toml` configuration
 - The committed `migrations/` tree and pending artifacts (for `apply`), or snapshot files (for `verify`)
 - `DATABASE_URL` environment variable
+- The pool settings `wait_timeout_ms` and `connection_headroom`, in that
+  `Djogi.toml` or as `DJOGI_DATABASE_WAIT_TIMEOUT_MS` and
+  `DJOGI_DATABASE_CONNECTION_HEADROOM`; commands use the configured pool size
+  and `on_oversize` policy too
 - Node identity for apply (`--node-id`, `HEER_NODE_ID`, or `--single-node-dev`)
 
 ### Production Apply: Standalone Binary

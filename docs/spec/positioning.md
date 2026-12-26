@@ -23,7 +23,7 @@ If you came here from the README's design-north-star section, the short version 
 |---|---|---|---|---|
 | Async model | Tokio-only; unified `DjogiContext` pool/txn | Tokio-only via `sea-query-binder` | Tokio (active); async-std runtime flag still present but deprecated upstream | Sync core; `diesel-async` separate addon |
 | Postgres driver | `tokio-postgres` + `deadpool-postgres` | sqlx (via sea-query-binder) | sqlx | Diesel-internal libpq wrapper |
-| Pool | `deadpool-postgres`; typed `DjogiPool::builder()` | sqlx::Pool | sqlx::Pool | r2d2 (sync) |
+| Pool | `deadpool-postgres`; typed `DjogiPool::builder()` with a required wait timeout and a connection budget | sqlx::Pool | sqlx::Pool | r2d2 (sync) |
 | Macro style | `#[model(...)]` + `#[field(...)]` attributes | `#[model]` + `#[migration_op]` attributes | `#[derive(DeriveEntityModel)]` derives | `table!` declarative |
 | Query type-safety | Typed `QuerySet<T>` + public `Q<T>` algebra + `FieldRef<M, V>` | Builder API; const struct migrations | SeaQuery builder | `table!`-driven `QueryDsl` |
 | Migration generation | Descriptor-driven differ; CLI `djogi migrations compose` | CLI `cot migration make` (AST diff) | `sea-orm-cli generate entity`; migrations hand-written | Manual SQL; `diesel print-schema` |

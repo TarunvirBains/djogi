@@ -59,7 +59,22 @@ volumes:
 ```bash
 docker compose up -d
 export DATABASE_URL="postgres://djogi:djogi@localhost/myapp"
+# Djogi does not run without these two; they have no default.
+export DJOGI_DATABASE_WAIT_TIMEOUT_MS=5000      # longest wait for a connection
+export DJOGI_DATABASE_CONNECTION_HEADROOM=5     # connections to leave free
 ```
+
+The same two values can be set in a `Djogi.toml` file instead, which the CLI and
+the test harness read:
+
+```toml
+[database]
+wait_timeout_ms = 5000
+connection_headroom = 5
+```
+
+See [Connection limits](./pool.md#connection-limits) for how to choose the
+headroom.
 
 ### Upgrading a PostgreSQL 18 database
 
@@ -220,17 +235,21 @@ the required bootstrap, and `#[djogi::djogi_test]` applies the same bootstrap fo
 each isolated test database. Use `djogi migrations compose` for reviewed
 DDL and `sync_models = [...]` in tests.
 
-For production sizing of the connection pool — `max_size`, wait
-timeout, per-connection setup hook, raw-client escape hatch — see the
-[Connection Pool guide](./pool.md). `DjogiPool::connect(url)` here is
-fine for the getting-started flow; production services tune through
-`DjogiPool::builder(url)` or `DjogiPool::from_database_config(&cfg.database)`.
+For production sizing of the connection pool — `max_size`, the wait timeout, the
+connection headroom, the per-connection setup hook, the raw-client escape hatch —
+see the [Connection Pool guide](./pool.md). `DjogiPool::connect` and
+`DjogiPool::builder` take the wait timeout and the headroom as arguments;
+`DjogiPool::from_database_config(&cfg.database)` reads them from the
+configuration.
 When a service needs session setup such as HeeRanjID's node id, prefer the
 builder's `post_connect` hook:
 
 ```rust
 let node_id = std::env::var("HEER_NODE_ID").unwrap_or_else(|_| "1".to_string());
-let pool = djogi::DjogiPool::builder(&database_url)
+use std::time::Duration;
+
+// Wait at most 5 seconds, and leave 5 connections to others.
+let pool = djogi::DjogiPool::builder(&database_url, Duration::from_secs(5), 5)
     .post_connect(move |client| {
         let node_id = node_id.clone();
         Box::pin(async move {
@@ -272,11 +291,13 @@ https://github.com/TarunvirBains/HeeRanjID/issues/49.
 
 ### Checking the server version at startup
 
-Building a pool opens no connection, so it cannot tell that the server is too
-old. Check the version once, right after you build the pool:
+Building a pool reads the server's connection limits but does not check its
+version. Check the version once, right after you build the pool:
 
 ```rust
-let pool = djogi::DjogiPool::connect(&database_url).await?;
+use std::time::Duration;
+
+let pool = djogi::DjogiPool::connect(&database_url, Duration::from_secs(5), 5).await?;
 djogi::pg::preflight::check_postgres_version(&pool).await?;
 ```
 
@@ -600,7 +621,8 @@ Run the tests:
 
 ```bash
 # Requires DATABASE_URL pointing to a Postgres 19 instance the harness
-# can create throwaway databases against.
+# can create throwaway databases against, and the two pool settings (the
+# variables above, or Djogi.toml in the package directory).
 cargo test --test articles -- --test-threads=1
 ```
 

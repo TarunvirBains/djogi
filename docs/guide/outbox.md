@@ -174,7 +174,12 @@ enclosing commit, and a write that rolls back discards them.
 With the `outbox` feature, `djogi::outbox::worker` provides the consumer
 side, and the reference `djogi-outbox-relay` binary
 (`cargo build -p djogi --features outbox --bin djogi-outbox-relay`) runs
-it in a loop for a list of outbox tables:
+it in a loop for a list of outbox tables. Besides `DATABASE_URL` and
+`OUTBOX_TABLES` it needs `DJOGI_DATABASE_WAIT_TIMEOUT_MS` and
+`DJOGI_DATABASE_CONNECTION_HEADROOM`, which have no default, and it reads
+`DJOGI_DATABASE_MAX_CONNECTIONS` (default 5, at least 2: a batch holds one
+connection while the publisher uses another) and `DJOGI_DATABASE_ON_OVERSIZE`.
+It does not read `Djogi.toml`. See the [Connection Pool guide](./pool.md).
 
 ```rust
 use djogi::outbox::worker;

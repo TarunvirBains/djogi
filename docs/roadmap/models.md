@@ -141,7 +141,7 @@ tx_ctx.commit().await?;
 // Both the INSERT and the outbox row commit together — or neither does.
 ```
 
-Djogi writes events to the model's `<parent_table>_outbox` table. Configure `OUTBOX_TABLES` to select the tables that `djogi-outbox-relay` polls. With the `outbox` feature, `NotifyPublisher` delivers rows through PostgreSQL `NOTIFY`. Implement `djogi::outbox::Publisher` in your application for other transports.
+Djogi writes events to the model's `<parent_table>_outbox` table. Configure `OUTBOX_TABLES` to select the tables that `djogi-outbox-relay` polls; it also needs `DJOGI_DATABASE_WAIT_TIMEOUT_MS` and `DJOGI_DATABASE_CONNECTION_HEADROOM`. With the `outbox` feature, `NotifyPublisher` delivers rows through PostgreSQL `NOTIFY`. Implement `djogi::outbox::Publisher` in your application for other transports.
 
 ---
 
