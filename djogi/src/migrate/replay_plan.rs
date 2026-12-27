@@ -30,6 +30,18 @@ pub(crate) enum ReplayPlanInvalidReason {
     FormatVersion { found: String },
 }
 
+impl std::fmt::Display for ReplayPlanInvalidReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "it cannot be read: {error}"),
+            Self::Parse(error) => write!(f, "it does not parse: {error}"),
+            Self::FormatVersion { found } => {
+                write!(f, "format_version `{found}` is not supported")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredReplayPlan {
     format_version: String,

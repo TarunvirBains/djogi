@@ -48,7 +48,7 @@ use djogi::migrate::{
     RunnerError, SNAPSHOT_FORMAT_VERSION, Segment, SegmentKind, VerifySeverity, WorkspaceGuard,
     acquire_workspace_lock, advisory_lock_key, apply_plan, attune, compute_checksum,
     create_workspace_dir_all, is_localhost_connection, read_workspace_file_to_string,
-    remove_workspace_dir_all, verify_with_policy, write_workspace_file,
+    remove_workspace_dir_all, remove_workspace_file, verify_with_policy, write_workspace_file,
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────
@@ -1138,6 +1138,22 @@ async fn attune_squash_refuses_a_range_with_a_primary_key_change(mut ctx: djogi:
         .await
         .expect("count");
     assert_eq!(rows, 4, "no ledger row is removed");
+
+    // A plan file that cannot be read may name such a change.
+    let plan = bucket_dir.join(format!("{LAST}.plan.json"));
+    write_workspace_file(&work, &plan, b"not JSON").unwrap();
+    for apply in [false, true] {
+        let err = attune(&mut ctx, request(LATER, apply))
+            .await
+            .expect_err("the plan file of a version in the range is unreadable");
+        assert!(matches!(err, AttuneError::Refused(_)), "{err:?}");
+        assert!(err.to_string().contains(LAST), "{err}");
+    }
+    assert_eq!(
+        read_workspace_file_to_string(&work, &plan).expect("the plan file is still there"),
+        "not JSON"
+    );
+    remove_workspace_file(&work, &plan).unwrap();
 
     let report = attune(&mut ctx, request(LATER, true))
         .await

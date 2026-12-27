@@ -442,6 +442,10 @@ pub enum AttuneRefusal {
     /// `.plan.json`, which a squash deletes, so a replay of the squashed
     /// file would leave the old key in place without an error.
     SquashPrimaryKeyChange { versions: Vec<String> },
+    /// A version in the range to squash has a `.plan.json` that cannot be
+    /// used. It may hold the statements of a primary key change, and a squash
+    /// deletes it.
+    SquashUnreadableReplayPlan { version: String, reason: String },
     /// A Phase 0 migration artifact (`V00000000000000__phase_zero_bootstrap`)
     /// was classified as seed-capable runtime-only, seed-DML non-runtime,
     /// generated-stale, or ambiguous. Attune refuses to record, insert ledger
@@ -587,6 +591,13 @@ impl std::fmt::Display for AttuneRefusal {
                  which a squash cannot keep, so the squashed migration would leave the \
                  old key in place. Nothing was changed. Squash from a version after it",
                 versions.join(", ")
+            ),
+            AttuneRefusal::SquashUnreadableReplayPlan { version, reason } => write!(
+                f,
+                "attune --squash refuses the range: the `.plan.json` of `{version}` \
+                 cannot be used ({reason}), so it may hold a primary key change, \
+                 and a squash deletes it. Nothing was changed. Restore the file, \
+                 or squash from a version after it"
             ),
             AttuneRefusal::StalePhaseZero { version } => write!(
                 f,
@@ -1028,8 +1039,9 @@ pub async fn attune(
         AttuneMode::Squash { from, publish, app } => {
             // Squash mutates BOTH the ledger and on-disk files. Mutation
             // only happens when --apply is set; without it we report the
-            // would-be squash and exit clean. A range that `--apply` would
-            // refuse is refused here too.
+            // would-be squash and exit clean. `--from` and the replay plans
+            // of the range are checked in both cases; the Phase 0 check and
+            // the ledger run only with `--apply`.
             let bucket = locate_squash_target(&disk, from, app.as_deref())?.clone();
             refuse_primary_key_changes(
                 &workspace_root,
@@ -1549,9 +1561,12 @@ fn versions_to_squash<'a>(
         .collect()
 }
 
-/// Refuse a squash whose range contains a primary key change; see
-/// [`AttuneRefusal::SquashPrimaryKeyChange`]. A range of one version is left as
-/// it is, so it may be such a change.
+/// Refuse a squash whose range contains a primary key change
+/// ([`AttuneRefusal::SquashPrimaryKeyChange`]) or a replay plan that cannot be
+/// used ([`AttuneRefusal::SquashUnreadableReplayPlan`]). A range of one version
+/// is left as it is, so it may be such a change.
+///
+/// Errors with [`AttuneError::SqlReadFailed`] when an up file cannot be read.
 ///
 /// Compose names the change in the up file and in the plan file. The up file is
 /// read as well because a plan file can be missing, and because an earlier
@@ -1572,11 +1587,20 @@ pub(super) fn refuse_primary_key_changes(
                 source: e,
             }
         })?;
-        let named_in_plan = matches!(
-            read_committed_replay_plan(workspace_root, bucket, version),
-            ReplayPlanLoadStatus::Loaded { plan, .. }
-                if matches!(plan.classification, Classification::PkTypeFlip { .. })
-        );
+        let named_in_plan = match read_committed_replay_plan(workspace_root, bucket, version) {
+            ReplayPlanLoadStatus::Missing => false,
+            ReplayPlanLoadStatus::Loaded { plan, .. } => {
+                matches!(plan.classification, Classification::PkTypeFlip { .. })
+            }
+            ReplayPlanLoadStatus::Invalid(reason) => {
+                return Err(AttuneError::Refused(
+                    AttuneRefusal::SquashUnreadableReplayPlan {
+                        version: (*version).clone(),
+                        reason: reason.to_string(),
+                    },
+                ));
+            }
+        };
         if named_in_plan || names_primary_key_change(&up_sql) {
             changes.push((*version).clone());
         }

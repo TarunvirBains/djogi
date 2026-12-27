@@ -9047,8 +9047,38 @@ mod tests {
                 other => panic!("expected the refusal, got {other:?}"),
             };
             refused(refuse_primary_key_changes(&work, &bucket, &range));
-            common::remove_workspace_file(&work, dir.join(format!("{version}.plan.json")))
-                .expect("remove the plan file");
+
+            // The plan file alone names the change.
+            common::write_workspace_file(&work, &up, b"SELECT 1;\n").expect("up without comment");
+            refused(refuse_primary_key_changes(&work, &bucket, &range));
+
+            // A plan file that is there and cannot be used may name a change.
+            let plan = dir.join(format!("{version}.plan.json"));
+            let mut stored: serde_json::Value = serde_json::from_str(
+                &common::read_workspace_file_to_string(&work, &plan).expect("plan file"),
+            )
+            .expect("plan JSON");
+            stored["format_version"] = "999".into();
+            for (content, reason) in [
+                (stored.to_string(), "format_version `999`"),
+                ("not JSON".to_string(), "does not parse"),
+            ] {
+                common::write_workspace_file(&work, &plan, content.as_bytes()).expect("bad plan");
+                match refuse_primary_key_changes(&work, &bucket, &range) {
+                    Err(err @ AttuneError::Refused(_)) => {
+                        let message = err.to_string();
+                        assert!(
+                            message.contains(&version) && message.contains(reason),
+                            "{message}"
+                        );
+                    }
+                    other => panic!("expected a refusal for {reason}, got {other:?}"),
+                }
+            }
+
+            // Without a plan file, the up file alone names the change.
+            common::write_workspace_file(&work, &up, up_sql.as_bytes()).expect("restore up file");
+            common::remove_workspace_file(&work, &plan).expect("remove the plan file");
             refused(refuse_primary_key_changes(&work, &bucket, &range));
 
             // A range of one version is left as it is.
