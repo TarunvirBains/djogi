@@ -7,7 +7,7 @@ CLI for the Djogi Model-first Postgres framework — schema migrations, database
 Install both with one command:
 
 ```bash
-cargo install djogi-cli
+cargo install djogi-cli --version 0.1.0-alpha.26
 ```
 
 ## Primary Commands
@@ -28,7 +28,7 @@ The published `djogi` binary on crates.io runs **descriptor-free commands** — 
 
 For descriptor-dependent commands during **local development**, invoke the
 adopter-linked binary through the `cargo djogi` wrapper (the `cargo-djogi`
-executable that `cargo install djogi-cli` installed):
+executable that `cargo install djogi-cli --version 0.1.0-alpha.26` installed):
 
 ```bash
 cargo djogi <command...>

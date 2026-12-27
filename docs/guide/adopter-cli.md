@@ -21,7 +21,7 @@ The solution is minimal: add one dependency line and a tiny binary file to your 
 ### Install the CLI
 
 ```bash
-cargo install djogi-cli
+cargo install djogi-cli --version 0.1.0-alpha.26
 ```
 
 This installs two executables: `djogi` (the canonical command) and `cargo-djogi` (which enables the `cargo djogi <subcommand>` dev workflow used in §3 below). Run this once per machine.
@@ -142,7 +142,7 @@ myapp/
 > Prebuilt Binary" and "Production Apply" below). The canonical command
 > language is `djogi <subcommand>` (concept 1); `cargo djogi <subcommand>`
 > just routes that same command through Cargo during development. Requires
-> `cargo install djogi-cli` (see §2).
+> `cargo install djogi-cli --version 0.1.0-alpha.26` (see §2).
 
 Run descriptor-dependent commands from your workspace root:
 

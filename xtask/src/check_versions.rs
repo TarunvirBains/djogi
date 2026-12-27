@@ -1,23 +1,77 @@
 //! `cargo xtask check-versions`: the versions of djogi crates named in the
-//! published READMEs follow `[workspace.package] version` in `Cargo.toml`.
+//! published READMEs and install documents follow `[workspace.package] version`
+//! in `Cargo.toml`.
 //!
 //! A version counts as naming a djogi crate when it is the requirement of a
 //! dependency entry or of `crate@requirement`, the `--version` argument of a
 //! `cargo install` or `cargo add` line, or the first version after the words
 //! `Current release`. Any other full prerelease version also counts, unless it
 //! is attributed to another crate. Other stable versions in prose are ignored.
+//! In the install documents under `docs/`, which also record history, no
+//! version in plain prose counts.
 //!
 //! A full version must equal the workspace version. While the workspace is on a
 //! release, a short form such as `0.1` is also accepted if that release falls
 //! within it. While it is on a prerelease every short form is a mismatch,
 //! because a requirement without a prerelease part never selects one.
-//! Changelogs are not read.
+//!
+//! For the same reason, while the workspace is on a prerelease a
+//! `cargo install djogi-cli` command without `--version`, `--path`, `--git` or
+//! `@requirement` is a mismatch, and `--write` adds `--version` to it. The
+//! command is read from one line; one that ends in a backslash is reported but
+//! not rewritten. Changelogs are not read.
+//!
+//! Put commands written in prose in backticks; a quoted historical install
+//! command is updated like any other.
 
 use std::{path::Path, process::ExitCode};
 
 use djogi::migrate::{read_workspace_file_to_string, write_workspace_file};
 
+/// Files in which every djogi version counts, including one in plain prose.
 const READMES: &[&str] = &["README.md", "djogi-macros/README.md", "djogi-cli/README.md"];
+
+/// Files that tell adopters how to install or which version to use. They also
+/// record history, so only stated versions and install commands count, not a
+/// version in plain prose.
+const INSTALL_DOCS: &[&str] = &[
+    "docs/guide/adopter-cli.md",
+    "docs/guide/auth.md",
+    "docs/guide/encrypted-at-rest.md",
+    "docs/guide/getting-started.md",
+    "docs/guide/spatial.md",
+    "docs/guide/trgm.md",
+    "docs/roadmap/cli.md",
+    "docs/spec/configuration.md",
+    "docs/spec/decisions.md",
+];
+
+/// The crate that `cargo install` commands in these files install.
+const CLI_CRATE: &str = "djogi-cli";
+
+/// The characters that end a command written in a document: a code span's
+/// backtick, a shell separator or a comment.
+const COMMAND_ENDS: [char; 5] = ['`', ';', '|', '&', '#'];
+
+/// `cargo install` flags whose value is the following word.
+const INSTALL_VALUE_FLAGS: &[&str] = &[
+    "--bin",
+    "--color",
+    "--config",
+    "--example",
+    "--features",
+    "--index",
+    "--jobs",
+    "--message-format",
+    "--profile",
+    "--registry",
+    "--root",
+    "--target",
+    "--target-dir",
+    "-F",
+    "-Z",
+    "-j",
+];
 
 const CRATES: &[&str] = &["djogi", "djogi-macros", "djogi-cli", "djogi-shell"];
 
@@ -33,12 +87,17 @@ pub enum Mode {
 }
 
 /// One version statement that does not follow the workspace version.
+///
+/// An empty `found` marks an install command that names no version; `start` is
+/// then where the flag belongs.
 #[derive(Debug)]
 struct Finding {
     path: &'static str,
     line: usize,
     start: usize,
     found: String,
+    /// Whether the version stands in plain prose, naming no crate.
+    in_prose: bool,
     /// `None` when the requirement is too complex to rewrite safely.
     replacement: Option<String>,
 }
@@ -81,6 +140,14 @@ fn report(findings: &[Finding], mode: Mode) -> (Vec<String>, bool) {
                 path, line, found, ..
             } = finding;
             let message = match &finding.replacement {
+                Some(flag) if found.is_empty() => {
+                    let flag = flag.trim_start();
+                    format!("`cargo install {CLI_CRATE}` names no version; add `{flag}`")
+                }
+                None if found.is_empty() => format!(
+                    "`cargo install {CLI_CRATE}` continues on the next line; \
+                     write it on one line with `--version`"
+                ),
                 Some(expected) => format!("version `{found}` should be `{expected}`"),
                 None => {
                     format!("requirement starting at `{found}` cannot be checked; edit it by hand")
@@ -95,7 +162,7 @@ fn report(findings: &[Finding], mode: Mode) -> (Vec<String>, bool) {
         })
         .collect();
     lines.push(if findings.is_empty() {
-        "check-versions: README versions follow the workspace version".to_string()
+        "check-versions: documented versions follow the workspace version".to_string()
     } else {
         format!(
             "check-versions: {} mismatched version statement(s)",
@@ -113,7 +180,7 @@ fn annotation_text(message: &str) -> String {
         .replace('\n', "%0A")
 }
 
-/// Checks every README under `root`, rewriting them first when `write` is set,
+/// Checks every file of [`READMES`] and [`INSTALL_DOCS`] under `root`, rewriting them first when `write` is set,
 /// and returns the findings that remain.
 ///
 /// # Errors
@@ -129,9 +196,16 @@ fn run_in(root: &Path, write: bool) -> Result<Vec<Finding>, String> {
         .ok_or("Cargo.toml: no `[workspace.package] version`")?;
 
     let mut remaining = Vec::new();
-    for &path in READMES {
+    let readmes = READMES.iter().map(|&path| (path, true));
+    let install_docs = INSTALL_DOCS.iter().map(|&path| (path, false));
+    for (path, prose_counts) in readmes.chain(install_docs) {
+        let check = |source: &str| {
+            let mut findings = check_source(source, &current);
+            findings.retain(|finding| prose_counts || !finding.in_prose);
+            findings
+        };
         let mut source = read(path)?;
-        let mut findings = check_source(&source, &current);
+        let mut findings = check(&source);
         if write && findings.iter().any(|finding| finding.replacement.is_some()) {
             // Back to front, so earlier offsets stay valid.
             for finding in findings.iter().rev() {
@@ -143,7 +217,7 @@ fn run_in(root: &Path, write: bool) -> Result<Vec<Finding>, String> {
             write_workspace_file(root, root.join(path), source.as_bytes())
                 .map_err(|error| format!("{path}: failed to write: {error}"))?;
             println!("check-versions: rewrote {path}");
-            findings = check_source(&source, &current);
+            findings = check(&source);
         }
         remaining.extend(
             findings
@@ -193,7 +267,7 @@ fn check_source(source: &str, current: &str) -> Vec<Finding> {
         }
         for (start, end) in version_spans(line) {
             let found = &line[start..end];
-            let Some(replacement) = judge(line, table, start, end, current) else {
+            let Some((owner, replacement)) = judge(line, table, start, end, current) else {
                 continue;
             };
             findings.push(Finding {
@@ -201,12 +275,74 @@ fn check_source(source: &str, current: &str) -> Vec<Finding> {
                 line: index + 1,
                 start: offset + start,
                 found: found.to_string(),
+                in_prose: owner == Owner::Unstated,
                 replacement,
             });
         }
+        if is_prerelease(current) {
+            findings.extend(unversioned_installs(line).into_iter().map(|end| {
+                let continued = line.trim_end().ends_with('\\');
+                Finding {
+                    path: "",
+                    line: index + 1,
+                    start: offset + end,
+                    found: String::new(),
+                    in_prose: false,
+                    replacement: (!continued).then(|| format!(" --version {current}")),
+                }
+            }));
+        }
         offset += raw_line.len();
     }
+    // `--write` replaces back to front.
+    findings.sort_by_key(|finding| finding.start);
     findings
+}
+
+fn is_prerelease(version: &str) -> bool {
+    version
+        .split('+')
+        .next()
+        .is_some_and(|without_build| without_build.contains('-'))
+}
+
+/// For each `cargo install` command in `line` that installs [`CLI_CRATE`]
+/// without saying which version or source, the byte offset just after the crate
+/// name. A command ends at the end of the line, a code span or a shell
+/// separator.
+fn unversioned_installs(line: &str) -> Vec<usize> {
+    let mut ends = Vec::new();
+    for (at, cargo) in line.match_indices("cargo ") {
+        let rest = &line[at + cargo.len()..];
+        let command = rest.split(COMMAND_ENDS).next().unwrap_or_default();
+        let mut words = command.split_ascii_whitespace();
+        let mut word = words.next();
+        if word.is_some_and(|word| word.starts_with('+')) {
+            word = words.next();
+        }
+        if word != Some("install") {
+            continue;
+        }
+        let mut named = None;
+        let mut selected = false;
+        while let Some(word) = words.next() {
+            if word.starts_with('-') {
+                let flag = word.split('=').next().unwrap_or(word);
+                selected |= matches!(flag, "--version" | "--vers" | "--path" | "--git");
+                if INSTALL_VALUE_FLAGS.contains(&word) {
+                    words.next();
+                }
+            } else if word.trim_end_matches(['.', ',', ':', ')', '"', '\'', '*']) == CLI_CRATE {
+                // `word` borrows from `line`, so the addresses give its offset.
+                let start = word.as_ptr() as usize - line.as_ptr() as usize;
+                named = Some(start + CLI_CRATE.len());
+            }
+        }
+        if !selected {
+            ends.extend(named);
+        }
+    }
+    ends
 }
 
 /// Byte ranges of the version-shaped words in `line`: digits and dots, with an
@@ -257,14 +393,14 @@ enum Owner {
 }
 
 /// `None` when the version at `start..end` is acceptable or not djogi's;
-/// otherwise the finding's replacement.
+/// otherwise who the version belongs to and the finding's replacement.
 fn judge(
     line: &str,
     table: &str,
     start: usize,
     end: usize,
     current: &str,
-) -> Option<Option<String>> {
+) -> Option<(Owner, Option<String>)> {
     let version = &line[start..end];
     let (core, suffix) = version.split_at(version.find(['-', '+']).unwrap_or(version.len()));
     let parts: Vec<&str> = core.split('.').collect();
@@ -279,7 +415,8 @@ fn judge(
     let unquoted = before.trim_end_matches(['^', '~', '=', '<', '>', ' ']);
     let operator = before[unquoted.len()..].trim();
 
-    match owner(line, table, before) {
+    let owner = owner(line, table, before);
+    match owner {
         Owner::Other => return None,
         Owner::Unstated if !(full && suffix.starts_with('-')) => return None,
         Owner::Djogi | Owner::Unstated => {}
@@ -297,15 +434,15 @@ fn judge(
         !prerelease && suffix.is_empty() && short_form_matches(&parts, operator, current)
     };
     if comparator {
-        return Some(None);
+        return Some((owner, None));
     }
     if compatible {
         return None;
     }
     if wildcard {
-        return Some(None);
+        return Some((owner, None));
     }
-    Some(Some(if full || release != current {
+    let replacement = if full || release != current {
         // A short form cannot name a prerelease or build suffix.
         current.to_string()
     } else {
@@ -314,7 +451,8 @@ fn judge(
             .take(parts.len())
             .collect::<Vec<_>>()
             .join(".")
-    }))
+    };
+    Some((owner, Some(replacement)))
 }
 
 /// Cargo's caret rule for a one- or two-part requirement, or the narrower
@@ -380,13 +518,16 @@ fn owner(line: &str, table: &str, before: &str) -> Owner {
     }
 
     let argument = before.trim_end_matches(['"', '\'', '^', '~', '=', '<', '>', ' ']);
-    if (argument.ends_with("--version") || argument.ends_with("--vers"))
-        && (line.contains("cargo install") || line.contains("cargo add"))
-    {
-        let djogi = line
-            .split(|c: char| c.is_whitespace() || c == '`')
-            .any(|word| CRATES.contains(&word));
-        return if djogi { Owner::Djogi } else { Owner::Other };
+    if argument.ends_with("--version") || argument.ends_with("--vers") {
+        // Only the command holding the flag says whose version it is.
+        let from = before.rfind(COMMAND_ENDS).map_or(0, |at| at + 1);
+        let command = line[from..].split(COMMAND_ENDS).next().unwrap_or_default();
+        if command.contains("cargo install") || command.contains("cargo add") {
+            let djogi = command
+                .split_whitespace()
+                .any(|word| CRATES.contains(&word));
+            return if djogi { Owner::Djogi } else { Owner::Other };
+        }
     }
 
     if let Some((_, after_marker)) = before.split_once("Current release")
@@ -407,7 +548,9 @@ fn trailing_name(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Finding, Mode, check_source, report, run_in, workspace_version};
+    use super::{
+        Finding, INSTALL_DOCS, Mode, READMES, check_source, report, run_in, workspace_version,
+    };
 
     const CURRENT: &str = "0.1.0-alpha.24";
 
@@ -499,6 +642,8 @@ mod tests {
             "[package]\nversion = \"0.0.1-dev\"",
             "rust-version = \"1.95\"",
             "cargo install lihaaf --version 0.3.0-rc.1",
+            "`cargo install lihaaf --version 0.3.0`, unlike `cargo add djogi`",
+            "cargo install lihaaf --version 0.3.0 && cargo add djogi",
             "cargo add sassi@0.1.0-beta.6",
             "Requires Postgres 19.0 and PostGIS 3.7; address 127.0.0.1.",
             "stable at v0.1.0 and later",
@@ -548,6 +693,73 @@ mod tests {
     }
 
     #[test]
+    fn reports_a_cli_install_that_names_no_version_while_prerelease() {
+        for line in [
+            "cargo install djogi-cli",
+            "cargo install djogi-cli\r\n",
+            "Install it with `cargo install djogi-cli` (see the guide).",
+            "| CLI interface | installed via `cargo install djogi-cli` |",
+            "> run cargo install djogi-cli.",
+            "cargo install --locked djogi-cli --force",
+            "cargo install --features spatial djogi-cli",
+            "cargo +stable install djogi-cli # once per machine",
+            "cargo install djogi-cli && djogi --version 2",
+            "`cargo install djogi-cli`, not `cargo install lihaaf --version 0.3.0`",
+        ] {
+            let findings = check_source(line, CURRENT);
+            assert_eq!(findings.len(), 1, "{line}");
+            assert_eq!(findings[0].found, "", "{line}");
+            assert_eq!(
+                findings[0].replacement.as_deref(),
+                Some(" --version 0.1.0-alpha.24"),
+                "{line}"
+            );
+            assert_eq!(
+                &line[..findings[0].start],
+                &line[..line.find("djogi-cli").expect("names the CLI") + "djogi-cli".len()],
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_cli_installs_that_select_what_they_install() {
+        for line in [
+            "cargo install djogi-cli --version 0.1.0-alpha.24",
+            "cargo install --version=0.1.0-alpha.24 --locked djogi-cli",
+            "cargo install djogi-cli@0.1.0-alpha.24",
+            "cargo install --path djogi-cli",
+            "cargo install --git https://example.invalid/djogi djogi-cli",
+            "cargo install lihaaf",
+            "cargo install --root djogi-cli lihaaf",
+            "`cargo install` puts the `djogi-cli` binaries on PATH",
+            "Installing `djogi-cli` installs both executables.",
+        ] {
+            assert_eq!(check_source(line, CURRENT).len(), 0, "{line}");
+        }
+        // A release is what an install without a version selects.
+        assert!(check_source("cargo install djogi-cli", "0.2.0").is_empty());
+    }
+
+    #[test]
+    fn a_continued_install_command_is_reported_but_not_rewritten() {
+        let findings = check_source("cargo install djogi-cli \\\n  --locked", CURRENT);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].replacement, None);
+    }
+
+    #[test]
+    fn the_report_names_the_missing_flag() {
+        let findings = check_source("cargo install djogi-cli", CURRENT);
+        let (lines, passed) = report(&findings, Mode::Check);
+        assert!(!passed);
+        assert_eq!(
+            lines[0],
+            ":1: `cargo install djogi-cli` names no version; add `--version 0.1.0-alpha.24`"
+        );
+    }
+
+    #[test]
     fn only_warn_mode_succeeds_on_a_mismatch() {
         let findings = check_source(r#"djogi = "0.2""#, CURRENT);
         let (lines, passed) = report(&findings, Mode::Warn);
@@ -559,6 +771,63 @@ mod tests {
         for mode in [Mode::Check, Mode::Write] {
             assert!(!report(&findings, mode).1);
             assert!(report(&[], mode).1);
+        }
+    }
+
+    #[test]
+    fn write_adds_the_version_to_every_covered_install_command() {
+        let fixture = tempfile::tempdir().expect("create fixture root");
+        let root = fixture.path().to_path_buf();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().expect("fixture has a parent"))
+                .expect("create fixture directory");
+            djogi::migrate::write_workspace_file(&root, path, text.as_bytes())
+                .expect("write fixture");
+        };
+        write(
+            "Cargo.toml",
+            "[workspace.package]\nversion = \"0.1.0-alpha.24\"\n",
+        );
+        let paths = [READMES, INSTALL_DOCS].concat();
+        for path in &paths {
+            write(
+                path,
+                "`cargo install djogi-cli` twice: cargo install djogi-cli\n",
+            );
+        }
+
+        assert_eq!(run_in(&root, false).expect("check").len(), 2 * paths.len());
+        assert_eq!(run_in(&root, true).expect("write").len(), 0);
+        for path in &paths {
+            assert_eq!(
+                std::fs::read_to_string(root.join(path)).expect("read fixture"),
+                "`cargo install djogi-cli --version 0.1.0-alpha.24` twice: \
+                 cargo install djogi-cli --version 0.1.0-alpha.24\n"
+            );
+        }
+    }
+
+    /// The documents that tell adopters how to install or which version to use.
+    #[test]
+    fn covers_every_document_with_install_instructions() {
+        for path in [
+            "README.md",
+            "djogi-cli/README.md",
+            "docs/guide/adopter-cli.md",
+            "docs/spec/configuration.md",
+            "docs/spec/decisions.md",
+            "docs/roadmap/cli.md",
+            "docs/guide/getting-started.md",
+            "docs/guide/auth.md",
+            "docs/guide/encrypted-at-rest.md",
+            "docs/guide/spatial.md",
+            "docs/guide/trgm.md",
+        ] {
+            assert!(
+                READMES.contains(&path) || INSTALL_DOCS.contains(&path),
+                "{path}"
+            );
         }
     }
 
@@ -581,11 +850,18 @@ mod tests {
                 .expect("write fixture");
         };
         write("Cargo.toml", "[workspace.package]\nversion = \"0.2.0\"\n");
+        for path in READMES {
+            write(path, "nothing here\n");
+        }
+        // A release mentioned in an install document is history, not a claim.
+        let history = "Added in 0.1.0-alpha.3; absent from v0.1.0-alpha.\n";
+        for path in INSTALL_DOCS {
+            write(path, history);
+        }
         write(
             "README.md",
             "**Current release:** `v0.1.0`\r\nno final newline: djogi@0.1",
         );
-        write("djogi-macros/README.md", "nothing here\n");
         write(
             "djogi-cli/README.md",
             "djogi = \"0.1.0\"\ndjogi-cli = \"0.1\"\n",
@@ -603,6 +879,10 @@ mod tests {
             read("djogi-cli/README.md"),
             "djogi = \"0.2.0\"\ndjogi-cli = \"0.2\"\n"
         );
+
+        for path in INSTALL_DOCS {
+            assert_eq!(read(path), history);
+        }
 
         write(
             "Cargo.toml",

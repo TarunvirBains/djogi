@@ -163,7 +163,7 @@ djogi-cli/                  # CLI package: the `djogi` + `cargo-djogi` executabl
 The entire CLI installs from one package:
 
 ```bash
-cargo install djogi-cli
+cargo install djogi-cli --version 0.1.0-alpha.26
 ```
 
 This installs two executables:
