@@ -16,7 +16,7 @@ use std::fmt;
 /// A column type that can be written to a cache backend or snapshot as it is.
 ///
 /// Djogi implements it for the column types it owns or maps itself, for
-/// [`DjogiEnum`](crate::DjogiEnum) enums and for [`primary_key!`](crate::primary_key)
+/// [`DjogiEnum`](crate::DjogiEnum) enums and for [`primary_key!`](crate::primary_key!)
 /// types. Any other column needs `#[field(cache_json)]`.
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` column cannot be written to a cache backend or snapshot as it is",

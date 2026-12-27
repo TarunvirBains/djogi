@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, RwLock, atomic};
 /// Djogi implements it for the column types it knows, for the types of the
 /// standard library that serde can write and read back, for [`Jsonb`](crate::Jsonb) and `serde_json::Value`, for
 /// [`DjogiEnum`](crate::DjogiEnum) enums and for
-/// [`primary_key!`](crate::primary_key) types. Derive it for the structs and
+/// [`primary_key!`](crate::primary_key!) types. Derive it for the structs and
 /// enums a document is made of:
 ///
 /// ```
