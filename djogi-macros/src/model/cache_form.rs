@@ -254,16 +254,29 @@ fn hiding_attribute(attrs: &[Attribute]) -> syn::Result<Option<&'static str>> {
         .find(|name| metas.iter().any(|meta| meta.path().is_ident(name))))
 }
 
-/// Whether the model derives `Serialize` under every configuration. A derive
-/// above `#[model]` has already been removed and is not seen.
+/// Whether the model derives serde's `Serialize` under every configuration. A
+/// derive above `#[model]` has already been removed and is not seen.
 fn derives_serialize(attrs: &[Attribute]) -> syn::Result<bool> {
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("derive")) {
         let paths = attr.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?;
-        if paths.iter().any(|path| last_segment_is(path, "Serialize")) {
+        if paths.iter().any(is_serde_serialize) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// A bare `Serialize`, or one reached through `serde`, `serde_derive` or
+/// `djogi`. Another crate's derive of that name may leave a hand-written impl in
+/// charge of what is hidden.
+fn is_serde_serialize(path: &Path) -> bool {
+    let through_serde = path.segments.first().is_some_and(|first| {
+        ["serde", "serde_derive", "djogi"]
+            .iter()
+            .any(|name| first.ident == name)
+    });
+    last_segment_is(path, "Serialize")
+        && (through_serde || (path.leading_colon.is_none() && path.segments.len() == 1))
 }
 
 /// Serde metas on `attrs`, including those inside `cfg_attr`, whatever its
@@ -307,4 +320,57 @@ fn conditional_attributes(input: ParseStream<'_>) -> syn::Result<Punctuated<Meta
     }
     input.parse::<Option<Token![,]>>()?;
     Punctuated::parse_terminated(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    #[test]
+    fn only_serde_and_djogi_paths_count_as_serdes_serialize() {
+        let seen = |item: ItemStruct| derives_serialize(&item.attrs).unwrap();
+
+        assert!(seen(parse_quote!(
+            #[derive(Serialize)]
+            struct M;
+        )));
+        assert!(seen(parse_quote!(
+            #[derive(Clone, serde::Serialize)]
+            struct M;
+        )));
+        assert!(seen(parse_quote!(
+            #[derive(::serde::Serialize)]
+            struct M;
+        )));
+        assert!(seen(parse_quote!(
+            #[derive(serde_derive::Serialize)]
+            struct M;
+        )));
+        assert!(seen(parse_quote!(
+            #[derive(djogi::serde::Serialize)]
+            struct M;
+        )));
+        assert!(seen(parse_quote!(
+            #[derive(::djogi::__private::serde::Serialize)]
+            struct M;
+        )));
+
+        assert!(!seen(parse_quote!(
+            #[derive(other::Serialize)]
+            struct M;
+        )));
+        assert!(!seen(parse_quote!(
+            #[derive(::other::serde::Serialize)]
+            struct M;
+        )));
+        assert!(!seen(parse_quote!(
+            #[derive(crate::Serialize)]
+            struct M;
+        )));
+        assert!(!seen(parse_quote!(
+            #[derive(serde::Deserialize)]
+            struct M;
+        )));
+    }
 }
