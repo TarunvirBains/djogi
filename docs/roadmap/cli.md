@@ -17,7 +17,7 @@
 `djogi` is the current Djogi command-line interface. This roadmap also preserves historical and planned command sketches; use the user guides for authoritative current syntax. Install it once:
 
 ```bash
-cargo install djogi-cli --version 0.1.0-alpha.26
+cargo install djogi-cli --version 0.1.0-alpha.27
 ```
 
 All subcommands run from the project root (the directory containing `Djogi.toml`). The CLI reads `Djogi.toml` and the `DATABASE_URL`, `DJOGI_ENV` environment variables.
