@@ -20,6 +20,9 @@
 //! `@requirement` is a mismatch, and `--write` adds `--version` to it. The
 //! command is read from one line; one that ends in a backslash is reported but
 //! not rewritten. Changelogs are not read.
+//!
+//! Put commands written in prose in backticks; a quoted historical install
+//! command is updated like any other.
 
 use std::{path::Path, process::ExitCode};
 
@@ -28,10 +31,16 @@ use djogi::migrate::{read_workspace_file_to_string, write_workspace_file};
 /// Files in which every djogi version counts, including one in plain prose.
 const READMES: &[&str] = &["README.md", "djogi-macros/README.md", "djogi-cli/README.md"];
 
-/// Files that tell adopters how to install. They also record history, so only
-/// stated versions and install commands count, not a version in plain prose.
+/// Files that tell adopters how to install or which version to use. They also
+/// record history, so only stated versions and install commands count, not a
+/// version in plain prose.
 const INSTALL_DOCS: &[&str] = &[
     "docs/guide/adopter-cli.md",
+    "docs/guide/auth.md",
+    "docs/guide/encrypted-at-rest.md",
+    "docs/guide/getting-started.md",
+    "docs/guide/spatial.md",
+    "docs/guide/trgm.md",
     "docs/roadmap/cli.md",
     "docs/spec/configuration.md",
     "docs/spec/decisions.md",
@@ -799,7 +808,7 @@ mod tests {
         }
     }
 
-    /// The documents that tell adopters how to install the CLI.
+    /// The documents that tell adopters how to install or which version to use.
     #[test]
     fn covers_every_document_with_install_instructions() {
         for path in [
@@ -809,6 +818,11 @@ mod tests {
             "docs/spec/configuration.md",
             "docs/spec/decisions.md",
             "docs/roadmap/cli.md",
+            "docs/guide/getting-started.md",
+            "docs/guide/auth.md",
+            "docs/guide/encrypted-at-rest.md",
+            "docs/guide/spatial.md",
+            "docs/guide/trgm.md",
         ] {
             assert!(
                 READMES.contains(&path) || INSTALL_DOCS.contains(&path),
