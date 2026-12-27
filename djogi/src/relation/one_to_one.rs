@@ -16,13 +16,13 @@
 //! overhead (the inner `ForeignKey<T>` is the only runtime state).
 
 use crate::model::Model;
-use crate::relation::foreign_key::{ForeignKey, ForeignKeyResolved};
+use crate::relation::foreign_key::ForeignKey;
 use bytes::BytesMut;
 use postgres_types::{FromSql, IsNull, ToSql, Type};
 
 /// Unique-constrained 1:1 relation field.
 /// Public API of a thin newtype over [`ForeignKey<T>`] — same encode,
-/// same decode, same `fetch` / `resolved` shape. See the module-level
+/// same decode, same `fetch` shape. See the module-level
 /// docs for the rationale.
 pub struct OneToOneField<T: Model>(ForeignKey<T>);
 
@@ -79,14 +79,6 @@ impl<T: Model> OneToOneField<T> {
         T::Pk: Clone,
     {
         self.0.key()
-    }
-
-    /// Always `None`: mirrors [`ForeignKey::resolved`]. To read the related
-    /// row, call `fetch`, or load it with `.prefetch(...)` or
-    /// `.select_related(...)` and ask the returned row with `get`.
-    #[inline]
-    pub fn resolved(&self) -> Option<&T> {
-        self.0.resolved()
     }
 
     /// Explicit single-relation fetch. Forwards to
@@ -228,79 +220,6 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// Resolved wrapper — mirrors `ForeignKeyResolved`.
-// ---------------------------------------------------------------------------
-
-/// Variant of [`OneToOneField<T>`] that can carry a cached child.
-/// No djogi loader produces one, and user code cannot construct it. The
-/// `Option<Box<T>>` lives inside the wrapped [`ForeignKeyResolved<T>`];
-/// `expect_resolved` forwards through with the same "strict mode" semantics.
-/// `Clone` and `Debug` are hand-rolled rather than derived so the bounds
-/// match the inner `ForeignKeyResolved<T>` precisely (`T::Pk: Clone` +
-/// `T: Clone` for Clone; `T::Pk: Debug` + `T: Debug` for Debug). A
-/// plain `#[derive]` here would add a redundant `T: Clone` / `T: Debug`
-/// bound on the *newtype* that's already implied through the inner
-/// type, but the derive machinery emits it with the wrong shape and
-/// fails to compile.
-pub struct OneToOneFieldResolved<T: Model>(ForeignKeyResolved<T>);
-
-impl<T: Model + Clone> Clone for OneToOneFieldResolved<T>
-where
-    T::Pk: Clone,
-{
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T: Model + std::fmt::Debug> std::fmt::Debug for OneToOneFieldResolved<T>
-where
-    T::Pk: std::fmt::Debug,
-{
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("OneToOneFieldResolved")
-            .field(&self.0)
-            .finish()
-    }
-}
-
-impl<T: Model> OneToOneFieldResolved<T> {
-    /// Crate-private constructor, same ownership story as
-    /// [`ForeignKeyResolved::new`]. `#[allow(dead_code)]` for the
-    /// same Task-4/5 timing reason.
-    #[allow(dead_code)]
-    pub(crate) fn new(key: T::Pk, child: Option<T>) -> Self {
-        Self(ForeignKeyResolved::new(key, child))
-    }
-
-    /// Borrow the target's primary key.
-    #[inline]
-    pub fn key(&self) -> &T::Pk {
-        self.0.key()
-    }
-
-    /// Permissive accessor — returns `Some(&T)` when the prefetch /
-    /// select_related attached a child, `None` otherwise.
-    #[inline]
-    pub fn resolved(&self) -> Option<&T> {
-        self.0.resolved()
-    }
-
-    /// Strict accessor — see [`ForeignKeyResolved::expect_resolved`]
-    /// for the full contract. This impl forwards through the inner
-    /// resolved wrapper so the error variant and message format stay
-    /// identical across relation flavors.
-    #[inline]
-    pub fn expect_resolved(
-        &self,
-        model: &'static str,
-        field: &'static str,
-    ) -> Result<&T, crate::DjogiError> {
-        self.0.expect_resolved(model, field)
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Unit tests.
 // ---------------------------------------------------------------------------
 
@@ -366,7 +285,6 @@ mod tests {
     fn one_to_one_field_stores_and_returns_key() {
         let o: OneToOneField<Dummy> = OneToOneField::new(HeerId::from_i64(77).unwrap());
         assert_eq!(o.key(), HeerId::from_i64(77).unwrap());
-        assert!(o.resolved().is_none());
     }
 
     #[test]
@@ -375,53 +293,6 @@ mod tests {
         let o: OneToOneField<Dummy> = OneToOneField::new(HeerId::from_i64(1).unwrap());
         takes_copy(o);
         let _again = o;
-    }
-
-    #[test]
-    fn one_to_one_field_resolved_expect_resolved_err_on_missing() {
-        let r: OneToOneFieldResolved<Dummy> =
-            OneToOneFieldResolved::new(HeerId::from_i64(1).unwrap(), None);
-        let err = r.expect_resolved("Profile", "user_id").unwrap_err();
-        assert!(matches!(
-            err,
-            DjogiError::RelationUnloaded {
-                model: "Profile",
-                field: "user_id"
-            }
-        ));
-    }
-
-    #[test]
-    fn one_to_one_field_resolved_expect_resolved_ok_on_present() {
-        // Parity with `foreign_key_resolved_expect_resolved_ok_on_present`
-        // confirms the newtype forwards the `Ok(&T)` branch through the
-        // inner `ForeignKeyResolved<T>` without altering semantics.
-        let r: OneToOneFieldResolved<Dummy> =
-            OneToOneFieldResolved::new(HeerId::from_i64(1).unwrap(), Some(Dummy));
-        assert!(r.expect_resolved("Profile", "user_id").is_ok());
-        assert!(r.resolved().is_some());
-    }
-
-    #[test]
-    fn one_to_one_field_resolved_clone() {
-        // Exercise the manual `Clone` impl on `OneToOneFieldResolved<T>`.
-        // Both original and clone must keep the cached child reachable
-        // a bug that dropped the `Box<T>` on clone would show up here.
-        let r: OneToOneFieldResolved<Dummy> =
-            OneToOneFieldResolved::new(HeerId::from_i64(5).unwrap(), Some(Dummy));
-        let r2 = r.clone();
-        assert!(r.resolved().is_some());
-        assert!(r2.resolved().is_some());
-        assert_eq!(r.key(), r2.key());
-    }
-
-    #[test]
-    fn one_to_one_field_resolved_key_borrow() {
-        // `key()` returns `&T::Pk` — a borrow, not an owned clone.
-        // Confirm the borrow matches the stored value.
-        let pk = HeerId::from_i64(123).unwrap();
-        let r: OneToOneFieldResolved<Dummy> = OneToOneFieldResolved::new(pk, None);
-        assert_eq!(r.key(), &pk);
     }
 
     // GH issue #38 — `OneToOneField<T>` round-trips through serde the same

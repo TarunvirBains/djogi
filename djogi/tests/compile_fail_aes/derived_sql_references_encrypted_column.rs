@@ -1,8 +1,8 @@
 // A `#[derived]` entry whose `sql` only names a column encrypted at rest
 // would fetch the ciphertext into a serializable visage, and its `rust`
 // expression the decrypted value, without the presentation codec that
-// `expose(...)` requires. Every spelling PostgreSQL resolves to the column
-// is refused.
+// `expose(...)` requires. These direct reads of the column, in each form
+// the check recognises, are refused.
 
 use djogi::prelude::*;
 

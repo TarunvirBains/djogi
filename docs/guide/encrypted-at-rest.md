@@ -11,7 +11,7 @@ The codec lives behind the `aes-codec` Cargo feature (off by default):
 
 ```toml
 [dependencies]
-djogi = { version = "0.1.0-alpha.25", features = ["aes-codec"] }
+djogi = { version = "0.1.0-alpha.26", features = ["aes-codec"] }
 ```
 
 What it provides:
@@ -528,14 +528,16 @@ each attribute that takes an SQL expression: `#[derived(sql = ...)]`,
 element. The check reads the columns of the table's storage owner, so a proxy
 cannot name a column it does not declare either.
 
-"Only names" covers what PostgreSQL still resolves to the stored value: `token`
-in any case, `"token"` exactly, a table, schema or catalog qualifier, comments,
-parentheses, casts (`token::text`, `CAST(token AS text)`, `text(token)`),
-`COLLATE`, a `COALESCE`, `GREATEST` or `LEAST` of that one argument,
-`(SELECT token)`, and the row that holds the column (`(vaults).token`,
-`token(vaults)`, or `vaults` as a whole). An identifier with Unicode escapes
-(`U&"..."`) is not decoded; on a table that stores an encrypted column it is
-refused anywhere in such an expression.
+"Only names" covers these forms: `token` in any case, `"token"` exactly, a
+table, schema or catalog qualifier, comments, parentheses, casts
+(`token::text`, `CAST(token AS text)`, `token::text[]`), a built-in type name
+written as a function or a member (`text(token)`, `(token).text`), `COLLATE`, a
+`COALESCE`, `GREATEST` or `LEAST` of that one argument, a `SELECT` without a
+`FROM` (`(SELECT token)`, `(SELECT ALL token AS t)`), and the row that holds
+the column (`(vaults).token`, `token(vaults)`, or `vaults` as a whole). An
+identifier with Unicode escapes (`U&"..."`) is not decoded; on a table that
+stores an encrypted column it is refused anywhere in such an expression. The
+check catches direct reads and is not a security boundary.
 
 Everything beyond that is **not checked**, and keeping the stored value out of
 it is your responsibility, as with any raw SQL:

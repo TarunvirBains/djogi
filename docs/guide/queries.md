@@ -381,7 +381,7 @@ Where a `none()` queryset is part of a statement that still runs, it
 contributes no row: `stream` yields nothing, `.aggregate(...)` returns the
 aggregate of an empty input (`0` for a count, `NULL` for a sum),
 `.group_by(...)` returns no group, `Exists` is false, a lateral join finds
-no match, a tree query reaches nothing, and `group_by_region` puts every row
+no match, a tree query reaches nothing, `materialize_closure` writes nothing, and `group_by_region` puts every row
 in the `None` bucket.
 
 ```rust
@@ -1166,6 +1166,28 @@ let summary = Category::materialize_closure::<CategoryAncestry>(
     Default::default(),
 ).await?;
 ```
+
+The walk sees the rows a tree query would. A proxy model's `default_filter` and
+the soft-delete filter apply to sources and ancestors alike: a hidden row is not
+written, and neither is anything reached only through it. To choose other rows,
+call `materialize_closure` on a queryset:
+
+```rust
+// Walk through soft-deleted rows too (a soft-deletable model).
+Category::objects_including_deleted()
+    .materialize_closure::<CategoryAncestry>(&mut ctx, Default::default())
+    .await?;
+
+// Leave archived categories, and what hangs only from them, out.
+Category::objects()
+    .filter(|f| f.archived().eq(false))
+    .materialize_closure::<CategoryAncestry>(&mut ctx, Default::default())
+    .await?;
+```
+
+Neither call removes rows already in the closure table. After soft-deleting or
+hiding rows, clear the table and materialize it again. The modifiers a tree
+query refuses are refused here too.
 
 Adopters that hit the closure table from a queryset use the pair-tuple
 substrate below to JOIN both sides of a candidate pair to the

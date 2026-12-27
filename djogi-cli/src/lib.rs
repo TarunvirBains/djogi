@@ -129,7 +129,7 @@ pub enum TopCommand {
     /// **Read-only.** Schema never opens a Postgres connection;
     /// the inventory walk is fully in-process.
     Schema {
-        /// Output format. `json` is the only value in 0.1.0-alpha.25;
+        /// Output format. `json` is the only value in 0.1.0-alpha.26;
         /// `openapi` and `markdown` are reserved.
         #[arg(long, value_enum, default_value_t = SchemaFormat::Json)]
         format: SchemaFormat,

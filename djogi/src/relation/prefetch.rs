@@ -8,7 +8,7 @@
 //! `RelationPath<Source, Target>` that was passed to `.prefetch(...)`.
 //! # Why a wrapper and not a mutated row
 //! Locked in [`ForeignKey<T>`](crate::relation::ForeignKey) as a
-//! PK-only wrapper whose `.resolved()` **always returns `None`** — the type's
+//! PK-only wrapper with no accessor for a related row — the type's
 //! whole purpose is to carry a foreign-key reference and nothing else, with
 //! `Copy` / `Eq` / `Hash` semantics derived from the inner PK. Mutating the
 //! row post-fetch to attach cached children would either break that contract

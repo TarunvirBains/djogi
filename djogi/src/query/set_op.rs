@@ -1268,7 +1268,7 @@ mod tests {
         // the same call cannot turn a `.cache(...)`-bound arm into a
         // cache-free one. Classification falls through the catch-all
         // `_ => false` of `is_transient`, which mirrors the
-        // `Validation` / `Decode` / `RelationUnloaded` precedent.
+        // `Validation` / `Decode` precedent.
         let err = DjogiError::SetOpArmInvalid {
             table: "phase8_5_c4b_test",
             side: "left",

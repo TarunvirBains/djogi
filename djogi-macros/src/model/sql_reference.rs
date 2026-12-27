@@ -4,30 +4,39 @@
 //! and `#[computed]` expressions, generated columns, type-change `USING`
 //! expressions, index and exclusion expressions. No field codec runs on
 //! what such SQL reads, so an expression that only names a column encrypted
-//! at rest would return, copy or compare its ciphertext.
+//! at rest would return, copy or compare its ciphertext. A `#[derived]`
+//! expression that only names a column with a redaction policy would
+//! likewise put the stored value into a visage unredacted.
 //!
 //! [`parse`] recognises that shape: one column (or one whole row) of the
-//! table, in any spelling PostgreSQL resolves to it. [`expand_checks`] turns
+//! table, written in one of the forms listed below. [`expand_checks`] turns
 //! each such expression into a compile-time assertion against the columns of
 //! the table's storage owner, so a proxy that does not declare an encrypted
-//! column cannot name it either.
+//! column cannot name it either. Redaction policies are checked for
+//! `#[derived]` only, along the whole proxy chain.
 //!
 //! # What counts as only naming a column
 //!
 //! Names compare as PostgreSQL compares them: an unquoted identifier folds
 //! its ASCII letters to lowercase, a double-quoted one is exact, and both
-//! are cut to 63 bytes. Around the name, everything that still returns the
-//! stored value is looked through: comments, parentheses, a table, schema or
-//! catalog qualifier, casts (`token::text`, `CAST(token AS text)`,
-//! `text(token)`, `(token).text`), `COLLATE`, a `COALESCE`, `GREATEST` or
-//! `LEAST` of one argument, a bare `(SELECT token)`, and the row forms
-//! `(vaults).token`, `token(vaults)` and `vaults` itself.
+//! are cut to 63 bytes. Around the name these are looked through:
+//!
+//! - comments, parentheses and a table, schema or catalog qualifier;
+//! - `::`, `CAST` and `TREAT` casts, to array types too (`[]`, `[n]`,
+//!   repeated, `ARRAY`);
+//! - a built-in type name written as a function or a member (`text(token)`,
+//!   `(token).text`, `date(token)`), its array type included (`_text(token)`);
+//! - `COLLATE`, and a `COALESCE`, `GREATEST` or `LEAST` of one argument;
+//! - a `(SELECT token)` without a `FROM`, with `ALL`, `DISTINCT` or a column
+//!   alias;
+//! - the row forms `(vaults).token`, `token(vaults)` and `vaults` itself.
 //!
 //! [`parse`] returns `None` for any other expression. That does not mean the
-//! expression computes a new value: `SELECT ALL`, `VALUES`, an aliased
-//! subselect, a `COALESCE` with a fallback, `CASE` and a cast to
-//! `character_data`, among others, can return the stored bytes unchanged.
-//! What such SQL reads stays its author's responsibility.
+//! expression computes a new value: `VALUES`, a `SELECT` with further
+//! clauses, a `COALESCE` with a fallback, `CASE` and a cast function that is
+//! not a built-in type name, among others, can return the stored value. What
+//! such SQL reads stays its author's responsibility: the check catches direct
+//! reads and is not a security boundary.
 //!
 //! The scanner works on bytes and tokens; it uses no regex engine and no SQL
 //! parser.
@@ -55,12 +64,14 @@ pub(super) enum SqlReference {
     WholeRow,
     /// `(row).member` or `member(row)`, which PostgreSQL treats alike: the
     /// member column of a row, or a cast when `row` is a column and `member`
-    /// a string type.
+    /// a type name.
     Member {
         /// The name before the dot, or the function's argument.
         row: String,
         /// The name after the dot, or the function's name.
         member: String,
+        /// Whether `member` names a type, so that it casts a column.
+        converts: bool,
     },
     /// The expression holds an identifier with Unicode escapes
     /// (`U&"\0074oken"`), which is not decoded here.
@@ -98,6 +109,8 @@ enum Token {
     UnicodeQuoted,
     Open,
     Close,
+    OpenBracket,
+    CloseBracket,
     Dot,
     Comma,
     Star,
@@ -250,6 +263,8 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
             tokens.push(match byte {
                 b'(' => Token::Open,
                 b')' => Token::Close,
+                b'[' => Token::OpenBracket,
+                b']' => Token::CloseBracket,
                 b'.' => Token::Dot,
                 b',' => Token::Comma,
                 b'*' => Token::Star,
@@ -262,11 +277,120 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
 
 // ── Grammar ───────────────────────────────────────────────────────────────
 
-/// Types a one-argument call or a member access casts a value to:
-/// `text(token)` and `(token).text` are both casts. The other string types
-/// are keywords PostgreSQL does not accept there unquoted, but does quoted.
+/// The built-in type names PostgreSQL accepts in function or member notation,
+/// where each casts its argument: `date(token)` and `(token).date`. `citext`,
+/// `geography` and `geometry` come from extensions djogi supports.
+const CONVERSIONS: &[&str] = &[
+    "aclitem",
+    "any",
+    "anyarray",
+    "anycompatible",
+    "anycompatiblearray",
+    "anycompatiblemultirange",
+    "anycompatiblenonarray",
+    "anycompatiblerange",
+    "anyelement",
+    "anyenum",
+    "anymultirange",
+    "anynonarray",
+    "anyrange",
+    "bit",
+    "bool",
+    "box",
+    "bpchar",
+    "bytea",
+    "char",
+    "cid",
+    "cidr",
+    "circle",
+    "citext",
+    "cstring",
+    "date",
+    "datemultirange",
+    "daterange",
+    "float4",
+    "float8",
+    "geography",
+    "geometry",
+    "gtsvector",
+    "inet",
+    "int2",
+    "int2vector",
+    "int4",
+    "int4multirange",
+    "int4range",
+    "int8",
+    "int8multirange",
+    "int8range",
+    "interval",
+    "json",
+    "jsonb",
+    "jsonpath",
+    "line",
+    "lseg",
+    "macaddr",
+    "macaddr8",
+    "money",
+    "name",
+    "numeric",
+    "nummultirange",
+    "numrange",
+    "oid",
+    "oid8",
+    "oidvector",
+    "path",
+    "pg_brin_bloom_summary",
+    "pg_brin_minmax_multi_summary",
+    "pg_ddl_command",
+    "pg_dependencies",
+    "pg_lsn",
+    "pg_mcv_list",
+    "pg_ndistinct",
+    "pg_node_tree",
+    "pg_snapshot",
+    "point",
+    "polygon",
+    "record",
+    "refcursor",
+    "regclass",
+    "regcollation",
+    "regconfig",
+    "regdatabase",
+    "regdictionary",
+    "regnamespace",
+    "regoper",
+    "regoperator",
+    "regproc",
+    "regprocedure",
+    "regrole",
+    "regtype",
+    "text",
+    "tid",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "timetz",
+    "tsmultirange",
+    "tsquery",
+    "tsrange",
+    "tstzmultirange",
+    "tstzrange",
+    "tsvector",
+    "txid_snapshot",
+    "unknown",
+    "uuid",
+    "varbit",
+    "varchar",
+    "void",
+    "xid",
+    "xid8",
+    "xml",
+];
+
+/// Whether a one-argument call or a member access named `name` casts its
+/// value. A leading underscore names the array type of a type (`_text`).
 fn is_conversion(name: &str) -> bool {
-    matches!(name, "bpchar" | "bytea" | "name" | "text" | "varchar")
+    CONVERSIONS.contains(&name.strip_prefix('_').unwrap_or(name))
 }
 
 /// Words that continue a type name after its first word
@@ -274,7 +398,21 @@ fn is_conversion(name: &str) -> bool {
 fn continues_type(word: &str) -> bool {
     matches!(
         word,
-        "char" | "character" | "precision" | "time" | "varying" | "with" | "without" | "zone"
+        "char"
+            | "character"
+            | "precision"
+            | "time"
+            | "varying"
+            | "with"
+            | "without"
+            | "zone"
+            | "year"
+            | "month"
+            | "day"
+            | "hour"
+            | "minute"
+            | "second"
+            | "to"
     )
 }
 
@@ -325,7 +463,7 @@ impl Parser<'_> {
         Some(path)
     }
 
-    /// Consume a type name with its optional modifier list.
+    /// Consume a type name with its optional modifier list and array suffix.
     fn type_name(&mut self) -> Option<()> {
         self.path()?;
         loop {
@@ -345,9 +483,26 @@ impl Parser<'_> {
                         }
                     }
                 }
-                _ => return Some(()),
+                _ => break,
             }
         }
+        self.array_suffix()
+    }
+
+    /// Consume what makes a type an array type: `ARRAY`, `ARRAY[n]`, or any
+    /// number of `[]` and `[n]`.
+    fn array_suffix(&mut self) -> Option<()> {
+        if self.eat_word("array") {
+            if self.eat(&Token::OpenBracket) {
+                (self.eat(&Token::Number) && self.eat(&Token::CloseBracket)).then_some(())?;
+            }
+            return Some(());
+        }
+        while self.eat(&Token::OpenBracket) {
+            self.eat(&Token::Number);
+            self.eat(&Token::CloseBracket).then_some(())?;
+        }
+        Some(())
     }
 
     /// Consume a reference with the casts and collations that follow it.
@@ -371,10 +526,31 @@ impl Parser<'_> {
         self.eat(&Token::Close).then_some(parsed)
     }
 
+    /// Consume the rest of a `(SELECT ...)` that reads one expression and has
+    /// no further clauses, with the parenthesis that closes it.
+    fn selected(&mut self) -> Option<ParsedReference> {
+        let _quantified = self.eat_word("all") || self.eat_word("distinct");
+        let parsed = self.expression()?;
+        // A column alias, with or without `AS`, leaves the value as it is.
+        if self.eat_word("as") {
+            self.name()?;
+        } else if self.peek() != Some(&Token::Close) {
+            // `isnull` and `notnull` are operators here, not aliases.
+            if matches!(self.peek(), Some(Token::Word(w)) if w == "isnull" || w == "notnull") {
+                return None;
+            }
+            self.name()?;
+        }
+        self.eat(&Token::Close).then_some(parsed)
+    }
+
     fn primary(&mut self) -> Option<ParsedReference> {
         if self.eat(&Token::Open) {
-            self.eat_word("select");
-            let inner = self.closed_expression()?;
+            let inner = if self.eat_word("select") {
+                self.selected()?
+            } else {
+                self.closed_expression()?
+            };
             return self.members(inner);
         }
         let quoted = matches!(self.peek(), Some(Token::Quoted(_)));
@@ -435,14 +611,19 @@ impl Parser<'_> {
 
 /// `member` read out of `row`, by either notation.
 fn member_of(row: ParsedReference, member: String) -> Option<ParsedReference> {
-    let cast = row.cast || is_conversion(&member);
+    let converts = is_conversion(&member);
+    let cast = row.cast || converts;
     let reference = match row.reference {
-        SqlReference::Name(row) | SqlReference::Column(row) => SqlReference::Member { row, member },
+        SqlReference::Name(row) | SqlReference::Column(row) => SqlReference::Member {
+            row,
+            member,
+            converts,
+        },
         // The row is one of the table's own, so its member is a column.
         SqlReference::WholeRow => SqlReference::Column(member),
         // A cast of a member (`text(token(vaults))`) returns that member;
         // anything else computes a new value.
-        reference @ SqlReference::Member { .. } if is_conversion(&member) => reference,
+        reference @ SqlReference::Member { .. } if converts => reference,
         SqlReference::Member { .. } | SqlReference::UnicodeEscaped => return None,
     };
     Some(ParsedReference { reference, cast })
@@ -480,11 +661,18 @@ struct Site {
     span: Span,
     /// What reading the ciphertext here does, and what to write instead.
     consequence: &'static str,
+    /// Whether the SQL's result leaves the database in a visage, so that a
+    /// redaction policy applies to it.
+    presented: bool,
 }
 
 const DERIVED_CONSEQUENCE: &str = "the visage would carry the stored ciphertext, and its `rust` \
      expression the decrypted value, without the presentation codec `expose(...)` requires \
      (E_DJG_VDF_018). \
+     Expose the field itself with a presentation codec instead, or derive a value that does not \
+     return the stored one, such as `<column> IS NOT NULL`";
+const REDACTED_CONSEQUENCE: &str = "the visage would carry the stored value, without the \
+     presentation codec `expose(...)` requires (E_DJG_VDF_018). \
      Expose the field itself with a presentation codec instead, or derive a value that does not \
      return the stored one, such as `<column> IS NOT NULL`";
 const COMPUTED_CONSEQUENCE: &str = "a query would read or compare the stored ciphertext as a \
@@ -499,14 +687,15 @@ const INDEX_CONSEQUENCE: &str =
 const EXCLUSION_CONSEQUENCE: &str = "the constraint's operators would compare ciphertext";
 
 /// The compile-time assertions that no attribute SQL of the model only names
-/// data encrypted at rest.
+/// data encrypted at rest, and no `#[derived]` SQL only names a redacted
+/// column.
 ///
 /// `struct_item` must still hold only the user-declared fields, with their
 /// `#[field(...)]` attributes, aligned positionally with `field_attrs`. The
-/// result is empty for a model whose table cannot hold an encrypted column:
-/// one that declares none and is not a proxy. A proxy is checked against the
-/// columns of its table's storage owner, which its own declaration need not
-/// list.
+/// result is empty for a model whose table cannot hold an encrypted or a
+/// redacted column: one that declares neither and is not a proxy. A proxy is
+/// checked against the columns of its table's storage owner, which its own
+/// declaration need not list.
 ///
 /// The direct checks in [`super::protected::validate_encrypted_field_roles`]
 /// run first and own the plain spellings of an exclusion operand.
@@ -523,7 +712,10 @@ pub(super) fn expand_checks(
             .as_ref()
             .is_some_and(|protected| protected.codec.is_some())
     };
-    if model_attrs.proxy_for.is_none() && !field_attrs.iter().any(is_encrypted) {
+    let is_proxy = model_attrs.proxy_for.is_some();
+    let may_encrypt = is_proxy || field_attrs.iter().any(is_encrypted);
+    let may_redact = is_proxy || field_attrs.iter().any(FieldAttrs::is_redacted);
+    if !may_encrypt && !may_redact {
         return TokenStream::new();
     }
 
@@ -534,6 +726,7 @@ pub(super) fn expand_checks(
             sql: entry.sql.clone(),
             span: entry.sql_span,
             consequence: DERIVED_CONSEQUENCE,
+            presented: true,
         });
     }
     for (name, entry) in computed {
@@ -542,6 +735,7 @@ pub(super) fn expand_checks(
             sql: entry.sql.clone(),
             span: entry.sql_span,
             consequence: COMPUTED_CONSEQUENCE,
+            presented: false,
         });
     }
     for (field, attrs) in struct_item.fields.iter().zip(field_attrs) {
@@ -554,6 +748,7 @@ pub(super) fn expand_checks(
                 sql: generated.value(),
                 span: generated.span(),
                 consequence: GENERATED_CONSEQUENCE,
+                presented: false,
             });
         }
         if let Some(using) = &attrs.type_change_using {
@@ -570,6 +765,7 @@ pub(super) fn expand_checks(
                     sql: using.clone(),
                     span,
                     consequence: TYPE_CHANGE_CONSEQUENCE,
+                    presented: false,
                 });
             }
         }
@@ -581,6 +777,7 @@ pub(super) fn expand_checks(
                 sql: sql.clone(),
                 span: index.head_span,
                 consequence: INDEX_CONSEQUENCE,
+                presented: false,
             });
         }
     }
@@ -591,6 +788,7 @@ pub(super) fn expand_checks(
                 sql: element.expr.clone(),
                 span: element.span,
                 consequence: EXCLUSION_CONSEQUENCE,
+                presented: false,
             });
         }
     }
@@ -599,58 +797,110 @@ pub(super) fn expand_checks(
     sites
         .iter()
         .filter_map(|site| {
+            let redaction = may_redact && site.presented;
+            if !may_encrypt && !redaction {
+                return None;
+            }
             let parsed = parse(&site.sql)?;
-            Some(emit_check(model, site, &parsed.reference))
+            Some(emit_check(
+                model,
+                site,
+                &parsed.reference,
+                may_encrypt,
+                redaction,
+            ))
         })
         .collect()
 }
 
-fn emit_check(model: &syn::Ident, site: &Site, reference: &SqlReference) -> TokenStream {
+/// The assertion for one site: `encryption` and `redaction` say which of the
+/// two the SQL is checked for. A column that is both reports the encryption.
+fn emit_check(
+    model: &syn::Ident,
+    site: &Site,
+    reference: &SqlReference,
+    encryption: bool,
+    redaction: bool,
+) -> TokenStream {
     let Site {
         attribute,
         sql,
         span,
         consequence,
+        ..
     } = site;
     let sql = sql.trim();
-    let (reference, message) = match reference {
-        SqlReference::UnicodeEscaped => (
-            quote! { UnicodeEscaped },
+    // Every token carries the SQL's span: the error points there, and no lint
+    // takes the braces below for the author's.
+    let span = *span;
+    let escaped = matches!(reference, SqlReference::UnicodeEscaped);
+    let reference = match reference {
+        SqlReference::Name(name) => quote_spanned! {span=> Name(#name) },
+        SqlReference::Column(name) => quote_spanned! {span=> Column(#name) },
+        SqlReference::Member {
+            row,
+            member,
+            converts,
+        } => {
+            quote! { Member { row: #row, member: #member, converts: #converts } }
+        }
+        SqlReference::WholeRow => quote_spanned! {span=> WholeRow },
+        SqlReference::UnicodeEscaped => quote_spanned! {span=> UnicodeEscaped },
+    };
+    let message = |stored: &str, data: &str, consequence: &str| {
+        if escaped {
             format!(
                 "model `{model}`: the SQL of {attribute}, `{sql}`, holds a Unicode-escaped \
-                 identifier (`U&\"...\"`), and the table stores a column encrypted at rest. \
+                 identifier (`U&\"...\"`), and the table stores {stored}. \
                  Escaped names are not decoded here, so the SQL could name that column \
                  unnoticed; write the identifier without escapes"
-            ),
-        ),
-        named => {
-            let reference = match named {
-                SqlReference::Name(name) => quote! { Name(#name) },
-                SqlReference::Column(name) => quote! { Column(#name) },
-                SqlReference::Member { row, member } => {
-                    quote! { Member { row: #row, member: #member } }
-                }
-                SqlReference::WholeRow | SqlReference::UnicodeEscaped => quote! { WholeRow },
-            };
-            (
-                reference,
-                format!(
-                    "model `{model}`: the SQL of {attribute}, `{sql}`, only names stored data \
-                     that is encrypted at rest (the column, or a whole row holding it): \
-                     {consequence}"
-                ),
+            )
+        } else {
+            format!(
+                "model `{model}`: the SQL of {attribute}, `{sql}`, only names stored data \
+                 that {data} (the column, or a whole row holding it): {consequence}"
             )
         }
     };
-    quote_spanned! {*span=>
-        const _: () = {
-            if ::djogi::__private::storage_reads_encrypted(
-                <#model as ::djogi::__private::StorageModel>::STORAGE_TABLE,
-                <#model as ::djogi::__private::StorageModel>::TABLE_COLUMNS,
-                ::djogi::__private::StorageReference::#reference,
+    let table =
+        quote_spanned! {span=> <#model as ::djogi::__private::StorageModel>::STORAGE_TABLE };
+    let columns =
+        quote_spanned! {span=> <#model as ::djogi::__private::StorageModel>::TABLE_COLUMNS };
+    let reference = quote_spanned! {span=> ::djogi::__private::StorageReference::#reference };
+    let mut checks = Vec::new();
+    if encryption {
+        let message = message(
+            "a column encrypted at rest",
+            "is encrypted at rest",
+            consequence,
+        );
+        checks.push(quote_spanned! {span=>
+            if ::djogi::__private::storage_reads_encrypted(#table, #columns, #reference,) {
+                ::core::panic!("{}", #message);
+            }
+        });
+    }
+    if redaction {
+        let message = message(
+            "a column with a redaction policy",
+            "has a redaction policy",
+            REDACTED_CONSEQUENCE,
+        );
+        checks.push(quote_spanned! {span=>
+            if ::djogi::__private::storage_reads_redacted(
+                #table,
+                #columns,
+                <#model as ::djogi::__private::StorageModel>::REDACTIONS,
+                #reference,
             ) {
                 ::core::panic!("{}", #message);
             }
+        });
+    }
+    // Chained, so that one declaration is reported once.
+    quote_spanned! {span=>
+        const _: () = {
+            #(#checks)else*
         };
     }
 }
@@ -671,6 +921,7 @@ mod tests {
         SqlReference::Member {
             row: row.to_owned(),
             member: member.to_owned(),
+            converts: is_conversion(member),
         }
     }
 
@@ -723,6 +974,12 @@ mod tests {
             "(token)",
             "((token))",
             "(SELECT token)",
+            "(SELECT ALL token)",
+            "(select distinct token)",
+            "(SELECT token AS e)",
+            "(SELECT token \"E\")",
+            "(SELECT token \"isnull\")",
+            "(SELECT token AS notnull)",
             "coalesce(token)",
             "GREATEST((token))",
             "least(token)",
@@ -740,9 +997,70 @@ mod tests {
             "CAST(token AS text)",
             "cast((token::bytea) as character varying(5))",
             "treat(token AS text)",
+            "token::text[]",
+            "token::text [ ] [ ]",
+            "token::varchar(20)[3]",
+            "CAST(token AS text ARRAY)",
+            "token::text array[4]",
+            "token::interval day to second",
         ] {
             assert_reads(sql, name("token"), true);
         }
+    }
+
+    #[test]
+    fn built_in_type_names_cast_in_function_and_member_notation() {
+        for conversion in [
+            "bool",
+            "bytea",
+            "date",
+            "int2",
+            "int4",
+            "int8",
+            "float4",
+            "float8",
+            "uuid",
+            "json",
+            "jsonb",
+            "time",
+            "timestamp",
+            "timestamptz",
+            "numeric",
+            "inet",
+            "cidr",
+            "text",
+            "varchar",
+            "interval",
+            "int8range",
+            "aclitem",
+            "anyelement",
+            "cstring",
+            "int2vector",
+            "pg_node_tree",
+            "pg_snapshot",
+            "refcursor",
+            "regdatabase",
+            "tid",
+            "unknown",
+            "_text",
+            "citext",
+            "geometry",
+        ] {
+            for sql in [
+                format!("{conversion}(token)"),
+                format!("(token).{conversion}"),
+            ] {
+                assert_reads(&sql, member("token", conversion), true);
+                assert!(is_conversion(conversion), "{conversion}");
+            }
+        }
+        for function in ["upper", "lower", "trim", "length", "_upper", "__text"] {
+            assert!(!is_conversion(function), "{function}");
+        }
+        // A cast of a cast still reads the column, and a cast of a computed
+        // value reads none of them unchanged.
+        assert_reads("text(date(token))", member("token", "date"), true);
+        assert_reads("int4(length(token))", member("token", "length"), true);
     }
 
     #[test]
@@ -811,7 +1129,15 @@ mod tests {
             "coalesce(token, other)",
             "count(*)",
             "now()",
-            "token::text[]",
+            "token::text[",
+            "token::text]",
+            "token::text[a]",
+            "token[1]",
+            "ARRAY[token]",
+            "(token AS e)",
+            "(SELECT token AS)",
+            "(SELECT token ISNULL)",
+            "(SELECT token notnull)",
             "(SELECT token FROM vaults)",
             "CASE WHEN true THEN token END",
             "vaults.",
@@ -836,6 +1162,28 @@ mod tests {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect()
+    }
+
+    /// Redaction applies to what a visage presents: `#[derived]`, and not the
+    /// SQL that stays in the database.
+    #[test]
+    fn redaction_is_checked_for_derived_sql_only() {
+        let expanded = checks(
+            quote! { table = "vaults", indexes(index(expr = "(email)")) },
+            quote! {
+                #[derived(name = copied, ty = "String", scopes = [public], sql = "email", rust = "String::new()")]
+                pub struct Vault {
+                    #[field(protected(sensitivity = "pii", rationale = "contact", redaction = "mask"))]
+                    pub email: String,
+                }
+            },
+        );
+        assert_eq!(
+            expanded.matches("storage_reads_redacted(").count(),
+            1,
+            "{expanded}"
+        );
+        assert!(!expanded.contains("storage_reads_encrypted"), "{expanded}");
     }
 
     /// The assertion is emitted for a table that can hold an encrypted

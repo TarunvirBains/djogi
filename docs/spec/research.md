@@ -55,7 +55,7 @@
 - Translating `Condition` → positional SQL parameters via the framework's `SqlAccumulator`
 - `prefetch()`: collect PKs from first result, fire one `IN (...)` per relation, stitch back
 
-### ForeignKey Resolved Access
+### ForeignKey Access
 - `ForeignKey<T>` holds only the target's key
 - Eager loaders return related rows beside the model: `PrefetchedRow::get` and `JoinedRow::get`
 

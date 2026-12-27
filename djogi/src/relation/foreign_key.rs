@@ -11,16 +11,11 @@
 //! [`PrefetchedRow::get`](crate::relation::PrefetchedRow::get) after
 //! `.prefetch(...)` and [`JoinedRow::get`](crate::relation::JoinedRow::get)
 //! after `.select_related(...)`. A visage that nests a related visage
-//! converts from those row types. [`ForeignKey::resolved`] is therefore
-//! always `None`.
-//!
-//! [`ForeignKeyResolved<T>`] is a wrapper that can hold a row. No djogi
-//! loader produces one.
+//! converts from those row types.
 //!
 //! # postgres_types wiring
-//! Both `ForeignKey<T>` and `ForeignKeyResolved<T>` encode/decode as
-//! `T::Pk`. `ForeignKey<T>` additionally implements `ToSql`/`FromSql`
-//! directly so it can appear in row decode and in bind-parameter
+//! `ForeignKey<T>` encodes and decodes as `T::Pk`: it implements
+//! `ToSql`/`FromSql` so it can appear in row decode and in bind-parameter
 //! arrays.
 //!
 //! Row decode is handled by the macro-emitted
@@ -122,18 +117,6 @@ impl<T: Model> ForeignKey<T> {
         T::Pk: Clone,
     {
         self.key.clone()
-    }
-
-    /// Always `None`: a `ForeignKey<T>` holds only the key.
-    ///
-    /// Present as a method on both `ForeignKey` and `ForeignKeyResolved`
-    /// so generic code that handles either shape can call `.resolved()`
-    /// uniformly. To read a related row, call [`fetch`](Self::fetch), or
-    /// load it with `.prefetch(...)` or `.select_related(...)` and ask the
-    /// returned row with `get`.
-    #[inline]
-    pub fn resolved(&self) -> Option<&T> {
-        None
     }
 
     /// Explicit single-relation fetch. Issues one `SELECT` against the
@@ -350,82 +333,6 @@ impl<M: Model, T: Model> crate::expr::OuterRef<M, ForeignKey<T>> {
 }
 
 // ---------------------------------------------------------------------------
-// Resolved wrapper.
-// ---------------------------------------------------------------------------
-
-/// Variant of [`ForeignKey<T>`] that can carry a cached child.
-/// No djogi loader produces one: `.prefetch(...)` and `.select_related(...)`
-/// return related rows in [`PrefetchedRow`](crate::relation::PrefetchedRow)
-/// and [`JoinedRow`](crate::relation::JoinedRow). Never constructed by
-/// user code directly — the `new` constructor is `pub(crate)` on purpose.
-pub struct ForeignKeyResolved<T: Model> {
-    key: T::Pk,
-    child: Option<Box<T>>,
-}
-
-impl<T: Model + Clone> Clone for ForeignKeyResolved<T>
-where
-    T::Pk: Clone,
-{
-    fn clone(&self) -> Self {
-        Self {
-            key: self.key.clone(),
-            child: self.child.clone(),
-        }
-    }
-}
-
-impl<T: Model + std::fmt::Debug> std::fmt::Debug for ForeignKeyResolved<T>
-where
-    T::Pk: std::fmt::Debug,
-{
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ForeignKeyResolved")
-            .field("key", &self.key)
-            .field("child", &self.child)
-            .finish()
-    }
-}
-
-impl<T: Model> ForeignKeyResolved<T> {
-    /// Crate-private constructor used by the prefetch / select_related
-    /// implementations in Tasks 4 and 5.
-    #[allow(dead_code)]
-    pub(crate) fn new(key: T::Pk, child: Option<T>) -> Self {
-        Self {
-            key,
-            child: child.map(Box::new),
-        }
-    }
-
-    /// Borrow the target's primary key.
-    #[inline]
-    pub fn key(&self) -> &T::Pk {
-        &self.key
-    }
-
-    /// Return the cached child if the eager-load attached one.
-    #[inline]
-    pub fn resolved(&self) -> Option<&T> {
-        self.child.as_deref()
-    }
-
-    /// Strict variant of [`resolved`](Self::resolved) — fails loudly
-    /// when the caller has asserted a prefetch / select_related ran
-    /// but the cache turned up empty.
-    #[inline]
-    pub fn expect_resolved(
-        &self,
-        model: &'static str,
-        field: &'static str,
-    ) -> Result<&T, crate::DjogiError> {
-        self.child
-            .as_deref()
-            .ok_or_else(|| crate::DjogiError::relation_unloaded(model, field))
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Unit tests.
 // ---------------------------------------------------------------------------
 
@@ -492,12 +399,6 @@ mod tests {
     }
 
     #[test]
-    fn foreign_key_resolved_always_none_on_unresolved_wrapper() {
-        let fk: ForeignKey<Dummy> = ForeignKey::new(HeerId::from_i64(7).unwrap());
-        assert!(fk.resolved().is_none());
-    }
-
-    #[test]
     fn foreign_key_is_copy_when_pk_is_copy() {
         fn takes_copy<T: Copy>(_: T) {}
         let fk: ForeignKey<Dummy> = ForeignKey::new(HeerId::from_i64(1).unwrap());
@@ -512,34 +413,6 @@ mod tests {
         let c: ForeignKey<Dummy> = ForeignKey::new(HeerId::from_i64(100).unwrap());
         assert_eq!(a, b);
         assert_ne!(a, c);
-    }
-
-    #[test]
-    fn foreign_key_resolved_expect_resolved_err_on_missing() {
-        let resolved: ForeignKeyResolved<Dummy> =
-            ForeignKeyResolved::new(HeerId::from_i64(1).unwrap(), None);
-        let err = resolved.expect_resolved("Vehicle", "owner_id").unwrap_err();
-        let msg = format!("{err}");
-        assert!(
-            matches!(
-                err,
-                DjogiError::RelationUnloaded {
-                    model: "Vehicle",
-                    field: "owner_id"
-                }
-            ),
-            "expected RelationUnloaded, got: {err:?}"
-        );
-        assert!(msg.contains("Vehicle"), "expected model name, got: {msg}");
-        assert!(msg.contains("owner_id"), "expected field name, got: {msg}");
-    }
-
-    #[test]
-    fn foreign_key_resolved_expect_resolved_ok_on_present() {
-        let resolved: ForeignKeyResolved<Dummy> =
-            ForeignKeyResolved::new(HeerId::from_i64(1).unwrap(), Some(Dummy));
-        assert!(resolved.expect_resolved("M", "f").is_ok());
-        assert!(resolved.resolved().is_some());
     }
 
     #[test]

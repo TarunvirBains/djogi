@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.26] - 2026-12-26
+
+### Changed
+
+- **Breaking: `Model::materialize_closure` stops at soft-deleted rows and at
+  rows outside a proxy's `default_filter`**, as tree queries do. Such a row is
+  neither a source nor an ancestor, and nothing reached only through it is
+  written, so the closure table and the sums read from it change. Call
+  `materialize_closure` on `objects_including_deleted()` to include
+  soft-deleted rows. Rows written by earlier versions are not removed: clear the
+  closure table and materialize it again (#706).
+- **Breaking: a `#[derived]` entry whose `sql` only names a column with a
+  redaction policy no longer compiles** (`E_DJG_VDF_018`, as for encrypted
+  columns). Expose the field with a presentation codec instead. The check covers
+  direct reads of the column, casts included (`::text[]`, `date(born_on)`,
+  `(ssn).int8`, `(SELECT ALL email AS e)`), for encrypted columns as well. It is
+  not a security boundary: an expression built from the column, such as
+  `upper(email)`, still compiles and can return the value (#707).
+
+### Removed
+
+- **Breaking: `ForeignKey::resolved`, `OneToOneField::resolved`,
+  `ForeignKeyResolved` and `OneToOneFieldResolved` are removed.** The first two
+  always returned `None`, and nothing produced the other two. Load related rows
+  with `.prefetch(...)` or `.select_related(...)` and read them with `get` on the
+  returned rows, or call `fetch`.
+- **Breaking: `DjogiError::RelationUnloaded` and `DjogiError::relation_unloaded`
+  are removed.** Nothing in Djogi raised the error (#708).
+
+### Added
+
+- `QuerySet::materialize_closure` materializes the closure over the rows of a
+  queryset. Like a tree query, it refuses `limit`, `offset`, `distinct`, row
+  locks, `prefetch`, `select_related` and `cache`.
+
 ## [0.1.0-alpha.25] - 2026-12-26
 
 ### Upgrading from 0.1.0-alpha.24
@@ -2037,7 +2072,8 @@ CRUD history are planned.*
   `phf`-backed `field_codec` registry — wire sensitive columns into the
   live-migration substrate's protected-data audit path.
 
-[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.25...HEAD
+[Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.26...HEAD
+[0.1.0-alpha.26]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.26
 [0.1.0-alpha.25]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.25
 [0.1.0-alpha.24]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.24
 [0.1.0-alpha.21]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.21

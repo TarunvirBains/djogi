@@ -480,7 +480,7 @@ and current Tier 1 limits.
 Visages control which fields leave the model and how they are presented.
 A visage applies the `per_scope` codec declared in `#[field(protected(...))]`.
 
-- **Redacted fields** (`redaction = "mask"`, `"drop"` or `"hash_id"`) must name a presentation codec for every scope that exposes them, as fields encrypted at rest do. Without one the model does not compile. The visage's `Debug` output prints the field as `<redacted>`.
+- **Redacted fields** (`redaction = "mask"`, `"drop"` or `"hash_id"`) must name a presentation codec for every scope that exposes them, as fields encrypted at rest do. Without one the model does not compile. The visage's `Debug` output prints the field as `<redacted>`. A `#[derived]` entry whose `sql` only names a redacted column does not compile either; an expression built from the column still does ([Derived Projections](./derived-projections.md#redacted-fields)).
 - **Presentation Codecs:** Use `per_scope` within `protected(...)` to apply different transforms (e.g., hash in `Public`, plaintext in `Admin`).
 - **Fields encrypted at rest** (`protected(codec = "...")`) must name a presentation codec for every scope that exposes them — a masking codec, or `Identity` to reveal the plaintext deliberately; exposing one without a codec is a compile error. A queried visage reads the stored ciphertext, decodes it under the model's storage identity and presents it once, so it matches the in-memory `TryFrom<&Model>` conversion. The field's `{Visage}Fields` accessor returns the restricted `EncryptedField` handle (null tests only) whatever the codec, and the visage's `Debug` output prints the field as `<redacted>`.
 

@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "djogi"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "djogi-cli"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "clap",
  "djogi",
@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "djogi-macros"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "darling",
  "djogi",
@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "djogi-shell"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "djogi",
  "tokio",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0-alpha.25"
+version = "0.1.0-alpha.26"
 dependencies = [
  "djogi",
  "proc-macro2",

@@ -1,7 +1,7 @@
 //! Relation field types and relation-aware query extensions.
 //! The wrappers are:
-//! - [`ForeignKey<T>`] / [`ForeignKeyResolved<T>`] — many-to-one.
-//! - [`OneToOneField<T>`] / [`OneToOneFieldResolved<T>`]
+//! - [`ForeignKey<T>`] — many-to-one.
+//! - [`OneToOneField<T>`] — one-to-one, a
 //!   unique-constrained singular relation.
 //! - [`OnDelete`] — cascade enum emitted into DDL by the
 //!   migration layer.
@@ -38,11 +38,11 @@ pub mod registry;
 pub(crate) mod related;
 pub mod select_related;
 
-pub use foreign_key::{ForeignKey, ForeignKeyResolved};
+pub use foreign_key::ForeignKey;
 pub use joined_row::JoinedRow;
 pub use many_to_many::ManyToMany;
 pub use on_delete::OnDelete;
-pub use one_to_one::{OneToOneField, OneToOneFieldResolved};
+pub use one_to_one::OneToOneField;
 pub use path::{RelationKind, RelationPath};
 pub use prefetch::PrefetchedRow;
 

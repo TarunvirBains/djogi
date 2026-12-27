@@ -1073,7 +1073,7 @@ impl<T: Model> QuerySet<T> {
     /// The names of the modifiers set on this queryset that a plain `SELECT`
     /// carries beside its filter and its ordering — `limit`, `offset`,
     /// `distinct`, row locks, `prefetch`, `select_related` and
-    /// `cache_target`. An operation that cannot apply them names them in its
+    /// `cache`. An operation that cannot apply them names them in its
     /// error instead of dropping them.
     pub(crate) fn read_modifiers(&self) -> Vec<&'static str> {
         let mut set: Vec<&'static str> = Vec::new();
@@ -1096,7 +1096,7 @@ impl<T: Model> QuerySet<T> {
             set.push("select_related");
         }
         if self.cache_target.is_some() {
-            set.push("cache_target");
+            set.push("cache");
         }
         set
     }
@@ -1119,7 +1119,7 @@ impl<T: Model> QuerySet<T> {
     /// Reject SELECT-only read-tail modifiers on mutating terminals.
     /// Bulk UPDATE / DELETE currently emit only `WHERE` state; allowing
     /// `limit`, `offset`, `distinct`, row locks, explicit `order_by`,
-    /// `prefetch`, `select_related`, or `cache_target` would silently
+    /// `prefetch`, `select_related`, or `cache` would silently
     /// ignore caller intent.
     pub(crate) fn validate_mutation_read_tail(
         &self,
@@ -3418,12 +3418,12 @@ mod tests {
         let qs: QuerySet<FakeProxy> = QuerySet::new().bind_cache_for_test(punnu);
         let err = qs
             .validate_mutation_read_tail("delete")
-            .expect_err("cache_target should be rejected for mutation terminals");
+            .expect_err("cache should be rejected for mutation terminals");
         match err {
             crate::DjogiError::Validation(msg) => {
                 assert!(
-                    msg.contains("cache_target"),
-                    "validation should mention cache_target, got: {msg}"
+                    msg.contains("(cache)"),
+                    "validation should name cache, got: {msg}"
                 );
             }
             other => panic!("expected Validation, got {other:?}"),

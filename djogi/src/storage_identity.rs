@@ -82,6 +82,10 @@ pub trait StorageModel {
     /// cannot embed the whole model when there are any, and a proxy must
     /// declare a policy on each of them that it maps.
     const REDACTED_COLUMNS: &'static [&'static str] = &[];
+    /// The redaction policies that hold on this model's columns: its own
+    /// [`StorageModel::REDACTED_COLUMNS`] and, for a proxy, those of the
+    /// models it proxies, which can cover columns it does not map.
+    const REDACTIONS: &'static Redactions = &Redactions::new(Self::REDACTED_COLUMNS, None);
     /// Whether Djogi may cache the model's decoded rows:
     /// [`crate::cache::classification::Eligible`] for a model with a primary
     /// key that maps no field encrypted at rest,
@@ -96,6 +100,44 @@ pub trait StorageModel {
     /// `Publishes` model can implement
     /// [`EventPayload`](crate::outbox::EventPayload).
     type EventClassification;
+}
+
+/// The redacted columns of a model and of the models it proxies, nearest
+/// first. A proxy's list cannot be concatenated with its parent's in a
+/// constant, so they are linked.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct Redactions {
+    columns: &'static [&'static str],
+    inherited: Option<&'static Redactions>,
+}
+
+impl Redactions {
+    /// The redacted `columns` of one model, ahead of the ones it `inherited`.
+    pub const fn new(
+        columns: &'static [&'static str],
+        inherited: Option<&'static Redactions>,
+    ) -> Self {
+        Self { columns, inherited }
+    }
+
+    /// Whether any model in the list redacts the column `name`.
+    const fn covers(&self, name: &str) -> bool {
+        contains(self.columns, name)
+            || match self.inherited {
+                Some(inherited) => inherited.covers(name),
+                None => false,
+            }
+    }
+
+    /// Whether no model in the list redacts anything.
+    const fn is_empty(&self) -> bool {
+        self.columns.is_empty()
+            && match self.inherited {
+                Some(inherited) => inherited.is_empty(),
+                None => true,
+            }
+    }
 }
 
 /// The storage a query on one model addresses: the model's Rust type name,
@@ -306,6 +348,8 @@ pub enum StorageReference {
         row: &'static str,
         /// The name after the dot, or the function's name.
         member: &'static str,
+        /// Whether `member` names a type, so that it casts a column.
+        converts: bool,
     },
     /// The SQL holds a Unicode-escaped identifier, which was not decoded.
     UnicodeEscaped,
@@ -333,10 +377,42 @@ pub const fn reads_encrypted(
         },
         StorageReference::Column(name) => is_encrypted(columns, name),
         StorageReference::WholeRow | StorageReference::UnicodeEscaped => any_encrypted(columns),
-        StorageReference::Member { row, member } => match find_column(columns, row) {
+        StorageReference::Member {
+            row,
+            member,
+            converts,
+        } => match find_column(columns, row) {
             // A member that is not a cast is a function computing a value.
-            Some(column) => column.codec.is_some() && is_conversion(member),
+            Some(column) => column.codec.is_some() && converts,
             None => is_encrypted(columns, member),
+        },
+    }
+}
+
+/// Whether `reference` returns the stored value of a column of `table` that
+/// `redactions` covers, usable in `const` evaluation. Names resolve as in
+/// [`reads_encrypted`], against the same `columns`.
+#[doc(hidden)]
+pub const fn reads_redacted(
+    table: &str,
+    columns: &[StorageColumn],
+    redactions: &Redactions,
+    reference: StorageReference,
+) -> bool {
+    match reference {
+        StorageReference::Name(name) => match find_column(columns, name) {
+            Some(_) => redactions.covers(name),
+            None => table.eq_ignore_ascii_case(name) && !redactions.is_empty(),
+        },
+        StorageReference::Column(name) => redactions.covers(name),
+        StorageReference::WholeRow | StorageReference::UnicodeEscaped => !redactions.is_empty(),
+        StorageReference::Member {
+            row,
+            member,
+            converts,
+        } => match find_column(columns, row) {
+            Some(_) => redactions.covers(row) && converts,
+            None => redactions.covers(member),
         },
     }
 }
@@ -347,17 +423,6 @@ const fn is_encrypted(columns: &[StorageColumn], name: &str) -> bool {
         Some(column) => column.codec.is_some(),
         None => false,
     }
-}
-
-/// Types whose name PostgreSQL accepts as a function or a member of a
-/// `BYTEA` value, returning the bytes or their text: `text(token)` and
-/// `(token).text`.
-const fn is_conversion(member: &str) -> bool {
-    str_eq(member, "bpchar")
-        || str_eq(member, "bytea")
-        || str_eq(member, "name")
-        || str_eq(member, "text")
-        || str_eq(member, "varchar")
 }
 
 /// A registry-wide storage identity conflict found by
@@ -664,6 +729,56 @@ mod tests {
     }
 
     #[test]
+    fn reads_redacted_covers_the_whole_proxy_chain() {
+        use StorageReference as R;
+        const COLUMNS: &[StorageColumn] = &[
+            StorageColumn::new("id", None, false),
+            StorageColumn::new("label", None, false),
+            StorageColumn::new("email", None, false),
+            StorageColumn::new("note", None, false),
+        ];
+        const OWNER: &Redactions = &Redactions::new(&["email"], None);
+        const PROXY: &Redactions = &Redactions::new(&[], Some(OWNER));
+        const GUARDED: &Redactions = &Redactions::new(&["note"], Some(PROXY));
+        const NONE: &Redactions = &Redactions::new(&[], None);
+        let member = |row, member| R::Member {
+            row,
+            member,
+            converts: matches!(member, "text" | "varchar" | "bytea"),
+        };
+        for (reference, expected) in [
+            (R::Name("email"), true),
+            (R::Column("email"), true),
+            (R::Name("label"), false),
+            (R::Column("label"), false),
+            (R::Name("EMAIL"), false),
+            (R::Name("owners"), true),
+            (R::Name("other"), false),
+            (R::WholeRow, true),
+            (R::UnicodeEscaped, true),
+            (member("owners", "email"), true),
+            (member("owners", "label"), false),
+            (member("email", "text"), true),
+            (member("email", "length"), false),
+            (member("label", "text"), false),
+        ] {
+            for redactions in [OWNER, PROXY, GUARDED] {
+                assert_eq!(
+                    reads_redacted("Owners", COLUMNS, redactions, reference),
+                    expected,
+                    "{reference:?} {redactions:?}"
+                );
+            }
+            assert!(
+                !reads_redacted("Owners", COLUMNS, NONE, reference),
+                "{reference:?} without a redaction policy"
+            );
+        }
+        assert!(reads_redacted("owners", COLUMNS, GUARDED, R::Name("note")));
+        assert!(!reads_redacted("owners", COLUMNS, PROXY, R::Name("note")));
+    }
+
+    #[test]
     fn reads_encrypted_resolves_names_against_the_tables_columns() {
         use StorageReference as R;
         const COLUMNS: &[StorageColumn] = &[
@@ -673,7 +788,11 @@ mod tests {
             StorageColumn::new("token", Some("aes256_gcm_v1"), true),
         ];
         const PLAIN: &[StorageColumn] = &[StorageColumn::new("label", None, false)];
-        let member = |row, member| R::Member { row, member };
+        let member = |row, member| R::Member {
+            row,
+            member,
+            converts: matches!(member, "text" | "varchar" | "bytea"),
+        };
         for (reference, expected) in [
             (R::Name("token"), true),
             (R::Column("token"), true),

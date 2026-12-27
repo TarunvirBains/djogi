@@ -29,7 +29,7 @@ Add `trgm` to your `djogi` dependency in `Cargo.toml`:
 
 ```toml
 [dependencies]
-djogi = { version = "0.1.0-alpha.25", features = ["trgm"] }
+djogi = { version = "0.1.0-alpha.26", features = ["trgm"] }
 ```
 
 **Extension requirement:** `pg_trgm` must be installed in the target Postgres

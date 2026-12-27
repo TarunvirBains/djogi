@@ -427,8 +427,15 @@ async fn analyze_large_unpartitioned_returns_partition_recommended(mut ctx: djog
     )
     .await
     .expect("create partition table");
+    // The seeding backend must report its insert count before `ANALYZE`
+    // counts the rows. A report that arrives afterwards is added on top, and
+    // the CLI then sees 400 live rows.
     ctx.raw_execute(
-        &format!("INSERT INTO {table} (name) SELECT 'x' FROM generate_series(1, 200)"),
+        &format!(
+            "WITH seeded AS (INSERT INTO {table} (name) \
+             SELECT 'x' FROM generate_series(1, 200) RETURNING 1) \
+             SELECT pg_stat_force_next_flush() FROM seeded LIMIT 1"
+        ),
         &[],
     )
     .await

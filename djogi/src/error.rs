@@ -14,10 +14,6 @@
 //! - `MultipleObjects` — `.fetch_one()` saw more than one row; carries the
 //!   table name plus the actual count observed.
 //! - `IdGeneration` — ID generation DB calls failed.
-//! - `RelationUnloaded` — a relation accessor (`ForeignKeyResolved::expect_resolved`
-//!   / `OneToOneFieldResolved::expect_resolved`) was invoked against a cache
-//!   that was never populated. Raised from the strict path where the caller
-//!   has asserted a `prefetch()` / `select_related()` happened upstream.
 //! # `#[non_exhaustive]` on the enum *and* its struct variants
 //! Both `DjogiError` and its struct-form variants (`NotFound`,
 //! `MultipleObjects`) are marked `#[non_exhaustive]`. This is a deliberate
@@ -562,9 +558,7 @@ impl IdGenerationError {
 ///   HeeRanjID-side codec failures.
 /// - **Aggregate lifecycle** — [`GoneAggregate`](DjogiError::GoneAggregate)
 ///   for terminal "already gone" signals on a previously-observed
-///   aggregate;
-///   [`RelationUnloaded`](DjogiError::RelationUnloaded) for prefetch-cache
-///   misses on a strict-mode resolved-relation accessor.
+///   aggregate.
 /// - **Spatial** — [`Geo`](DjogiError::Geo) (gated on the `spatial` feature)
 ///   wraps coordinate / EWKB codec errors.
 /// # Retry classification
@@ -576,7 +570,7 @@ impl IdGenerationError {
 /// [`retry_on_conflict`](crate::transaction::retry_on_conflict)).
 /// # `#[non_exhaustive]`
 /// Both `DjogiError` and its struct-form variants (`NotFound`,
-/// `MultipleObjects`, `RelationUnloaded`, `GoneAggregate`,
+/// `MultipleObjects`, `GoneAggregate`,
 /// `MissingIdempotencyKey`, `UnsupportedAggregate`, `PoolTimeout`,
 /// `InvalidRoleName`, etc.) are `#[non_exhaustive]`. Downstream `match`
 /// expressions MUST include a wildcard arm, and downstream destructuring
@@ -648,24 +642,6 @@ pub enum DjogiError {
     /// ID generation failed.
     #[error("id generation failed: {0}")]
     IdGeneration(IdGenerationError),
-
-    /// A relation accessor that requires an eagerly-loaded cache
-    /// (`ForeignKeyResolved::expect_resolved` / `OneToOneFieldResolved::expect_resolved`)
-    /// was invoked against a wrapper whose cache is empty. The caller
-    /// asserted a `prefetch()` / `select_related()` ran earlier but none
-    /// did — this is a strict-mode user error, not a query failure.
-    /// `model` is the source model name (e.g. `"Vehicle"`), `field` is the
-    /// relation field on that model (e.g. `"owner_id"`). Both are compile-time
-    /// `&'static str`s — the macro fills them in from the struct definition.
-    #[error(
-        "relation field `{field}` on `{model}` was not loaded — \
-         use .prefetch() or .select_related() before .expect_resolved()"
-    )]
-    #[non_exhaustive]
-    RelationUnloaded {
-        model: &'static str,
-        field: &'static str,
-    },
 
     /// JSON serialization / deserialization failed. Raised by the
     /// transactional-outbox emitter when `serde_json::to_value` cannot lower
@@ -1722,16 +1698,6 @@ impl DjogiError {
         DjogiError::MultipleObjects { table, count_seen }
     }
 
-    /// Construct a `RelationUnloaded` error naming the model and relation
-    /// field that the caller asked to resolve without loading.
-    /// Exists for the same reason as `not_found` / `multiple_objects`: the
-    /// `#[non_exhaustive]` attribute on the variant blocks struct-expression
-    /// construction outside this crate, so macro-expanded code and +
-    /// relation wrappers go through this constructor instead.
-    pub fn relation_unloaded(model: &'static str, field: &'static str) -> Self {
-        DjogiError::RelationUnloaded { model, field }
-    }
-
     /// Construct a `MissingIdempotencyKey` error naming the model
     /// whose `#[model(idempotency_key = "...")]` attribute was not
     /// declared.
@@ -1839,7 +1805,6 @@ impl DjogiError {
     /// | [`NotFound`](Self::NotFound) | terminal |
     /// | [`MultipleObjects`](Self::MultipleObjects) | terminal |
     /// | [`IdGeneration`](Self::IdGeneration) | terminal |
-    /// | [`RelationUnloaded`](Self::RelationUnloaded) | terminal |
     /// | [`Decode`](Self::Decode) | terminal |
     /// | [`Serde`](Self::Serde) | terminal |
     /// | [`Validation`](Self::Validation) | terminal |
@@ -1963,7 +1928,6 @@ impl DjogiError {
             DjogiError::NotFound { .. } => "NotFound",
             DjogiError::MultipleObjects { .. } => "MultipleObjects",
             DjogiError::IdGeneration { .. } => "IdGeneration",
-            DjogiError::RelationUnloaded { .. } => "RelationUnloaded",
             DjogiError::Serde { .. } => "Serde",
             DjogiError::Visage { .. } => "Visage",
             DjogiError::GoneAggregate { .. } => "GoneAggregate",
@@ -2375,18 +2339,6 @@ mod tests {
         assert!(msg.contains("ordering is not meaningful"), "got: {msg}");
     }
 
-    #[test]
-    fn relation_unloaded_displays_model_and_field() {
-        let err = DjogiError::relation_unloaded("Vehicle", "owner_id");
-        let msg = format!("{err}");
-        assert!(msg.contains("Vehicle"), "expected model name, got: {msg}");
-        assert!(msg.contains("owner_id"), "expected field name, got: {msg}");
-        assert!(
-            msg.contains("prefetch") || msg.contains("select_related"),
-            "expected remediation hint, got: {msg}"
-        );
-    }
-
     fn db_err_with_code(code: &str) -> DbError {
         DbError::synthetic_sqlstate(code, "synthetic database error")
     }
@@ -2454,7 +2406,6 @@ mod tests {
         // transient forces the test author to update this match.
         assert!(DjogiError::not_found("t").is_terminal());
         assert!(DjogiError::multiple_objects("t", 2).is_terminal());
-        assert!(DjogiError::relation_unloaded("M", "f").is_terminal());
         assert!(DjogiError::missing_idempotency_key("M").is_terminal());
         assert!(DjogiError::Validation("bad".into()).is_terminal());
         assert!(
