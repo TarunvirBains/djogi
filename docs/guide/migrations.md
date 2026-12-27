@@ -147,8 +147,9 @@ djogi migrations status
 Read-only. Prints the ledger rows grouped by app: version, status, apply time,
 who applied it, run id, duration, and an `[ooo]` marker for out-of-order rows.
 It warns about ledger apps that are not registered, and exits `1` when any row
-is pending or failed. It does not compare against the files on disk, checksums
-or indexes; use `attune` and `verify` for drift.
+is pending or failed. On a database to which no migration was applied it prints
+`No migrations recorded.` and exits `0`. It does not compare against the files
+on disk, checksums or indexes; use `attune` and `verify` for drift.
 
 Status does NOT acquire the workspace lock, so it is safe to run while another operator is mid-apply.
 
