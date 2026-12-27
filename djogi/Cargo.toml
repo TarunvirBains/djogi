@@ -1235,6 +1235,12 @@ name = "punnu_boot_registration"
 path = "../tests/integration/punnu_boot_registration.rs"
 harness = true
 
+# ── Serialized rows and column types ──────────────────────────────
+
+[[test]]
+name = "column_json_form"
+path = "../tests/integration/column_json_form.rs"
+
 # ── T7.5 — on_commit cache invalidation hooks ──────────────────────
 
 [[test]]

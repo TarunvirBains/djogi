@@ -502,12 +502,9 @@ use crate::query::field::IntoFilterValue;
 ///   tuple-serialization caveat applies to `OffsetDateTime`/`Date` and is
 ///   tracked separately in djogi#400; this release keeps them comparable to
 ///   avoid scope creep.)
-/// - `crate::Interval`: `djogi::Interval` has no `Serialize` impl, so it
-///   cannot be stored in a `Jsonb<T>` field via the typed surface. A
-///   `JsonbPathRef<M, Interval>` comparison would be dead code — there is
-///   nothing to compare against. If `Interval` gains `Serialize` in the
-///   future, verify the on-disk encoding is ISO 8601 text before adding an
-///   impl here.
+/// - [`Interval`](crate::Interval): stored in JSONB as an object with
+///   `months`, `days` and `microseconds`, not as text PostgreSQL can cast to
+///   `INTERVAL`.
 ///
 /// # Extending for adopter types
 /// This is an **open marker trait** — no private seal. Adopters who define
