@@ -134,7 +134,8 @@ Maahi does not invent a second cache wire format. It decodes the public sassi wi
 
 - `wire::WIRE_FORMAT_MAJOR = 1`.
 - Every payload starts with Sassi's fixed binary header: magic prefix, little-endian wire major, kind byte, flags byte, and the cached type name from `Cacheable::cache_type_name`.
-- Value-wire records have kind `Value` and a postcard-encoded `T` body.
+- Value-wire records have kind `Value` and a postcard-encoded `T` body. For a Djogi model the body holds its columns in declaration order, as `WireForm` writes them; a `#[field(cache_json)]` column is a postcard string holding JSON text.
+- After the type name, the header of a Djogi model carries `#` and sixteen hexadecimal digits: the fingerprint of the model's schema (its table, its columns and their types, the tables its foreign keys point to and its `cache_json` documents).
 - Entries snapshots have kind `PunnuEntries` and a body shaped as `<little-endian u32 count> <count x postcard(T)>`. Sassi exports only unexpired L1 entries and sorts them by `T::Id`; TTL deadlines, LRU epochs, and backend state are not part of the snapshot.
 - File-backend entries use Sassi's file-entry kind with an expiry prefix ahead of the value body. Maahi may decode them as an incident-response affordance, but it treats expiry metadata as wire metadata rather than as a Maahi field.
 - Unsupported reserved kinds such as future "entries with hints" payloads are rejected until Maahi and sassi both specify the operational semantics.
@@ -211,7 +212,7 @@ The paste-the-signature step is friction. The CLI helper closes most of it; full
 The decoder's output renders through the same visibility filter that audit log entries and live admin queries use:
 
 1. Validate the Sassi binary header against the selected type and wire kind.
-2. Decode the postcard body into the target visage's Rust type using `serde::Deserialize`. For `PunnuEntries`, decode the count-prefixed entry sequence and render each entry through the same path.
+2. Decode the postcard body into the target model through its `WireForm`, then project the visage. A visage cannot be decoded directly: the body holds every column of the model. For `PunnuEntries`, decode the count-prefixed entry sequence and render each entry through the same path.
 3. Compute the operator's effective `VisibleFields` for the target model (visage grants resolved across the role chain, plus `view_full_struct` if held — a superuser holds it implicitly), intersected with whatever fields the decoded value actually contains.
 4. Render the visible fields as a structured tree. Fields outside the visible set render as `(not visible)`. `expose(none)` fields are absent from the operator's `VisibleFields` set by construction and never render.
 5. Sassi wire metadata (wire major, kind, cache type name, entry count for snapshots, and file-entry expiry if present) renders alongside the decoded fields as metadata.
@@ -227,7 +228,7 @@ Every decode attempt — successful or failed — writes one row to the operator
 - Target visage `(app, model, visage_name)`.
 - Declared tenant context.
 - SHA-256 of the decoded bytes (so the same payload across two decodes is correlatable; the bytes themselves are not stored).
-- Decode result: `success` / `parse_error` / `version_mismatch` / `kind_mismatch` / `type_mismatch` / `unsupported_flags` / `oversize_rejected` / `signature_invalid` / `not_superuser`.
+- Decode result: `success` / `parse_error` / `version_mismatch` / `kind_mismatch` / `type_mismatch` / `schema_mismatch` / `unsupported_flags` / `oversize_rejected` / `signature_invalid` / `not_superuser`.
 - Timestamp, client IP, user agent.
 
 The audit row never stores the decoded plaintext. The trail establishes "who decoded what against which schema in which tenant," not "what they saw." Decoded plaintext is per-request, in-memory, and not persisted.
@@ -236,7 +237,7 @@ The audit row never stores the decoded plaintext. The trail establishes "who dec
 
 Parse failures surface to the operator as type-level diagnostics: "expected `u32` at field offset 3 of `VehicleAdmin`, found EOF." Never a hex dump of bytes around the failure offset, because the bytes may contain `expose(none)` data that is positionally adjacent to the failure point in postcard's encoding.
 
-Wire major mismatch surfaces explicitly: "wire major 0 not supported; deployment expects major 1. The payload may be from beta.1 JSON-era sassi or a future incompatible major." Kind and type-name mismatches are likewise header-level diagnostics: the operator sees which kind/type was presented and which kind/type the selected decoder expected, never a dump of the body bytes.
+Wire major mismatch surfaces explicitly: "wire major 0 not supported; deployment expects major 1. The payload may be from beta.1 JSON-era sassi or a future incompatible major." Kind, type-name and schema mismatches are likewise header-level diagnostics: the operator sees which kind/type was presented and which kind/type the selected decoder expected, never a dump of the body bytes.
 
 ### Open questions for review
 

@@ -253,6 +253,14 @@ pub struct Vehicle {
 
 Without `renamed_from`, the differ would treat the rename as drop+add, destroying data.
 
+### `#[field(cache_json)]` and `#[field(cache_hidden)]`
+
+Only needed when the model is stored in a cache backend or a snapshot. The first
+stores the column as JSON text, for `Jsonb<T>`, `serde_json::Value` and your own
+column types; the structs and enums in that document need
+`#[derive(djogi::cache::CacheSchema)]`. The second stores a column that is hidden, by
+`#[serde(skip)]` or a redaction policy, for example. See [Rows in a cache backend](./queries.md#rows-in-a-cache-backend).
+
 ### `#[field(on_delete = "cascade" | "restrict" | "set_null" | "set_default" | "protect" | "do_nothing")]`
 
 Only valid on `ForeignKey<T>` fields (Phase 3). Consumed by migration projection/DDL for the emitted foreign-key action.
@@ -283,7 +291,7 @@ Phase 1 maps these Rust types to SQL column types:
 | `HeerId` | `BIGINT` | via heeranjid `postgres-types` `ToSql`/`FromSql` |
 | `RanjId` | `UUID` | via heeranjid `postgres-types` `ToSql`/`FromSql` |
 | `GeoPoint` | `GEOGRAPHY(Point, 4326)` | feature `spatial`; see [spatial guide](./spatial.md) |
-| `djogi::Interval` | `INTERVAL` | 3-component (months/days/microseconds); 16-byte hand-rolled wire codec; see [Postgres typed surface](#postgres-typed-surface) below |
+| `djogi::Interval` | `INTERVAL` | 3-component (months/days/microseconds); 16-byte hand-rolled wire codec; JSON form `{"months", "days", "microseconds"}`; see [Postgres typed surface](#postgres-typed-surface) below |
 | `std::net::IpAddr` | `INET` | feature `network`; host-address case (postgres-types native `ToSql`/`FromSql`); see [Postgres typed surface](#postgres-typed-surface) below |
 | `djogi::CidrAddr` | `CIDR` | feature `network`; `(IpAddr, u8 prefix)` with host-bit validation; see [Postgres typed surface](#postgres-typed-surface) below |
 | `djogi::MacAddr` | `MACADDR` | feature `network`; 6-byte EUI-48 newtype; see [Postgres typed surface](#postgres-typed-surface) below |
