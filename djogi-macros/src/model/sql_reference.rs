@@ -1054,7 +1054,7 @@ mod tests {
                 assert!(is_conversion(conversion), "{conversion}");
             }
         }
-        for function in ["upper", "lower", "md5", "length", "_upper", "__text"] {
+        for function in ["upper", "lower", "trim", "length", "_upper", "__text"] {
             assert!(!is_conversion(function), "{function}");
         }
         // A cast of a cast still reads the column, and a cast of a computed
