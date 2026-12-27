@@ -64,6 +64,10 @@ pub use sassi::{
 // API. Hide both the module path and the re-export so `cargo doc` does
 // not surface the inventory wiring through `djogi::cache::*`.
 #[doc(hidden)]
+pub mod column;
+pub use column::CacheColumn;
+
+#[doc(hidden)]
 pub mod boot;
 #[doc(hidden)]
 pub use boot::SassiBootHook;

@@ -1,0 +1,33 @@
+error[E0277]: `Account` cannot be written to a cache backend or snapshot: `#[model]` sees no `derive(Serialize)` below it, and a hand-written impl may hide a column; use `#[model(serialize)]`, or cache a separate type
+    --> $DIR/cache_hand_written_serialize.rs:25:18
+     |
+  25 |     let _ = pool.export_entries_postcard();
+     |                  ^^^^^^^^^^^^^^^^^^^^^^^ a column of this model is hidden, or may be
+     |
+     = help: the trait `__HidesNoColumn` is not implemented for `()`
+help: this trait has no implementations, consider adding one
+    --> $DIR/cache_hand_written_serialize.rs:7:1
+     |
+   7 | #[model(table = "accounts")]
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required for `Account` to implement `WireForm`
+    --> $DIR/cache_hand_written_serialize.rs:7:1
+     |
+   7 | #[model(table = "accounts")]
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+   8 | #[derive(Clone, Debug, Deserialize)]
+   9 | pub struct Account {
+     |            ^^^^^^^
+note: required by a bound in `Punnu::<T>::export_entries_postcard`
+    --> $CARGO/registry/src/$CARGO_HASH/sassi-0.1.0-beta.7/src/punnu/pool.rs
+     |
+     | $CARGO_SRC
+2389 |     pub fn export_entries_postcard(&self) -> Result<Vec<u8>, WireFormatError>
+2390 |     where
+2391 |         T: WireForm,
+     |            ^^^^^^^^ required by this bound in `Punnu::<T>::export_entries_postcard`
+     = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0277`.

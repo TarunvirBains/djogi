@@ -247,6 +247,10 @@ pub mod __private {
     /// [`CacheEligible`](crate::cache::CacheEligible) follows from them.
     pub use crate::cache::classification as cache_classification;
 
+    /// How `#[model]`, `DjogiEnum` and `primary_key!` write columns to a
+    /// cache backend.
+    pub use crate::cache::column as cache_column;
+
     /// The event classifications `#[model]` assigns through
     /// `StorageModel::EventClassification`;
     /// [`EventPayload`](crate::outbox::EventPayload) is implementable only

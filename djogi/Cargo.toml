@@ -1243,6 +1243,10 @@ harness = true
 name = "column_json_form"
 path = "../tests/integration/column_json_form.rs"
 
+[[test]]
+name = "cache_wire_roundtrip"
+path = "../tests/integration/cache_wire_roundtrip.rs"
+
 # ── T7.5 — on_commit cache invalidation hooks ──────────────────────
 
 [[test]]

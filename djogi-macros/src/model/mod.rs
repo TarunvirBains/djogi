@@ -5,6 +5,7 @@
 //! stub in isolation without touching this file.
 
 pub mod attrs;
+mod cache_form;
 pub mod cacheable;
 pub mod computed;
 pub mod crud;
@@ -486,7 +487,7 @@ fn expand_inner(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream
     // that map a field encrypted at rest, whose cached rows would hold the
     // decrypted value. See `model::cacheable` for the full rationale + the
     // macro-path-routing contract.
-    let cacheable = cacheable::expand(&struct_item, &model_attrs, &storage_fields);
+    let cacheable = cacheable::expand(&struct_item, &model_attrs, &field_attrs, &storage_fields);
 
     // 5. {Model}Fields — root ZST with one `DjogiField<Self, V>`
     // accessor per column, plus `{Model}SqlFields` — the SQL-only

@@ -358,6 +358,32 @@ pub fn expand(input: TokenStream) -> TokenStream {
             }
         }
 
+        impl ::djogi::cache::CacheColumn for #name
+        where
+            for<'a> #inner: ::djogi::cache::CacheColumn,
+        {
+            const SHAPE: u64 = ::djogi::__private::cache_column::nested(
+                ::djogi::__private::cache_column::shape(
+                    ::djogi::__private::cache_column::SEED,
+                    #name_str,
+                ),
+                <#inner as ::djogi::cache::CacheColumn>::SHAPE,
+            );
+
+            fn write_cache<__S: ::djogi::__private::serde::Serializer>(
+                &self,
+                serializer: __S,
+            ) -> ::std::result::Result<__S::Ok, __S::Error> {
+                ::djogi::cache::CacheColumn::write_cache(&self.0, serializer)
+            }
+
+            fn read_cache<'de, __D: ::djogi::__private::serde::Deserializer<'de>>(
+                deserializer: __D,
+            ) -> ::std::result::Result<Self, __D::Error> {
+                <#inner as ::djogi::cache::CacheColumn>::read_cache(deserializer).map(Self)
+            }
+        }
+
         impl ::djogi::descriptor::DjogiSqlType for #name {
             const SQL_TYPE: &'static str = #sql_type;
         }

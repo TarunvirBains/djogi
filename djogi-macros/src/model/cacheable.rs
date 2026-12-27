@@ -92,7 +92,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DataStruct, DeriveInput, Fields, ItemStruct};
 
-use super::attrs::{ModelAttrs, PkStrategy};
+use super::attrs::{FieldAttrs, ModelAttrs, PkStrategy};
 use super::storage::StorageFields;
 
 /// Emit `impl Cacheable for {Model}`, `impl DeltaSyncCacheable for
@@ -104,20 +104,26 @@ use super::storage::StorageFields;
 pub fn expand(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
+    field_attrs: &[FieldAttrs],
     storage: &StorageFields,
 ) -> TokenStream {
-    expand_inner(struct_item, model_attrs, storage).unwrap_or_else(|e| e.to_compile_error())
+    expand_inner(struct_item, model_attrs, field_attrs, storage)
+        .unwrap_or_else(|e| e.to_compile_error())
 }
 
 fn expand_inner(
     struct_item: &ItemStruct,
     model_attrs: &ModelAttrs,
+    field_attrs: &[FieldAttrs],
     storage: &StorageFields,
 ) -> syn::Result<TokenStream> {
     // `pk = None` skip — adopter-managed PK lifecycle, no auto-emitted
     // Cacheable. Same shape as `crud::expand`'s `Model` impl gate
     // (the early return for `PkStrategy::None`) and `filter::expand`'s
     // IntoQ bridge gate for pk-less models.
+    if matches!(model_attrs.pk, PkStrategy::None) || storage.has_encrypted() {
+        reject_cache_options(field_attrs)?;
+    }
     if matches!(model_attrs.pk, PkStrategy::None) {
         return Ok(TokenStream::new());
     }
@@ -277,6 +283,11 @@ fn expand_inner(
         }
     };
 
+    // An invalid cache option is reported alone, not with the errors a model
+    // without its cache impls would add.
+    let cache_form = super::cache_form::expand(struct_item, field_attrs, storage)
+        .unwrap_or_else(|err| err.to_compile_error());
+
     // `CacheEligible` is not emitted: Djogi implements it for every
     // `Cacheable` model whose `StorageModel::CacheClassification` is
     // eligible (see `storage::emit_storage_model`).
@@ -284,8 +295,28 @@ fn expand_inner(
         #cacheable_impl
         #delta_sync_impl
         #delta_sync_meta_impl
+        #cache_form
         #boot_hook
     })
+}
+
+/// `cache_json` and `cache_hidden` describe an entry this model never writes.
+fn reject_cache_options(field_attrs: &[FieldAttrs]) -> syn::Result<()> {
+    for attrs in field_attrs {
+        if let Some(ident) = &attrs.ident
+            && (attrs.cache_json || attrs.cache_hidden)
+        {
+            return Err(syn::Error::new(
+                ident.span(),
+                format!(
+                    "`cache_json` and `cache_hidden` on `{ident}` have no effect: Djogi does not \
+                     cache a model without a primary key or with a field encrypted at rest. \
+                     Remove them"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The cache-side emission for a model that maps a field encrypted at

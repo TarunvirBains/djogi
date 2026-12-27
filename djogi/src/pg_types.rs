@@ -277,6 +277,17 @@ pub enum RangeBound<T> {
     Unbounded,
 }
 
+impl<T> RangeBound<T> {
+    /// The same bound over a reference to its value.
+    pub(crate) const fn as_ref(&self) -> RangeBound<&T> {
+        match self {
+            Self::Inclusive(value) => RangeBound::Inclusive(value),
+            Self::Exclusive(value) => RangeBound::Exclusive(value),
+            Self::Unbounded => RangeBound::Unbounded,
+        }
+    }
+}
+
 /// A Postgres range value over an element type `T`.
 /// Mirrors Postgres's tagged range layout: each side carries an
 /// inclusive / exclusive / unbounded bound, with a separate `empty`
@@ -375,6 +386,11 @@ impl<T> Range<T> {
             upper: RangeBound::Unbounded,
             empty: true,
         }
+    }
+
+    /// The bounds and the empty flag.
+    pub(crate) fn into_parts(self) -> (RangeBound<T>, RangeBound<T>, bool) {
+        (self.lower, self.upper, self.empty)
     }
 
     /// Construct a non-empty range from explicit bounds.

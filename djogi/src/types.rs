@@ -77,6 +77,7 @@ pub type Date = time::Date;
 // `impl ::djogi::types::Cacheable for ...`; that path must point at the
 // trait, not the derive. (See the matching note in `crate::cache`.)
 pub use sassi::cacheable::Cacheable;
+pub use sassi::wire::WireForm;
 pub use sassi::{BasicPredicate, DeltaSyncCacheable, MonotonicWatermark};
 
 // Sassi predicate inspection re-exports.

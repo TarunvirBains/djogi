@@ -346,7 +346,7 @@ pub fn emit_debug(struct_item: &ItemStruct, storage: &StorageFields) -> TokenStr
 
 /// `true` when the last segment of `path` is `name`: `Debug`,
 /// `std::fmt::Debug` and `::core::fmt::Debug` all name the derive.
-fn last_segment_is(path: &Path, name: &str) -> bool {
+pub(super) fn last_segment_is(path: &Path, name: &str) -> bool {
     path.segments
         .last()
         .is_some_and(|segment| segment.ident == name)
