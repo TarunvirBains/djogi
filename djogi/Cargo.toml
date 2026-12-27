@@ -1247,6 +1247,14 @@ path = "../tests/integration/column_json_form.rs"
 name = "cache_wire_roundtrip"
 path = "../tests/integration/cache_wire_roundtrip.rs"
 
+[[test]]
+name = "cache_layout_changes"
+path = "../tests/integration/cache_layout_changes.rs"
+
+[[test]]
+name = "cache_document_schema"
+path = "../tests/integration/cache_document_schema.rs"
+
 # ── T7.5 — on_commit cache invalidation hooks ──────────────────────
 
 [[test]]

@@ -19,7 +19,7 @@ note: required for `Account` to implement `WireForm`
    9 | pub struct Account {
      |            ^^^^^^^
 note: required by a bound in `Punnu::<T>::export_entries_postcard`
-    --> $CARGO/registry/src/$CARGO_HASH/sassi-0.1.0-beta.7/src/punnu/pool.rs
+    --> $CARGO/registry/src/$CARGO_HASH/sassi-0.1.0-beta.8/src/punnu/pool.rs
      |
      | $CARGO_SRC
 2389 |     pub fn export_entries_postcard(&self) -> Result<Vec<u8>, WireFormatError>

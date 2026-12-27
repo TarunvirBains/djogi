@@ -67,6 +67,11 @@ pub use sassi::{
 pub mod column;
 pub use column::CacheColumn;
 
+mod schema;
+pub use djogi_macros::CacheSchema;
+pub use sassi::wire::schema;
+pub use schema::CacheSchema;
+
 #[doc(hidden)]
 pub mod boot;
 #[doc(hidden)]

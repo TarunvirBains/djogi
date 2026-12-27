@@ -362,12 +362,9 @@ pub fn expand(input: TokenStream) -> TokenStream {
         where
             for<'a> #inner: ::djogi::cache::CacheColumn,
         {
-            const SHAPE: u64 = ::djogi::__private::cache_column::nested(
-                ::djogi::__private::cache_column::shape(
-                    ::djogi::__private::cache_column::SEED,
-                    #name_str,
-                ),
-                <#inner as ::djogi::cache::CacheColumn>::SHAPE,
+            const SHAPE: u64 = ::djogi::__private::cache_column::schema(
+                #name_str,
+                &[<#inner as ::djogi::cache::CacheColumn>::SHAPE],
             );
 
             fn write_cache<__S: ::djogi::__private::serde::Serializer>(
@@ -382,6 +379,16 @@ pub fn expand(input: TokenStream) -> TokenStream {
             ) -> ::std::result::Result<Self, __D::Error> {
                 <#inner as ::djogi::cache::CacheColumn>::read_cache(deserializer).map(Self)
             }
+        }
+
+        impl ::djogi::cache::CacheSchema for #name
+        where
+            for<'a> #inner: ::djogi::cache::CacheSchema,
+        {
+            const SCHEMA: u64 = ::djogi::__private::cache_column::schema(
+                #name_str,
+                &[<#inner as ::djogi::cache::CacheSchema>::SCHEMA],
+            );
         }
 
         impl ::djogi::descriptor::DjogiSqlType for #name {

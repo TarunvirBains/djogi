@@ -1,0 +1,25 @@
+error: `#[cache_schema(...)]` has no effect here: put the version on a field
+ --> $DIR/cache_schema_version_without_effect.rs:8:3
+  |
+8 | #[cache_schema(version = "1")]
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[cache_schema(...)]` has no effect here: put the version on a field
+  --> $DIR/cache_schema_version_without_effect.rs:15:7
+   |
+15 |     #[cache_schema(version = "1")]
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[cache_schema(...)]` has no effect here: `into` and `from` replace the type's fields, so put the version on a field of the converted type
+  --> $DIR/cache_schema_version_without_effect.rs:21:24
+   |
+21 | pub struct Converted(#[cache_schema(version = "1")] u8);
+   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `#[cache_schema(...)]` has no effect here: the field is not stored, so remove the version
+  --> $DIR/cache_schema_version_without_effect.rs:38:7
+   |
+38 |     #[cache_schema(version = "1")]
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors

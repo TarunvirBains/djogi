@@ -6,7 +6,10 @@
 //! whose type cannot use it directly is stored as JSON text inside it, when the
 //! field says `#[field(cache_json)]`.
 
+use super::CacheSchema;
+use crate::storage_identity::StorageModel;
 use crate::{Range, RangeBound};
+pub use sassi::wire::{Itself, schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 use std::fmt;
 
@@ -32,34 +35,6 @@ pub trait CacheColumn: Sized {
     /// Read what [`write_cache`](Self::write_cache) wrote.
     fn read_cache<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error>;
 }
-
-/// FNV-1a over `text`, continuing from `seed`.
-pub const fn shape(seed: u64, text: &str) -> u64 {
-    let bytes = text.as_bytes();
-    let mut hash = seed;
-    let mut at = 0;
-    while at < bytes.len() {
-        hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0000_0100_0000_01b3);
-        at += 1;
-    }
-    // A terminator, so `("ab", "c")` and `("a", "bc")` differ.
-    (hash ^ 0xff).wrapping_mul(0x0000_0100_0000_01b3)
-}
-
-/// Continue `seed` with another shape.
-pub const fn nested(seed: u64, inner: u64) -> u64 {
-    let bytes = inner.to_le_bytes();
-    let mut hash = seed;
-    let mut at = 0;
-    while at < bytes.len() {
-        hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0000_0100_0000_01b3);
-        at += 1;
-    }
-    hash
-}
-
-/// The starting value for [`shape`].
-pub const SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// Writes a column through [`CacheColumn`].
 pub struct Stored<'a, T>(pub &'a T);
@@ -127,7 +102,7 @@ macro_rules! as_serde {
     ($($(#[$attr:meta])* $ty:ty => $label:literal),* $(,)?) => {$(
         $(#[$attr])*
         impl CacheColumn for $ty {
-            const SHAPE: u64 = shape(SEED, $label);
+            const SHAPE: u64 = schema($label, &[]);
 
             fn write_cache<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 self.serialize(serializer)
@@ -136,6 +111,11 @@ macro_rules! as_serde {
             fn read_cache<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 Self::deserialize(deserializer)
             }
+        }
+
+        $(#[$attr])*
+        impl CacheSchema for $ty {
+            const SCHEMA: u64 = <Self as CacheColumn>::SHAPE;
         }
     )*};
 }
@@ -180,10 +160,18 @@ as_serde! {
     crate::geo::MultiPolygon => "multipolygon",
 }
 
+impl CacheSchema for rust_decimal::Decimal {
+    const SCHEMA: u64 = <Self as CacheColumn>::SHAPE;
+}
+
+impl CacheSchema for crate::jsonb::MirJzSON {
+    const SCHEMA: u64 = <Self as CacheColumn>::SHAPE;
+}
+
 /// The sixteen bytes `Decimal` is made of. Its serde form asks the format what
 /// comes next, which postcard cannot answer.
 impl CacheColumn for rust_decimal::Decimal {
-    const SHAPE: u64 = shape(SEED, "decimal");
+    const SHAPE: u64 = schema("decimal", &[]);
 
     fn write_cache<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         rust_decimal::Decimal::serialize(self).serialize(serializer)
@@ -206,7 +194,7 @@ impl CacheColumn for rust_decimal::Decimal {
 /// Its serde form is a JSON document. `JSahibON` writes each value with its kind,
 /// so postcard can read it back.
 impl CacheColumn for crate::jsonb::MirJzSON {
-    const SHAPE: u64 = shape(SEED, "mirjzson");
+    const SHAPE: u64 = schema("mirjzson", &[]);
 
     fn write_cache<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.as_jsahibon().serialize(serializer)
@@ -218,7 +206,7 @@ impl CacheColumn for crate::jsonb::MirJzSON {
 }
 
 impl<T: CacheColumn> CacheColumn for Option<T> {
-    const SHAPE: u64 = nested(shape(SEED, "nullable"), T::SHAPE);
+    const SHAPE: u64 = schema("nullable", &[T::SHAPE]);
 
     fn write_cache<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.as_ref().map(Stored).serialize(serializer)
@@ -230,7 +218,7 @@ impl<T: CacheColumn> CacheColumn for Option<T> {
 }
 
 impl<T: CacheColumn> CacheColumn for Vec<T> {
-    const SHAPE: u64 = nested(shape(SEED, "array"), T::SHAPE);
+    const SHAPE: u64 = schema("array", &[T::SHAPE]);
 
     fn write_cache<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.iter().map(Stored))
@@ -263,7 +251,7 @@ fn map_bound<T, U>(bound: RangeBound<T>, f: impl FnOnce(T) -> U) -> RangeBound<U
 }
 
 impl<T: CacheColumn> CacheColumn for Range<T> {
-    const SHAPE: u64 = nested(shape(SEED, "range"), T::SHAPE);
+    const SHAPE: u64 = schema("range", &[T::SHAPE]);
 
     fn write_cache<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let stored = if self.is_empty() {
@@ -292,11 +280,12 @@ impl<T: CacheColumn> CacheColumn for Range<T> {
 
 macro_rules! as_key {
     ($($ty:ident => $label:literal),*) => {$(
-        impl<T: crate::model::Model> CacheColumn for crate::$ty<T>
+        impl<T: crate::model::Model + StorageModel> CacheColumn for crate::$ty<T>
         where
             T::Pk: CacheColumn,
         {
-            const SHAPE: u64 = nested(shape(SEED, $label), T::Pk::SHAPE);
+            /// The table as well: keys of two models are written alike.
+            const SHAPE: u64 = schema($label, &[schema(T::STORAGE_TABLE, &[]), T::Pk::SHAPE]);
 
             fn write_cache<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 self.key().write_cache(serializer)
@@ -305,6 +294,14 @@ macro_rules! as_key {
             fn read_cache<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 T::Pk::read_cache(deserializer).map(Self::new)
             }
+        }
+
+        impl<T: crate::model::Model + StorageModel> CacheSchema for crate::$ty<T>
+        where
+            T::Pk: CacheSchema,
+        {
+            const SCHEMA: u64 =
+                schema($label, &[schema(T::STORAGE_TABLE, &[]), <T::Pk as CacheSchema>::SCHEMA]);
         }
     )*};
 }

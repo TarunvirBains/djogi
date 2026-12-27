@@ -5,6 +5,7 @@
 // No database: the rows are built in memory.
 
 use bytes::BytesMut;
+use djogi::cache::CacheSchema;
 use djogi::jsonb::{Jsonb, MirJzSON};
 use djogi::prelude::*;
 use djogi::types::{HeerIdRecencyBiased, RanjIdRecencyBiased};
@@ -91,7 +92,7 @@ async fn an_omitted_field_does_not_shift_the_others() {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, CacheSchema)]
 pub struct Specs {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -418,7 +419,7 @@ async fn an_update_that_cannot_be_stored_removes_the_old_row() {
 }
 
 /// A scalar an application defines itself.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, CacheSchema)]
 #[serde(transparent)]
 pub struct Ratio(f64);
 

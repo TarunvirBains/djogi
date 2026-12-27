@@ -306,10 +306,7 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     );
     let cache_column = quote! {
         impl ::djogi::cache::CacheColumn for #enum_name {
-            const SHAPE: u64 = ::djogi::__private::cache_column::shape(
-                ::djogi::__private::cache_column::SEED,
-                #shape_text,
-            );
+            const SHAPE: u64 = ::djogi::__private::cache_column::schema(#shape_text, &[]);
 
             fn write_cache<S: ::djogi::__private::serde::Serializer>(
                 &self,
@@ -335,8 +332,11 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     };
 
+    let cache_schema = crate::cache_schema::expand(&input);
+
     let expanded = quote! {
         #cache_column
+        #cache_schema
 
         impl ::djogi::__private::postgres_types::ToSql for #enum_name {
             fn to_sql(

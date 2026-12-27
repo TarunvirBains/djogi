@@ -6,6 +6,9 @@
 //! JSON text. Serde attributes on the model therefore shape its JSON without
 //! changing the cache form.
 //!
+//! `SCHEMA` is composed from the table, the column names and each column type's
+//! own constant, so a change of a document or of a foreign key's target is seen.
+//!
 //! The impl's bounds hold only when every column has a form. They are written
 //! `for<'a> T: Bound`, which the compiler checks where the impl is used rather
 //! than where it is declared: a model that stays in L1 compiles unchanged, and
@@ -30,6 +33,20 @@ pub fn expand(
     field_attrs: &[FieldAttrs],
     storage: &StorageFields,
 ) -> syn::Result<TokenStream> {
+    let columns = struct_item.fields.iter().flat_map(|field| &field.attrs);
+    if let Some(version) = struct_item
+        .attrs
+        .iter()
+        .chain(columns)
+        .find(|attr| attr.path().is_ident("cache_schema"))
+    {
+        return Err(syn::Error::new_spanned(
+            &version.meta,
+            "`#[cache_schema(...)]` has no effect on a model or its columns: put the version on \
+             a field of the document type",
+        ));
+    }
+
     let model = &struct_item.ident;
     let support = quote!(::djogi::__private::cache_column);
     let serde = quote!(::djogi::__private::serde);
@@ -71,13 +88,12 @@ pub fn expand(
         }
 
         names.push(ident);
-        // The declared type tells `ForeignKey<User>` from `ForeignKey<Team>`,
-        // which are written alike.
-        let type_text = sassi_codegen::token_text(quote!(#ty));
         let form = if json {
             let (shape, value) = WrapperShape::classify(ty)?;
             bounds.push(quote_spanned! {ty.span()=>
-                for<'a> #value: #serde::Serialize + #serde::de::DeserializeOwned
+                for<'a> #value: #serde::Serialize
+                    + #serde::de::DeserializeOwned
+                    + ::djogi::cache::CacheSchema
             });
             let written = |place: TokenStream| quote!(#support::StoredJson::<#value>(#place));
             let one = quote!(#support::LoadedJson<#value>);
@@ -87,6 +103,9 @@ pub fn expand(
                     .map(|value| value.0)
             };
             let each = written(quote!(value));
+            let form = quote!(#support::schema("json", &[
+                <#value as ::djogi::cache::CacheSchema>::SCHEMA
+            ]));
             match shape {
                 WrapperShape::Bare | WrapperShape::Tracked => {
                     writes.push(written(quote!(&self.#ident)));
@@ -97,6 +116,14 @@ pub fn expand(
                     writes.push(quote!(self.#ident.as_ref().map(|value| #each)));
                 }
             }
+            let form = match shape {
+                WrapperShape::Bare | WrapperShape::Tracked => form,
+                WrapperShape::Nullable
+                | WrapperShape::NullableTracked
+                | WrapperShape::TrackedNullable => {
+                    quote!(#support::schema("nullable", &[#form]))
+                }
+            };
             reads.push(match shape {
                 WrapperShape::Bare => next,
                 WrapperShape::Nullable => next_nullable,
@@ -106,18 +133,14 @@ pub fn expand(
                 }
                 WrapperShape::TrackedNullable => quote!(::djogi::Tracked::new(#next_nullable)),
             });
-            quote!(#support::shape(shape, "json"))
+            form
         } else {
             bounds.push(quote_spanned!(ty.span()=> for<'a> #ty: ::djogi::cache::CacheColumn));
             writes.push(quote!(#support::Stored::<#ty>(&self.#ident)));
             reads.push(quote!(#support::next::<#support::Loaded<#ty>, _>(&mut columns)?.0));
-            quote!(#support::nested(shape, <#ty as ::djogi::cache::CacheColumn>::SHAPE))
+            quote!(<#ty as ::djogi::cache::CacheColumn>::SHAPE)
         };
-        shapes.push(quote! {
-            let shape = #support::shape(shape, #name);
-            let shape = #support::shape(shape, #type_text);
-            let shape = #form;
-        });
+        shapes.push(quote!(#support::schema(#name, &[#form])));
     }
 
     let container = serde_metas(&struct_item.attrs)?;
@@ -173,11 +196,11 @@ pub fn expand(
                 for<'a> #model: #serde::Serialize + #serde::de::DeserializeOwned,
                 #(#bounds,)*
             {
-                const SCHEMA: ::std::option::Option<u64> = {
-                    let shape = #support::SEED;
-                    #(#shapes)*
-                    ::std::option::Option::Some(shape)
-                };
+                const SCHEMA: ::std::option::Option<u64> =
+                    ::std::option::Option::Some(#support::schema(
+                        <#model as ::djogi::__private::StorageModel>::STORAGE_TABLE,
+                        &[#(#shapes),*],
+                    ));
 
                 fn serialize_wire<__S: #serde::Serializer>(
                     &self,
