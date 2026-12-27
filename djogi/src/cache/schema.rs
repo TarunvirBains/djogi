@@ -80,6 +80,14 @@ use std::sync::{Arc, Mutex, RwLock, atomic};
 /// path or an alias, such as `Option<Box<self::Node>>` inside `Node`, fails the
 /// same way: write the plain name or `Self`, or add a version.
 ///
+/// A version on a field is also needed when its type names the struct or enum it
+/// belongs to as an argument of a type with a trait bound, such as
+/// `parent: Id<Node>` in `Node` with `struct Id<T: Entity>`, or in a projection
+/// such as `<Node as Entity>::K`. The derive puts a stand-in where the type names
+/// itself, and the stand-in implements none of your traits. This applies to types
+/// that are never stored too. The compiler reports it as "the trait bound
+/// `djogi::cache::column::Itself<...>: Entity` is not satisfied".
+///
 /// A version where it would be ignored is an error: on a type, a variant or a
 /// model's column, on a field that is not stored, and on the fields of a type
 /// with `into` and `from`.

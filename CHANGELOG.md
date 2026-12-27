@@ -9,13 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0-alpha.26] - 2026-12-26
 
-### Upgrading from 0.1.0-alpha.25
+### Upgrading from 0.1.0-alpha.25 or earlier
 
-**Alpha.25 did not compile with sassi 0.1.0-beta.7** when a model was stored in a
-cache backend or a snapshot: "the trait bound `...: sassi::wire::WireForm` is not
-satisfied". sassi 0.1.0-beta.7 has been yanked, so a new build of alpha.25 no longer
-takes it. A `Cargo.lock` that already has beta.7 keeps it. Update Djogi, or go back to
-beta.6 in this order:
+**Alpha.25 and every earlier release did not compile with sassi 0.1.0-beta.7** when
+a model was stored in a cache backend or a snapshot: "the trait bound
+`...: sassi::wire::WireForm` is not satisfied". sassi 0.1.0-beta.7 has been yanked,
+so a new build of one of them no longer takes it. A `Cargo.lock` that already has
+beta.7 keeps it. Update Djogi, or go back to beta.6 in this order:
 
 ```bash
 cargo update -p sassi --precise 0.1.0-beta.6
@@ -25,8 +25,9 @@ cargo update -p sassi-codegen --precise 0.1.0-beta.6
 
 If you use `sassi-cache-redis`, run the command for it first.
 
-Alpha.25 also accepts sassi 0.1.0-beta.8, with the same error and the same remedy. From
-this version on, Djogi requires one exact version of sassi.
+Alpha.25 and every earlier release also accept sassi 0.1.0-beta.8, with the same
+error and the same remedy. From this version on, Djogi requires one exact version of
+sassi.
 
 ### Fixed
 

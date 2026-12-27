@@ -1436,7 +1436,10 @@ plain form. To hide a column from an API and keep it out of the backend, cache a
 different model.
 
 The model's `Serialize` must be derived, by `#[model(serialize)]` or by a
-`#[derive(Serialize)]` below `#[model]`. A hand-written impl is refused, because
+`#[derive(Serialize)]` below `#[model]`. A derive named by path counts when the
+path starts with `serde`, `serde_derive` or `djogi`. A bare `Serialize` that imports
+another crate's derive of that name cannot be told apart from serde's, so do not
+use one on a cached model. A hand-written impl is refused, because
 Djogi cannot see which columns it hides. It also cannot see into functions: a
 `with = "module"` attribute or a `skip_serializing_if` function that hides a value
 does not keep the column out of the backend.
@@ -1474,6 +1477,14 @@ compiler reports "overflow evaluating the requirement `...: CacheSchema`". A typ
 names itself by a path or an alias, such as `Option<Box<self::Node>>` inside `Node`,
 fails the same way: write the plain name or `Self`, or add a version. A version
 that would be ignored is an error, for example on a type or on a model's column.
+
+A version on a field is also needed when its type names the struct or enum it
+belongs to as an argument of a type with a trait bound, such as `parent: Id<Node>` in
+`Node` with `struct Id<T: Entity>`, or in a projection such as `<Node as Entity>::K`.
+The derive puts a stand-in where the type names itself, and the stand-in implements
+none of your traits. This applies to types that are never stored too. The compiler
+reports it as "the trait bound `djogi::cache::column::Itself<...>: Entity` is not
+satisfied".
 
 To store a `Jsonb<T>` whose `T` belongs to another crate, or to use such a type in
 many fields, wrap it once:
