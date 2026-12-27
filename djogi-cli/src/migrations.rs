@@ -989,13 +989,11 @@ async fn run_status(workspace: &Path) -> i32 {
 
     let rows = match djogi::migrate::select_all_ledger_rows(&mut ctx).await {
         Ok(rows) => rows,
+        Err(e) if ledger_table_is_missing(&e) => {
+            println!("No migrations recorded.");
+            return 0;
+        }
         Err(e) => {
-            // A missing ledger table is treated as "no migrations
-            // applied" — print the empty state and exit 0.
-            if e.to_string().contains("djogi_schema_migrations") {
-                println!("No migrations recorded.");
-                return 0;
-            }
             eprintln!("djogi migrations status: ledger read: {e}");
             return 1;
         }
@@ -1911,7 +1909,16 @@ async fn apply_one_pending(
     let bucket = pending_file.bucket.clone();
 
     // 2. Check ledger state machine for this (version, app_label) stream.
-    match check_ledger_state(ctx, &pending.version, &bucket.app).await {
+    let ledger_state = match check_ledger_state(ctx, &pending.version, &bucket.app).await {
+        Ok(state) => state,
+        Err(source) => {
+            return ApplyResult::RunnerError(RunnerError::LedgerQueryFailed {
+                query_label: "applied_migrations",
+                source,
+            });
+        }
+    };
+    match ledger_state {
         LedgerState::NotPresent => {} /* normal path */
         LedgerState::AlreadyApplied => {
             return ApplyResult::Skipped("already applied".to_string());
@@ -2027,21 +2034,26 @@ enum LedgerState {
 }
 
 /// Check the ledger for an existing row matching `(version, app_label)`.
+///
+/// # Errors
+///
+/// The ledger exists and cannot be read. Taking that for "not applied" would
+/// go on to apply, and report a later refusal in place of the read error.
 async fn check_ledger_state(
     ctx: &mut djogi::context::DjogiContext,
     version: &str,
     app_label: &str,
-) -> LedgerState {
-    let Ok(rows) = djogi::migrate::select_all_ledger_rows(ctx).await else {
-        // Ledger table might not exist yet — treat as NotPresent so
-        // the runner can bootstrap it.
-        return LedgerState::NotPresent;
+) -> Result<LedgerState, djogi::DjogiError> {
+    let rows = match djogi::migrate::select_all_ledger_rows(ctx).await {
+        Ok(rows) => rows,
+        Err(e) if ledger_table_is_missing(&e) => return Ok(LedgerState::NotPresent),
+        Err(e) => return Err(e),
     };
 
     let existing = rows
         .iter()
         .find(|r| r.version == version && r.app_label == app_label);
-    match existing {
+    Ok(match existing {
         None => LedgerState::NotPresent,
         Some(row) => match row.status {
             LedgerStatus::Applied | LedgerStatus::Baseline | LedgerStatus::Faked => {
@@ -2051,7 +2063,7 @@ async fn check_ledger_state(
                 LedgerState::PendingOrPartial(row.status)
             }
         },
-    }
+    })
 }
 
 /// Map a [`RunnerError`] onto the CLI exit-code contract
@@ -3425,14 +3437,16 @@ async fn read_ledger_rows_or_empty(
 ) -> Result<Vec<djogi::migrate::LedgerSummaryRow>, String> {
     match djogi::migrate::select_all_ledger_rows(ctx).await {
         Ok(rows) => Ok(rows),
-        Err(e) => {
-            if e.to_string().contains("djogi_schema_migrations") {
-                Ok(Vec::new())
-            } else {
-                Err(e.to_string())
-            }
-        }
+        Err(e) if ledger_table_is_missing(&e) => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
     }
+}
+
+/// Whether reading the ledger failed because the database has none: no
+/// migration was ever applied to it. The runner creates the table.
+fn ledger_table_is_missing(error: &djogi::DjogiError) -> bool {
+    matches!(error, djogi::DjogiError::Db(db)
+        if db.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_TABLE))
 }
 
 fn gate_rollback_targets<'a>(
@@ -9897,9 +9911,148 @@ mod tests {
         safe_remove_workspace(&work);
     }
 
+    /// A database that nothing was applied to has no ledger table. That is an
+    /// empty state for every command, not an error.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn commands_treat_a_database_without_a_ledger_as_empty(
+        mut ctx: djogi::context::DjogiContext,
+    ) {
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "billing".into(),
+        };
+        let work = temp_workspace("empty-database");
+        let url = replace_db_in_url(
+            &std::env::var("DATABASE_URL").expect("DATABASE_URL"),
+            &djogi::testing::cli::current_database(&mut ctx).await,
+        )
+        .expect("per-test database URL");
+        djogi::testing::cli::write_minimal_djogi_toml(&work, &url);
+        let env = DatabaseUrlEnvGuard::new();
+        env.set(&url);
+        let run = async |rollback: bool| {
+            let work = work.clone();
+            tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                runtime.block_on(async {
+                    if rollback {
+                        run_rollback(
+                            &work,
+                            None,
+                            true,
+                            false,
+                            None,
+                            Some("billing"),
+                            None,
+                            None,
+                            true,
+                        )
+                        .await
+                    } else {
+                        run_status(&work).await
+                    }
+                })
+            })
+            .await
+            .expect("the command does not panic")
+        };
+        let status = run(false).await;
+        let rollback = run(true).await;
+        // Released before anything can panic: other tests wait for it.
+        drop(env);
+        assert_eq!(status, 0, "status before the first apply");
+        assert_eq!(rollback, 0, "rollback before the first apply");
+
+        let table = simple_table("billing", "invoices", vec![id_col()]);
+        let models = std::collections::BTreeMap::from([("invoices".to_string(), table)]);
+        compose_bucket_migration(
+            &work,
+            &bucket,
+            bucket_snapshot("billing", models, vec![]),
+            bucket_snapshot("billing", std::collections::BTreeMap::new(), vec![]),
+            "first",
+            time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(19729),
+        );
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "the first apply"
+        );
+        safe_remove_workspace(&work);
+    }
+
+    /// A ledger that exists and cannot be read says nothing about what is
+    /// applied. That is a failed read, not an empty ledger.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn an_unreadable_ledger_is_not_an_empty_one(mut ctx: djogi::context::DjogiContext) {
+        djogi::migrate::bootstrap_ledger(&mut ctx)
+            .await
+            .expect("bootstrap");
+        ctx.raw_execute(
+            "ALTER TABLE djogi_schema_migrations RENAME COLUMN status TO state",
+            &[],
+        )
+        .await
+        .expect("rename a ledger column");
+        let error = check_ledger_state(&mut ctx, "V20260609000000__first", "users")
+            .await
+            .expect_err("the ledger cannot be read");
+        assert!(!ledger_table_is_missing(&error), "{error}");
+        let error = read_ledger_rows_or_empty(&mut ctx)
+            .await
+            .expect_err("the ledger cannot be read");
+        assert!(error.contains("42703"), "{error}");
+    }
+
+    /// `apply` stops at the failed read with exit code 1. Going on would end
+    /// in a refusal about something else, with exit code 2.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn apply_reports_a_ledger_it_cannot_read(mut ctx: djogi::context::DjogiContext) {
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "billing".into(),
+        };
+        let work = temp_workspace("unreadable-ledger");
+        let table = simple_table("billing", "invoices", vec![id_col()]);
+        let models = std::collections::BTreeMap::from([("invoices".to_string(), table)]);
+        compose_bucket_migration(
+            &work,
+            &bucket,
+            bucket_snapshot("billing", models, vec![]),
+            bucket_snapshot("billing", std::collections::BTreeMap::new(), vec![]),
+            "first",
+            time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(19729),
+        );
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "the first apply"
+        );
+        // A column that reading the ledger needs and writing a row does not.
+        ctx.raw_execute(
+            "ALTER TABLE djogi_schema_migrations RENAME COLUMN applied_by TO applied_by_moved",
+            &[],
+        )
+        .await
+        .expect("rename a ledger column");
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            1,
+            "apply with an unreadable ledger"
+        );
+        safe_remove_workspace(&work);
+    }
+
     // ── per-app version-stream test ─────────────────────────────────
 
     #[djogi::djogi_test]
+    #[serial_test::serial]
     async fn check_ledger_state_is_app_scoped(mut ctx: djogi::context::DjogiContext) {
         use djogi::migrate::{ExecutionMode, LedgerRow, LedgerStatus};
 
@@ -9936,14 +10089,18 @@ mod tests {
             .expect("mark applied");
 
         // Different app stream must be NotPresent.
-        let state = check_ledger_state(&mut ctx, "V20260609000000__t397", "system").await;
+        let state = check_ledger_state(&mut ctx, "V20260609000000__t397", "system")
+            .await
+            .expect("read the ledger");
         assert!(
             matches!(state, LedgerState::NotPresent),
             "different app stream must be NotPresent, got {state:?}",
         );
 
         // Same app stream must be AlreadyApplied.
-        let state = check_ledger_state(&mut ctx, "V20260609000000__t397", "users").await;
+        let state = check_ledger_state(&mut ctx, "V20260609000000__t397", "users")
+            .await
+            .expect("read the ledger");
         assert!(
             matches!(state, LedgerState::AlreadyApplied),
             "same app stream must be AlreadyApplied, got {state:?}",

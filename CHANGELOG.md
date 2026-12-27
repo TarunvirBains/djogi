@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`migrations apply` stops when it cannot read the ledger.** It took every
+  failed read for a database without a ledger, went on, and could stop later with a
+  misleading refusal and exit code `2`. It now reports the failed read and exits
+  with code `1`; only a missing ledger table counts as a new database.
+- **`migrations status` and `migrations rollback` work on a database to which no
+  migration was applied.** They failed with exit code `1`. `status` prints
+  `No migrations recorded.` and `rollback` has nothing to roll back; both exit
+  with `0`.
+  ([#719](https://github.com/TarunvirBains/djogi/issues/719))
 - **`attune --squash` refuses a range that contains a primary key change.**
   The squashed migration kept only a comment in place of the change, so a
   database built from it silently kept the old key. The refusal comes before
