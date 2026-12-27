@@ -11,6 +11,7 @@ use djogi::prelude::*;
 #[derived(name = shouted_as_text, ty = "String", scopes = [public], sql = "text(upper(email))", rust = "String::new()")]
 #[derived(name = letters, ty = "i32", scopes = [public], sql = "int4(length(email))", rust = "0")]
 #[derived(name = listed, ty = "String", scopes = [public], sql = "ARRAY[email]", rust = "String::new()")]
+#[derived(name = missing, ty = "bool", scopes = [public], sql = "(SELECT email ISNULL)", rust = "false")]
 #[derived(name = plain, ty = "String", scopes = [public], sql = "label", rust = "String::new()")]
 pub struct Owner {
     #[field(protected(sensitivity = "pii", rationale = "contact address", redaction = "mask"))]

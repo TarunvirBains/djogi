@@ -69,6 +69,7 @@ pub struct NarrowOwner {
 #[derived(name = select_all, ty = "String", scopes = [public], sql = "(SELECT ALL ssn)", rust = "String::new()")]
 #[derived(name = select_alias, ty = "String", scopes = [public], sql = "(SELECT ssn AS e)", rust = "String::new()")]
 #[derived(name = select_bare_alias, ty = "String", scopes = [public], sql = "(SELECT DISTINCT ssn e)", rust = "String::new()")]
+#[derived(name = as_cursor, ty = "String", scopes = [public], sql = "refcursor(token)", rust = "String::new()")]
 pub struct Reading {
     #[field(protected(sensitivity = "pii", rationale = "labels", redaction = "drop"))]
     pub tags: String,

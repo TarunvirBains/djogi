@@ -142,6 +142,12 @@ error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name =
 71 | #[derived(name = select_bare_alias, ty = "String", scopes = [public], sql = "(SELECT DISTINCT ssn e)", rust = "String::new()")]
    |                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
 
-error: aborting due to 24 previous errors
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_cursor)]`, `refcursor(token)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:72:69
+   |
+72 | #[derived(name = as_cursor, ty = "String", scopes = [public], sql = "refcursor(token)", rust = "String::new()")]
+   |                                                                     ^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error: aborting due to 25 previous errors
 
 For more information about this error, try `rustc --explain E0080`.
