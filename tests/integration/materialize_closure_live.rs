@@ -689,7 +689,25 @@ async fn closure_refuses_modifiers_it_cannot_apply(mut ctx: DjogiContext) {
         ("limit", ClosureTreeNode::objects().limit(1)),
         ("offset", ClosureTreeNode::objects().offset(1)),
         ("distinct", ClosureTreeNode::objects().distinct()),
+        (
+            "distinct",
+            ClosureTreeNode::objects().distinct_on(|f| f.name()),
+        ),
         ("row locks", ClosureTreeNode::objects().select_for_update()),
+        (
+            "prefetch",
+            ClosureTreeNode::objects().prefetch(ClosureTreeNodeRelated::parent()),
+        ),
+        (
+            "select_related",
+            ClosureTreeNode::objects().select_related(ClosureTreeNodeRelated::parent()),
+        ),
+        // A queryset can carry a cache binding only through the test helper.
+        #[cfg(feature = "testing")]
+        (
+            "cache",
+            ClosureTreeNode::objects().bind_cache_for_test(djogi::cache::Punnu::builder().build()),
+        ),
     ];
     for (modifier, queryset) in refused {
         let error = queryset
@@ -700,7 +718,8 @@ async fn closure_refuses_modifiers_it_cannot_apply(mut ctx: DjogiContext) {
             .await
             .expect_err(modifier);
         assert!(
-            matches!(&error, DjogiError::Validation(message) if message.contains(modifier)),
+            matches!(&error, DjogiError::Validation(message)
+                if message.contains(&format!("cannot apply {modifier} from"))),
             "{modifier}: {error:?}"
         );
     }

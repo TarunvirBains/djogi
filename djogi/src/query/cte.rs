@@ -195,7 +195,7 @@ fn validate_recursive_anchor<M: Model>(anchor: &QuerySet<M>) -> Result<(), Djogi
         rejected.push("select_related");
     }
     if anchor.cache_target.is_some() {
-        rejected.push("cache_target");
+        rejected.push("cache");
     }
     if rejected.is_empty() {
         return Ok(());
@@ -221,7 +221,7 @@ fn validate_cte_consumer<M: Model>(consumer: &QuerySet<M>, site: &str) -> Result
         rejected.push("select_related");
     }
     if consumer.cache_target.is_some() {
-        rejected.push("cache_target");
+        rejected.push("cache");
     }
     if rejected.is_empty() {
         return Ok(());

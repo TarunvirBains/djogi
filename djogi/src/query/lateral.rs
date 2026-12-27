@@ -78,7 +78,7 @@ impl<L: Model + FromPgRow, R: Model + FromPgRow, M> LateralQuerySet<L, R, M> {
         }
         if self.outer.cache_target.is_some() || self.inner.cache_target.is_some() {
             return Err(DjogiError::Validation(
-                "Lateral queries do not support cache_target".into(),
+                "Lateral queries do not support cache".into(),
             ));
         }
         if !matches!(self.outer.lock, LockMode::None) || !matches!(self.inner.lock, LockMode::None)
