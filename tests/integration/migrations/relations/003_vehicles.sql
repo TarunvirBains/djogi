@@ -1,6 +1,6 @@
 --  integration fixture: `vehicles` table with two FK columns.
 --
--- This is the anchor table for the `.fetch()` / `.resolved()`
+-- This is the anchor table for the `.fetch()`
 -- integration tests. Two FK shapes are deliberately exercised:
 --
 --   - `owner_id`      NOT NULL   -> owners(id)    ON DELETE CASCADE

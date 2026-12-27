@@ -32,8 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ForeignKeyResolved` and `OneToOneFieldResolved` are removed.** The first two
   always returned `None`, and nothing produced the other two. Load related rows
   with `.prefetch(...)` or `.select_related(...)` and read them with `get` on the
-  returned rows, or call `fetch`. No Djogi API returns
-  `DjogiError::RelationUnloaded` now (#708).
+  returned rows, or call `fetch`.
+- **Breaking: `DjogiError::RelationUnloaded` and `DjogiError::relation_unloaded`
+  are removed.** Nothing in Djogi raised the error (#708).
 
 ### Added
 

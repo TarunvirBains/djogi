@@ -1,7 +1,7 @@
 -- integration fixture: minimal `owners` table.
 --
--- Consumed by the integration tests (`.fetch()` /
--- `.resolved()` against live Postgres). The suffix keeps this
+-- Consumed by the integration tests (`.fetch()`
+-- against live Postgres). The suffix keeps this
 -- table namespaced away from the fixtures so
 -- all tests can share a database without DDL
 -- collisions.

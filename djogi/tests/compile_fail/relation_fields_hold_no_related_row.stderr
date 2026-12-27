@@ -18,7 +18,33 @@ error[E0599]: no method named `resolved` found for struct `djogi::OneToOneField<
 15 |     let _ = unique.resolved();
    |                    ^^^^^^^^ method not found in `djogi::OneToOneField<Owner>`
 
-error: aborting due to 3 previous errors
+error[E0599]: no variant, associated function, or constant named `relation_unloaded` found for enum `DjogiError` in the current scope
+    --> $DIR/relation_fields_hold_no_related_row.rs:16:32
+     |
+  16 |     let _ = djogi::DjogiError::relation_unloaded("Owner", "owner_id");
+     |                                ^^^^^^^^^^^^^^^^^ variant, associated function, or constant not found in `DjogiError`
+     |
+note: if you're trying to build a new `DjogiError` consider using one of the following associated functions:
+      DjogiError::not_found
+      DjogiError::multiple_objects
+      DjogiError::missing_idempotency_key
+      DjogiError::gone_aggregate
+      and 3 others
+    --> djogi/src/error.rs:1688:5
+     |
+1688 |     pub fn not_found(table: &'static str) -> Self {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1697 |     pub fn multiple_objects(table: &'static str, count_seen: usize) -> Self {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1708 |     pub fn missing_idempotency_key(model: &'static str) -> Self {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+1717 |     pub fn gone_aggregate(model: &'static str, id: String, reason: &'static str) -> Self {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors
 
 Some errors have detailed explanations: E0432, E0599.
 For more information about an error, try `rustc --explain E0432`.

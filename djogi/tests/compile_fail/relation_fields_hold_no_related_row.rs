@@ -13,6 +13,7 @@ pub struct Owner {
 fn read(one: ForeignKey<Owner>, unique: OneToOneField<Owner>) {
     let _ = one.resolved();
     let _ = unique.resolved();
+    let _ = djogi::DjogiError::relation_unloaded("Owner", "owner_id");
 }
 
 fn main() {}
