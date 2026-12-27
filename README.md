@@ -137,7 +137,7 @@ Standard SQL NULL propagation applies:
 
 ## Status
 
-**Current release:** `v0.1.0-alpha.26` (public alpha — API may change before v0.1.0 stable)
+**Current release:** `v0.1.0-alpha.27` (public alpha — API may change before v0.1.0 stable)
 
 ## Project Layout
 
@@ -163,7 +163,7 @@ djogi-cli/                  # CLI package: the `djogi` + `cargo-djogi` executabl
 The entire CLI installs from one package:
 
 ```bash
-cargo install djogi-cli --version 0.1.0-alpha.26
+cargo install djogi-cli --version 0.1.0-alpha.27
 ```
 
 This installs two executables:

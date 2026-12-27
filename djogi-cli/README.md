@@ -7,7 +7,7 @@ CLI for the Djogi Model-first Postgres framework — schema migrations, database
 Install both with one command:
 
 ```bash
-cargo install djogi-cli --version 0.1.0-alpha.26
+cargo install djogi-cli --version 0.1.0-alpha.27
 ```
 
 ## Primary Commands
@@ -28,7 +28,7 @@ The published `djogi` binary on crates.io runs **descriptor-free commands** — 
 
 For descriptor-dependent commands during **local development**, invoke the
 adopter-linked binary through the `cargo djogi` wrapper (the `cargo-djogi`
-executable that `cargo install djogi-cli --version 0.1.0-alpha.26` installed):
+executable that `cargo install djogi-cli --version 0.1.0-alpha.27` installed):
 
 ```bash
 cargo djogi <command...>
@@ -53,8 +53,8 @@ Descriptor-dependent commands (`compose`, `verify`, `schema`, `docs`) require an
 
 ```toml
 [dependencies]
-djogi = "0.1.0-alpha.26"
-djogi-cli = "0.1.0-alpha.26"
+djogi = "0.1.0-alpha.27"
+djogi-cli = "0.1.0-alpha.27"
 ```
 
 And a tiny binary entry point named `djogi` (`src/bin/djogi.rs`). The `djogi_main!` macro *generates* a `main` that references one model type per linked crate — forcing the linker to retain each crate's model inventory — then runs the CLI:

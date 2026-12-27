@@ -173,6 +173,8 @@ Three operational modes:
 
 **Squash** (`--squash --from <version>`). Coalesces every committed migration from `<version>` onward into a single squashed migration. **History rewrite** — gated on localhost + dev profile + `dev_mode = true` + `DJOGI_ENV=dev`. Use `--app <label>` to disambiguate when `<version>` exists in multiple buckets. `--publish` pushes the rewritten submodule to its remote; without it, the rewrite stays local.
 
+A range of two or more versions that contains a primary key change is refused, also without `--apply`, and nothing is changed: the statements of such a migration are only in its `.plan.json`, which a squash does not keep. So is a range in which a `.plan.json` cannot be read. Pass a later `--from`, after the primary key change. A `--from` version that is missing, or that exists in more than one app without `--app`, is refused with or without `--apply`.
+
 Exit codes: `0` on success, `1` on runtime error (config / network / SQL / git), `2` on refusal (gate failure or arg validation).
 
 ## Library APIs

@@ -103,7 +103,7 @@ wrapper shells out to Cargo and requires a buildable workspace.
 
 Installed once, used everywhere:
 ```bash
-cargo install djogi-cli --version 0.1.0-alpha.26
+cargo install djogi-cli --version 0.1.0-alpha.27
 ```
 ```bash
 # Migrations — drift composition and state
