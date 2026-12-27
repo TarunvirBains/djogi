@@ -54,7 +54,7 @@ Add `spatial` to your `djogi` dependency in `Cargo.toml`:
 
 ```toml
 [dependencies]
-djogi = { version = "0.1.0-alpha.26", features = ["spatial"] }
+djogi = { version = "0.1.0-alpha.27", features = ["spatial"] }
 ```
 
 **Requirements:**

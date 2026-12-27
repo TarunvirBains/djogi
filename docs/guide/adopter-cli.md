@@ -30,8 +30,8 @@ This installs two executables: `djogi` (the canonical command) and `cargo-djogi`
 
 ```toml
 [dependencies]
-djogi = "0.1.0-alpha.26"
-djogi-cli = "0.1.0-alpha.26"
+djogi = "0.1.0-alpha.27"
+djogi-cli = "0.1.0-alpha.27"
 ```
 
 ### Create the Binary File

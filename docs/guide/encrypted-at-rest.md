@@ -11,7 +11,7 @@ The codec lives behind the `aes-codec` Cargo feature (off by default):
 
 ```toml
 [dependencies]
-djogi = { version = "0.1.0-alpha.26", features = ["aes-codec"] }
+djogi = { version = "0.1.0-alpha.27", features = ["aes-codec"] }
 ```
 
 What it provides:
