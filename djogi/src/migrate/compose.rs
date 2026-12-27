@@ -8994,6 +8994,71 @@ mod tests {
         cleanup_workspace(&work);
     }
 
+    /// The refusal of `attune --squash` reads what compose writes: the plan
+    /// file, or the up file alone when the plan file is missing.
+    #[test]
+    fn a_composed_primary_key_change_cannot_be_squashed_with_a_later_version() {
+        use crate::migrate::attune::{AttuneError, AttuneRefusal, refuse_primary_key_changes};
+        let bucket = global_bucket();
+        let state = |kind: PkKindSchema, joined: bool| {
+            let tables = if joined {
+                vec![
+                    flip_table("jt_books", kind.clone()),
+                    flip_table("jt_tags", kind),
+                    flip_through_table(
+                        "jt_book_tags",
+                        ("book_id", "jt_books"),
+                        ("tag_id", "jt_tags"),
+                    ),
+                ]
+            } else {
+                vec![flip_table("authors", kind)]
+            };
+            BTreeMap::from([(bucket.clone(), flip_schema(&bucket, tables, Vec::new()))])
+        };
+        // One table changes its key alone; two joined tables change together.
+        for (joined, written) in [
+            (false, "-- PkTypeFlipGroup "),
+            (true, "-- PkTypeFlipMultiGroup "),
+        ] {
+            let work = temp_workspace("squash-composed-flip");
+            let guard = lock_for(&work);
+            let models = state(PkKindSchema::HeerIdRecencyBiased, joined);
+            let snapshots = state(PkKindSchema::HeerId, joined);
+            let mut request =
+                compose_request(&work, &guard, &models, &snapshots, &[], "flip", true);
+            request.pk_flip_join_table_option =
+                Some(crate::migrate::diff::PkFlipJoinTableOption::OptionA);
+            let report = compose(request).expect("compose the primary key change");
+            let version = report.composed_buckets[0].version.clone();
+            let dir = bucket_dir(&work, &bucket);
+            let up = dir.join(up_filename(&version));
+            let up_sql = common::read_workspace_file_to_string(&work, &up).expect("up file");
+            assert!(up_sql.contains(written), "{up_sql}");
+            let later = "V99990101000000__later".to_string();
+            let later_up = dir.join(up_filename(&later));
+            common::write_workspace_file(&work, &later_up, b"SELECT 1;\n").expect("later version");
+
+            let range = [(&version, &up), (&later, &later_up)];
+            let refused = |found: Result<(), AttuneError>| match found {
+                Err(AttuneError::Refused(AttuneRefusal::SquashPrimaryKeyChange { versions })) => {
+                    assert_eq!(versions, std::slice::from_ref(&version));
+                }
+                other => panic!("expected the refusal, got {other:?}"),
+            };
+            refused(refuse_primary_key_changes(&work, &bucket, &range));
+            common::remove_workspace_file(&work, dir.join(format!("{version}.plan.json")))
+                .expect("remove the plan file");
+            refused(refuse_primary_key_changes(&work, &bucket, &range));
+
+            // A range of one version is left as it is.
+            refuse_primary_key_changes(&work, &bucket, &range[..1]).expect("nothing to join");
+            refuse_primary_key_changes(&work, &bucket, &range[1..]).expect("no key change");
+            drop(guard);
+            cleanup_workspace(&work);
+        }
+    }
+
     #[test]
     fn primary_key_change_with_each_other_operation_kind_is_refused() {
         use crate::migrate::diff::PkFlipJoinTableOption;

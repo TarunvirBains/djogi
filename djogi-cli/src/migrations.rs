@@ -8209,6 +8209,9 @@ mod tests {
                 version: "V20260101000000__shared".to_string(),
                 buckets: vec!["main/users".to_string(), "main/billing".to_string()],
             }),
+            AttuneError::Refused(AttuneRefusal::SquashPrimaryKeyChange {
+                versions: vec!["V20260101000000__key_change".to_string()],
+            }),
         ];
         for err in &cases {
             assert_eq!(

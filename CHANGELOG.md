@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0-alpha.27]
+## [0.1.0-alpha.27] - 2026-12-26
 
 ### Fixed
 
+- **`attune --squash` refuses a range that contains a primary key change.**
+  The squashed migration kept only a comment in place of the change, so a
+  database built from it silently kept the old key. The refusal comes before
+  anything is written, also without `--apply`; squash from a later version.
+  A squash without `--apply` now also refuses a `--from` version that is
+  missing or exists in more than one app, as it does with `--apply`.
+  `AttuneRefusal` has a new variant, `SquashPrimaryKeyChange`, which an
+  exhaustive `match` on the enum has to handle.
+  ([#657](https://github.com/TarunvirBains/djogi/issues/657))
 - The CLI install instructions now name a version with `--version`. Without it,
   Cargo finds no version to install while only prereleases are published.
 
@@ -2129,6 +2138,7 @@ CRUD history are planned.*
   live-migration substrate's protected-data audit path.
 
 [Unreleased]: https://github.com/TarunvirBains/djogi/compare/v0.1.0-alpha.26...HEAD
+[0.1.0-alpha.27]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.27
 [0.1.0-alpha.26]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.26
 [0.1.0-alpha.25]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.25
 [0.1.0-alpha.24]: https://github.com/TarunvirBains/djogi/releases/tag/v0.1.0-alpha.24

@@ -84,6 +84,7 @@ use crate::error::DjogiError;
 
 use super::bootstrap::PHASE_ZERO_VERSION;
 use super::common;
+use super::diff::Classification;
 use super::guard::WorkspaceGuard;
 use super::ledger::{
     self, ExecutionMode, LedgerRow, LedgerStatus, SHA256_HEX_LEN, compute_checksum,
@@ -91,7 +92,9 @@ use super::ledger::{
 use super::naming::{down_filename, up_filename};
 use super::phase_zero::{PhaseZeroArtifactState, classify_phase_zero_artifact};
 use super::projection::BucketKey;
-use super::replay_plan::committed_replay_plan_filename;
+use super::replay_plan::{
+    ReplayPlanLoadStatus, committed_replay_plan_filename, read_committed_replay_plan,
+};
 use super::reset::{
     ResetSqlSide, compute_committed_down_sql_checksum, compute_committed_sql_checksum,
 };
@@ -434,6 +437,11 @@ pub enum AttuneRefusal {
         version: String,
         buckets: Vec<String>,
     },
+    /// The range to squash contains a primary key change. Its up file only
+    /// describes the change; the statements are in the version's
+    /// `.plan.json`, which a squash deletes, so a replay of the squashed
+    /// file would leave the old key in place without an error.
+    SquashPrimaryKeyChange { versions: Vec<String> },
     /// A Phase 0 migration artifact (`V00000000000000__phase_zero_bootstrap`)
     /// was classified as seed-capable runtime-only, seed-DML non-runtime,
     /// generated-stale, or ambiguous. Attune refuses to record, insert ledger
@@ -571,6 +579,14 @@ impl std::fmt::Display for AttuneRefusal {
                  independent. Disambiguate by passing `--app <app_label>` to scope the \
                  squash to a single bucket",
                 buckets.join(", ")
+            ),
+            AttuneRefusal::SquashPrimaryKeyChange { versions } => write!(
+                f,
+                "attune --squash refuses a range that contains a primary key change \
+                 ({}): the statements of such a migration are in its `.plan.json`, \
+                 which a squash cannot keep, so the squashed migration would leave the \
+                 old key in place. Nothing was changed. Squash from a version after it",
+                versions.join(", ")
             ),
             AttuneRefusal::StalePhaseZero { version } => write!(
                 f,
@@ -1012,7 +1028,14 @@ pub async fn attune(
         AttuneMode::Squash { from, publish, app } => {
             // Squash mutates BOTH the ledger and on-disk files. Mutation
             // only happens when --apply is set; without it we report the
-            // would-be squash and exit clean.
+            // would-be squash and exit clean. A range that `--apply` would
+            // refuse is refused here too.
+            let bucket = locate_squash_target(&disk, from, app.as_deref())?.clone();
+            refuse_primary_key_changes(
+                &workspace_root,
+                &bucket,
+                &versions_to_squash(&disk[&bucket], from),
+            )?;
             if !apply {
                 entries.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
                 report.entries = entries;
@@ -1029,7 +1052,6 @@ pub async fn attune(
                 }
                 return Ok(report);
             }
-            let bucket = locate_squash_target(&disk, from, app.as_deref())?.clone();
             if requires_phase_zero_attune_preflight(&req.mode, apply)
                 && let Some(from_path) = disk
                     .get(&bucket)
@@ -1387,11 +1409,7 @@ async fn run_squash(
         check_phase_zero_attune_entry_in_workspace(workspace_root, from_path, from)?;
     }
 
-    // Lexical compare = chronological because version_prefix is `V<14 digits>`.
-    let to_squash: Vec<(&String, &PathBuf)> = versions
-        .iter()
-        .filter(|(v, _)| v.as_str() >= from)
-        .collect();
+    let to_squash = versions_to_squash(versions, from);
     if to_squash.len() <= 1 {
         entries.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
         report.entries = entries;
@@ -1517,6 +1535,67 @@ fn locate_squash_target<'a>(
             ))
         }
     }
+}
+
+/// The versions a squash from `from` covers, oldest first. Lexical order is
+/// chronological because every version starts with `V<14 digits>`.
+fn versions_to_squash<'a>(
+    versions: &'a BTreeMap<String, PathBuf>,
+    from: &str,
+) -> Vec<(&'a String, &'a PathBuf)> {
+    versions
+        .iter()
+        .filter(|(version, _)| version.as_str() >= from)
+        .collect()
+}
+
+/// Refuse a squash whose range contains a primary key change; see
+/// [`AttuneRefusal::SquashPrimaryKeyChange`]. A range of one version is left as
+/// it is, so it may be such a change.
+///
+/// Compose names the change in the up file and in the plan file. The up file is
+/// read as well because a plan file can be missing, and because an earlier
+/// squash may already have joined such a migration into a longer file.
+pub(super) fn refuse_primary_key_changes(
+    workspace_root: &Path,
+    bucket: &BucketKey,
+    to_squash: &[(&String, &PathBuf)],
+) -> Result<(), AttuneError> {
+    if to_squash.len() <= 1 {
+        return Ok(());
+    }
+    let mut changes = Vec::new();
+    for (version, path) in to_squash {
+        let up_sql = common::read_workspace_file_to_string(workspace_root, path).map_err(|e| {
+            AttuneError::SqlReadFailed {
+                path: (*path).clone(),
+                source: e,
+            }
+        })?;
+        let named_in_plan = matches!(
+            read_committed_replay_plan(workspace_root, bucket, version),
+            ReplayPlanLoadStatus::Loaded { plan, .. }
+                if matches!(plan.classification, Classification::PkTypeFlip { .. })
+        );
+        if named_in_plan || names_primary_key_change(&up_sql) {
+            changes.push((*version).clone());
+        }
+    }
+    if changes.is_empty() {
+        Ok(())
+    } else {
+        Err(AttuneError::Refused(
+            AttuneRefusal::SquashPrimaryKeyChange { versions: changes },
+        ))
+    }
+}
+
+/// Whether an up file carries the comment compose writes in place of the
+/// statements of a primary key change.
+fn names_primary_key_change(up_sql: &str) -> bool {
+    up_sql.lines().any(|line| {
+        line.starts_with("-- PkTypeFlipGroup ") || line.starts_with("-- PkTypeFlipMultiGroup ")
+    })
 }
 
 fn delete_replay_plan_sidecar_if_exists(

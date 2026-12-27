@@ -1040,6 +1040,112 @@ async fn attune_squash_refuses_on_missing_from_version(mut ctx: djogi::DjogiCont
     let _ = remove_workspace_dir_all(&work, &work);
 }
 
+// ── attune Squash: a primary key change in the range ──────────────────────
+
+/// The statements of a primary key change are only in its `.plan.json`, which a
+/// squash deletes. A range that contains one is refused, dry run included,
+/// and neither the files nor the ledger change. A range that starts after it
+/// squashes.
+#[djogi::djogi_test]
+async fn attune_squash_refuses_a_range_with_a_primary_key_change(mut ctx: djogi::DjogiContext) {
+    const INIT: &str = "V20260101000000__init";
+    const KEY_CHANGE: &str = "V20260201000000__key_change";
+    const LATER: &str = "V20260301000000__add_bar";
+    const LAST: &str = "V20260401000000__add_baz";
+
+    let work = temp_workspace("attune_squash_key_change");
+    let db = current_database(&mut ctx).await;
+    let bucket_dir = work.join(format!("migrations/{db}/_global_"));
+    create_workspace_dir_all(&work, &bucket_dir).unwrap();
+    let files = [
+        (INIT, "CREATE TABLE foo(id BIGINT PRIMARY KEY);\n"),
+        (
+            KEY_CHANGE,
+            "-- PkTypeFlipGroup foo\n\
+             -- PkTypeFlipGroup parent=foo HeerId -> HeerIdRecencyBiased\n\
+             -- See the segment plan for the executable SQL.\n",
+        ),
+        (LATER, "ALTER TABLE foo ADD COLUMN bar TEXT;\n"),
+        (LAST, "ALTER TABLE foo ADD COLUMN baz TEXT;\n"),
+    ];
+    djogi::migrate::bootstrap_ledger(&mut ctx)
+        .await
+        .expect("bootstrap");
+    for (version, up_sql) in files {
+        write_workspace_file(
+            &work,
+            bucket_dir.join(format!("{version}.sdjql")),
+            up_sql.as_bytes(),
+        )
+        .unwrap();
+        ctx.raw_execute(
+            "INSERT INTO djogi_schema_migrations \
+             (version, description, checksum_up, checksum_down, execution_mode, status, \
+              run_id, snapshot_version, app_label) \
+             VALUES ($1, 'applied', $2, NULL, 'transactional', 'applied', 0, '1.0', '')",
+            &[&version.to_string(), &compute_checksum([up_sql])],
+        )
+        .await
+        .expect("insert");
+    }
+
+    let lock_path = work.join(".djogi-migrate.lock");
+    let guard = acquire_workspace_lock(&lock_path, Duration::from_secs(2)).expect("lock");
+    let request = |from: &str, apply: bool| AttuneRequest {
+        workspace_root: &work,
+        database_url: "postgres://localhost/main",
+        profile: "development",
+        mode: AttuneMode::Squash {
+            from: from.to_string(),
+            publish: false,
+            app: None,
+        },
+        target: None,
+        apply,
+        record: false,
+        dev_mode: true,
+        _guard: &guard,
+    };
+    for (from, apply) in [(INIT, true), (INIT, false), (KEY_CHANGE, true)] {
+        let err = attune(&mut ctx, request(from, apply))
+            .await
+            .expect_err("the range contains a primary key change");
+        assert!(
+            err.to_string().contains(KEY_CHANGE) && err.to_string().contains("primary key change"),
+            "from {from}, apply {apply}: {err}"
+        );
+        assert!(matches!(err, AttuneError::Refused(_)), "{err:?}");
+    }
+    // A dry run resolves `--from` as `--apply` does.
+    let err = attune(&mut ctx, request("V20250101000000__absent", false))
+        .await
+        .expect_err("no such version");
+    assert!(
+        matches!(
+            err,
+            AttuneError::Refused(AttuneRefusal::SquashFromVersionNotFound { .. })
+        ),
+        "{err:?}"
+    );
+    for (version, up_sql) in files {
+        let on_disk =
+            read_workspace_file_to_string(&work, bucket_dir.join(format!("{version}.sdjql")))
+                .expect("the file is still there");
+        assert_eq!(on_disk, up_sql, "{version}");
+    }
+    let rows: i64 = ctx
+        .raw_scalar("SELECT count(*) FROM djogi_schema_migrations", &[])
+        .await
+        .expect("count");
+    assert_eq!(rows, 4, "no ledger row is removed");
+
+    let report = attune(&mut ctx, request(LATER, true))
+        .await
+        .expect("a range after the primary key change squashes");
+    assert_eq!(report.squashed_to.as_deref(), Some(LATER));
+    let _ = remove_workspace_dir_all(&work, &work);
+}
+
 // ── attune Squash: success path (no --publish) ────────────────────────────
 
 #[djogi::djogi_test]
