@@ -1,0 +1,15 @@
+error: `#[cache_schema(...)]` has no effect on a model or its columns: put the version on a field of the document type
+  --> $DIR/cache_schema_version_on_a_column.rs:16:7
+   |
+16 |     #[cache_schema(version = "1")]
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: cannot find attribute `cache_schema` in this scope
+  --> $DIR/cache_schema_version_on_a_column.rs:16:7
+   |
+16 |     #[cache_schema(version = "1")]
+   |       ^^^^^^^^^^^^
+   |
+   = note: `cache_schema` is an attribute that can be used by the derive macro `CacheSchema`, you might be missing a `derive` attribute
+
+error: aborting due to 2 previous errors

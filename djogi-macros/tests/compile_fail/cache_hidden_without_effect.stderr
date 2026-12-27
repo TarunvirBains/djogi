@@ -1,0 +1,7 @@
+error: `#[field(cache_hidden)]` on `label` has no effect: no serde attribute or redaction policy hides this field. Remove it
+ --> $DIR/cache_hidden_without_effect.rs:8:9
+  |
+8 |     pub label: String,
+  |         ^^^^^
+
+error: aborting due to 1 previous error

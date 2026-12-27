@@ -16,6 +16,7 @@
 //!   `#[derive(Model)]` is a no-op stub kept for potential future use.
 
 mod apps;
+mod cache_schema;
 mod case;
 mod compose;
 mod djogi_enum;
@@ -316,6 +317,22 @@ pub fn derive_jsonb_schema(input: TokenStream) -> TokenStream {
     jsonb_schema::expand(input.into())
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
+}
+
+/// Derives `djogi::cache::CacheSchema` for a struct or enum used in a
+/// `#[field(cache_json)]` column.
+/// The schema covers the type's name, its fields and variants, their types and
+/// every serde attribute. `#[cache_schema(version = "...")]` on a field states a
+/// version by hand, for a type of another crate or a field with `serde(with)`.
+/// See the trait for an example.
+/// # Compile errors
+/// - Union: "a union has no serde form".
+/// - `#[cache_schema(...)]` without a non-empty `version`.
+/// - Where the model is stored: a field type without `CacheSchema`, or a field
+///   with `serde(with)` and no version.
+#[proc_macro_derive(CacheSchema, attributes(cache_schema))]
+pub fn derive_cache_schema(input: TokenStream) -> TokenStream {
+    cache_schema::expand(&syn::parse_macro_input!(input as syn::DeriveInput)).into()
 }
 
 /// Per-test database lifecycle harness.

@@ -187,6 +187,22 @@ impl From<MirJzSON> for serde_json::Value {
     }
 }
 
+/// Written as the JSON document itself, like [`Jsonb`](crate::Jsonb), so the
+/// outbox and an HTTP response carry plain JSON.
+impl serde::Serialize for MirJzSON {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde_json::Value::from(self.clone()).serialize(serializer)
+    }
+}
+
+/// Applies the checks of `TryFrom<serde_json::Value>`.
+impl<'de> serde::Deserialize<'de> for MirJzSON {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Self::try_from(value).map_err(serde::de::Error::custom)
+    }
+}
+
 // ── Postgres JSONB codec ───────────────────────────────────────────────────
 // `ToSql` / `FromSql` route through `serde_json::Value` because:
 // 1. `tokio-postgres` already has a vetted `serde_json::Value` codec

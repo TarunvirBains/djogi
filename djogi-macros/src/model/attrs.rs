@@ -2016,6 +2016,16 @@ pub struct FieldAttrs {
     #[darling(default)]
     pub strict_id_check: bool,
 
+    /// `#[field(cache_json)]` — store this column as JSON text in cache
+    /// backends and snapshots, for a type that has no cache form of its own.
+    #[darling(default)]
+    pub cache_json: bool,
+
+    /// `#[field(cache_hidden)]` — store this column in cache backends and
+    /// snapshots although serde leaves it out of the model's own output.
+    #[darling(default)]
+    pub cache_hidden: bool,
+
     /// `#[field(type_change_using = "<sql expr>")]`.
     /// Adopter-supplied `USING` expression appended to the
     /// `ALTER TABLE … ALTER COLUMN … TYPE …` statement when the migration
@@ -2620,6 +2630,8 @@ impl FieldAttrs {
             // family, ForeignKey<T>, OneToOneField<T>, or their
             // Option<…> wraps).
             "strict_id_check",
+            "cache_json",
+            "cache_hidden",
             // Djogi#220 — adopter-supplied
             // `#[field(type_change_using = "<sql expr>")]` USING clause
             // for non-default-cast column type changes. Validated as

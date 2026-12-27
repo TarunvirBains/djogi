@@ -1389,6 +1389,149 @@ lock, `prefetch` or `select_related` is handed back with
 `PortablePredicateError::UnsupportedRefreshModifiers` before the subscription
 starts.
 
+### Rows in a cache backend
+
+A `Punnu` with a backend, and a snapshot, store a copy of each row outside the
+in-process cache. The model must implement `Serialize` and `Deserialize`. Every
+column is stored, one after another, so serde attributes such as `rename` and
+`skip_serializing_if` shape the model's JSON and leave the stored row alone.
+
+Most columns need nothing more. Two kinds need an attribute on the field:
+
+| Column | Attribute | What it does |
+|---|---|---|
+| `Jsonb<T>`, `serde_json::Value`, or a column type of your own | `#[field(cache_json)]` | Stores the column as JSON text. Reading the row parses that text, so it is slower for this model only |
+| A column that is hidden or may be masked: serde's `skip`, `skip_serializing` or `serialize_with`, or `protected(redaction = "...")` | `#[field(cache_hidden)]` | Stores the column as it is, in plain form |
+
+```rust
+use djogi::cache::CacheSchema;
+use djogi::jsonb::Jsonb;
+use djogi::prelude::*;
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, CacheSchema)]
+pub struct Specs {
+    pub cylinders: i32,
+}
+
+#[model(table = "vehicles", serialize)]
+#[derive(Clone, serde::Deserialize)]
+pub struct Vehicle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    pub price: rust_decimal::Decimal,
+    #[field(cache_json)]
+    pub specs: Jsonb<Specs>,
+    #[serde(skip)]
+    #[field(cache_hidden)]
+    pub internal_note: String,
+}
+```
+
+Without the attribute, giving the model to a backend or a snapshot does not
+compile, and the error names the column. The in-process cache needs no
+attribute.
+
+Think before adding `cache_hidden`: the value then sits in Redis or in a file in
+plain form. To hide a column from an API and keep it out of the backend, cache a
+different model.
+
+The model's `Serialize` must be derived, by `#[model(serialize)]` or by a
+`#[derive(Serialize)]` below `#[model]`. A derive named by path counts when the
+path starts with `serde`, `serde_derive` or `djogi`. A bare `Serialize` that imports
+another crate's derive of that name cannot be told apart from serde's, so do not
+use one on a cached model. A hand-written impl is refused, because
+Djogi cannot see which columns it hides. It also cannot see into functions: a
+`with = "module"` attribute or a `skip_serializing_if` function that hides a value
+does not keep the column out of the backend.
+
+With `cache_json`, a column comes back as its JSON does. `Jsonb<T>` and
+`serde_json::Value` return what PostgreSQL would, and a JSON `null` stays distinct
+from SQL `NULL`. A type of your own must return the value it was given.
+Documents with more than 127 nested arrays and objects cannot be read back.
+
+A row that cannot be stored at all, such as one with a `MirJzSON` document of more
+than 128 nested levels, stays in the in-process cache only. The backend drops the
+row it replaces, so other processes miss instead of reading the old one. With
+Redis the writing process drops its copy of a row that cannot be stored, and if
+the backend cannot be reached for the removal, other processes can still read the
+old row. With `BackendFailureMode::Error` the insert fails and nothing changes.
+
+#### When a row's form changes
+
+Djogi stores a schema with every cached row and rejects a row whose schema is not
+the model's current one. A rejected row counts as a miss and is replaced on the next
+write. With `BackendFailureMode::Error` the read returns an error instead, so
+clear the backend or change the namespace when you deploy.
+
+The schema covers the table, the columns with their types, the table a foreign key
+points to, the variants of a `DjogiEnum`, and the documents of `cache_json` columns
+at every depth. That is why the structs and enums in those documents need
+`#[derive(CacheSchema)]`. Without it, storing the model does not compile, and the
+error names the type.
+
+A field in such a document needs `#[cache_schema(version = "1")]` when its type
+belongs to another crate, when it has `serde(with)`, or when its type contains
+itself with other type arguments, such as a `Tree<u8>` inside `Tree<A>`. When two
+types contain each other, one of the two fields needs a version. Without it the
+compiler reports "overflow evaluating the requirement `...: CacheSchema`". A type that
+names itself by a path or an alias, such as `Option<Box<self::Node>>` inside `Node`,
+fails the same way: write the plain name or `Self`, or add a version. A version
+that would be ignored is an error, for example on a type or on a model's column.
+
+A version on a field is also needed when its type names the struct or enum it
+belongs to as an argument of a type with a trait bound, such as `parent: Id<Node>` in
+`Node` with `struct Id<T: Entity>`, or in a projection such as `<Node as Entity>::K`.
+The derive puts a stand-in where the type names itself, and the stand-in implements
+none of your traits. This applies to types that are never stored too. The compiler
+reports it as "the trait bound `djogi::cache::column::Itself<...>: Entity` is not
+satisfied".
+
+To store a `Jsonb<T>` whose `T` belongs to another crate, or to use such a type in
+many fields, wrap it once:
+
+```rust
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, CacheSchema)]
+#[serde(transparent)]
+pub struct Area(#[cache_schema(version = "1")] other_crate::Area);
+```
+
+When the wrapper holds types of your own, write its schema by hand and name them, so
+that their changes are seen:
+
+```rust
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct AllSpecs(other_crate::List<Specs>);
+
+impl CacheSchema for AllSpecs {
+    // Change the number when `other_crate` writes a list differently.
+    const SCHEMA: u64 =
+        djogi::cache::schema("other_crate::List 1", &[<Specs as CacheSchema>::SCHEMA]);
+}
+```
+
+Djogi cannot see these changes:
+
+- other code in a function that a serde attribute names: `with`,
+  `default = "function"`, `skip_serializing_if`, or the conversions behind `into`,
+  `from` and `try_from`;
+- a type behind a version that writes other JSON. This includes a type of your own
+  inside a type of another crate, such as `Specs` in `other_crate::List<Specs>`;
+- a hand-written serde impl, or a dependency that writes its type differently after an
+  update;
+- a type replaced by another one with the same name and the same fields, in another
+  module for example;
+- the same value with another meaning, such as cents instead of euros. A wrapper type
+  with another name is seen: `Euros(i64)` to `Cents(i64)`;
+- a table of the same name in another database. Give each database its own
+  `PunnuConfig::namespace` when they share a backend.
+
+Change the version, or clear the backend or change the namespace, with such a change.
+The schema is a 64-bit hash. It finds mistakes and is no protection against someone who
+writes to your backend.
+
+A model with a `PasswordHash` column cannot be stored in a backend.
+
 ---
 
 ## Raw escape hatch

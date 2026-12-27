@@ -33,7 +33,8 @@ use djogi::cache::{
     BackendInvalidation as _UseBackendInvalidation,
     BackendInvalidationStream as _UseBackendInvalidationStream,
     BackendKeyspace as _UseBackendKeyspace, BasicPredicate as _UseBasicPredicate,
-    CacheBackend as _UseCacheBackend, Cacheable as _UseCacheable,
+    CacheBackend as _UseCacheBackend, CacheColumn as _UseCacheColumn,
+    CacheSchema as _UseCacheSchema, Cacheable as _UseCacheable,
     DeltaApplyStats as _UseDeltaApplyStats, DeltaPunnuFetcher as _UseDeltaPunnuFetcher,
     DeltaQuery as _UseDeltaQuery, DeltaRefreshHandle as _UseDeltaRefreshHandle,
     DeltaResult as _UseDeltaResult, DeltaSyncCacheable as _UseDeltaSyncCacheable,
@@ -43,7 +44,7 @@ use djogi::cache::{
     PunnuBuilder as _UsePunnuBuilder, PunnuConfig as _UsePunnuConfig,
     PunnuEvent as _UsePunnuEvent, PunnuMetrics as _UsePunnuMetrics, PunnuScope as _UsePunnuScope,
     RefreshHandle as _UseRefreshHandle, Sassi as _UseSassi, TenantKey as _UseTenantKey,
-    UpdateResult as _UseUpdateResult,
+    UpdateResult as _UseUpdateResult, schema as _use_schema,
 };
 
 // One additional usage check: the `Cacheable` trait is reachable as a

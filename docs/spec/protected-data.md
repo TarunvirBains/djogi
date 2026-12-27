@@ -146,7 +146,9 @@ For now, every adopter-visible rationale comes from
   expose a field that declares one without a presentation codec for the
   scope, embed a relation field that declares one, or embed the whole of a
   model that declares one, and a proxy must repeat the policy of each column
-  it maps. Djogi does not transform the value itself.
+  it maps. A model with such a field cannot be written to a cache backend or
+  snapshot unless the field has `#[field(cache_hidden)]`, which stores the value
+  in plain form. Djogi does not transform the value itself.
   A `#[derived(...)]` entry whose `sql` only names a redacted column does not
   compile. An expression built from the column, and the entry's `rust`
   expression, are not checked and can output the stored value.

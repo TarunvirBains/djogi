@@ -120,7 +120,13 @@ use std::error::Error;
 /// `1 month` against `30 days` is intrinsically ambiguous (depends on
 /// which month). Adopters who need ordering can derive it on a wrapper
 /// that fixes the comparison anchor.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+///
+/// # JSON
+/// `{"months": 1, "days": -2, "microseconds": 3}`, in the outbox and in HTTP
+/// responses.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Interval {
     /// Calendar months. A year is `months: 12`.
     pub months: i32,
@@ -260,7 +266,8 @@ impl crate::descriptor::DjogiSqlType for Interval {
 ///   separate state on the enclosing [`Range`]. Use [`Range::empty`] when
 ///   you need the empty-range sentinel; an empty range carries no bound
 ///   values regardless of which `RangeBound` variants you started with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RangeBound<T> {
     /// `[t,…]` / `[…,t]` — the bound value is part of the range.
     Inclusive(T),
@@ -268,6 +275,17 @@ pub enum RangeBound<T> {
     Exclusive(T),
     /// No bound on this side. Postgres wire format calls this "infinite".
     Unbounded,
+}
+
+impl<T> RangeBound<T> {
+    /// The same bound over a reference to its value.
+    pub(crate) const fn as_ref(&self) -> RangeBound<&T> {
+        match self {
+            Self::Inclusive(value) => RangeBound::Inclusive(value),
+            Self::Exclusive(value) => RangeBound::Exclusive(value),
+            Self::Unbounded => RangeBound::Unbounded,
+        }
+    }
 }
 
 /// A Postgres range value over an element type `T`.
@@ -334,7 +352,20 @@ pub enum RangeBound<T> {
 ///   Djogi has no model attribute for it yet; the
 ///   migration engine only has types that hold
 ///   the DDL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// # JSON
+/// A finite bound is written with its kind, a missing one as `"unbounded"`:
+///
+/// ```
+/// use djogi::Range;
+///
+/// let range = Range::inclusive_exclusive(1, 9);
+/// let json = r#"{"lower":{"inclusive":1},"upper":{"exclusive":9},"empty":false}"#;
+/// assert_eq!(serde_json::to_string(&range)?, json);
+/// assert_eq!(serde_json::from_str::<Range<i32>>(json)?, range);
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct Range<T> {
     lower: RangeBound<T>,
     upper: RangeBound<T>,
@@ -355,6 +386,11 @@ impl<T> Range<T> {
             upper: RangeBound::Unbounded,
             empty: true,
         }
+    }
+
+    /// The bounds and the empty flag.
+    pub(crate) fn into_parts(self) -> (RangeBound<T>, RangeBound<T>, bool) {
+        (self.lower, self.upper, self.empty)
     }
 
     /// Construct a non-empty range from explicit bounds.
@@ -454,6 +490,30 @@ impl<T> Range<T> {
     /// maximum.
     pub fn exclusive_inclusive(lo: T, hi: T) -> Self {
         Self::new(RangeBound::Exclusive(lo), RangeBound::Inclusive(hi))
+    }
+}
+
+/// Reads the `lower`, `upper` and `empty` fields `Serialize` writes. Bounds
+/// given together with `empty: true` are dropped, as in [`Range::empty`].
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Range<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "Range")]
+        struct Fields<T> {
+            lower: RangeBound<T>,
+            upper: RangeBound<T>,
+            empty: bool,
+        }
+        let Fields {
+            lower,
+            upper,
+            empty,
+        } = Fields::deserialize(deserializer)?;
+        Ok(if empty {
+            Self::empty()
+        } else {
+            Self::new(lower, upper)
+        })
     }
 }
 
@@ -945,6 +1005,22 @@ impl std::fmt::Display for MacAddr {
     }
 }
 
+/// Written as its [`Display`](std::fmt::Display) text.
+#[cfg(feature = "network")]
+impl serde::Serialize for MacAddr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+#[cfg(feature = "network")]
+impl<'de> serde::Deserialize<'de> for MacAddr {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <std::borrow::Cow<'_, str>>::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 #[cfg(feature = "network")]
 impl std::str::FromStr for MacAddr {
     type Err = MacAddrParseError;
@@ -1237,6 +1313,29 @@ impl std::fmt::Display for CidrAddr {
     /// `CIDR` text representation.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.addr, self.prefix)
+    }
+}
+
+/// Written as its [`Display`](std::fmt::Display) text, `<addr>/<prefix>`.
+#[cfg(feature = "network")]
+impl serde::Serialize for CidrAddr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// Applies the checks of [`CidrAddr::new`].
+#[cfg(feature = "network")]
+impl<'de> serde::Deserialize<'de> for CidrAddr {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let text = <std::borrow::Cow<'_, str>>::deserialize(deserializer)?;
+        let (addr, prefix) = text
+            .split_once('/')
+            .ok_or_else(|| D::Error::custom("a CIDR value is written `<addr>/<prefix>`"))?;
+        let addr = addr.parse().map_err(D::Error::custom)?;
+        let prefix = prefix.parse().map_err(D::Error::custom)?;
+        CidrAddr::new(addr, prefix).map_err(D::Error::custom)
     }
 }
 

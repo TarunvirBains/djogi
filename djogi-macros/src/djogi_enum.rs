@@ -290,7 +290,54 @@ pub fn expand(input: TokenStream) -> syn::Result<TokenStream> {
         }
     });
 
+    // The cache form is the variant's position. The shape covers every variant
+    // in order, so adding, removing or moving one rejects older entries.
+    let positions = (0u32..).take(variant_pairs.len());
+    let read_positions = positions.clone();
+    let write_idents = variant_pairs.iter().map(|(ident, _)| ident);
+    let read_idents = write_idents.clone();
+    let shape_text = format!(
+        "enum {enum_name_str}: {}",
+        variant_pairs
+            .iter()
+            .map(|(ident, wire)| format!("{ident}={wire}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let cache_column = quote! {
+        impl ::djogi::cache::CacheColumn for #enum_name {
+            const SHAPE: u64 = ::djogi::__private::cache_column::schema(#shape_text, &[]);
+
+            fn write_cache<S: ::djogi::__private::serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> ::std::result::Result<S::Ok, S::Error> {
+                serializer.serialize_u32(match self {
+                    #(Self::#write_idents => #positions,)*
+                })
+            }
+
+            fn read_cache<'de, D: ::djogi::__private::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> ::std::result::Result<Self, D::Error> {
+                match <u32 as ::djogi::__private::serde::Deserialize>::deserialize(deserializer)? {
+                    #(#read_positions => ::std::result::Result::Ok(Self::#read_idents),)*
+                    _ => ::std::result::Result::Err(
+                        <D::Error as ::djogi::__private::serde::de::Error>::custom(
+                            "a cached enum value has no such variant",
+                        ),
+                    ),
+                }
+            }
+        }
+    };
+
+    let cache_schema = crate::cache_schema::expand(&input);
+
     let expanded = quote! {
+        #cache_column
+        #cache_schema
+
         impl ::djogi::__private::postgres_types::ToSql for #enum_name {
             fn to_sql(
                 &self,

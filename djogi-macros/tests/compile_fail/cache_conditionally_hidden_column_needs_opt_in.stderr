@@ -1,0 +1,29 @@
+error[E0277]: `Account` cannot be written to a cache backend or snapshot: `token` has `serde(skip)`; add `#[field(cache_hidden)]` to store the column there anyway
+    --> $DIR/cache_conditionally_hidden_column_needs_opt_in.rs:16:18
+     |
+  16 |     let _ = pool.export_entries_postcard();
+     |                  ^^^^^^^^^^^^^^^^^^^^^^^ a column of this model is hidden, or may be
+     |
+     = help: the trait `__HidesNoColumn` is not implemented for `()`
+help: this trait has no implementations, consider adding one
+    --> $DIR/cache_conditionally_hidden_column_needs_opt_in.rs:6:1
+     |
+   6 | #[model(table = "accounts", serialize)]
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required for `Account` to implement `WireForm`
+    --> $DIR/cache_conditionally_hidden_column_needs_opt_in.rs:6:1
+     |
+   6 | #[model(table = "accounts", serialize)]
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound introduced here
+   7 | #[derive(Clone, Debug, Deserialize)]
+   8 | pub struct Account {
+     |            ^^^^^^^
+note: required by a bound in `Punnu::<T>::export_entries_postcard`
+    --> $CARGO/registry/src/$CARGO_HASH/sassi-0.1.0-beta.8/src/punnu/pool.rs
+   |
+   | $CARGO_SRC
+     = note: this error originates in the attribute macro `model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0277`.

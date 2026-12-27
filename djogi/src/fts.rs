@@ -46,7 +46,7 @@ use std::error::Error;
 /// not export a `TSVECTOR` OID constant. The cast to `tsvector` happens in
 /// the SQL expression emitted by the FTS query layer (`to_tsquery(...)` side)
 /// so the round-trip is correct even in that case.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct TsVector(pub String);
 
 impl TsVector {

@@ -16,3 +16,5 @@ spatial_live
 spatial_scalar_live
 window_live
 bench
+column_json_form
+cache_wire_roundtrip

@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.0-alpha.26] - 2026-12-26
 
+### Upgrading from 0.1.0-alpha.25 or earlier
+
+**Alpha.25 and every earlier release did not compile with sassi 0.1.0-beta.7** when
+a model was stored in a cache backend or a snapshot: "the trait bound
+`...: sassi::wire::WireForm` is not satisfied". sassi 0.1.0-beta.7 has been yanked,
+so a new build of one of them no longer takes it. A `Cargo.lock` that already has
+beta.7 keeps it. Update Djogi, or go back to beta.6 in this order:
+
+```bash
+cargo update -p sassi --precise 0.1.0-beta.6
+cargo update -p sassi-macros --precise 0.1.0-beta.6
+cargo update -p sassi-codegen --precise 0.1.0-beta.6
+```
+
+If you use `sassi-cache-redis`, run the command for it first.
+
+Alpha.25 and every earlier release also accept sassi 0.1.0-beta.8, with the same
+error and the same remedy. From this version on, Djogi requires one exact version of
+sassi.
+
+### Fixed
+
+- A model that leaves out empty fields with `skip_serializing_if` no longer comes
+  back from a cache backend or snapshot with other values (#696).
+- Models with `Decimal`, `Range` and `Interval` columns can be read from a cache
+  backend, and so can models with `Jsonb` and `serde_json::Value` columns that
+  carry `#[field(cache_json)]` (#697).
+
 ### Changed
 
 - **Breaking: `Model::materialize_closure` stops at soft-deleted rows and at
@@ -25,6 +53,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(ssn).int8`, `(SELECT ALL email AS e)`), for encrypted columns as well. It is
   not a security boundary: an expression built from the column, such as
   `upper(email)`, still compiles and can return the value (#707).
+- **Breaking:** a model does not compile with a cache backend or snapshot while a
+  `Jsonb`, `serde_json::Value` or application-defined column lacks
+  `#[field(cache_json)]`, or a column with `serde(skip)`, `skip_serializing`,
+  `serialize_with` or a redaction policy lacks `#[field(cache_hidden)]`. Its `Serialize` impl must be
+  derived. The in-process cache is unaffected.
+- **Breaking:** cached rows carry a fingerprint of the model's table and columns,
+  the tables its foreign keys point to and its `cache_json` documents. Rows an
+  earlier version left in a backend, file or snapshot are rejected, never
+  misread. Clear the backend or change the namespace if you use
+  `BackendFailureMode::Error`.
 
 ### Removed
 
@@ -41,6 +79,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `QuerySet::materialize_closure` materializes the closure over the rows of a
   queryset. Like a tree query, it refuses `limit`, `offset`, `distinct`, row
   locks, `prefetch`, `select_related` and `cache`.
+- `#[field(cache_json)]` stores a column as JSON text in cache backends and
+  snapshots, and `#[field(cache_hidden)]` stores a column that serde or a redaction
+  policy hides.
+- `djogi::cache::CacheSchema`, with a derive: the structs and enums of a
+  `#[field(cache_json)]` document need it, so that a change in one rejects cached
+  rows. `#[cache_schema(version = "...")]` on a field states a version by hand, and
+  `djogi::cache::schema` helps with a hand-written impl.
+- `djogi::cache::CacheColumn`, implemented for the column types that need no
+  attribute.
+- `Interval`, `Range`, `RangeBound`, `MacAddr`, `CidrAddr`, `TsVector` and
+  `MirJzSON` implement `Serialize` and `Deserialize`.
 
 ## [0.1.0-alpha.25] - 2026-12-26
 
