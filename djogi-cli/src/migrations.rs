@@ -2038,7 +2038,7 @@ enum LedgerState {
 /// # Errors
 ///
 /// The ledger exists and cannot be read. Taking that for "not applied" would
-/// run a migration again.
+/// go on to apply, and report a later refusal in place of the read error.
 async fn check_ledger_state(
     ctx: &mut djogi::context::DjogiContext,
     version: &str,
@@ -9986,7 +9986,7 @@ mod tests {
     }
 
     /// A ledger that exists and cannot be read says nothing about what is
-    /// applied. The migration must not run again.
+    /// applied. That is a failed read, not an empty ledger.
     #[djogi::djogi_test]
     #[serial_test::serial]
     async fn an_unreadable_ledger_is_not_an_empty_one(mut ctx: djogi::context::DjogiContext) {
@@ -10007,6 +10007,46 @@ mod tests {
             .await
             .expect_err("the ledger cannot be read");
         assert!(error.contains("42703"), "{error}");
+    }
+
+    /// `apply` stops at the failed read with exit code 1. Going on would end
+    /// in a refusal about something else, with exit code 2.
+    #[djogi::djogi_test]
+    #[serial_test::serial]
+    async fn apply_reports_a_ledger_it_cannot_read(mut ctx: djogi::context::DjogiContext) {
+        let bucket = BucketKey {
+            database: "main".into(),
+            app: "billing".into(),
+        };
+        let work = temp_workspace("unreadable-ledger");
+        let table = simple_table("billing", "invoices", vec![id_col()]);
+        let models = std::collections::BTreeMap::from([("invoices".to_string(), table)]);
+        compose_bucket_migration(
+            &work,
+            &bucket,
+            bucket_snapshot("billing", models, vec![]),
+            bucket_snapshot("billing", std::collections::BTreeMap::new(), vec![]),
+            "first",
+            time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(19729),
+        );
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            0,
+            "the first apply"
+        );
+        // A column that reading the ledger needs and writing a row does not.
+        ctx.raw_execute(
+            "ALTER TABLE djogi_schema_migrations RENAME COLUMN applied_by TO applied_by_moved",
+            &[],
+        )
+        .await
+        .expect("rename a ledger column");
+        assert_eq!(
+            run_apply_in_test_db(&mut ctx, &work, FakeMode::Real).await,
+            1,
+            "apply with an unreadable ledger"
+        );
+        safe_remove_workspace(&work);
     }
 
     // ── per-app version-stream test ─────────────────────────────────
