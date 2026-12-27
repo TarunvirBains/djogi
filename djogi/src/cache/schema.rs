@@ -76,7 +76,9 @@ use std::sync::{Arc, Mutex, RwLock, atomic};
 /// A type may contain itself. A version on a field is needed when it contains
 /// itself with other type arguments, and on one of the fields when two types
 /// contain each other. The compiler reports the second case as "overflow
-/// evaluating the requirement `...: CacheSchema`".
+/// evaluating the requirement `...: CacheSchema`". A type that names itself by a
+/// path or an alias, such as `Option<Box<self::Node>>` inside `Node`, fails the
+/// same way: write the plain name or `Self`, or add a version.
 ///
 /// A version where it would be ignored is an error: on a type, a variant or a
 /// model's column, on a field that is not stored, and on the fields of a type

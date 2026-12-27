@@ -1470,7 +1470,9 @@ A field in such a document needs `#[cache_schema(version = "1")]` when its type
 belongs to another crate, when it has `serde(with)`, or when its type contains
 itself with other type arguments, such as a `Tree<u8>` inside `Tree<A>`. When two
 types contain each other, one of the two fields needs a version. Without it the
-compiler reports "overflow evaluating the requirement `...: CacheSchema`". A version
+compiler reports "overflow evaluating the requirement `...: CacheSchema`". A type that
+names itself by a path or an alias, such as `Option<Box<self::Node>>` inside `Node`,
+fails the same way: write the plain name or `Self`, or add a version. A version
 that would be ignored is an error, for example on a type or on a model's column.
 
 To store a `Jsonb<T>` whose `T` belongs to another crate, or to use such a type in
