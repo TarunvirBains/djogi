@@ -46,6 +46,102 @@ error[E0080]: evaluation panicked: model `NarrowOwner`: the SQL of `#[derived(na
 46 | #[derived(name = added_by_the_parent, ty = "String", scopes = [public], sql = "label", rust = "String::new()")]
    |                                                                               ^^^^^^^ evaluation of `_` failed here
 
-error: aborting due to 8 previous errors
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = array_cast)]`, `tags::text[]`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:56:70
+   |
+56 | #[derived(name = array_cast, ty = "String", scopes = [public], sql = "tags::text[]", rust = "String::new()")]
+   |                                                                      ^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = array_call)]`, `CAST(tags AS varchar(20)[3][])`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:57:70
+   |
+57 | #[derived(name = array_call, ty = "String", scopes = [public], sql = "CAST(tags AS varchar(20)[3][])", rust = "String::new()")]
+   |                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = array_word)]`, `tags::text ARRAY[2]`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:58:70
+   |
+58 | #[derived(name = array_word, ty = "String", scopes = [public], sql = "tags::text ARRAY[2]", rust = "String::new()")]
+   |                                                                      ^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = array_type)]`, `_text(tags)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:59:70
+   |
+59 | #[derived(name = array_type, ty = "String", scopes = [public], sql = "_text(tags)", rust = "String::new()")]
+   |                                                                      ^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_date)]`, `date(born_on)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:60:67
+   |
+60 | #[derived(name = as_date, ty = "String", scopes = [public], sql = "date(born_on)", rust = "String::new()")]
+   |                                                                   ^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_int8)]`, `int8(ssn)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:61:67
+   |
+61 | #[derived(name = as_int8, ty = "String", scopes = [public], sql = "int8(ssn)", rust = "String::new()")]
+   |                                                                   ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_member)]`, `(ssn).int8`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:62:69
+   |
+62 | #[derived(name = as_member, ty = "String", scopes = [public], sql = "(ssn).int8", rust = "String::new()")]
+   |                                                                     ^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_uuid)]`, `uuid(token)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:63:67
+   |
+63 | #[derived(name = as_uuid, ty = "String", scopes = [public], sql = "uuid(token)", rust = "String::new()")]
+   |                                                                   ^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_jsonb)]`, `pg_catalog.jsonb(profile)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:64:68
+   |
+64 | #[derived(name = as_jsonb, ty = "String", scopes = [public], sql = "pg_catalog.jsonb(profile)", rust = "String::new()")]
+   |                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_float)]`, `float8(score)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:65:68
+   |
+65 | #[derived(name = as_float, ty = "String", scopes = [public], sql = "float8(score)", rust = "String::new()")]
+   |                                                                    ^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_bool)]`, `bool(flag)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:66:67
+   |
+66 | #[derived(name = as_bool, ty = "String", scopes = [public], sql = "bool(flag)", rust = "String::new()")]
+   |                                                                   ^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_inet)]`, `inet(address)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:67:67
+   |
+67 | #[derived(name = as_inet, ty = "String", scopes = [public], sql = "inet(address)", rust = "String::new()")]
+   |                                                                   ^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = as_instant)]`, `text(timestamptz(seen))`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:68:70
+   |
+68 | #[derived(name = as_instant, ty = "String", scopes = [public], sql = "text(timestamptz(seen))", rust = "String::new()")]
+   |                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = select_all)]`, `(SELECT ALL ssn)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:69:70
+   |
+69 | #[derived(name = select_all, ty = "String", scopes = [public], sql = "(SELECT ALL ssn)", rust = "String::new()")]
+   |                                                                      ^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = select_alias)]`, `(SELECT ssn AS e)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:70:72
+   |
+70 | #[derived(name = select_alias, ty = "String", scopes = [public], sql = "(SELECT ssn AS e)", rust = "String::new()")]
+   |                                                                        ^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: model `Reading`: the SQL of `#[derived(name = select_bare_alias)]`, `(SELECT DISTINCT ssn e)`, only names stored data that has a redaction policy (the column, or a whole row holding it): the visage would carry the stored value, without the presentation codec `expose(...)` requires (E_DJG_VDF_018). Expose the field itself with a presentation codec instead, or derive a value that does not return the stored one, such as `<column> IS NOT NULL`
+  --> $DIR/visage_derived_sql_names_redacted_column.rs:71:77
+   |
+71 | #[derived(name = select_bare_alias, ty = "String", scopes = [public], sql = "(SELECT DISTINCT ssn e)", rust = "String::new()")]
+   |                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+
+error: aborting due to 24 previous errors
 
 For more information about this error, try `rustc --explain E0080`.

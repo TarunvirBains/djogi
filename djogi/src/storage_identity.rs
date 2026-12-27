@@ -348,6 +348,8 @@ pub enum StorageReference {
         row: &'static str,
         /// The name after the dot, or the function's name.
         member: &'static str,
+        /// Whether `member` names a type, so that it casts a column.
+        converts: bool,
     },
     /// The SQL holds a Unicode-escaped identifier, which was not decoded.
     UnicodeEscaped,
@@ -375,9 +377,13 @@ pub const fn reads_encrypted(
         },
         StorageReference::Column(name) => is_encrypted(columns, name),
         StorageReference::WholeRow | StorageReference::UnicodeEscaped => any_encrypted(columns),
-        StorageReference::Member { row, member } => match find_column(columns, row) {
+        StorageReference::Member {
+            row,
+            member,
+            converts,
+        } => match find_column(columns, row) {
             // A member that is not a cast is a function computing a value.
-            Some(column) => column.codec.is_some() && is_conversion(member),
+            Some(column) => column.codec.is_some() && converts,
             None => is_encrypted(columns, member),
         },
     }
@@ -400,8 +406,12 @@ pub const fn reads_redacted(
         },
         StorageReference::Column(name) => redactions.covers(name),
         StorageReference::WholeRow | StorageReference::UnicodeEscaped => !redactions.is_empty(),
-        StorageReference::Member { row, member } => match find_column(columns, row) {
-            Some(_) => redactions.covers(row) && is_conversion(member),
+        StorageReference::Member {
+            row,
+            member,
+            converts,
+        } => match find_column(columns, row) {
+            Some(_) => redactions.covers(row) && converts,
             None => redactions.covers(member),
         },
     }
@@ -413,17 +423,6 @@ const fn is_encrypted(columns: &[StorageColumn], name: &str) -> bool {
         Some(column) => column.codec.is_some(),
         None => false,
     }
-}
-
-/// Types whose name PostgreSQL accepts as a function or a member of a
-/// `BYTEA` value, returning the bytes or their text: `text(token)` and
-/// `(token).text`.
-const fn is_conversion(member: &str) -> bool {
-    str_eq(member, "bpchar")
-        || str_eq(member, "bytea")
-        || str_eq(member, "name")
-        || str_eq(member, "text")
-        || str_eq(member, "varchar")
 }
 
 /// A registry-wide storage identity conflict found by
@@ -742,7 +741,11 @@ mod tests {
         const PROXY: &Redactions = &Redactions::new(&[], Some(OWNER));
         const GUARDED: &Redactions = &Redactions::new(&["note"], Some(PROXY));
         const NONE: &Redactions = &Redactions::new(&[], None);
-        let member = |row, member| R::Member { row, member };
+        let member = |row, member| R::Member {
+            row,
+            member,
+            converts: matches!(member, "text" | "varchar" | "bytea"),
+        };
         for (reference, expected) in [
             (R::Name("email"), true),
             (R::Column("email"), true),
@@ -785,7 +788,11 @@ mod tests {
             StorageColumn::new("token", Some("aes256_gcm_v1"), true),
         ];
         const PLAIN: &[StorageColumn] = &[StorageColumn::new("label", None, false)];
-        let member = |row, member| R::Member { row, member };
+        let member = |row, member| R::Member {
+            row,
+            member,
+            converts: matches!(member, "text" | "varchar" | "bytea"),
+        };
         for (reference, expected) in [
             (R::Name("token"), true),
             (R::Column("token"), true),

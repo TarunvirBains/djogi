@@ -20,9 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closure table and materialize it again (#706).
 - **Breaking: a `#[derived]` entry whose `sql` only names a column with a
   redaction policy no longer compiles** (`E_DJG_VDF_018`, as for encrypted
-  columns). Expose the field with a presentation codec instead. An expression
-  built from the column, such as `upper(email)`, still compiles and can return
-  the value (#707).
+  columns). Expose the field with a presentation codec instead. The check reads
+  direct reads of the column, casts included (`::text[]`, `date(born_on)`,
+  `(ssn).int8`, `(SELECT ALL email AS e)`), for encrypted columns as well. It is
+  not a security boundary: an expression built from the column, such as
+  `upper(email)`, still compiles and can return the value (#707).
 
 ### Removed
 

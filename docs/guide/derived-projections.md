@@ -274,23 +274,48 @@ Parity drift between the two paths surfaces from the generated
 A derived entry bypasses both codecs of a field
 [encrypted at rest](./encrypted-at-rest.md#sql-written-in-attributes): its
 `sql` reads the stored ciphertext, and its `rust` expression reads the
-decrypted model. An `sql` that only names such a column, in any spelling
-PostgreSQL resolves to it, is a compile error (`E_DJG_VDF_018`), also on a
-proxy that does not declare the column. Nothing else is checked: neither an
-expression that computes from the column (`encode(token, 'hex')` compiles) nor
-the `rust` expression (`model.token.clone()` compiles and puts the plaintext
-into the visage). To show the field to an audience, expose the field itself
-with a presentation codec for the scope.
+decrypted model. An `sql` that reads such a column directly, in one of the
+[recognised forms](#recognised-direct-reads), is a compile error
+(`E_DJG_VDF_018`), also on a proxy that does not declare the column. Nothing
+else is checked: neither an expression that computes from the column
+(`encode(token, 'hex')` compiles) nor the `rust` expression
+(`model.token.clone()` compiles and puts the plaintext into the visage). To
+show the field to an audience, expose the field itself with a presentation
+codec for the scope.
 
 ## Redacted fields
 
 A derived entry bypasses the presentation codec that a
 [redaction policy](./protected-fields.md#redaction-policies) requires. As for an
-encrypted field, an `sql` that only names a redacted column, in any spelling
-PostgreSQL resolves to it, is a compile error (`E_DJG_VDF_018`), also on a proxy
-that does not declare the column. Nothing else is checked: an expression built
-from the column still compiles (`sql = "upper(email)"` returns the value), and
-so does a `rust` expression such as `model.email.clone()`.
+encrypted field, an `sql` that reads a redacted column directly, in one of the
+[recognised forms](#recognised-direct-reads), is a compile error
+(`E_DJG_VDF_018`), also on a proxy that does not declare the column. Nothing
+else is checked: an expression built from the column still compiles
+(`sql = "upper(email)"` returns the value), and so does a `rust` expression such
+as `model.email.clone()`.
+
+## Recognised direct reads
+
+The two checks above recognise a column, or a whole row holding it, written:
+
+- as its name, unquoted in any letter case or double-quoted exactly, with
+  comments, parentheses and a table, schema or catalog qualifier;
+- with a `::`, `CAST` or `TREAT` cast, to an array type too (`::text[]`,
+  `::text[3][]`, `::text ARRAY`);
+- as the argument of a built-in type name written as a function or a member:
+  `date(born_on)`, `int8(ssn)`, `(ssn).int8`, `_text(tags)`;
+- with `COLLATE`, or as the one argument of `COALESCE`, `GREATEST` or `LEAST`;
+- in a `SELECT` without a `FROM`, with `ALL`, `DISTINCT` or a column alias:
+  `(SELECT email)`, `(SELECT ALL email)`, `(SELECT email AS e)`;
+- through its row: `(owners).email`, `email(owners)`, or `owners` as a whole.
+
+An identifier with Unicode escapes (`U&"..."`) is refused rather than decoded.
+
+The check catches direct reads. It is not a security boundary: `VALUES`, a
+`SELECT` with further clauses, `CASE`, `coalesce(email, '')`, concatenation,
+arrays and rows built around the column, and other functions all compile, and
+many of them return the stored value. Who may write an entry's `sql` decides
+what it can show.
 
 ## Per-audience JSONB schemas
 

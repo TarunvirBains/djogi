@@ -9,7 +9,7 @@
 //! likewise put the stored value into a visage unredacted.
 //!
 //! [`parse`] recognises that shape: one column (or one whole row) of the
-//! table, in any spelling PostgreSQL resolves to it. [`expand_checks`] turns
+//! table, written in one of the forms listed below. [`expand_checks`] turns
 //! each such expression into a compile-time assertion against the columns of
 //! the table's storage owner, so a proxy that does not declare an encrypted
 //! column cannot name it either. Redaction policies are checked for
@@ -19,18 +19,24 @@
 //!
 //! Names compare as PostgreSQL compares them: an unquoted identifier folds
 //! its ASCII letters to lowercase, a double-quoted one is exact, and both
-//! are cut to 63 bytes. Around the name, everything that still returns the
-//! stored value is looked through: comments, parentheses, a table, schema or
-//! catalog qualifier, casts (`token::text`, `CAST(token AS text)`,
-//! `text(token)`, `(token).text`), `COLLATE`, a `COALESCE`, `GREATEST` or
-//! `LEAST` of one argument, a bare `(SELECT token)`, and the row forms
-//! `(vaults).token`, `token(vaults)` and `vaults` itself.
+//! are cut to 63 bytes. Around the name these are looked through:
+//!
+//! - comments, parentheses and a table, schema or catalog qualifier;
+//! - `::`, `CAST` and `TREAT` casts, to array types too (`[]`, `[n]`,
+//!   repeated, `ARRAY`);
+//! - a built-in type name written as a function or a member (`text(token)`,
+//!   `(token).text`, `date(token)`), its array type included (`_text(token)`);
+//! - `COLLATE`, and a `COALESCE`, `GREATEST` or `LEAST` of one argument;
+//! - a `(SELECT token)` without a `FROM`, with `ALL`, `DISTINCT` or a column
+//!   alias;
+//! - the row forms `(vaults).token`, `token(vaults)` and `vaults` itself.
 //!
 //! [`parse`] returns `None` for any other expression. That does not mean the
-//! expression computes a new value: `SELECT ALL`, `VALUES`, an aliased
-//! subselect, a `COALESCE` with a fallback, `CASE` and a cast to
-//! `character_data`, among others, can return the stored bytes unchanged.
-//! What such SQL reads stays its author's responsibility.
+//! expression computes a new value: `VALUES`, a `SELECT` with further
+//! clauses, a `COALESCE` with a fallback, `CASE` and a cast function that is
+//! not a built-in type name, among others, can return the stored value. What
+//! such SQL reads stays its author's responsibility: the check catches direct
+//! reads and is not a security boundary.
 //!
 //! The scanner works on bytes and tokens; it uses no regex engine and no SQL
 //! parser.
@@ -58,12 +64,14 @@ pub(super) enum SqlReference {
     WholeRow,
     /// `(row).member` or `member(row)`, which PostgreSQL treats alike: the
     /// member column of a row, or a cast when `row` is a column and `member`
-    /// a string type.
+    /// a type name.
     Member {
         /// The name before the dot, or the function's argument.
         row: String,
         /// The name after the dot, or the function's name.
         member: String,
+        /// Whether `member` names a type, so that it casts a column.
+        converts: bool,
     },
     /// The expression holds an identifier with Unicode escapes
     /// (`U&"\0074oken"`), which is not decoded here.
@@ -101,6 +109,8 @@ enum Token {
     UnicodeQuoted,
     Open,
     Close,
+    OpenBracket,
+    CloseBracket,
     Dot,
     Comma,
     Star,
@@ -253,6 +263,8 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
             tokens.push(match byte {
                 b'(' => Token::Open,
                 b')' => Token::Close,
+                b'[' => Token::OpenBracket,
+                b']' => Token::CloseBracket,
                 b'.' => Token::Dot,
                 b',' => Token::Comma,
                 b'*' => Token::Star,
@@ -265,11 +277,87 @@ fn tokenize(sql: &str) -> Option<Vec<Token>> {
 
 // ── Grammar ───────────────────────────────────────────────────────────────
 
-/// Types a one-argument call or a member access casts a value to:
-/// `text(token)` and `(token).text` are both casts. The other string types
-/// are keywords PostgreSQL does not accept there unquoted, but does quoted.
+/// The built-in type names PostgreSQL accepts in function or member notation,
+/// where each casts its argument: `date(token)` and `(token).date`. `citext`,
+/// `geography` and `geometry` come from extensions djogi supports.
+const CONVERSIONS: &[&str] = &[
+    "bit",
+    "bool",
+    "box",
+    "bpchar",
+    "bytea",
+    "char",
+    "cidr",
+    "circle",
+    "citext",
+    "date",
+    "datemultirange",
+    "daterange",
+    "float4",
+    "float8",
+    "geography",
+    "geometry",
+    "inet",
+    "int2",
+    "int4",
+    "int4multirange",
+    "int4range",
+    "int8",
+    "int8multirange",
+    "int8range",
+    "interval",
+    "json",
+    "jsonb",
+    "jsonpath",
+    "line",
+    "lseg",
+    "macaddr",
+    "macaddr8",
+    "money",
+    "name",
+    "numeric",
+    "nummultirange",
+    "numrange",
+    "oid",
+    "oid8",
+    "path",
+    "pg_lsn",
+    "point",
+    "polygon",
+    "regclass",
+    "regcollation",
+    "regconfig",
+    "regdictionary",
+    "regnamespace",
+    "regoper",
+    "regoperator",
+    "regproc",
+    "regprocedure",
+    "regrole",
+    "regtype",
+    "text",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "timetz",
+    "tsmultirange",
+    "tsquery",
+    "tsrange",
+    "tstzmultirange",
+    "tstzrange",
+    "tsvector",
+    "uuid",
+    "varbit",
+    "varchar",
+    "xid",
+    "xid8",
+    "xml",
+];
+
+/// Whether a one-argument call or a member access named `name` casts its
+/// value. A leading underscore names the array type of a type (`_text`).
 fn is_conversion(name: &str) -> bool {
-    matches!(name, "bpchar" | "bytea" | "name" | "text" | "varchar")
+    CONVERSIONS.contains(&name.strip_prefix('_').unwrap_or(name))
 }
 
 /// Words that continue a type name after its first word
@@ -277,7 +365,21 @@ fn is_conversion(name: &str) -> bool {
 fn continues_type(word: &str) -> bool {
     matches!(
         word,
-        "char" | "character" | "precision" | "time" | "varying" | "with" | "without" | "zone"
+        "char"
+            | "character"
+            | "precision"
+            | "time"
+            | "varying"
+            | "with"
+            | "without"
+            | "zone"
+            | "year"
+            | "month"
+            | "day"
+            | "hour"
+            | "minute"
+            | "second"
+            | "to"
     )
 }
 
@@ -328,7 +430,7 @@ impl Parser<'_> {
         Some(path)
     }
 
-    /// Consume a type name with its optional modifier list.
+    /// Consume a type name with its optional modifier list and array suffix.
     fn type_name(&mut self) -> Option<()> {
         self.path()?;
         loop {
@@ -348,9 +450,26 @@ impl Parser<'_> {
                         }
                     }
                 }
-                _ => return Some(()),
+                _ => break,
             }
         }
+        self.array_suffix()
+    }
+
+    /// Consume what makes a type an array type: `ARRAY`, `ARRAY[n]`, or any
+    /// number of `[]` and `[n]`.
+    fn array_suffix(&mut self) -> Option<()> {
+        if self.eat_word("array") {
+            if self.eat(&Token::OpenBracket) {
+                (self.eat(&Token::Number) && self.eat(&Token::CloseBracket)).then_some(())?;
+            }
+            return Some(());
+        }
+        while self.eat(&Token::OpenBracket) {
+            self.eat(&Token::Number);
+            self.eat(&Token::CloseBracket).then_some(())?;
+        }
+        Some(())
     }
 
     /// Consume a reference with the casts and collations that follow it.
@@ -374,10 +493,25 @@ impl Parser<'_> {
         self.eat(&Token::Close).then_some(parsed)
     }
 
+    /// Consume the rest of a `(SELECT ...)` that reads one expression and has
+    /// no further clauses, with the parenthesis that closes it.
+    fn selected(&mut self) -> Option<ParsedReference> {
+        let _quantified = self.eat_word("all") || self.eat_word("distinct");
+        let parsed = self.expression()?;
+        // A column alias, with or without `AS`, leaves the value as it is.
+        if self.eat_word("as") || self.peek() != Some(&Token::Close) {
+            self.name()?;
+        }
+        self.eat(&Token::Close).then_some(parsed)
+    }
+
     fn primary(&mut self) -> Option<ParsedReference> {
         if self.eat(&Token::Open) {
-            self.eat_word("select");
-            let inner = self.closed_expression()?;
+            let inner = if self.eat_word("select") {
+                self.selected()?
+            } else {
+                self.closed_expression()?
+            };
             return self.members(inner);
         }
         let quoted = matches!(self.peek(), Some(Token::Quoted(_)));
@@ -438,14 +572,19 @@ impl Parser<'_> {
 
 /// `member` read out of `row`, by either notation.
 fn member_of(row: ParsedReference, member: String) -> Option<ParsedReference> {
-    let cast = row.cast || is_conversion(&member);
+    let converts = is_conversion(&member);
+    let cast = row.cast || converts;
     let reference = match row.reference {
-        SqlReference::Name(row) | SqlReference::Column(row) => SqlReference::Member { row, member },
+        SqlReference::Name(row) | SqlReference::Column(row) => SqlReference::Member {
+            row,
+            member,
+            converts,
+        },
         // The row is one of the table's own, so its member is a column.
         SqlReference::WholeRow => SqlReference::Column(member),
         // A cast of a member (`text(token(vaults))`) returns that member;
         // anything else computes a new value.
-        reference @ SqlReference::Member { .. } if is_conversion(&member) => reference,
+        reference @ SqlReference::Member { .. } if converts => reference,
         SqlReference::Member { .. } | SqlReference::UnicodeEscaped => return None,
     };
     Some(ParsedReference { reference, cast })
@@ -659,8 +798,12 @@ fn emit_check(
     let reference = match reference {
         SqlReference::Name(name) => quote_spanned! {span=> Name(#name) },
         SqlReference::Column(name) => quote_spanned! {span=> Column(#name) },
-        SqlReference::Member { row, member } => {
-            quote! { Member { row: #row, member: #member } }
+        SqlReference::Member {
+            row,
+            member,
+            converts,
+        } => {
+            quote! { Member { row: #row, member: #member, converts: #converts } }
         }
         SqlReference::WholeRow => quote_spanned! {span=> WholeRow },
         SqlReference::UnicodeEscaped => quote_spanned! {span=> UnicodeEscaped },
@@ -739,6 +882,7 @@ mod tests {
         SqlReference::Member {
             row: row.to_owned(),
             member: member.to_owned(),
+            converts: is_conversion(member),
         }
     }
 
@@ -791,6 +935,10 @@ mod tests {
             "(token)",
             "((token))",
             "(SELECT token)",
+            "(SELECT ALL token)",
+            "(select distinct token)",
+            "(SELECT token AS e)",
+            "(SELECT token \"E\")",
             "coalesce(token)",
             "GREATEST((token))",
             "least(token)",
@@ -808,9 +956,60 @@ mod tests {
             "CAST(token AS text)",
             "cast((token::bytea) as character varying(5))",
             "treat(token AS text)",
+            "token::text[]",
+            "token::text [ ] [ ]",
+            "token::varchar(20)[3]",
+            "CAST(token AS text ARRAY)",
+            "token::text array[4]",
+            "token::interval day to second",
         ] {
             assert_reads(sql, name("token"), true);
         }
+    }
+
+    #[test]
+    fn built_in_type_names_cast_in_function_and_member_notation() {
+        for conversion in [
+            "bool",
+            "bytea",
+            "date",
+            "int2",
+            "int4",
+            "int8",
+            "float4",
+            "float8",
+            "uuid",
+            "json",
+            "jsonb",
+            "time",
+            "timestamp",
+            "timestamptz",
+            "numeric",
+            "inet",
+            "cidr",
+            "text",
+            "varchar",
+            "interval",
+            "int8range",
+            "_text",
+            "citext",
+            "geometry",
+        ] {
+            for sql in [
+                format!("{conversion}(token)"),
+                format!("(token).{conversion}"),
+            ] {
+                assert_reads(&sql, member("token", conversion), true);
+                assert!(is_conversion(conversion), "{conversion}");
+            }
+        }
+        for function in ["upper", "lower", "md5", "length", "_upper", "__text"] {
+            assert!(!is_conversion(function), "{function}");
+        }
+        // A cast of a cast still reads the column, and a cast of a computed
+        // value reads none of them unchanged.
+        assert_reads("text(date(token))", member("token", "date"), true);
+        assert_reads("int4(length(token))", member("token", "length"), true);
     }
 
     #[test]
@@ -879,7 +1078,13 @@ mod tests {
             "coalesce(token, other)",
             "count(*)",
             "now()",
-            "token::text[]",
+            "token::text[",
+            "token::text]",
+            "token::text[a]",
+            "token[1]",
+            "ARRAY[token]",
+            "(token AS e)",
+            "(SELECT token AS)",
             "(SELECT token FROM vaults)",
             "CASE WHEN true THEN token END",
             "vaults.",
