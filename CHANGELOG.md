@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.27]
+
+### Fixed
+
+- The CLI install instructions now name a version with `--version`. Without it,
+  Cargo finds no version to install while only prereleases are published.
+
 ## [0.1.0-alpha.26] - 2026-12-26
 
 ### Upgrading from 0.1.0-alpha.25 or earlier
