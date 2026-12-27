@@ -1277,9 +1277,9 @@ checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
 name = "sassi"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ced5fd0fa4bc56e16c6d9648248ed78253168b87ddf0ee2b7f87fb44a35f086f"
+checksum = "89de744416c4218e4bc8e41221292b75e44220ca9594b8237476a5c2fc10a562"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1301,9 +1301,9 @@ dependencies = [
 
 [[package]]
 name = "sassi-codegen"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dca5af9090f1ae7115e63fb8edec200706f67e367f33d1422dd493a1ad2f6a78"
+checksum = "10a3b3cd5a0bae21c9e3fd7de30359ba5085c46af65075fe9b3fb4671d84e107"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1313,9 +1313,9 @@ dependencies = [
 
 [[package]]
 name = "sassi-macros"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1184ad07b2e0435aff0d7d4a47ae10395b066b5aea0d820b63deddf4a9876e5f"
+checksum = "8713aa3743a75ad6d33ca45568f0eb92075f1f2d048efb48930fba145db6a331"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
